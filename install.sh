@@ -5,8 +5,12 @@ dst="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
 mkdir -p "$dst/layouts" "$dst/themes" "$dst/mods"
 
 command -v bun >/dev/null || { echo "refuse: bun is required to build bin/loomr" >&2; exit 1; }
-bun build --compile --minify --bytecode "$src/cli/feed.js" --outfile "$src/bin/loomr" >/dev/null
-"$src/bin/loomr" --help >/dev/null
+# Build to a temp name, then rename over bin/loomr: rename(2) is atomic, so a running or just-launched loomr never sees a half-written binary.
+tmp="$src/bin/loomr.tmp.$$"
+trap 'rm -f "$tmp"' EXIT
+bun build --compile --minify --bytecode "$src/cli/feed.js" --outfile "$tmp" >/dev/null
+"$tmp" --help >/dev/null
+mv -f "$tmp" "$src/bin/loomr"
 echo "built  $src/bin/loomr"
 
 link() {
@@ -44,9 +48,30 @@ else
   echo "skip   loomr-flockbook: no Flockbook in $dst/mods/flockbook"
 fi
 
+# loomr: the standalone native mod, linked in place (never copied). LOOMR_MOD_SRC overrides the default source.
+loomr_mod="${LOOMR_MOD_SRC:-$HOME/loomr-flockbook/herdr-app/mods/loomr}"
+if [ -f "$loomr_mod/main.js" ]; then
+  link "$loomr_mod" "$dst/mods/loomr"
+  bun -e '
+    const fs = require("fs"), p = process.argv[1];
+    const keys = fs.existsSync(p) ? JSON.parse(fs.readFileSync(p, "utf8")) : {};
+    if (keys["layout:loomr"]) process.exit(0);
+    const from = keys["layout:loomr-flockbook"] ?? keys["layout:flockbook"];
+    if (!from) process.exit(0);
+    const map = (v) => (typeof v === "string" ? v.replace(/^(loomr-flockbook|flockbook)\./, "loomr.") : v);
+    keys["layout:loomr"] = Object.fromEntries(Object.entries(from).map(([k, v]) => [k, map(v)]));
+    fs.writeFileSync(p + ".tmp", JSON.stringify(keys, null, 2) + "\n");
+    fs.renameSync(p + ".tmp", p);
+    console.log("keys   " + p + ": added layout:loomr");
+  ' "$dst/keys.json"
+else
+  echo "skip   loomr: no mod at $loomr_mod"
+fi
+
 for kind in layouts themes; do
   for f in "$src/$kind"/*.json; do
     [ "$(basename "$f")" = loomr-flockbook.json ] && [ ! -d "$dst/mods/loomr-flockbook" ] && continue
+    [ "$(basename "$f")" = loomr.json ] && [ ! -e "$dst/mods/loomr" ] && continue
     link "$f" "$dst/$kind/$(basename "$f")"
   done
 done

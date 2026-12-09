@@ -149,6 +149,19 @@ test("property: random feeds (2000 runs)", () => {
   }
 });
 
+test("layouts/loomr.json: left/middle on the standalone loomr mod · no top bar · spec01-panel on the right", () => {
+  const layout = JSON.parse(readFileSync(join(root, "layouts/loomr.json"), "utf8"));
+  const nodes = (n) => [n, ...(n.children ?? []).flatMap(nodes)];
+  const byId = Object.fromEntries(nodes(layout).map((n) => [n.id, n]));
+  assert.deepEqual(layout.children.map((n) => n.id), ["sidebar", "work", "panel"]);
+  assert.deepEqual(layout.theme, { light: "flockbook-light", dark: "flockbook" });
+  for (const [id, view] of [["side", "side"], ["chat", "chat"], ["needs", "needs"], ["overview", "overview"]]) assert.deepEqual(byId[id].content, { mod: "loomr", props: { view } });
+  assert.equal(byId.top, undefined);
+  assert.ok(nodes(layout).every((n) => n.content?.props?.view !== "top"), "a top view is left");
+  assert.ok(nodes(layout).every((n) => !/flockbook/.test(n.content?.mod ?? "")), "names a flockbook mod");
+  assert.deepEqual(byId.panel.content, { mod: "spec01-panel", props: { skin: "linear-light" } });
+});
+
 test("layouts/loomr-flockbook.json: sidebar (tabs, tools, window drag) · chat stack with no top bar · spec01-panel, Flockbook's themes", () => {
   const layout = JSON.parse(readFileSync(join(root, "layouts/loomr-flockbook.json"), "utf8"));
   const nodes = (n) => [n, ...(n.children ?? []).flatMap(nodes)];
