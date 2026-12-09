@@ -1,0 +1,199 @@
+import { test, expect, afterAll } from "bun:test";
+import { mkdtempSync, existsSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, dirname, basename } from "node:path";
+import { run } from "../cli/feed.js";
+import { nudgeIdle, nudgeText, serve, DAY_MS } from "../cli/serve.js";
+import { setRole, markerOf } from "../cli/guard.js";
+
+const HOUR = 3600e3, BASE = Date.parse("2026-12-01T12:00:00Z");
+const tmp = () => mkdtempSync(join(tmpdir(), "orch-idle-"));
+
+// hc mock: `ls` lists the given terminals; every call is recorded.
+function fakeHc(terminals = []) {
+  const calls = [];
+  const exec = async (cmd) => {
+    calls.push(cmd);
+    if (cmd[0] === "hc" && cmd[1] === "ls") return { code: 0, stdout: JSON.stringify({ terminals }), stderr: "" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  return { calls, exec, sends: () => calls.filter((c) => c[0] === "hc" && c[1] === "send") };
+}
+
+async function orch(args, env = {}, deps = {}) {
+  const file = join(tmp(), "feed-v2.jsonl"), repoDir = join(tmp(), "alpha");
+  await Bun.write(join(repoDir, ".keep"), "");
+  const e = { FEED_FILE: file, FEED_AUTHOR: "me", FEED_LIVE: "", HOME: tmp(), ...env };
+  await run(["post", "--repo", "alpha", "--title", "Loose alpha", "--thread", "A1"], { env: e, now: BASE });
+  const r = await run(["orch", "--dir", repoDir, ...args], { env: e, now: BASE, exec: fakeHc().exec, ...deps });
+  return { r, file, repoDir };
+}
+
+test("loomr --help lists orch", async () => {
+  const { out } = await run(["--help"]);
+  expect(out).toContain("loomr orch [--dir <path>] [--agent claude|agy] [--model <m>] [--repo <r>] [--print-cmd]");
+});
+
+test("orch --print-cmd defaults to claude: Edit,Write,NotebookEdit denied, role + L0 brief appended, no Bash allow-list, no state change", async () => {
+  const { r, file, repoDir } = await orch(["--print-cmd"]);
+  expect(r.code).toBe(0);
+  const plan = JSON.parse(r.out);
+  expect(plan).toMatchObject({ agent: "claude", cwd: repoDir, repo: "alpha", cmd: "claude" });
+  expect(plan.args[plan.args.indexOf("--disallowedTools") + 1]).toBe("Edit,Write,NotebookEdit");
+  const sys = plan.args[plan.args.indexOf("--append-system-prompt") + 1];
+  expect(sys).toContain("loomr 编排者，负责 repo alpha");
+  expect(sys).toContain("L0 brief · alpha");
+  expect(plan.briefChars).toBeGreaterThan(0);
+  expect(sys.length).toBeGreaterThan(plan.briefChars);
+  expect(plan.args).not.toContain("--allowedTools");
+  expect(plan.args.some((a) => /^Bash\(|allowed-tools/i.test(a))).toBe(false);
+  expect(plan.args).not.toContain("--model");
+  // outside a terminal claude gets its own --session-id as the guard key; nothing is written for --print-cmd
+  expect(plan.args[plan.args.indexOf("--session-id") + 1]).toBe(plan.guard.session);
+  expect(existsSync(dirname(file) + "/orchestrators")).toBe(false);
+});
+
+test("orch --print-cmd inside an hc terminal keys the guard on that terminal and passes --model", async () => {
+  const { r } = await orch(["--print-cmd", "--model", "opus", "--repo", "beta"], { HC_TERMINAL_ID: "t42" });
+  const plan = JSON.parse(r.out);
+  expect(plan.repo).toBe("beta");
+  expect(plan.guard).toEqual({ session: "t42", terminal: "t42" });
+  expect(plan.args).not.toContain("--session-id");
+  expect(plan.args.slice(0, 4)).toEqual(["--disallowedTools", "Edit,Write,NotebookEdit", "--model", "opus"]);
+});
+
+test("orch --agent agy --model gemini-4-neon-xhigh --print-cmd builds a clean agy -i", async () => {
+  const { r } = await orch(["--agent", "agy", "--model", "gemini-4-neon-xhigh", "--print-cmd"], { HC_TERMINAL_ID: "t42" });
+  const plan = JSON.parse(r.out);
+  expect(plan).toMatchObject({ agent: "agy", cmd: "agy", repo: "alpha" });
+  expect(plan.args).toHaveLength(4);
+  expect(plan.args.slice(0, 3)).toEqual(["--model", "gemini-4-neon-xhigh", "-i"]);
+  expect(plan.args[3]).toContain("L0 brief · alpha");
+  expect(plan.args).not.toContain("--disallowedTools");
+});
+
+test("orch refuses an unknown agent or a missing --dir", async () => {
+  await expect(orch(["--agent", "codex", "--print-cmd"])).rejects.toThrow(/--agent for orch must be claude\|agy/);
+  await expect(run(["orch", "--dir", "/nonexistent/x", "--print-cmd"], { env: { FEED_FILE: join(tmp(), "f.jsonl"), FEED_LIVE: "" } })).rejects.toThrow(/not a directory/);
+});
+
+test("orch without --print-cmd turns the guard on for the terminal before the agent starts, and drops only its own marker after", async () => {
+  let seen = null;
+  const spawnTty = async (argv, { cwd, env }) => { seen = { argv, cwd, marker: JSON.parse(readFileSync(markerOf(env.FEED_FILE, "t42"), "utf8")) }; return 7; };
+  const res = await orch([], { HC_TERMINAL_ID: "t42" }, { spawnTty });
+  expect(res.r.code).toBe(7);
+  expect(seen.argv[0]).toBe("claude");
+  expect(seen.cwd).toBe(res.repoDir);
+  expect(seen.marker).toMatchObject({ terminal: "t42", agent: "claude", repo: "alpha", cwd: res.repoDir });
+  expect(existsSync(markerOf(res.file, "t42"))).toBe(false);
+
+  // a marker that was there before survives the session
+  const file2 = join(tmp(), "feed-v2.jsonl");
+  setRole(file2, "t43", true, { terminal: "t43" });
+  const dir = tmp();
+  await run(["orch", "--dir", dir], { env: { FEED_FILE: file2, FEED_LIVE: "", HC_TERMINAL_ID: "t43" }, exec: fakeHc().exec, spawnTty: async () => 0 });
+  expect(existsSync(markerOf(file2, "t43"))).toBe(true);
+});
+
+// Feed: OLD1 idle 25h (nudge); LIVE1 on live t9; BLK1 blocked; VER1 verified; NEW1 1h old; WD1 withdrawn;
+// O2 old O whose child K2 is LIVE; P3 old parent whose child C3 is old too (only P3, top-level, counts).
+async function idleFeed() {
+  const file = join(tmp(), "feed-v2.jsonl"), hc = fakeHc();
+  const at = (h) => (args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "o" }, now: BASE - h * HOUR, exec: hc.exec });
+  const old = at(25), fresh = at(1);
+  await old(["post", "--repo", "alpha", "--title", "Idle", "--thread", "OLD1"]);
+  await old(["post", "--repo", "alpha", "--title", "Live", "--thread", "LIVE1"]);
+  await old(["dispatch", "LIVE1", "--worker", "w", "--terminal", "t9", "--accept", "go"]);
+  await old(["post", "--repo", "alpha", "--title", "Blocked", "--thread", "BLK1"]);
+  await old(["reply", "BLK1", "--kind", "blocked", "--blocked-kind", "needs_input", "q?"]);
+  await old(["post", "--repo", "alpha", "--title", "Done", "--thread", "VER1"]);
+  await old(["reply", "VER1", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abcdef1234", "done"]);
+  await old(["verify", "--repo", "alpha", "--head", "abcdef1234", "--cmd", "bun test", "--exit", "0"]);
+  await old(["post", "--repo", "alpha", "--title", "Gone", "--thread", "WD1"]);
+  await old(["withdraw", "WD1", "no"]);
+  await old(["post", "--repo", "alpha", "--title", "O", "--thread", "O2", "--okr"]);
+  await old(["post", "--repo", "alpha", "--title", "KR", "--thread", "K2", "--parent", "O2"]);
+  await old(["dispatch", "K2", "--worker", "w2", "--terminal", "t9", "--accept", "go"]);
+  await at(30)(["post", "--repo", "beta", "--title", "Parent", "--thread", "P3"]);
+  await at(26)(["post", "--repo", "beta", "--title", "Child", "--thread", "C3", "--parent", "P3"]);
+  await fresh(["post", "--repo", "alpha", "--title", "New", "--thread", "NEW1"]);
+  return file;
+}
+const chatFake = (repos) => { const sent = []; return { sent, running: (r) => repos.includes(r), ipc: async (r, t) => { sent.push([r, t]); } }; };
+
+test("nudgeIdle: one silent chat line per top-level thread idle > 24h with no live worker, then rate-limited for 24h", async () => {
+  const file = await idleFeed(), chat = chatFake(["alpha", "beta"]), nudgedMap = new Map(), env = { FEED_LIVE: "t9" };
+  expect(await nudgeIdle({ file, env, chat, now: BASE, nudgedMap })).toBe(2);
+  expect(chat.sent).toEqual([
+    ["alpha", "<loomr> IDLE: OLD1 (25h) 无活 Worker，请重派、挂 blocked 或 withdraw"],
+    ["beta", nudgeText("P3", "26h")],
+  ]);
+  expect([...nudgedMap.keys()].sort()).toEqual(["OLD1", "P3"]);
+  expect(await nudgeIdle({ file, env, chat, now: BASE + 23 * HOUR, nudgedMap })).toBe(0);
+  expect(chat.sent).toHaveLength(2);
+  // a day later OLD1 and P3 are due again, and NEW1 has now been quiet for 25h too
+  expect(await nudgeIdle({ file, env, chat, now: BASE + DAY_MS + 1, nudgedMap })).toBe(3);
+  expect(chat.sent.slice(2).map(([, t]) => t.split(" ")[2]).sort()).toEqual(["NEW1", "OLD1", "P3"]);
+});
+
+test("nudgeIdle skips LIVE, BLOCKED, VERIFIED, withdrawn, < 24h and an O with a live KR", async () => {
+  const file = await idleFeed(), chat = chatFake(["alpha", "beta"]);
+  await nudgeIdle({ file, env: { FEED_LIVE: "t9" }, chat, now: BASE });
+  const nudged = chat.sent.map(([, t]) => t.split(" ")[2]);
+  for (const skip of ["LIVE1", "BLK1", "VER1", "WD1", "NEW1", "O2", "K2", "C3"]) expect(nudged).not.toContain(skip);
+  // once K2's terminal is gone the O itself is stalled and gets nudged
+  const chat2 = chatFake(["alpha"]);
+  expect(await nudgeIdle({ file, env: { FEED_LIVE: "" }, chat: chat2, now: BASE })).toBe(3);
+  expect(chat2.sent.map(([, t]) => t.split(" ")[2]).sort()).toEqual(["LIVE1", "O2", "OLD1"]);
+});
+
+test("nudgeIdle falls back to a top-level non-shell hc agent of the repo, guarded first; never a worker, a child or a shell", async () => {
+  const file = await idleFeed();
+  const terminals = [
+    { address: "t5", state: "live", agent: "zsh", cwd: "/u/alpha" },
+    { address: "t6", state: "live", agent: "claude", parent: "t5", cwd: "/u/alpha" },
+    { address: "t9", state: "live", agent: "claude", cwd: "/u/alpha" },
+    { address: "t7", state: "live", agent: "claude", cwd: "/u/alpha" },
+    { address: "t8", state: "live", agent: "agy", where: "alpha / main" },
+    { address: "t1", state: "live", agent: "claude", cwd: "/u/gamma" },
+  ];
+  let hc = fakeHc(terminals);
+  expect(await nudgeIdle({ file, env: { FEED_LIVE: "t9" }, exec: hc.exec, now: BASE })).toBe(1);
+  expect(hc.sends()).toEqual([["hc", "send", "t7", nudgeText("OLD1", "25h")]]);
+
+  setRole(file, "t8", true, { terminal: "t8" });
+  hc = fakeHc(terminals);
+  expect(await nudgeIdle({ file, env: { FEED_LIVE: "t9" }, exec: hc.exec, now: BASE })).toBe(1);
+  expect(hc.sends()).toEqual([["hc", "send", "t8", nudgeText("OLD1", "25h")]]);
+});
+
+test("nudgeIdle with no live orchestrator stays silent: returns 0, sends nothing, never throws", async () => {
+  const file = await idleFeed(), hc = fakeHc([{ address: "t5", state: "live", agent: "zsh", cwd: "/u/alpha" }]), nudgedMap = new Map();
+  expect(await nudgeIdle({ file, env: { FEED_LIVE: "t9" }, exec: hc.exec, chat: chatFake([]), now: BASE, nudgedMap })).toBe(0);
+  expect(hc.sends()).toEqual([]);
+  expect(nudgedMap.size).toBe(0);
+  const boom = async () => { throw new Error("hc gone"); };
+  expect(await nudgeIdle({ file, env: {}, exec: boom, now: BASE })).toBe(0);
+  expect(await nudgeIdle({ file: join(tmp(), "missing.jsonl"), env: {}, exec: boom, now: BASE })).toBe(0);
+});
+
+const servers = [];
+afterAll(() => { for (const s of servers) s.stop(true); });
+test("serve runs the injected nudge on its interval with a shared nudgedMap and clears the timer on stop", async () => {
+  const file = join(tmp(), "feed-v2.jsonl"), calls = [];
+  const chat = { watch() {}, running: () => false, ipc: async () => {} };
+  const server = serve({ port: 0, env: { FEED_FILE: file }, exec: fakeHc().exec, chat, nudgeEveryMs: 15, nudge: async (o) => { calls.push(o); return 0; } });
+  servers.push(server);
+  await Bun.sleep(80);
+  expect(calls.length).toBeGreaterThan(1);
+  expect(calls[0]).toMatchObject({ file, chat });
+  expect(calls[1].nudgedMap).toBe(calls[0].nudgedMap);
+  server.stop(true);
+  const n = calls.length;
+  await Bun.sleep(60);
+  expect(calls.length).toBe(n);
+  const off = serve({ port: 0, env: { FEED_FILE: file }, exec: fakeHc().exec, chat, nudgeEveryMs: 0, nudge: async () => { calls.push(null); } });
+  servers.push(off);
+  await Bun.sleep(40);
+  expect(calls.length).toBe(n);
+});

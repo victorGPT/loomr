@@ -1,7 +1,9 @@
 // Headless smoke & geometric regression suite of the built page against a seeded throwaway feed:
-// renders every tab, streams a chat turn, peeks a terminal, answers blocked cards (including long-copy options),
+// renders the 待决 | 交付物 workbench (对话 | 待决 | 交付物 on a phone, no OKR tab), streams a chat turn, peeks a terminal,
+// answers blocked cards (including long-copy options), snoozes 1天/3天 with auto-rebound, quotes a thread into the 1v1 composer,
+// filters 交付物 by search,
 // asserts zero horizontal overflow / zero right-edge clipping / zero bounding-box overlap at 1440px, 1080px, 1040px and 390px,
-// toggles light/dark themes, and fails on any console error or page error. Screenshots land in argv[2] (or a temp dir).
+// toggles light/dark themes, and fails on any console error or page error. Screenshots land in argv[2] (default /tmp/loomr-web-deliv-shots).
 // Uses Playwright's cached chrome-headless-shell (never the user's Chrome, so no keychain prompt); CHROME_PATH overrides.
 import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
@@ -11,7 +13,7 @@ import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 import { chatHub, spawnAgent } from "../cli/chat.js";
 
-const out = process.argv[2] ?? mkdtempSync(join(tmpdir(), "loomr-web-smoke-"));
+const out = process.argv[2] ?? "/tmp/loomr-web-deliv-shots";
 mkdirSync(out, { recursive: true });
 const dir = mkdtempSync(join(tmpdir(), "loomr-web-feed-"));
 const file = join(dir, "feed-v2.jsonl");
@@ -34,6 +36,11 @@ const feed = async (args, input = "", as = {}) => {
 const worker = (t) => ({ FEED_AUTHOR: "worker:" + t, FEED_TERMINAL: t });
 
 await feed(["post", "--repo", "alpha", "--okr", "--thread", "O-WEB", "--title", "把 Loomr Web 工作台做到产品级质感（信息架构瘦身、零溢出与暗亮色一致精致）", "--body", "React 19 + Vite + Tailwind v4 + shadcn/ReUI"]);
+// Five older deliverables with links, so 最近成果 holds 7 rows: 5 shown, then 展开其余 2 项.
+for (let i = 1; i <= 5; i++) {
+  await feed(["post", "--repo", "alpha", "--thread", "DELIV-" + i, "--title", "交付物分组回归样本 " + i]);
+  await feed(["reply", "DELIV-" + i, "--kind", "evidence", "--cmd", "bun run build", "--exit", "0", "--head", "d" + i + "0000000000", "--summary", "样本成果 " + i, "--url", "https://example.com/loomr/deliv-" + i, "-"], "样本 " + i, worker("t3"));
+}
 await feed(["post", "--repo", "alpha", "--parent", "O-WEB", "--thread", "WEB-UI", "--title", "React + Vite 重做工作台：统一顶栏与三栏节奏、消除重复项目选择器", "--body", "-"], "用 **React 19 + Vite** 重做工作台：\n\n- 对话、待决、OKR、动态四格\n- 单文件产物内联进 `loomr serve`");
 await feed(["dispatch", "WEB-UI", "--worker", "claude-web-ui", "--terminal", "t9", "--accept", "照完成标准贴证据"]);
 await feed(["reply", "WEB-UI", "--kind", "progress", "-"], "对话、待决、OKR、动态四格已接上 **/api/state**，正在调暗色边框。", worker("t9"));
@@ -89,6 +96,13 @@ const open = async (opts) => {
   await page.goto(base);
   return page;
 };
+// Polls a textarea's value: the quote lands one React commit after the click.
+const valueOf = async (loc, want) => {
+  const end = Date.now() + 3000;
+  let v = await loc.inputValue();
+  while (v !== want && Date.now() < end) { await new Promise((r) => setTimeout(r, 50)); v = await loc.inputValue(); }
+  if (v !== want) throw new Error("composer holds " + JSON.stringify(v) + ", want " + JSON.stringify(want));
+};
 const step = async (name, fn) => { try { await fn(); check(name, true); } catch (err) { check(name + " · " + err.message.split("\n")[0], false); } };
 
 // Geometric regression checks: zero horizontal overflow, zero right-edge clipping, single-line status chrome,
@@ -104,7 +118,7 @@ async function assertNoOverflow(page) {
       if (r.width <= 0 || r.height <= 0) continue;
       if (vp.scrollWidth > vp.clientWidth + 1) issues.push(`scroll viewport overflow ${vp.scrollWidth} > ${vp.clientWidth}`);
     }
-    for (const el of document.querySelectorAll("[data-pending-card], [data-okr-card], [data-okr-summary], [data-pin], [data-kr-row], [data-stream-card]")) {
+    for (const el of document.querySelectorAll("[data-pending-card], [data-pin], [data-stream-card], [data-pending-actions]")) {
       const r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) continue;
       if (el.scrollWidth > el.clientWidth + 1) issues.push(`${el.tagName} overflow ${el.scrollWidth} > ${el.clientWidth}`);
@@ -114,6 +128,15 @@ async function assertNoOverflow(page) {
         const vr = vp.getBoundingClientRect();
         if (r.right > vr.right + 1) issues.push(`${el.tagName} clipped past column right ${Math.round(r.right)} > ${Math.round(vr.right)}`);
       }
+    }
+    for (const row of document.querySelectorAll("[data-pending-actions]")) {
+      const btns = [...row.querySelectorAll("button")].map((b) => b.getBoundingClientRect()).filter((r) => r.width > 0);
+      const rr = row.getBoundingClientRect();
+      btns.forEach((a, i) => {
+        if (a.height > 40) issues.push(`pending action ${i} wrapped (${Math.round(a.height)}px)`);
+        if (a.right > rr.right + 1 || a.left < rr.left - 1) issues.push(`pending action ${i} clipped`);
+        for (const b of btns.slice(i + 1)) if (a.left < b.right - 1 && a.right > b.left + 1 && a.top < b.bottom - 1 && a.bottom > b.top + 1) issues.push("pending actions overlap");
+      });
     }
     for (const pin of document.querySelectorAll("[data-pin]")) {
       const pr = pin.getBoundingClientRect();
@@ -196,6 +219,11 @@ try {
     if (await page.locator('[data-terminal="t3"]').count()) throw new Error("exited terminal shown");
     await page.getByLabel("对编排者说").waitFor();
     await page.getByRole("tab", { name: /待决/ }).waitFor();
+  });
+  await step("desktop right column has exactly 2 tabs: 待决 | 交付物 (no OKR, no 动态)", async () => {
+    const tabs = await page.getByRole("tab").allInnerTexts();
+    const names = tabs.map((t) => t.replace(/\d+/g, "").trim());
+    if (names.join("|") !== "待决|交付物") throw new Error("tabs are " + names.join("|"));
   });
   await step("desktop 1440px geometry: zero overflow, single-line status, non-overlapping long options", async () => {
     await assertNoOverflow(page);
@@ -295,8 +323,78 @@ try {
     await page.locator('[data-terminal="t5"]').waitFor({ state: "detached" });
     await page.getByText("O-WEB 进展").waitFor();
   });
-  await step("动态 tab: deliverableGroups (进行中 + 最近成果 expanded, rest folded), batched history (10 + 更早), full-history search, long body expand, inline reply, zero overflow", async () => {
-    await page.getByRole("tab", { name: /动态/ }).click();
+  const composer = page.getByLabel("对编排者说");
+  await step("待决 引用 fills the 1v1 composer with the thread's context, closes a worker view, and focuses it", async () => {
+    await page.locator('[data-terminal="t9"]').click();
+    await page.locator('section[data-worker="t9"]').waitFor();
+    await page.getByRole("tab", { name: /待决/ }).click();
+    await page.locator('[data-pending-card="WEB-DIST"] [data-cite]').click();
+    await composer.waitFor();
+    const want = "关于「确认构建产物入库方式」(@t7)：";
+    await valueOf(composer, want);
+    if (!(await composer.evaluate((el) => el === document.activeElement))) throw new Error("composer not focused");
+    await page.locator('[data-pending-card="WEB-DIST"] [data-cite]').click();
+    if ((await composer.inputValue()) !== want) throw new Error("a second 引用 duplicated the quote");
+    await assertNoOverflow(page);
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(out, "desktop-pending.png") });
+  });
+  const snoozeOf = () => page.evaluate(() => JSON.parse(localStorage.getItem("loomr.snooze") || "{}"));
+  const badge = () => page.getByRole("tab", { name: /待决/ }).innerText();
+  await step("待决 延后 1天 / 3天 persist to localStorage, hide the card, and 交付物 已延后 can cancel them", async () => {
+    const before = await badge();
+    const t0 = Date.now();
+    await page.locator('[data-pending-card="WEB-DIST"] [data-snooze="1d"]').click();
+    await page.locator('[data-pending-card="WEB-DIST"]').waitFor({ state: "detached" });
+    await page.getByText(/已延后 1天 → /).waitFor();
+    const s1 = await snoozeOf();
+    if (Math.abs(s1["WEB-DIST"] - (t0 + 86400000)) > 10000) throw new Error("1天 stored " + s1["WEB-DIST"]);
+    if ((await badge()) === before) throw new Error("待决 count did not drop: " + before);
+    await page.locator('[data-pending-card="WEB-GPU"] [data-snooze="3d"]').click();
+    await page.locator('[data-pending-card="WEB-GPU"]').waitFor({ state: "detached" });
+    const s3 = await snoozeOf();
+    if (Math.abs(s3["WEB-GPU"] - (t0 + 3 * 86400000)) > 10000) throw new Error("3天 stored " + s3["WEB-GPU"]);
+    await page.getByText("没有待决").waitFor();
+    await page.locator("[data-goto-snoozed]").getByText("另有 2 项已延后 · 查看").click();
+    const grp = page.locator('[data-deliverable-group="snoozed"]');
+    await grp.locator('[data-stream-card="WEB-DIST"] [data-task-status]').getByText(/h 后/).waitFor();
+    await grp.locator('[data-stream-card="WEB-GPU"] [data-task-status]').getByText(/d .*后|d 后/).waitFor();
+    await assertNoOverflow(page);
+    await grp.scrollIntoViewIfNeeded();
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(out, "desktop-snoozed.png") });
+    await grp.locator('[data-unsnooze="WEB-DIST"]').click();
+    await grp.locator('[data-unsnooze="WEB-GPU"]').click();
+    await grp.waitFor({ state: "detached" });
+    if (Object.keys(await snoozeOf()).length) throw new Error("snooze map not cleared");
+    await page.getByRole("tab", { name: /待决/ }).click();
+    await page.locator('[data-pending-card="WEB-DIST"]').waitFor();
+    await page.locator('[data-pending-card="WEB-GPU"]').waitFor();
+  });
+  await step("an expired snooze rebounds to 待决 by itself, also after a reload", async () => {
+    await page.evaluate(() => localStorage.setItem("loomr.snooze", JSON.stringify({ "WEB-DIST": Date.now() + 2500 })));
+    await page.reload();
+    await page.locator('[data-pending-card="WEB-GPU"]').waitFor();
+    if (await page.locator('[data-pending-card="WEB-DIST"]').count()) throw new Error("snoozed card still in 待决 after reload");
+    await page.locator('[data-pending-card="WEB-DIST"]').waitFor({ timeout: 8000 });
+    if (Object.keys(await snoozeOf()).length) throw new Error("expired entry kept");
+  });
+  await step("交付物 tab: deliverableGroups (进行中 + 最近成果 expanded, 5 rows + 展开, rest folded), batched history (10 + 更早), full-history search, 引用, open link, long body expand, inline reply, zero overflow", async () => {
+    await page.getByRole("tab", { name: /交付物/ }).click();
+    await page.getByPlaceholder("搜索说过没、做到哪了…").waitFor();
+    const recent = page.locator('[data-deliverable-group="recent"]');
+    if ((await recent.locator("[data-stream-card]").count()) !== 5) throw new Error("最近成果 should show 5 rows by default");
+    await recent.locator('[data-group-more="recent"]').getByText("展开其余 2 项").click();
+    if ((await recent.locator("[data-stream-card]").count()) !== 7) throw new Error("展开 should reveal all 7 rows");
+    await recent.getByText("收起至前 5 项").click();
+    for (const k of ["stalled", "snoozed", "archived"]) if (await page.locator(`[data-deliverable-group="${k}"] [data-stream-card]`).count()) throw new Error(k + " should be folded");
+    const link = page.locator('[data-stream-card="WEB-HIST"] a[aria-label="打开链接"]').first();
+    if ((await link.getAttribute("href")) !== "https://example.com/loomr/stars-preview") throw new Error("WEB-HIST open link href " + (await link.getAttribute("href")));
+    await composer.fill("先看这个");
+    await page.locator('[data-stream-card="WEB-HIST"] [data-cite]').click();
+    await valueOf(composer, "先看这个\n关于「前十明星候选页与动态历史批加载回归」(WEB-HIST)：");
+    if (!(await composer.evaluate((el) => el === document.activeElement))) throw new Error("composer not focused after 交付物 引用");
+    await composer.fill("");
     await page.locator('[data-deliverable-group="inProgress"] [data-stream-card="WEB-UI"]').waitFor();
     await page.locator('[data-deliverable-group="recent"] [data-stream-card="WEB-HIST"]').waitFor();
     await page.locator('[data-deliverable-group="recent"] [data-stream-card="WEB-API"]').waitFor();
@@ -308,7 +406,11 @@ try {
     const histCard = page.locator('[data-stream-card="WEB-HIST"]');
     await histCard.locator("[data-stream-latest]").getByText("前十明星候选页做完了").waitFor();
     await assertNoOverflow(page);
-    await page.screenshot({ path: join(out, "desktop-dark-stream.png") });
+    await page.getByPlaceholder("搜索说过没、做到哪了…").scrollIntoViewIfNeeded();
+    await page.locator('[data-deliverable-group="inProgress"]').evaluate((el) => el.closest("[data-radix-scroll-area-viewport]").scrollTo(0, 0));
+    await page.mouse.move(0, 0);
+    await page.waitForTimeout(4200);
+    await page.screenshot({ path: join(out, "desktop-deliverables.png") });
     // Expand history: default shows recent 10 items + 更早（还有 4 条）; clicking 更早 reveals all 14.
     await histCard.locator('[data-history-toggle="WEB-HIST"]').getByText("14 条记录").click();
     await histCard.locator('[data-history-list="WEB-HIST"]').waitFor();
@@ -323,11 +425,13 @@ try {
     await histCard.locator('[data-history-toggle="WEB-HIST"]').click();
     await histCard.locator('[data-history-panel="WEB-HIST"]').waitFor({ state: "detached" });
     // Search hits an old historical event and automatically surfaces its summary on the task card.
-    const searchBox = page.getByLabel("搜索", { exact: true });
+    const searchBox = page.getByLabel("搜索交付物");
     await searchBox.fill("Safari 封面黑屏");
     await page.waitForTimeout(100);
     const hitIds = await page.locator("[data-stream-card]").evaluateAll((els) => els.map((e) => e.getAttribute("data-stream-card")));
     if (hitIds.length !== 1 || hitIds[0] !== "WEB-HIST") throw new Error("expected only WEB-HIST on history search, got " + hitIds.join(","));
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(out, "desktop-deliverables-search.png") });
     await histCard.locator("[data-stream-latest]").getByText("Safari 封面黑屏").waitFor();
     // Cross-group search also reveals folded groups without needing manual expand.
     await searchBox.fill("整理 README");
@@ -349,23 +453,15 @@ try {
     await histCard.getByLabel("回复 WEB-HIST").waitFor({ state: "detached" });
     await assertNoOverflow(page);
   });
-  await step("OKR tab dark: shows full O title, KR tree, pinned link with zero right-edge clipping", async () => {
-    await page.getByRole("tab", { name: /OKR/ }).click();
-    await page.getByText("把 Loomr Web 工作台做到产品级质感").waitFor();
-    await page.getByText("对话气泡支持 Markdown").waitFor();
-    await page.getByRole("link", { name: "https://example.com/loomr/desktop-dark.png" }).waitFor();
-    await assertNoOverflow(page);
-    await page.screenshot({ path: join(out, "desktop-dark-okr.png") });
-  });
   await step("theme toggle switches to light", async () => {
     await page.getByLabel("切到亮色").click();
     if (await page.evaluate(() => document.documentElement.classList.contains("dark"))) throw new Error("still .dark");
   });
-  await step("OKR tab light: zero clipping", async () => {
+  await step("交付物 tab light: zero clipping", async () => {
     await assertNoOverflow(page);
     await page.mouse.move(0, 0);
     await page.waitForTimeout(300);
-    await page.screenshot({ path: join(out, "desktop-light-chat.png") });
+    await page.screenshot({ path: join(out, "desktop-light-deliverables.png") });
   });
   await step("Pending tab light: long options zero overlap", async () => {
     await page.getByRole("tab", { name: /待决/ }).click();
@@ -383,20 +479,21 @@ try {
     await page.getByLabel("返回编排者").click();
   });
 
-  // 1280×800 MacBook laptop viewport: 3 columns, zero overflow, single-line status, long options & OKR checks.
+  // 1280×800 MacBook laptop viewport: 3 columns, zero overflow, single-line status, long options & 交付物 checks.
   const lap1280 = await open({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
-  await step("1280×800 dark: 3 columns, long pending options, and OKR pass geometric checks", async () => {
+  await step("1280×800 dark: 3 columns, long pending options, and 交付物 pass geometric checks", async () => {
     await lap1280.locator('[data-cols="3"]').waitFor();
     await lap1280.getByText("向量模型要不要上常驻 GPU").waitFor();
     await assertNoOverflow(lap1280);
     await assertSingleLineChrome(lap1280);
     await assertLongDecisionGeometry(lap1280, "WEB-GPU");
-    await lap1280.getByRole("tab", { name: /OKR/ }).click();
-    await lap1280.getByText("把 Loomr Web 工作台做到产品级质感").waitFor();
+    await lap1280.getByRole("tab", { name: /交付物/ }).click();
+    await lap1280.locator('[data-stream-card="WEB-HIST"]').waitFor();
     await assertNoOverflow(lap1280);
+    await assertSingleLineChrome(lap1280);
   });
 
-  // 1080×900 narrow laptop viewport: default 3-column workbench, zero overflow, zero overlap, zero OKR right clip.
+  // 1080×900 narrow laptop viewport: default 3-column workbench, zero overflow, zero overlap, zero 交付物 right clip.
   const lapDark = await open({ viewport: { width: 1080, height: 900 }, colorScheme: "dark" });
   await step("1080×900 dark: 3 columns fit comfortably with zero overflow, single-line status, and non-overlapping long options", async () => {
     await lapDark.locator('[data-cols="3"]').waitFor();
@@ -408,12 +505,20 @@ try {
     await lapDark.mouse.move(0, 0);
     await lapDark.screenshot({ path: join(out, "laptop-1080-dark-pending.png") });
   });
-  await step("1080×900 dark OKR: full O title, KR rows and pin copy/open buttons strictly inside right column", async () => {
-    await lapDark.getByRole("tab", { name: /OKR/ }).click();
-    await lapDark.getByText("把 Loomr Web 工作台做到产品级质感").waitFor();
-    await lapDark.getByRole("link", { name: "https://example.com/loomr/desktop-dark.png" }).waitFor();
+  await step("1080×900 dark 交付物: search box, 5-row groups, pin copy/open and 引用 strictly inside the right column", async () => {
+    await lapDark.getByRole("tab", { name: /交付物/ }).click();
+    await lapDark.getByPlaceholder("搜索说过没、做到哪了…").waitFor();
+    await lapDark.locator('[data-stream-card="WEB-HIST"] [data-cite]').waitFor();
+    await lapDark.getByRole("link", { name: "https://example.com/loomr/stars-preview" }).first().waitFor();
     await assertNoOverflow(lapDark);
-    await lapDark.screenshot({ path: join(out, "laptop-1080-dark-okr.png") });
+    await assertSingleLineChrome(lapDark);
+    await lapDark.mouse.move(0, 0);
+    await lapDark.screenshot({ path: join(out, "laptop-1080-dark-deliverables.png") });
+    await lapDark.getByLabel("搜索交付物").fill("整理 README");
+    await lapDark.locator('[data-stream-card="BETA-DOCS"]').waitFor();
+    if ((await lapDark.locator("[data-stream-card]").count()) !== 1) throw new Error("search should leave only BETA-DOCS");
+    await assertNoOverflow(lapDark);
+    await lapDark.getByLabel("清空搜索").click();
   });
   await step("1080×900 dark WorkerView: header and timeline fit cleanly without overflow", async () => {
     await lapDark.locator('[data-terminal="t9"]').click();
@@ -423,17 +528,17 @@ try {
   });
 
   const lapLight = await open({ viewport: { width: 1080, height: 900 }, colorScheme: "light" });
-  await step("1080×900 light: pending long options and OKR pass geometric checks", async () => {
+  await step("1080×900 light: pending long options and 交付物 pass geometric checks", async () => {
     await lapLight.locator('[data-cols="3"]').waitFor();
     await lapLight.getByText("向量模型要不要上常驻 GPU").waitFor();
     await assertNoOverflow(lapLight);
     await assertSingleLineChrome(lapLight);
     await assertLongDecisionGeometry(lapLight, "WEB-GPU");
     await lapLight.screenshot({ path: join(out, "laptop-1080-light-pending.png") });
-    await lapLight.getByRole("tab", { name: /OKR/ }).click();
-    await lapLight.getByText("把 Loomr Web 工作台做到产品级质感").waitFor();
+    await lapLight.getByRole("tab", { name: /交付物/ }).click();
+    await lapLight.locator('[data-stream-card="WEB-HIST"]').waitFor();
     await assertNoOverflow(lapLight);
-    await lapLight.screenshot({ path: join(out, "laptop-1080-light-okr.png") });
+    await lapLight.screenshot({ path: join(out, "laptop-1080-light-deliverables.png") });
   });
 
   // 1040×800 narrow desktop: left column folded by default, header scope selector shown, toggle unfolds cleanly.
@@ -451,11 +556,20 @@ try {
   });
 
   const phone = await open({ viewport: { width: 390, height: 844 }, colorScheme: "light", isMobile: true, hasTouch: true });
-  await step("phone 390px: 4 tabs, zero overflow, long options geometry, drawer, and answers blocked cards", async () => {
-    for (const t of ["对话", "待决", "OKR", "动态"]) await phone.getByRole("tab", { name: new RegExp(t) }).waitFor();
+  await step("phone 390px: 3 tabs (对话 | 待决 | 交付物), 引用 jumps back to 对话, zero overflow, long options geometry, drawer, and answers blocked cards", async () => {
+    const names = (await phone.getByRole("tab").allInnerTexts()).map((t) => t.replace(/\d+/g, "").trim());
+    if (names.join("|") !== "对话|待决|交付物") throw new Error("phone tabs are " + names.join("|"));
     await phone.getByRole("tab", { name: /待决/ }).click();
-    await phone.getByText("确认构建产物入库方式").waitFor();
-    await phone.getByText("向量模型要不要上常驻 GPU").waitFor();
+    await phone.locator('[data-pending-card="WEB-GPU"] [data-cite]').click();
+    const box = phone.getByLabel("对编排者说");
+    await box.waitFor();
+    await valueOf(box, "关于「向量模型要不要上常驻 GPU（含超长中文英文混排待决选项回归用例）」(WEB-GPU)：");
+    if (!(await box.evaluate((el) => el === document.activeElement))) throw new Error("phone composer not focused");
+    if ((await phone.getByRole("tab", { selected: true }).innerText()).trim() !== "对话") throw new Error("引用 did not switch to 对话");
+    await box.fill("");
+    await phone.getByRole("tab", { name: /待决/ }).click();
+    await phone.locator('[data-pending-card="WEB-DIST"]').getByText("确认构建产物入库方式").waitFor();
+    await phone.locator('[data-pending-card="WEB-GPU"]').getByText("向量模型要不要上常驻 GPU").waitFor();
     await assertNoOverflow(phone);
     await assertLongDecisionGeometry(phone, "WEB-GPU");
     await phone.screenshot({ path: join(out, "phone-light.png") });
@@ -469,8 +583,8 @@ try {
     await phone.getByText(/已送达 → WEB-GPU/).waitFor();
     await phone.getByText("没有待决").waitFor();
   });
-  await step("phone 对话 & 动态 tabs fit cleanly with zero overflow", async () => {
-    await phone.getByRole("tab", { name: /动态/ }).click();
+  await step("phone 对话 & 交付物 tabs fit cleanly with zero overflow", async () => {
+    await phone.getByRole("tab", { name: /交付物/ }).click();
     await phone.locator('[data-stream-card="WEB-HIST"]').waitFor();
     await assertNoOverflow(phone);
     await phone.getByRole("tab", { name: /对话/ }).click();

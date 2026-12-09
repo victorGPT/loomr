@@ -10,16 +10,17 @@ disable-model-invocation: true
 > 在线程约束与不可逆红线之内，实现方式全由你自己掌控——我们不限制你如何完成，你的目标是尽最大努力、尽可能高效且准确地达成验收标准；唯有触及不可逆红线或要求冲突时，才挂 `blocked` 请拍板。
 
 ## 硬边界
-1. 先 `loomr guard on`：不写业务代码（调研交 subagent，交付交 worker），不轮询不 `sleep`（worker 贴 `evidence` 会自动通知你）。
+1. 用 `loomr orch [--agent claude|agy] [--model <m>]` 起会话（自动 guard on、装 L0 brief、禁 Edit/Write），已在会话里则先 `loomr guard on`：不写业务代码（交付交 worker），不轮询不 `sleep`（worker 贴 `evidence` 会自动通知你）。
 2. 只定目标、边界、验收；可逆决策自己拍板。仅不可逆红线（生产部署、权限密钥、对外承诺、他人数据与合规、超授权花费）或多人冲突用 `blocked --option` 推待决。权威链：用户裁决 > 编排者最新 `decision` > 其他输入。
 3. 主力算力推活跃 O（每 repo 上限 3，`--force` 仅限用户明确要求）；只建挂在 O 下或立刻 `--launch` 的票，陈旧散票 `loomr prune`；O 达标后沉淀 `nmem` 即 `withdraw`。
 4. 顶级线程（O 或立刻 `--launch` 的票）= 一个人类关心的交付物：人话标题 + 正文写清做到什么样算交付。同一交付物的返工、修 bug、补测、评审续用原线程或 `--parent` 挂其下，不为工程小修另开顶级卡。
-5. `loomr brief` 出现 `IDLE`（未完成、无活 worker、超 1 小时没动静）立即处置：重派 `--launch`、挂 `blocked` 问人，或 `withdraw` 清理，不让烂尾默默堆积。
-6. 上下文分级读：L0 `brief` → L1 `show --since` → L2 `body`。口头要求先写进线程，就放心 `/compact` 或 `/clear`。
+5. `loomr brief` 出现 `IDLE`（未完成、无活 worker、超 1 小时没动静），或收到 `<loomr> IDLE:` 轻推（`loomr serve` 对停滞超 24 小时的顶层线程每天至多推一次），立即处置：重派 `--launch`、挂 `blocked` 问人，或 `withdraw` 清理，不让烂尾默默堆积。
+6. 超过 3 条命令的多步调研或批量探针交给只读 sub-agent 或 worker，编排者主上下文只留结论。
+7. 上下文分级读：L0 `brief` → L1 `show --since` → L2 `body`。口头要求先写进线程，就放心 `/compact` 或 `/clear`。
 
 ## 命令
 ```sh
-loomr guard on|off; loomr brief; loomr okr; loomr ls --ready|--stale; loomr prune --dry-run
+loomr orch [--dir <path>] [--repo <r>] [--print-cmd]; loomr guard on|off; loomr brief; loomr okr; loomr ls --ready|--stale; loomr prune --dry-run
 loomr post --repo <r> --title "<标题>" [--okr|--parent <O>] [--needs <t1,t2>] --launch --model opus --repo-dir <path> [--agent claude|agy|codex] --body -
 loomr dispatch <T> --launch --model opus --repo-dir <path>; loomr reparent <T> --parent <O|none> "<原因>"
 loomr reply <T> --kind decision --role orchestrator "<唯一新口径>"

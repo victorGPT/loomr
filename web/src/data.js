@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { nextSnoozeExpiry } from "../../mods/spec01-panel/panel.js";
+import { SNOOZE_KEY, snoozeStore } from "./snooze.js";
 
 const POLL_MS = 3000;
 
@@ -20,6 +22,28 @@ export function useTheme() {
   const dark = mode === "dark" || (mode === "system" && system);
   useEffect(() => { document.documentElement.classList.toggle("dark", dark); }, [dark]);
   return { dark, toggle: () => { const next = dark ? "light" : "dark"; localStorage.setItem("loomr.theme", next); setMode(next); } };
+}
+
+export function useSnooze() {
+  const store = useRef(null);
+  store.current ??= snoozeStore(localStorage);
+  const [map, setMap] = useState(() => store.current.prune());
+  useEffect(() => {
+    const at = nextSnoozeExpiry(map);
+    if (at == null) return;
+    const t = setTimeout(() => setMap(store.current.prune()), Math.min(Math.max(0, at - Date.now()) + 50, 2 ** 31 - 1));
+    return () => clearTimeout(t);
+  }, [map]);
+  useEffect(() => {
+    const sync = (e) => { if (e.key === SNOOZE_KEY) setMap(store.current.read()); };
+    addEventListener("storage", sync);
+    return () => removeEventListener("storage", sync);
+  }, []);
+  return {
+    map,
+    snooze: (thread, ms) => setMap(store.current.snooze(thread, ms)),
+    unsnooze: (thread) => setMap(store.current.unsnooze(thread)),
+  };
 }
 
 export function useFeed() {

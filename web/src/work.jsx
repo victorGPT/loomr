@@ -1,25 +1,32 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { ArrowUpRight, CheckCircle2, ChevronDown, ChevronUp, CircleDashed, Copy, CornerDownRight, GitCommitHorizontal, Inbox, Link2, ListTree, Reply, RotateCw, SquareTerminal, Target, X, Zap } from "lucide-react";
-import { pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, snoozeLeft, taskStatus, eventBodyText, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, postByline, summaryOf, SUMMARY_CHARS, plain, ACTION, matches, choicesOf, age, clip, okrState, statusLed, hrefOf } from "../../mods/spec01-panel/panel.js";
-import { Badge, Button, buttonVariants, Card, Progress, ScrollArea, Sheet, SheetClose, SheetContent, Skeleton, cn } from "./ui.jsx";
+import { AlarmClock, ArrowUpRight, ChevronDown, ChevronUp, Copy, GitCommitHorizontal, Inbox, Link2, ListTree, Quote, Reply, RotateCcw, RotateCw, SquareTerminal, X } from "lucide-react";
+import { pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, snoozeLeft, SNOOZE_1D_MS, SNOOZE_3D_MS, taskStatus, eventBodyText, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, postByline, summaryOf, SUMMARY_CHARS, plain, ACTION, choicesOf, age, clip, hrefOf } from "../../mods/spec01-panel/panel.js";
+import { Badge, Button, buttonVariants, Card, ScrollArea, Sheet, SheetClose, SheetContent, Skeleton, cn } from "./ui.jsx";
 import { Body, DecisionOptions, Dot, Empty, Markdown, Mono, ReplyBox, TermBadge } from "./bits.jsx";
 import { useTerminal } from "./data.js";
 
 const BLOCKED = { awaiting_approval: ["warning", "待批准"], needs_input: ["info", "需要输入"] };
-const OKR_TONE = { 停滞: "warning", 活跃: "success", "KR 全✓ 待收口": "info" };
 const TASK_TONE = { blocked: "destructive", working: "success", done: "info", idle: "secondary" };
-const MARK = {
-  done: <CheckCircle2 className="size-3.5 text-emerald-600 dark:text-emerald-400" />,
-  working: <Dot led="working" className="mx-[3px]" />,
-  blocked: <Dot led="blocked" className="mx-[3px]" />,
-  idle: <CircleDashed className="size-3.5 text-muted-foreground/70" />,
-};
 const KIND_TONE = { blocked: "text-rose-600 dark:text-rose-400 font-medium", evidence: "text-emerald-700 dark:text-emerald-400 font-medium", decision: "text-violet-700 dark:text-violet-400 font-medium" };
 const GROUP_STEP = 25;
 
-export function Pending({ threads, events, q, act, away }) {
-  const shown = pendingOf(threads).filter((t) => matches(t, events[t.thread] ?? [], q));
-  if (!shown.length) return <Empty icon={Inbox} title="没有待决" hint={away ? `其他项目有 ${away} 个待决 · 切到「全部项目」查看` : "worker 卡住求助时会出现在这里。"} />;
+// A quiet footer action: ghost, small, never a hard border (matches Herdr's dim text actions).
+const ACTION_BTN = "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted/75 hover:text-foreground disabled:pointer-events-none disabled:opacity-50 max-lg:h-8";
+const Act = ({ icon: Icon, children, className, ...p }) => (
+  <button type="button" className={cn(ACTION_BTN, className)} {...p}><Icon className="size-3.5 shrink-0" /><span>{children}</span></button>
+);
+const isSnoozed = (map, t, now) => (map[t.thread] ?? 0) > now;
+export const livePending = (threads, snoozed, now) => pendingOf(threads).filter((t) => !isSnoozed(snoozed, t, now));
+
+export function Pending({ threads, events, act, away }) {
+  const now = Date.now(), shown = livePending(threads, act.snoozed, now);
+  const parked = pendingOf(threads).length - shown.length;
+  if (!shown.length) return (
+    <div className="flex min-w-0 flex-col items-center gap-2.5">
+      <Empty icon={Inbox} title="没有待决" hint={away ? `其他项目有 ${away} 个待决 · 切到「全部项目」查看` : "worker 卡住求助时会出现在这里。"} />
+      {parked > 0 && <button type="button" data-goto-snoozed onClick={act.showSnoozed} className={ACTION_BTN}>另有 {parked} 项已延后 · 查看</button>}
+    </div>
+  );
   return shown.map((t) => {
     const ask = (events[t.thread] ?? []).findLast((e) => e.kind === "blocked");
     const [tone, label] = BLOCKED[t.blocked_kind] ?? BLOCKED.needs_input;
@@ -43,6 +50,13 @@ export function Pending({ threads, events, q, act, away }) {
         </div>
         <DecisionOptions choices={choicesOf(t)} disabled={act.busy} onPick={(text) => act.send(t.thread, text)} />
         <div data-pending-reply className="min-w-0"><ReplyBox thread={t.thread} act={act} /></div>
+        <div data-pending-actions className="-mx-1.5 -mt-1 flex min-w-0 items-center gap-1">
+          <Act icon={Quote} data-cite={t.thread} title="引用到 1v1 对话输入框" onClick={() => act.cite(t)}>引用</Act>
+          <div className="ml-auto flex shrink-0 items-center gap-0.5">
+            <Act icon={AlarmClock} data-snooze="1d" title="1 天内不再出现在待决，到期自动回弹" onClick={() => act.snooze(t, SNOOZE_1D_MS, "1天")}>延后 1天</Act>
+            <Act icon={AlarmClock} data-snooze="3d" title="3 天内不再出现在待决，到期自动回弹" onClick={() => act.snooze(t, SNOOZE_3D_MS, "3天")}>延后 3天</Act>
+          </div>
+        </div>
       </Card>
     );
   });
@@ -63,80 +77,6 @@ function Pin({ a, act }) {
         {href && <a href={href} target="_blank" rel="noopener noreferrer" title="打开" aria-label="打开链接" className={cn(buttonVariants({ variant: "ghost", size: "icon-xs" }))}><ArrowUpRight /></a>}
       </div>
     </div>
-  );
-}
-
-export function Okr({ data, threads, repo, q, act }) {
-  const { summary: s, loose } = data.okr, words = String(q ?? "").toLowerCase().split(/\s+/).filter(Boolean);
-  const okrs = data.okr.okrs.filter((o) => !o.retired && (!words.length || words.every((w) => [o.thread, o.title, o.repo, ...(o.children ?? []).flatMap((c) => [c.thread, c.title]), ...(o.artifacts ?? []).flatMap((a) => [a.label, a.url])].filter(Boolean).join("\n").toLowerCase().includes(w))));
-  const byId = new Map(threads.map((t) => [t.thread, t]));
-  return (
-    <>
-      <Card data-okr-summary className="flex min-w-0 flex-col gap-2.5 p-3.5">
-        <div className="flex min-w-0 items-center justify-between gap-2">
-          <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium text-muted-foreground"><Zap className="size-3.5 text-emerald-500" />主力算力</span>
-          <span className="inline-flex shrink-0 items-baseline gap-1.5 whitespace-nowrap">
-            <span className="font-mono text-base font-semibold tracking-tight tabular-nums">{s.live_on_o}<span className="text-muted-foreground">/{s.live}</span></span>
-            <span className="text-[11px] text-muted-foreground">LIVE 在推 O</span>
-          </span>
-        </div>
-        <Progress value={s.live ? (s.live_on_o / s.live) * 100 : 0} indicator="bg-emerald-500" />
-        <div className="grid min-w-0 grid-cols-4 gap-1 border-t border-border/70 pt-2.5 text-center">
-          {[["活跃 O", s.active_o], ["散票 LIVE", loose.live], ["ready", loose.ready], ["stale", loose.stale]].map(([k, v]) => (
-            <div key={k} className="flex min-w-0 flex-col gap-0.5"><span className="font-mono text-[13px] font-semibold tabular-nums">{v}</span><span className="truncate whitespace-nowrap text-[10.5px] text-muted-foreground">{k}</span></div>
-          ))}
-        </div>
-      </Card>
-      {okrs.length ? okrs.map((o) => {
-        const state = okrState(o);
-        return (
-          <Card key={o.thread} data-okr-card={o.thread} className="flex min-w-0 flex-col gap-3 overflow-hidden p-3.5">
-            <div className="flex min-w-0 flex-col gap-1.5">
-              <div className="flex min-w-0 items-center gap-1.5">
-                <Target className="size-3.5 shrink-0 text-muted-foreground" /><Mono className="min-w-0 truncate">{o.thread}</Mono>
-                <Mono className="shrink-0 text-muted-foreground/75">#{o.repo}</Mono>
-                <Badge variant={OKR_TONE[state]} className="ml-auto shrink-0">{o.stalled ? state + " " + o.stalled_for : state}</Badge>
-              </div>
-              <h3 className="text-[14.5px] leading-snug font-semibold tracking-tight break-words [overflow-wrap:anywhere]">{o.title ?? o.thread}</h3>
-              {(o.live > 0 || o.blocked > 0) && (
-                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                  {o.live > 0 && <Badge variant="success"><Dot led="working" className="size-1.5" />LIVE {o.live}</Badge>}
-                  {o.blocked > 0 && <Badge variant="destructive">BLOCKED {o.blocked}</Badge>}
-                </div>
-              )}
-            </div>
-            {(o.artifacts ?? []).length > 0 && <div className="flex min-w-0 flex-col gap-1.5">{o.artifacts.map((a) => <Pin key={a.url + a.ts} a={a} act={act} />)}</div>}
-            <div className="flex min-w-0 flex-col gap-1.5">
-              <div className="flex min-w-0 items-center justify-between gap-2 text-xs">
-                <span className="shrink-0 whitespace-nowrap font-medium text-muted-foreground">KR 进度</span>
-                <span className="shrink-0 whitespace-nowrap font-mono tabular-nums text-muted-foreground">{o.kr.verified}/{o.kr.total} ✓</span>
-              </div>
-              <Progress value={o.kr.total ? (o.kr.verified / o.kr.total) * 100 : 0} />
-            </div>
-            {o.children.length ? (
-              <ul className="flex min-w-0 flex-col gap-1 border-t border-border/70 pt-2.5">
-                {o.children.map((c) => {
-                  const term = byId.get(c.thread)?.terminal, led = statusLed(c.status);
-                  return (
-                    <li key={c.thread} data-kr-row={c.thread} className="flex w-full min-w-0 items-start gap-2 rounded-md py-1 text-[13px]" style={{ paddingLeft: Math.min(c.depth - 1, 3) * 14 }}>
-                      {c.depth > 1 && <CornerDownRight className="mt-1 size-3 shrink-0 text-muted-foreground/45" />}
-                      <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center">{MARK[led]}</span>
-                      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-                        <span className={cn("min-w-0 leading-snug break-words [overflow-wrap:anywhere]", led === "done" ? "text-muted-foreground line-through decoration-muted-foreground/40" : "text-foreground/95")}>{c.title ?? c.thread}</span>
-                        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                          <Mono className="max-w-full truncate text-[10.5px] text-muted-foreground/80">{c.thread}</Mono>
-                          {term && !c.status.startsWith("VERIFIED") && <TermBadge id={term} onPeek={act.peek} />}
-                        </div>
-                      </div>
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : <Mono className="border-t border-border/70 pt-2.5">还没有 KR · loomr post --parent {o.thread}</Mono>}
-          </Card>
-        );
-      }) : <Empty icon={Target} title={q?.trim() ? "没有匹配的 O" : "暂无活跃 O"} hint={q?.trim() ? "试试换个关键词，或清空搜索。" : repo ? "当前项目暂无活跃 O · 切「全部项目」可查看其他项目的 O，或用 loomr post --okr 新建" : "用 loomr post --okr 新建"} />}
-    </>
   );
 }
 
@@ -161,29 +101,32 @@ export const Evidence = ({ ev, act }) => {
   );
 };
 
-export function Stream({ threads, events, repo, q, act }) {
-  const groups = useMemo(() => deliverableGroups(threads, events, { now: act.now, query: q }), [threads, events, act.now, q]);
-  const [openGroups, setOpenGroups] = useState(() => new Set());
+const SEARCH_ORDER = [["needsYou", "待决"], ["inProgress", "进行中"], ["recent", "最近成果"], ["stalled", "停滞待确认"], ["snoozed", "已延后"], ["archived", "更早成果"], ["queued", "待启动"]];
+const FOLDED = [["stalled", "停滞待确认"], ["snoozed", "已延后"], ["archived", "更早成果"], ["queued", "待启动"]];
+
+// The 交付物 tab: Herdr's deliverableGroups projection. 进行中 and 最近成果 open, the rest folded; 5 rows per group until 展开.
+export function Deliverables({ threads, events, repo, q, act }) {
+  const groups = useMemo(() => deliverableGroups(threads, events, { now: act.now, snoozed: act.snoozed, query: q }), [threads, events, act.now, act.snoozed, q]);
   const [limits, setLimits] = useState({});
-  useEffect(() => { setOpenGroups(new Set()); setLimits({}); }, [repo, q]);
+  useEffect(() => { setLimits({}); }, [repo, q]);
   const searching = Boolean(q?.trim());
-  const toggleGroup = (k) => setOpenGroups((s) => { const n = new Set(s); n.has(k) ? n.delete(k) : n.add(k); return n; });
   const bumpLimit = (k) => setLimits((m) => ({ ...m, [k]: (m[k] ?? GROUP_ROWS) + GROUP_STEP }));
   const resetLimit = (k) => setLimits((m) => { const n = { ...m }; delete n[k]; return n; });
 
-  const renderSection = (key, title, items, folded = false) => {
+  const section = (key, title, folded = false) => {
+    const items = groups[key];
     if (!items.length) return null;
-    const isOpen = searching || !folded || openGroups.has(key);
+    const isOpen = searching || !folded || act.groups.has(key);
     const lim = limits[key] ?? GROUP_ROWS;
     const { shown, rest } = isOpen ? sliceGroup(items, lim) : { shown: [], rest: 0 };
     const expandedMore = lim > GROUP_ROWS && items.length > GROUP_ROWS;
     return (
       <section key={key} data-deliverable-group={key} className="flex min-w-0 flex-col gap-1.5">
         {folded && !searching ? (
-          <Button type="button" variant="ghost" size="sm" data-group-toggle={key} onClick={() => toggleGroup(key)}
+          <Button type="button" variant="ghost" size="sm" data-group-toggle={key} aria-expanded={isOpen} onClick={() => act.toggleGroup(key)}
             className="h-8 w-full justify-between px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground">
             <span>{title} ({items.length})</span>
-            <span>{isOpen ? "▴" : "▾"}</span>
+            {isOpen ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
           </Button>
         ) : (
           <div className="flex min-w-0 items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
@@ -197,7 +140,7 @@ export function Stream({ threads, events, repo, q, act }) {
               {shown.map((c) => <TaskCard key={c.thread.thread} c={c} group={key} events={events[c.thread.thread] ?? []} showRepo={!repo} act={act} />)}
             </Card>
             {rest > 0 && (
-              <Button type="button" variant="outline" size="sm" data-group-more={key} onClick={() => bumpLimit(key)} className="w-full justify-center text-xs text-muted-foreground">
+              <Button type="button" variant="ghost" size="sm" data-group-more={key} onClick={() => bumpLimit(key)} className="w-full justify-center bg-muted/45 text-xs text-muted-foreground">
                 展开其余 {rest} 项
               </Button>
             )}
@@ -212,25 +155,16 @@ export function Stream({ threads, events, repo, q, act }) {
     );
   };
 
-  if (searching) {
-    if (!groups.total) return <Empty icon={ListTree} title="没有匹配的动态" />;
-    const allOrder = [["needsYou", "待决"], ["inProgress", "进行中"], ["recent", "最近成果"], ["stalled", "停滞待确认"], ["snoozed", "已延后"], ["archived", "更早成果"], ["queued", "待启动"]];
-    return <>{allOrder.map(([k, title]) => renderSection(k, title, groups[k], false))}</>;
-  }
-
-  const primaryCount = groups.inProgress.length + groups.recent.length;
-  const foldedCount = groups.stalled.length + groups.snoozed.length + groups.archived.length + groups.queued.length;
-  if (!primaryCount && !foldedCount) return <Empty icon={ListTree} title="暂无动态" />;
-
+  if (searching) return groups.total ? <>{SEARCH_ORDER.map(([k, title]) => section(k, title))}</> : <Empty icon={ListTree} title="没有匹配的交付物" hint="试试换个关键词，或清空搜索。" />;
+  const primary = groups.inProgress.length + groups.recent.length;
+  const folded = FOLDED.reduce((n, [k]) => n + groups[k].length, 0);
+  if (!primary && !folded) return <Empty icon={ListTree} title="暂无交付物" />;
   return (
     <>
-      {renderSection("inProgress", "进行中", groups.inProgress, false)}
-      {renderSection("recent", "最近成果", groups.recent, false)}
-      {!primaryCount && foldedCount > 0 && <p className="text-center text-xs text-muted-foreground">暂无进行中或最近 48 小时成果</p>}
-      {renderSection("stalled", "停滞待确认", groups.stalled, true)}
-      {renderSection("snoozed", "已延后", groups.snoozed, true)}
-      {renderSection("archived", "更早成果", groups.archived, true)}
-      {renderSection("queued", "待启动", groups.queued, true)}
+      {section("inProgress", "进行中")}
+      {section("recent", "最近成果")}
+      {!primary && <p className="text-center text-xs text-muted-foreground">暂无进行中或最近 48 小时成果</p>}
+      {FOLDED.map(([k, title]) => section(k, title, true))}
     </>
   );
 }
@@ -242,8 +176,8 @@ function TaskCard({ c, group, events, showRepo, act }) {
   const open = act.open.has(t.thread), term = t.terminal || (e?.role === "worker" ? e.terminal : null);
   const grp = group ?? c.group ?? null;
   const isStalled = grp === "stalled" && !c.matched;
-  const isSnoozed = grp === "snoozed" && Boolean(c.snoozedUntil);
-  const st = isSnoozed ? { label: snoozeLeft(c.snoozedUntil, act.now), tone: "idle" }
+  const parked = grp === "snoozed" && Boolean(c.snoozedUntil);
+  const st = parked ? { label: snoozeLeft(c.snoozedUntil, Date.now()), tone: "idle" }
     : grp === "recent" && !String(t.status).startsWith("VERIFIED") ? { label: "有成果", tone: "done" }
     : taskStatus(t.status);
   const stVariant = st.label === "停滞" ? "warning" : TASK_TONE[st.tone];
@@ -318,12 +252,12 @@ function TaskCard({ c, group, events, showRepo, act }) {
           </button>
         )}
         {showRepo && <Mono className="max-w-[35%] truncate text-[11px] text-muted-foreground/75">{t.repo}</Mono>}
-        <button type="button" data-reply-toggle={t.thread} onClick={() => setReplying(!replying)}
-          className={cn("ml-auto inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs transition-colors hover:bg-muted/75 hover:text-foreground max-lg:h-8",
-            replying ? "font-medium text-foreground" : "text-muted-foreground")}>
-          <Reply className="size-3.5 shrink-0" />
-          <span>{replying ? "收起" : "回复"}</span>
-        </button>
+        <div className="ml-auto flex shrink-0 items-center gap-0.5">
+          <Act icon={Quote} data-cite={t.thread} title="引用到 1v1 对话输入框" onClick={() => act.cite(t)}>引用</Act>
+          {parked
+            ? <Act icon={RotateCcw} data-unsnooze={t.thread} title="立刻回到待决" onClick={() => act.unsnooze(t)} className="text-foreground">取消延后</Act>
+            : <Act icon={Reply} data-reply-toggle={t.thread} onClick={() => setReplying(!replying)} className={cn(replying && "font-medium text-foreground")}>{replying ? "收起" : "回复"}</Act>}
+        </div>
       </div>
 
       {replying && <ReplyBox thread={t.thread} act={act} placeholder={`回复 ${t.thread} · 回车发送`} autoFocus onSent={() => setReplying(false)} />}

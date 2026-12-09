@@ -11,6 +11,13 @@ const ASKS = /等你[:：]|等你(来)?(拍板|定|决定|确认|选|回复)|请
 export const markerOf = (feedFile, session) => dirname(feedFile) + "/orchestrators/" + session;
 const validSession = (s) => typeof s === "string" && /^[\w:-]{1,128}$/.test(s);
 export const isOrchestrator = (feedFile, session) => validSession(session) && existsSync(markerOf(feedFile, session));
+export function guardedTerminals(feedFile) {
+  const dir = dirname(markerOf(feedFile, "x")), out = new Set();
+  for (const name of existsSync(dir) ? readdirSync(dir) : []) {
+    try { const t = JSON.parse(readFileSync(dir + "/" + name, "utf8"))?.terminal; if (typeof t === "string" && t) out.add(t); } catch {}
+  }
+  return out;
+}
 export const asksHuman = (text) => typeof text === "string" && ASKS.test(text);
 
 export function isRepoCode(path, home) {

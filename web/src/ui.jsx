@@ -3,7 +3,7 @@ import { forwardRef } from "react";
 import { clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { cva } from "class-variance-authority";
-import { Select as S, Tabs as T, Dialog as D, ScrollArea as SA, Progress as P } from "radix-ui";
+import { Select as S, Tabs as T, Dialog as D, ScrollArea as SA } from "radix-ui";
 import { Check, ChevronDown, X } from "lucide-react";
 
 export const cn = (...inputs) => twMerge(clsx(inputs));
@@ -45,12 +45,6 @@ export const Skeleton = ({ className, ...p }) => <div className={cn("animate-pul
 export const Input = forwardRef(({ className, ...p }, ref) => (
   <input ref={ref} className={cn("h-8.5 w-full min-w-0 rounded-md border border-border bg-background px-2.5 text-[13px] transition-[color,border-color,box-shadow] outline-none placeholder:text-muted-foreground/80 focus-visible:border-ring focus-visible:ring-2 focus-visible:ring-ring/25 max-lg:h-10 max-lg:text-sm dark:bg-background/60", className)} {...p} />
 ));
-
-export const Progress = ({ value, className, indicator }) => (
-  <P.Root value={value} className={cn("relative h-1.5 w-full overflow-hidden rounded-full bg-muted", className)}>
-    <P.Indicator className={cn("h-full rounded-full bg-primary transition-transform duration-300 ease-out", indicator)} style={{ transform: `translateX(-${100 - Math.max(0, Math.min(100, value || 0))}%)` }} />
-  </P.Root>
-);
 
 export const ScrollArea = forwardRef(({ className, viewportClassName, children, ...p }, ref) => (
   <SA.Root className={cn("relative min-w-0 overflow-hidden", className)} {...p}>

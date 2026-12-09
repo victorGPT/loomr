@@ -1,15 +1,16 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, CheckCircle2, FolderGit2, Layers, Moon, PanelLeftClose, PanelLeftOpen, Search, Sun, Waypoints, X } from "lucide-react";
-import { pendingOf } from "../../mods/spec01-panel/panel.js";
+import { clip, quoteTextFor } from "../../mods/spec01-panel/panel.js";
 import { Badge, Button, Card, Input, ScrollArea, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Tabs, TabsList, TabsTrigger, cn } from "./ui.jsx";
 import { Count } from "./bits.jsx";
 import { Chat } from "./chat.jsx";
-import { Okr, Pending, Stream, TerminalSheet } from "./work.jsx";
+import { Deliverables, Pending, TerminalSheet, livePending } from "./work.jsx";
 import { REPO_RE, Sidebar, WorkerView } from "./herd.jsx";
-import { api, copyText, useChat, useFeed, useMedia, useTheme } from "./data.js";
+import { api, copyText, useChat, useFeed, useMedia, useSnooze, useTheme } from "./data.js";
 
-const TABS = ["chat", "pending", "okr", "stream"];
-const TAB_LABEL = { chat: "对话", pending: "待决", okr: "OKR", stream: "动态" };
+// Same mental model as Herdr's right column: 待决 | 交付物 on a desk, 对话 joins them as a third tab on a phone.
+const TABS = ["chat", "pending", "deliverables"];
+const TAB_LABEL = { chat: "对话", pending: "待决", deliverables: "交付物" };
 const ALL = "__all__";
 
 const ScopeSelect = ({ feed, onPick, className, ghost = false }) => (
@@ -28,14 +29,15 @@ const ScopeSelect = ({ feed, onPick, className, ghost = false }) => (
 );
 
 export default function App() {
-  const theme = useTheme(), feed = useFeed(), chat = useChat();
+  const theme = useTheme(), feed = useFeed(), chat = useChat(), snz = useSnooze();
   const wide = useMedia("(min-width: 1024px)"), tri = useMedia("(min-width: 1080px)");
   const [side, setSide] = useState(null), sideOpen = wide && (side ?? tri);
   const [focus, setFocus] = useState(null);
-  const [tab, setTabState] = useState(() => TABS.find((t) => location.hash === "#" + t) || localStorage.getItem("loomr.tab") || "pending");
+  const [tab, setTabState] = useState(() => TABS.find((t) => location.hash === "#" + t || localStorage.getItem("loomr.tab") === t) ?? "pending");
   const setTab = (t) => { localStorage.setItem("loomr.tab", t); setTabState(t); };
   const [q, setQ] = useState(""), [peek, setPeek] = useState(null), [bodies, setBodies] = useState({});
   const [open, setOpen] = useState(() => new Set()), [busy, setBusy] = useState(false), [toast, setToast] = useState(null);
+  const [groups, setGroups] = useState(() => new Set()), [quote, setQuote] = useState(null);
   const drafts = useRef({}).current, started = useRef(false), d = feed.data;
 
   useEffect(() => {
@@ -57,6 +59,17 @@ export default function App() {
   const act = {
     now: Date.parse(d?.now ?? "") || Date.now(), bodies, drafts, busy, open, peek: wide ? setFocus : setPeek, term: setPeek,
     toggle: (id) => setOpen((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; }),
+    snoozed: snz.map, groups,
+    toggleGroup: (k) => setGroups((s) => { const n = new Set(s); n.has(k) ? n.delete(k) : n.add(k); return n; }),
+    showSnoozed: () => { setGroups((s) => new Set(s).add("snoozed")); setQ(""); setTab("deliverables"); },
+    snooze: (t, ms, label) => { snz.snooze(t.thread, ms); notify(true, `已延后 ${label} → ${clip(t.title ?? t.thread, 24)}`); },
+    unsnooze: (t) => { snz.unsnooze(t.thread); notify(true, "已恢复待决 → " + clip(t.title ?? t.thread, 24)); },
+    cite: (t) => {
+      if (!chat.repo) return notify(false, "先在对话里选一个项目，再引用");
+      setFocus(null); if (!wide) setTab("chat");
+      setQuote({ text: quoteTextFor(t), at: Date.now() });
+      notify(true, "已引用进输入框 → " + clip(t.title ?? t.thread, 24));
+    },
     async expand(id) {
       if (id in bodies) return setBodies(({ [id]: _, ...rest }) => rest);
       try { const j = await api("/api/body?id=" + encodeURIComponent(id)); setBodies((b) => ({ ...b, [id]: j.body })); }
@@ -67,38 +80,40 @@ export default function App() {
     copy: (text) => copyText(text).then(() => notify(true, "已复制 " + text), (err) => notify(false, "复制失败 · " + err.message)),
   };
 
-  const threads = d?.threads ?? [], events = d?.events ?? {}, pending = pendingOf(threads).length;
-  const okrs = (d?.okr.okrs ?? []).filter((o) => !o.retired).length;
+  const threads = d?.threads ?? [], events = d?.events ?? {}, pending = livePending(threads, snz.map, Date.now()).length;
   const away = (d?.repos ?? []).filter((r) => r.repo !== feed.repo).reduce((n, r) => n + r.blocked, 0);
   const wtab = wide && tab === "chat" ? "pending" : tab;
   const pickRepo = (r) => { feed.setRepo(r); if (REPO_RE.test(r)) chat.pick(r); setFocus(null); };
   const trigger = (t) => (
     <TabsTrigger key={t} value={t} data-tab={t}>
       <span className="whitespace-nowrap">{TAB_LABEL[t]}</span>
-      {t === "pending" && <Count n={pending} alert />}{t === "okr" && <Count n={okrs} />}
+      {t === "pending" && <Count n={pending} alert />}
     </TabsTrigger>
   );
 
   const board = (
     <>
-      <div className="shrink-0 px-3 pt-2.5 pb-1 lg:px-3.5">
-        <div className="flex min-w-0 items-center gap-2">
-          {!wide && <ScopeSelect feed={feed} onPick={pickRepo} className="w-[40%] max-w-44 shrink-0" />}
-          <div className="relative min-w-0 flex-1">
-            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground/80" />
-            <Input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索线程、OKR、动态…" enterKeyHint="search" autoComplete="off" aria-label="搜索"
-              className="h-8 border-transparent bg-muted/65 pr-7 pl-8 text-[12.5px] hover:bg-muted focus-visible:border-border-strong focus-visible:bg-card max-lg:h-9 max-lg:border-border max-lg:bg-background" />
-            {q && <button type="button" onClick={() => setQ("")} aria-label="清空搜索" className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-muted-foreground/15 hover:text-foreground"><X className="size-3" /></button>}
+      {(!wide || wtab === "deliverables") && (
+        <div className="shrink-0 px-3 pt-2.5 pb-1 lg:px-3.5">
+          <div className="flex min-w-0 items-center gap-2">
+            {!wide && <ScopeSelect feed={feed} onPick={pickRepo} className={cn("shrink-0", wtab === "deliverables" ? "w-[40%] max-w-44" : "max-w-56")} />}
+            {wtab === "deliverables" && (
+              <div className="relative min-w-0 flex-1">
+                <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground/80" />
+                <Input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索说过没、做到哪了…" enterKeyHint="search" autoComplete="off" aria-label="搜索交付物"
+                  className="h-8 border-transparent bg-muted/65 pr-7 pl-8 text-[12.5px] hover:bg-muted focus-visible:border-border-strong focus-visible:bg-card max-lg:h-9 max-lg:border-border max-lg:bg-background" />
+                {q && <button type="button" onClick={() => setQ("")} aria-label="清空搜索" className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-muted-foreground/15 hover:text-foreground"><X className="size-3" /></button>}
+              </div>
+            )}
           </div>
         </div>
-      </div>
+      )}
       <ScrollArea className="min-h-0 flex-1">
         <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-2.5 p-3 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] lg:px-3.5">
           {feed.error && <div className="flex min-w-0 items-center gap-2 rounded-lg border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-400"><AlertCircle className="size-4 shrink-0" /><span className="min-w-0 break-words">FEED 读取失败 · {feed.error}</span></div>}
           {!d ? [0, 1, 2].map((i) => <Card key={i} className="flex flex-col gap-3 p-4"><div className="flex gap-2"><Skeleton className="h-5 w-16" /><Skeleton className="h-5 w-28" /></div><Skeleton className="h-4 w-3/4" /><Skeleton className="h-12 w-full" /></Card>)
-            : wtab === "pending" ? <Pending threads={threads} events={events} q={q} act={act} away={away} />
-            : wtab === "okr" ? <Okr data={d} threads={threads} repo={feed.repo} q={q} act={act} />
-            : <Stream threads={threads} events={events} repo={feed.repo} q={q} act={act} />}
+            : wtab === "pending" ? <Pending threads={threads} events={events} act={act} away={away} />
+            : <Deliverables threads={threads} events={events} repo={feed.repo} q={q} act={act} />}
         </div>
       </ScrollArea>
     </>
@@ -132,7 +147,7 @@ export default function App() {
         <div data-cols={sideOpen ? 3 : 2} className={cn("grid min-h-0 flex-1 overflow-hidden", sideOpen ? "grid-cols-[clamp(212px,18vw,248px)_minmax(0,1fr)_clamp(352px,31vw,432px)]" : "grid-cols-[minmax(0,1fr)_clamp(380px,36vw,456px)]")}>
           {sideOpen && <Sidebar data={d} repo={feed.repo} chat={chat} focus={focus} setFocus={setFocus} pickRepo={pickRepo} />}
           <div className="flex min-h-0 min-w-0 flex-col border-r border-border bg-background">
-            {focus ? <WorkerView id={focus} data={d} onBack={() => setFocus(null)} act={act} /> : <Chat chat={chat} repos={d?.repos ?? []} />}
+            {focus ? <WorkerView id={focus} data={d} onBack={() => setFocus(null)} act={act} /> : <Chat chat={chat} repos={d?.repos ?? []} quote={quote} onQuoted={() => setQuote(null)} />}
           </div>
           <Tabs value={wtab} onValueChange={setTab} className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-subtle">
             <TabsList className="shrink-0 bg-subtle">{TABS.slice(1).map(trigger)}</TabsList>{board}
@@ -141,7 +156,7 @@ export default function App() {
       ) : (
         <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-subtle">
           <TabsList className="shrink-0 bg-background">{TABS.map(trigger)}</TabsList>
-          {tab === "chat" ? <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"><Chat chat={chat} repos={d?.repos ?? []} /></div> : board}
+          {tab === "chat" ? <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"><Chat chat={chat} repos={d?.repos ?? []} quote={quote} onQuoted={() => setQuote(null)} /></div> : board}
         </Tabs>
       )}
 

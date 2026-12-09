@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowUp, Bot, FolderGit2, MessagesSquare, SquarePen } from "lucide-react";
 import { Button, Dialog, DialogClose, DialogContent, ScrollArea, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, cn } from "./ui.jsx";
 import { Markdown } from "./bits.jsx";
+import { mergeQuoteText } from "../../mods/loomr-flockbook/pure.js";
 
 const AGENTS = ["claude", "agy"];
 const LINK = { open: ["bg-emerald-500", "已连接"], connecting: ["bg-amber-500 animate-pulse", "连接中"], error: ["bg-rose-500", "重连中"], idle: ["bg-zinc-400", "未连接"] };
@@ -13,9 +14,21 @@ const Assistant = ({ children }) => (
   </div>
 );
 
-export function Composer({ disabled, onSend, label = "对编排者说", placeholder = "对编排者说…" }) {
-  const [text, setText] = useState(""), ta = useRef(null);
-  useLayoutEffect(() => { const el = ta.current; el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, 200) + "px"; }, [text]);
+// quote = {text, at}: merged into the draft once (never duplicated), then the caret lands at the end.
+export function Composer({ disabled, onSend, label = "对编排者说", placeholder = "对编排者说…", quote, onQuoted }) {
+  const [text, setText] = useState(""), ta = useRef(null), caret = useRef(false);
+  useLayoutEffect(() => {
+    const el = ta.current; el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, 200) + "px";
+    if (caret.current) { caret.current = false; el.setSelectionRange(el.value.length, el.value.length); }
+  }, [text]);
+  useEffect(() => {
+    if (!quote?.text || disabled) return;
+    const next = mergeQuoteText(text, quote.text), el = ta.current;
+    if (next !== text) { caret.current = true; setText(next); }
+    el?.focus();
+    if (next === text) el?.setSelectionRange(next.length, next.length);
+    onQuoted?.();
+  }, [quote?.at, disabled]);
   const submit = async () => { const t = text.trim(); if (!t || disabled) return; setText(""); if (!(await onSend(t))) setText(t); };
   return (
     <form className="mx-auto w-full max-w-3xl" onSubmit={(e) => { e.preventDefault(); submit(); }}>
@@ -33,7 +46,7 @@ export function Composer({ disabled, onSend, label = "对编排者说", placehol
   );
 }
 
-export function Chat({ chat, repos }) {
+export function Chat({ chat, repos, quote, onQuoted }) {
   const [ask, setAsk] = useState(null), view = useRef(null);
   const names = [...new Set([...repos.map((r) => r.repo), chat.repo].filter(Boolean))];
   useEffect(() => { const v = view.current; if (v) v.scrollTop = v.scrollHeight; }, [chat.msgs, chat.draft, chat.waiting, chat.note]);
@@ -91,7 +104,7 @@ export function Chat({ chat, repos }) {
         </div>
       </ScrollArea>
 
-      <div className="shrink-0 px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:px-6 lg:pb-4"><Composer disabled={!chat.repo} onSend={chat.send} /></div>
+      <div className="shrink-0 px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:px-6 lg:pb-4"><Composer disabled={!chat.repo} onSend={chat.send} quote={quote} onQuoted={onQuoted} /></div>
 
       <Dialog open={Boolean(ask)} onOpenChange={(o) => !o && setAsk(null)}>
         {ask && (

@@ -5,6 +5,9 @@ import { join, dirname } from "node:path";
 import { run, readEvents, reduceThreads } from "../cli/feed.js";
 import { serve, hostOk, state } from "../cli/serve.js";
 import { chatHub, spawnAgent } from "../cli/chat.js";
+import { deliverableGroups, quoteTextFor, SNOOZE_1D_MS, SNOOZE_3D_MS } from "../mods/spec01-panel/panel.js";
+import { mergeQuoteText } from "../mods/loomr-flockbook/pure.js";
+import { SNOOZE_KEY, snoozeStore } from "../web/src/snooze.js";
 
 // hc mock: "ls" lists t9 as live; "send" fails when sendFails is set. Every call is recorded.
 function fakeHc() {
@@ -54,7 +57,7 @@ test("GET / serves the built web/dist page whole: scripts, styles and fonts inli
   expect(r.headers.get("content-type")).toStartWith("text/html");
   const html = await r.text();
   expect(html).toBe(readFileSync(join(import.meta.dir, "../web/dist/index.html"), "utf8"));
-  for (const s of ['<div id="root">', "待决", "动态", "OKR", "apple-mobile-web-app-capable", "prefers-color-scheme", "loomr.theme", "data:font/woff2"]) expect(html).toContain(s);
+  for (const s of ['<div id="root">', "待决", "交付物", "apple-mobile-web-app-capable", "prefers-color-scheme", "loomr.theme", "data:font/woff2"]) expect(html).toContain(s);
   expect(html).not.toMatch(/<script[^>]+src=|<link[^>]+rel="stylesheet"/);
   expect((await fetch(base + "/panel.js")).status).toBe(404);
 });
@@ -176,9 +179,11 @@ const until = async (cond, ms = 5000) => {
   throw new Error("timed out waiting for " + cond);
 };
 
-test("GET / holds the pure 1v1 chat pane beside the 待决 | 动态 | OKR workbench, with 4 tabs on a phone and a terminal drawer", async () => {
+test("GET / holds the pure 1v1 chat pane beside the 待决 | 交付物 workbench (no OKR, no 动态), with 3 tabs on a phone and a terminal drawer", async () => {
   const { base } = await setup();
   const html = await (await fetch(base + "/")).text();
+  for (const s of ["OKR", "动态", "data-okr-card", "搜索线程"]) expect(html).not.toContain(s);
+  for (const s of ["搜索说过没、做到哪了…", "进行中", "最近成果", "停滞待确认", "已延后", "更早成果", "展开其余", "延后 1天", "延后 3天", "取消延后", "引用", "已引用进输入框", SNOOZE_KEY]) expect(html).toContain(s);
   for (const s of ["对话", "agy", "/api/chat/stream?repo=", "/api/chat/history?repo=", "/api/chat/", "chat_repo", "loomr.chat.repo", "(min-width: 1024px)", "/api/terminal?id=", "/api/terminal/send", "/api/body?id=", "/api/reply"]) expect(html).toContain(s);
   expect(html).not.toContain("/api/chat/ipc");
 });
@@ -314,4 +319,42 @@ test("GET /api/state caches steady 304 polls, deduplicates hc ls within TTL, iso
   expect(r3.headers.get("etag")).not.toBe(etag);
   const d3 = await r3.json();
   expect(d3.events.B1.length).toBe(d1.events.B1.length + 1);
+});
+
+// The 待决 | 交付物 logic the page runs, driven without a browser: web/src/snooze.js over a fake Storage, Herdr's
+// deliverableGroups for where a thread lands, and the quote text 引用 merges into the 1v1 composer.
+test("snooze 1天/3天 persists under loomr.snooze, moves a 待决 to 已延后, and an expired entry rebounds and is pruned", () => {
+  const box = new Map(), storage = { getItem: (k) => box.get(k) ?? null, setItem: (k, v) => box.set(k, String(v)) };
+  const store = snoozeStore(storage), t0 = Date.parse("2026-12-10T08:00:00Z");
+  const threads = [
+    { thread: "P1", title: "Pick A or B", status: "BLOCKED:awaiting_approval", blocked_kind: "awaiting_approval", repo: "alpha", terminal: "t7", updated: "2026-12-10T07:59:00Z", needs: [], needs_open: [] },
+    { thread: "P2", title: "Pick C or D", status: "BLOCKED:needs_input", blocked_kind: "needs_input", repo: "alpha", terminal: null, updated: "2026-12-10T07:58:00Z", needs: [], needs_open: [] },
+  ];
+  const groupOf = (map, now, id) => Object.entries(deliverableGroups(threads, {}, { now, snoozed: map })).find(([, v]) => Array.isArray(v) && v.some((c) => c.thread.thread === id))?.[0];
+
+  expect(store.snooze("P1", SNOOZE_1D_MS, t0)).toEqual({ P1: t0 + 86400000 });
+  expect(store.snooze("P2", SNOOZE_3D_MS, t0)).toEqual({ P1: t0 + 86400000, P2: t0 + 3 * 86400000 });
+  expect(JSON.parse(box.get(SNOOZE_KEY))).toEqual({ P1: t0 + 86400000, P2: t0 + 3 * 86400000 });
+  expect(groupOf(store.read(t0), t0, "P1")).toBe("snoozed");
+  expect(groupOf(store.read(t0), t0, "P2")).toBe("snoozed");
+
+  const later = t0 + 86400000 + 1;
+  expect(store.prune(later)).toEqual({ P2: t0 + 3 * 86400000 });
+  expect(JSON.parse(box.get(SNOOZE_KEY))).toEqual({ P2: t0 + 3 * 86400000 });
+  expect(groupOf(store.read(later), later, "P1")).toBe("needsYou");
+  expect(groupOf(store.read(later), later, "P2")).toBe("snoozed");
+
+  expect(store.unsnooze("P2", later)).toEqual({});
+  expect(groupOf(store.read(later), later, "P2")).toBe("needsYou");
+  box.set(SNOOZE_KEY, "{not json");
+  expect(store.read(later)).toEqual({});
+});
+
+test("引用 quotes a thread as 关于「title」(@terminal|thread)： and merges into a draft once", () => {
+  const q1 = quoteTextFor({ thread: "WEB-DIST", title: "确认构建产物入库方式", terminal: "t7" });
+  const q2 = quoteTextFor({ thread: "WEB-HIST", title: "前十明星候选页", terminal: null });
+  expect([q1, q2]).toEqual(["关于「确认构建产物入库方式」(@t7)：", "关于「前十明星候选页」(WEB-HIST)："]);
+  expect(mergeQuoteText("", q1)).toBe(q1);
+  expect(mergeQuoteText(q1, q1)).toBe(q1);
+  expect(mergeQuoteText("先看这个", q2)).toBe("先看这个\n" + q2);
 });

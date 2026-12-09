@@ -1,7 +1,8 @@
 import { basename, dirname } from "node:path";
-import { readEvents, feedStamp, foldThreads, withStatus, sortThreads, okrView, liveCandidates, liveTerminals, fullBody, run, DEFAULT_FILE } from "./feed.js";
+import { readEvents, feedStamp, foldThreads, withStatus, sortThreads, okrView, liveCandidates, liveTerminals, fullBody, relTime, run, DEFAULT_FILE } from "./feed.js";
 import { makeRuntime, spawnExec } from "./runtime.js";
 import { chatHub, REPO_RE } from "./chat.js";
+import { guardedTerminals } from "./guard.js";
 import { firstLine } from "../mods/spec01-panel/panel.js";
 import PAGE from "../web/dist/index.html" with { type: "text" };
 
@@ -56,6 +57,59 @@ export async function state(file, { repo = null, env = process.env, exec = spawn
   const terminals = mapTerminals(hc.list, current);
   for (const t of terminals) known.add(t.repo);
   return { repo, threads, events: byThread, okr: okrView(snapshots, { repo, now }), repos, chat_repo, terminals, known };
+}
+
+// Idle nudge: a top-level unfinished thread whose whole subtree has nothing LIVE or BLOCKED and no event for minIdleMs
+// gets one silent line to its repo's orchestrator (the chat session, else a top-level non-shell hc agent, guarded first),
+// at most once per DAY_MS per thread. No orchestrator, no nudge; it never throws.
+export const NUDGE_EVERY_MS = 600_000, DAY_MS = 24 * 3600 * 1000;
+const SHELLS = new Set(["zsh", "bash", "fish", "sh", "shell"]);
+export const nudgeText = (thread, age) => `<loomr> IDLE: ${thread} (${age}) 无活 Worker，请重派、挂 blocked 或 withdraw`;
+
+export function idleThreads(snapshots, { now = Date.now(), minIdleMs = DAY_MS } = {}) {
+  const byId = new Map(snapshots.map((t) => [t.thread, t])), out = [];
+  for (const t of snapshots) {
+    if (t.parent_thread || t.retired || !/^(OPEN|STALE)$/.test(t.status)) continue;
+    let last = t.updated ?? "", busy = false;
+    const seen = new Set([t.thread]), stack = [...t.children];
+    while (stack.length && !busy) {
+      const c = byId.get(stack.pop());
+      if (!c || c.retired || seen.has(c.thread)) continue;
+      seen.add(c.thread);
+      busy = /^(LIVE|BLOCKED)/.test(c.status);
+      if ((c.updated ?? "") > last) last = c.updated;
+      stack.push(...c.children);
+    }
+    if (!busy && now - Date.parse(last) > minIdleMs) out.push({ thread: t.thread, repo: t.repo, last });
+  }
+  return out;
+}
+
+export async function nudgeIdle({ file, env = process.env, exec = spawnExec, chat = null, now = Date.now(), minIdleMs = DAY_MS, nudgedMap = new Map() } = {}) {
+  try {
+    const events = await readEvents(file), snaps = foldThreads(events);
+    withStatus(snaps, await liveTerminals(snaps, env, exec));
+    const due = idleThreads(snaps, { now, minIdleMs }).filter((t) => !(now - (nudgedMap.get(t.thread) ?? -Infinity) < DAY_MS));
+    if (!due.length) return 0;
+    let agents = null;
+    const hcAgents = async () => {
+      if (agents) return agents;
+      const bare = (a) => String(a ?? "").replace(/^hc:/, ""), guarded = new Set([...guardedTerminals(file)].map(bare)), current = snaps.filter((t) => !t.retired);
+      agents = mapTerminals((await queryHc(exec)).list, current)
+        .filter((t) => !t.parent && !t.thread && t.agent && !SHELLS.has(String(t.agent).toLowerCase()))
+        .sort((a, b) => Number(guarded.has(bare(b.address))) - Number(guarded.has(bare(a.address))));
+      return agents;
+    };
+    const hc = makeRuntime("hc", { env, exec });
+    const deliver = async (repo, text) => {
+      try { if (chat?.running?.(repo)) { await chat.ipc(repo, text); return true; } } catch {}
+      for (const t of (await hcAgents()).filter((a) => a.repo === repo)) if ((await hc.send(t.address, text)).ok) return true;
+      return false;
+    };
+    let sent = 0;
+    for (const t of due) if (await deliver(t.repo, nudgeText(t.thread, relTime(t.last, now)))) { nudgedMap.set(t.thread, now); sent++; }
+    return sent;
+  } catch { return 0; }
 }
 
 export const hostOk = (host) => {
@@ -165,10 +219,15 @@ export function handler({ env = process.env, exec, chat } = {}) {
   };
 }
 
-export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat } = {}) => {
+export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle } = {}) => {
   const file = env.FEED_FILE || DEFAULT_FILE;
   chat ??= defaultChat(file, env, exec);
-  const watch = () => readEvents(file).then(chat.watch, () => {});
-  watch(); setInterval(watch, 3000).unref?.();
-  return Bun.serve({ hostname: host, port, idleTimeout: 0, fetch: handler({ env, exec, chat }) });
+  const watch = () => readEvents(file).then(chat.watch, () => {}), nudgedMap = new Map();
+  watch();
+  const timers = [setInterval(watch, 3000)];
+  if (nudgeEveryMs > 0) timers.push(setInterval(() => Promise.resolve().then(() => nudge({ file, env, exec, chat, now: Date.now(), nudgedMap })).catch(() => {}), nudgeEveryMs));
+  for (const t of timers) t.unref?.();
+  const server = Bun.serve({ hostname: host, port, idleTimeout: 0, fetch: handler({ env, exec, chat }) }), stop = server.stop.bind(server);
+  server.stop = (...a) => { for (const t of timers) clearInterval(t); return stop(...a); };
+  return server;
 };

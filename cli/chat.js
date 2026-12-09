@@ -115,6 +115,7 @@ export function chatHub({ dir, env = process.env, spawn = spawnAgent, brief = as
       try { await enqueue(repo, "human", text); } catch (err) { emit(repo, { type: "error", text: String(err?.message ?? err) }); throw err; }
     },
     async ipc(repo, text) { check(repo); await enqueue(repo, "ipc", text); },
+    running: (repo) => sessions.has(repo),
     history(repo) {
       check(repo);
       const meta = readMeta(repo);
