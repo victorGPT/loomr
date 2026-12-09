@@ -1,0 +1,6 @@
+.state/
+mods/*/kit/
+mods/*/gpui-kit.d.ts
+mods/*/jsconfig.json
+web/node_modules/
+bin/

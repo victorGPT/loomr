@@ -1,0 +1,157 @@
+import { useEffect, useRef, useState } from "react";
+import { AlertCircle, CheckCircle2, FolderGit2, Layers, Moon, PanelLeftClose, PanelLeftOpen, Search, Sun, Waypoints, X } from "lucide-react";
+import { pendingOf } from "../../mods/spec01-panel/panel.js";
+import { Badge, Button, Card, Input, ScrollArea, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Tabs, TabsList, TabsTrigger, cn } from "./ui.jsx";
+import { Count } from "./bits.jsx";
+import { Chat } from "./chat.jsx";
+import { Okr, Pending, Stream, TerminalSheet } from "./work.jsx";
+import { REPO_RE, Sidebar, WorkerView } from "./herd.jsx";
+import { api, copyText, useChat, useFeed, useMedia, useTheme } from "./data.js";
+
+const TABS = ["chat", "pending", "okr", "stream"];
+const TAB_LABEL = { chat: "对话", pending: "待决", okr: "OKR", stream: "动态" };
+const ALL = "__all__";
+
+const ScopeSelect = ({ feed, onPick, className, ghost = false }) => (
+  <Select value={feed.repo || ALL} onValueChange={(v) => onPick(v === ALL ? "" : v)}>
+    <SelectTrigger aria-label="项目范围" className={cn(ghost && "h-7 border-transparent bg-transparent px-2 text-[13px] font-medium hover:border-transparent hover:bg-muted/75 dark:bg-transparent dark:hover:bg-muted/60", className)}>
+      {feed.repo ? <FolderGit2 className="size-3.5 shrink-0 text-muted-foreground" /> : <Layers className="size-3.5 shrink-0 text-muted-foreground" />}
+      <SelectValue />
+    </SelectTrigger>
+    <SelectContent>
+      <SelectItem value={ALL}>全部项目</SelectItem>
+      {(feed.data?.repos ?? []).map((r) => (
+        <SelectItem key={r.repo} value={r.repo}><span className="font-mono text-[12.5px]">{r.repo}</span>{r.blocked > 0 && <Badge variant="destructive" className="ml-1.5 h-4 px-1 font-mono tabular-nums">{r.blocked}</Badge>}</SelectItem>
+      ))}
+    </SelectContent>
+  </Select>
+);
+
+export default function App() {
+  const theme = useTheme(), feed = useFeed(), chat = useChat();
+  const wide = useMedia("(min-width: 1024px)"), tri = useMedia("(min-width: 1080px)");
+  const [side, setSide] = useState(null), sideOpen = wide && (side ?? tri);
+  const [focus, setFocus] = useState(null);
+  const [tab, setTabState] = useState(() => TABS.find((t) => location.hash === "#" + t) || localStorage.getItem("loomr.tab") || "pending");
+  const setTab = (t) => { localStorage.setItem("loomr.tab", t); setTabState(t); };
+  const [q, setQ] = useState(""), [peek, setPeek] = useState(null), [bodies, setBodies] = useState({});
+  const [open, setOpen] = useState(() => new Set()), [busy, setBusy] = useState(false), [toast, setToast] = useState(null);
+  const drafts = useRef({}).current, started = useRef(false), d = feed.data;
+
+  useEffect(() => {
+    const pick = chat.repo || (d && (feed.repo || d.chat_repo || d.repos[0]?.repo));
+    if (started.current || !pick) return;
+    started.current = true; chat.open(pick);
+  }, [d]);
+  useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 4000); return () => clearTimeout(t); }, [toast]);
+
+  const notify = (ok, text) => setToast({ ok, text, at: Date.now() });
+  async function deliver(to, path, body, done) {
+    body.text = String(body.text ?? "").trim();
+    if (!body.text || busy) return false;
+    setBusy(true); notify(true, "发送中 → " + to);
+    try { notify(true, done(await api(path, body))); delete drafts[to]; return true; }
+    catch (err) { notify(false, `失败 ${err.step || "http"} → ${to} · ${err.message}`); return false; }
+    finally { setBusy(false); feed.reload(); }
+  }
+  const act = {
+    now: Date.parse(d?.now ?? "") || Date.now(), bodies, drafts, busy, open, peek: wide ? setFocus : setPeek, term: setPeek,
+    toggle: (id) => setOpen((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; }),
+    async expand(id) {
+      if (id in bodies) return setBodies(({ [id]: _, ...rest }) => rest);
+      try { const j = await api("/api/body?id=" + encodeURIComponent(id)); setBodies((b) => ({ ...b, [id]: j.body })); }
+      catch (err) { notify(false, `展开失败 ${id} · ${err.message}`); }
+    },
+    send: (thread, text) => deliver(thread, "/api/reply", { thread, text }, (j) => `已送达 → ${j.sent || thread} · 已记为你的回复`),
+    sendTerm: (id, text) => deliver(id, "/api/terminal/send", { id, text }, () => "已送达 → " + id),
+    copy: (text) => copyText(text).then(() => notify(true, "已复制 " + text), (err) => notify(false, "复制失败 · " + err.message)),
+  };
+
+  const threads = d?.threads ?? [], events = d?.events ?? {}, pending = pendingOf(threads).length;
+  const okrs = (d?.okr.okrs ?? []).filter((o) => !o.retired).length;
+  const away = (d?.repos ?? []).filter((r) => r.repo !== feed.repo).reduce((n, r) => n + r.blocked, 0);
+  const wtab = wide && tab === "chat" ? "pending" : tab;
+  const pickRepo = (r) => { feed.setRepo(r); if (REPO_RE.test(r)) chat.pick(r); setFocus(null); };
+  const trigger = (t) => (
+    <TabsTrigger key={t} value={t} data-tab={t}>
+      <span className="whitespace-nowrap">{TAB_LABEL[t]}</span>
+      {t === "pending" && <Count n={pending} alert />}{t === "okr" && <Count n={okrs} />}
+    </TabsTrigger>
+  );
+
+  const board = (
+    <>
+      <div className="shrink-0 px-3 pt-2.5 pb-1 lg:px-3.5">
+        <div className="flex min-w-0 items-center gap-2">
+          {!wide && <ScopeSelect feed={feed} onPick={pickRepo} className="w-[40%] max-w-44 shrink-0" />}
+          <div className="relative min-w-0 flex-1">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground/80" />
+            <Input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜索线程、OKR、动态…" enterKeyHint="search" autoComplete="off" aria-label="搜索"
+              className="h-8 border-transparent bg-muted/65 pr-7 pl-8 text-[12.5px] hover:bg-muted focus-visible:border-border-strong focus-visible:bg-card max-lg:h-9 max-lg:border-border max-lg:bg-background" />
+            {q && <button type="button" onClick={() => setQ("")} aria-label="清空搜索" className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-muted-foreground/15 hover:text-foreground"><X className="size-3" /></button>}
+          </div>
+        </div>
+      </div>
+      <ScrollArea className="min-h-0 flex-1">
+        <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-2.5 p-3 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] lg:px-3.5">
+          {feed.error && <div className="flex min-w-0 items-center gap-2 rounded-lg border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-400"><AlertCircle className="size-4 shrink-0" /><span className="min-w-0 break-words">FEED 读取失败 · {feed.error}</span></div>}
+          {!d ? [0, 1, 2].map((i) => <Card key={i} className="flex flex-col gap-3 p-4"><div className="flex gap-2"><Skeleton className="h-5 w-16" /><Skeleton className="h-5 w-28" /></div><Skeleton className="h-4 w-3/4" /><Skeleton className="h-12 w-full" /></Card>)
+            : wtab === "pending" ? <Pending threads={threads} events={events} q={q} act={act} away={away} />
+            : wtab === "okr" ? <Okr data={d} threads={threads} repo={feed.repo} q={q} act={act} />
+            : <Stream threads={threads} events={events} repo={feed.repo} q={q} act={act} />}
+        </div>
+      </ScrollArea>
+    </>
+  );
+
+  return (
+    <div className="flex h-dvh w-full flex-col overflow-hidden bg-background pt-[env(safe-area-inset-top)]">
+      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-subtle/80 px-3 lg:px-3.5">
+        {wide && <Button variant="ghost" size="icon-sm" className="-ml-1" onClick={() => setSide(!sideOpen)} aria-label={sideOpen ? "收起左栏" : "展开左栏"} aria-expanded={sideOpen} title={sideOpen ? "收起左栏" : "展开左栏"}>{sideOpen ? <PanelLeftClose /> : <PanelLeftOpen />}</Button>}
+        <div className="flex shrink-0 items-center gap-2">
+          <div className="flex size-5.5 items-center justify-center rounded-md bg-primary text-primary-foreground"><Waypoints className="size-3.5" /></div>
+          <span className="whitespace-nowrap text-[13.5px] font-semibold tracking-tight">Loomr</span>
+        </div>
+        {wide && !sideOpen && <><span className="text-muted-foreground/35 select-none">/</span><ScopeSelect feed={feed} onPick={pickRepo} ghost className="max-w-44" /></>}
+        {wide && sideOpen && feed.repo && (
+          <><span className="text-muted-foreground/35 select-none">/</span>
+          <button type="button" onClick={() => pickRepo("")} title="点击返回全部项目" className="inline-flex h-6 max-w-40 cursor-pointer items-center gap-1 rounded px-1.5 font-mono text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
+            <span className="truncate">{feed.repo}</span><X className="size-3 shrink-0 opacity-60" />
+          </button></>
+        )}
+        <div className="ml-auto flex shrink-0 items-center gap-1.5">
+          <span id="count" className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-1.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+            <span className={cn("size-1.5 shrink-0 rounded-full", feed.error ? "bg-rose-500" : d ? "bg-emerald-500" : "bg-amber-500 animate-pulse")} />
+            {feed.error ? "ERR" : d ? threads.length + " 线程" : "同步中"}
+          </span>
+          <Button variant="ghost" size="icon-sm" onClick={theme.toggle} aria-label={theme.dark ? "切到亮色" : "切到暗色"} title={theme.dark ? "切到亮色" : "切到暗色"}>{theme.dark ? <Sun /> : <Moon />}</Button>
+        </div>
+      </header>
+
+      {wide ? (
+        <div data-cols={sideOpen ? 3 : 2} className={cn("grid min-h-0 flex-1 overflow-hidden", sideOpen ? "grid-cols-[clamp(212px,18vw,248px)_minmax(0,1fr)_clamp(352px,31vw,432px)]" : "grid-cols-[minmax(0,1fr)_clamp(380px,36vw,456px)]")}>
+          {sideOpen && <Sidebar data={d} repo={feed.repo} chat={chat} focus={focus} setFocus={setFocus} pickRepo={pickRepo} />}
+          <div className="flex min-h-0 min-w-0 flex-col border-r border-border bg-background">
+            {focus ? <WorkerView id={focus} data={d} onBack={() => setFocus(null)} act={act} /> : <Chat chat={chat} repos={d?.repos ?? []} />}
+          </div>
+          <Tabs value={wtab} onValueChange={setTab} className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-subtle">
+            <TabsList className="shrink-0 bg-subtle">{TABS.slice(1).map(trigger)}</TabsList>{board}
+          </Tabs>
+        </div>
+      ) : (
+        <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-subtle">
+          <TabsList className="shrink-0 bg-background">{TABS.map(trigger)}</TabsList>
+          {tab === "chat" ? <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"><Chat chat={chat} repos={d?.repos ?? []} /></div> : board}
+        </Tabs>
+      )}
+
+      <TerminalSheet id={peek} onClose={() => setPeek(null)} />
+      {toast && (
+        <div role="status" aria-live="polite" key={toast.at} className="fixed bottom-24 left-1/2 z-50 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-lg border border-border bg-card px-3.5 py-2 text-[13px] shadow-lg animate-in fade-in-0 slide-in-from-bottom-2 lg:top-1.5 lg:bottom-auto lg:rounded-full lg:px-3 lg:py-1.5 lg:text-xs lg:shadow-sm lg:slide-in-from-top-1">
+          {toast.ok ? <CheckCircle2 className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" /> : <AlertCircle className="size-3.5 shrink-0 text-rose-600 dark:text-rose-400" />}
+          <span className="min-w-0 truncate">{toast.text}</span>
+        </div>
+      )}
+    </div>
+  );
+}

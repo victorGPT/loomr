@@ -1,0 +1,11 @@
+{
+  "name": "herdr-spec01",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "bun build --compile --minify --bytecode cli/feed.js --outfile bin/feed",
+    "test": "bun test",
+    "bench": "bun scripts/bench.js",
+    "e2e": "bun scripts/e2e.js"
+  }
+}

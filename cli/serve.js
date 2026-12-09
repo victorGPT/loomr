@@ -1,0 +1,174 @@
+import { basename, dirname } from "node:path";
+import { readEvents, feedStamp, foldThreads, withStatus, sortThreads, okrView, liveCandidates, liveTerminals, fullBody, run, DEFAULT_FILE } from "./feed.js";
+import { makeRuntime, spawnExec } from "./runtime.js";
+import { chatHub, REPO_RE } from "./chat.js";
+import { firstLine } from "../mods/spec01-panel/panel.js";
+import PAGE from "../web/dist/index.html" with { type: "text" };
+
+const HC_TTL_MS = 1500;
+const json = (v, status = 200, headers = {}) => Response.json(v, { status, headers });
+const bad = (status, error) => json({ ok: false, error }, status);
+const str = (o, k, trim = false) => (typeof o?.[k] === "string" ? (trim ? o[k].trim() : o[k]) : "");
+
+async function queryHc(exec = spawnExec) {
+  const r = await exec(["hc", "ls", "--json"]).catch(() => null), raw = r?.code === 0 ? r.stdout : "";
+  try { const list = JSON.parse(raw).terminals; return Array.isArray(list) ? { list, sig: String(Bun.hash(raw)) } : { list: [], sig: "0" }; }
+  catch { return { list: [], sig: "0" }; }
+}
+
+function mapTerminals(list, current) {
+  const owner = new Map();
+  for (const t of current) if (t.terminal && (!owner.has(t.terminal) || String(t.updated) >= String(owner.get(t.terminal).updated))) owner.set(t.terminal, t);
+  const out = [];
+  for (const t of list) {
+    if (t?.state !== "live" || !t.address) continue;
+    const th = owner.get(t.address);
+    const repo = th?.repo || String(t.where ?? "").split(" / ")[0].trim() || (t.cwd ? basename(t.cwd) : null) || null;
+    out.push({ address: t.address, name: t.name ?? null, agent: t.agent ?? null, state: t.state, status: t.status ?? null, parent: t.parent ?? null, cwd: t.cwd ?? null, where: t.where ?? null, turn: t.turn ?? null, repo, thread: th?.thread ?? null });
+  }
+  return out;
+}
+export const terminalsOf = async (current, exec = spawnExec) => mapTerminals((await queryHc(exec)).list, current);
+
+export async function state(file, { repo = null, env = process.env, exec = spawnExec, now = Date.now(), hcData = null } = {}) {
+  const [events, hc] = await Promise.all([readEvents(file), hcData ? Promise.resolve(hcData) : queryHc(exec)]);
+  const snapshots = foldThreads(events);
+  const live = env.FEED_LIVE !== undefined
+    ? env.FEED_LIVE.split(",").map((t) => t.trim()).filter(Boolean)
+    : [...hc.list.filter((t) => t?.state === "live").flatMap((t) => [t.address, t.name].filter(Boolean)),
+      ...(liveCandidates(snapshots).some((t) => t.runtime === "rex") ? await makeRuntime("rex", { env, exec }).liveTerminals() : [])];
+  withStatus(snapshots, live);
+  const current = [], inRepo = [], known = new Set(), stats = new Map();
+  for (const t of snapshots) {
+    known.add(t.repo);
+    if (t.retired) continue;
+    current.push(t); if (!repo || t.repo === repo) inRepo.push(t);
+    const s = stats.get(t.repo) ?? stats.set(t.repo, { blocked: 0, goal: false, latest: "" }).get(t.repo);
+    if (t.status.startsWith("BLOCKED")) s.blocked++;
+    if (t.goal) s.goal = true;
+    if ((t.updated ?? "") > s.latest) s.latest = t.updated ?? "";
+  }
+  const threads = sortThreads(inRepo), ids = new Set(threads.map((t) => t.thread)), byThread = {};
+  for (const e of events) if (ids.has(e.thread)) (byThread[e.thread] ??= []).push(e);
+  const repos = [...stats.keys()].sort().map((r) => ({ repo: r, blocked: stats.get(r).blocked }));
+  let chat_repo = null, best = "";
+  for (const { repo: r } of repos) { const s = stats.get(r), h = (s.goal ? "1" : "0") + s.latest; if (h > best) { best = h; chat_repo = r; } }
+  const terminals = mapTerminals(hc.list, current);
+  for (const t of terminals) known.add(t.repo);
+  return { repo, threads, events: byThread, okr: okrView(snapshots, { repo, now }), repos, chat_repo, terminals, known };
+}
+
+export const hostOk = (host) => {
+  const n = String(host ?? "").replace(/:\d+$/, "").replace(/^\[|\]$/g, "").toLowerCase();
+  return Boolean(n) && (n === "localhost" || /^[\d.]+$/.test(n) || n.includes(":") || !n.includes(".") || n.endsWith(".ts.net"));
+};
+export const TERMINAL_RE = /^[a-zA-Z0-9_-]{1,32}$/;
+export const defaultChat = (file, env, exec) => chatHub({ dir: dirname(file) + "/chat", env, brief: async (repo) => (await run(["brief", "--repo", repo], { env, exec })).out });
+
+async function jsonPost(req) {
+  if (req.method !== "POST") return { error: bad(405, "POST only") };
+  if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return { error: bad(415, "content-type must be application/json") };
+  const origin = req.headers.get("origin");
+  if (origin && origin !== "null" && new URL(origin).host !== req.headers.get("host")) return { error: bad(403, "cross-origin request refused") };
+  return { input: await req.json().catch(() => null) };
+}
+const sse = (chat, repo) => {
+  const enc = new TextEncoder(); let off = () => {};
+  return new Response(new ReadableStream({
+    start(c) { c.enqueue(enc.encode(": ok\n\n")); off = chat.subscribe(repo, (m) => { try { c.enqueue(enc.encode("data: " + JSON.stringify(m) + "\n\n")); } catch { off(); } }); },
+    cancel() { off(); },
+  }), { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
+};
+
+export function handler({ env = process.env, exec, chat } = {}) {
+  const file = env.FEED_FILE || DEFAULT_FILE, runExec = exec ?? spawnExec, respCache = new Map();
+  chat ??= defaultChat(file, env, exec);
+  let hcBox = null, hcFlight = null;
+  const getHc = () => (hcBox && Date.now() - hcBox.at < HC_TTL_MS ? Promise.resolve(hcBox.data) : (hcFlight ??= queryHc(runExec).then((data) => { hcBox = { at: Date.now(), data }; hcFlight = null; return data; })));
+
+  return async (req) => {
+    const url = new URL(req.url), path = url.pathname;
+    if (!hostOk(req.headers.get("host"))) return bad(403, "host not allowed");
+    try {
+      if (req.method === "GET" && path === "/") return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+      if (req.method === "GET" && path === "/api/state") {
+        const repo = url.searchParams.get("repo") || null, hcData = await getHc(), nowMs = Date.now();
+        const sig = `${feedStamp(file)}|${hcData.sig}|${env.FEED_LIVE ?? ""}|${Math.floor(nowMs / 60000)}`;
+        let hit = respCache.get(repo ?? "");
+        if (!hit || hit.sig !== sig || (hit.hasRex && nowMs - hit.at >= HC_TTL_MS)) {
+          const { known, ...view } = await state(file, { repo, env, exec: runExec, now: nowMs, hcData });
+          if (repo && !known.has(repo)) return bad(404, "unknown repo: " + repo);
+          const text = JSON.stringify(view);
+          hit = { sig, at: nowMs, hasRex: view.threads.some((t) => t.runtime === "rex"), etag: '"' + Bun.hash(text).toString(36) + '"', prefix: text.slice(0, -1) };
+          if (respCache.size >= 32) respCache.clear();
+          respCache.set(repo ?? "", hit);
+        }
+        if (req.headers.get("if-none-match") === hit.etag) return new Response(null, { status: 304, headers: { etag: hit.etag } });
+        return new Response(`${hit.prefix},"now":${JSON.stringify(new Date().toISOString())}}`, { headers: { "content-type": "application/json", "cache-control": "no-store", etag: hit.etag } });
+      }
+      if (req.method === "GET" && path === "/api/body") {
+        const id = url.searchParams.get("id");
+        if (!id) return bad(400, "body needs ?id=<event_id>");
+        const e = (await readEvents(file)).find((x) => x.id === id);
+        return e ? json({ ok: true, id, body: (await fullBody(file, e)) ?? "" }) : bad(404, "unknown event: " + id);
+      }
+      if (req.method === "GET" && path === "/api/terminal") {
+        const id = url.searchParams.get("id") ?? "";
+        if (!TERMINAL_RE.test(id)) return bad(400, "terminal id must match " + TERMINAL_RE.source);
+        const r = await runExec(["hc", "read", id]).catch((e) => ({ code: 127, stdout: "", stderr: String(e?.message ?? e) }));
+        return r.code !== 0 ? bad(502, firstLine(r.stderr || r.stdout) || "hc read exited " + r.code) : json({ ok: true, id, text: r.stdout });
+      }
+      if (path === "/api/terminal/send") {
+        const { input, error } = await jsonPost(req); if (error) return error;
+        const id = str(input, "id"), text = str(input, "text", true);
+        if (!TERMINAL_RE.test(id)) return bad(400, "terminal id must match " + TERMINAL_RE.source);
+        if (!text) return bad(400, "send needs JSON {id, text} with a non-empty text");
+        try { await run(["send", "--raw", id, "-"], { env, exec, stdin: () => text }); } catch (e) { return bad(502, String(e?.message ?? e)); }
+        return json({ ok: true, id });
+      }
+      if (path.startsWith("/api/chat/")) {
+        const action = path.slice(10);
+        if (req.method === "GET" && (action === "history" || action === "stream")) {
+          const repo = url.searchParams.get("repo") ?? "";
+          if (!REPO_RE.test(repo)) return bad(400, "repo must match " + REPO_RE.source);
+          return action === "history" ? json({ ok: true, ...chat.history(repo) }) : sse(chat, repo);
+        }
+        if (!["send", "ipc", "reset"].includes(action)) return bad(404, "not found");
+        const { input, error } = await jsonPost(req); if (error) return error;
+        const repo = str(input, "repo"), text = str(input, "text", true);
+        if (!REPO_RE.test(repo)) return bad(400, "chat needs JSON {repo} matching " + REPO_RE.source);
+        if (action === "reset") {
+          if (input.agent !== undefined && typeof input.agent !== "string") return bad(400, "agent must be a string");
+          try { await chat.reset(repo, input.agent); } catch (e) { return bad(400, String(e?.message ?? e)); }
+          return json({ ok: true, ...chat.history(repo) });
+        }
+        if (!text) return bad(400, action + " needs JSON {repo, text} with non-empty strings");
+        try { await chat[action](repo, text); } catch (e) { return bad(502, String(e?.message ?? e)); }
+        return json({ ok: true, repo });
+      }
+      if (path === "/api/reply") {
+        const { input, error } = await jsonPost(req); if (error) return error;
+        const thread = str(input, "thread"), text = str(input, "text", true);
+        if (!thread || !text) return bad(400, "reply needs JSON {thread, text} with non-empty strings");
+        const snapshots = foldThreads(await readEvents(file)), t = snapshots.find((x) => x.thread === thread && !x.retired);
+        if (!t) return bad(404, "unknown or retired thread: " + thread);
+        if (t.terminal && !t.blocked_kind) withStatus([t], await liveTerminals([t], env, runExec));
+        const steps = [...(t.terminal && /^(LIVE|BLOCKED)/.test(t.status) ? [["send", "--raw", t.terminal, "-"]] : []), ["reply", t.thread, "--kind", "reply", "--role", "human", "-"]];
+        for (const args of steps) {
+          try { await run(args, { env, exec, stdin: () => text }); }
+          catch (e) { return json({ ok: false, step: args[0], error: String(e?.message ?? e) }, args[0] === "send" ? 502 : 500); }
+        }
+        return json({ ok: true, thread, sent: steps[0][0] === "send" ? t.terminal : null });
+      }
+      return bad(404, "not found");
+    } catch (e) { return bad(500, String(e?.message ?? e)); }
+  };
+}
+
+export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat } = {}) => {
+  const file = env.FEED_FILE || DEFAULT_FILE;
+  chat ??= defaultChat(file, env, exec);
+  const watch = () => readEvents(file).then(chat.watch, () => {});
+  watch(); setInterval(watch, 3000).unref?.();
+  return Bun.serve({ hostname: host, port, idleTimeout: 0, fetch: handler({ env, exec, chat }) });
+};

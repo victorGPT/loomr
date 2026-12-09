@@ -1,0 +1,40 @@
+{
+  "name": "Linear Dark",
+  "background": "#0f1115",
+  "foreground": "#eceff4",
+  "cursor": "#7c86e8",
+  "selection": "#252e47",
+  "ansi": [
+    "#181b21",
+    "#f27474",
+    "#3ecf8e",
+    "#eab308",
+    "#6fa8ff",
+    "#c084fc",
+    "#38bdf8",
+    "#d8dee9",
+    "#8b92a1",
+    "#ff8c8c",
+    "#5ce0a4",
+    "#facc15",
+    "#8cbcff",
+    "#d8a4ff",
+    "#67d2ff",
+    "#ffffff"
+  ],
+  "colors": {
+    "background": "#0f1115",
+    "foreground": "#eceff4",
+    "chrome": "#13161b",
+    "canvas": "#13161b",
+    "surface": "#181c23",
+    "muted": "#9aa1af",
+    "dim": "#6e7585",
+    "border": "#242934",
+    "accent": "#7c86e8",
+    "hover": "#1d222b",
+    "working": "#3ecf8e",
+    "blocked": "#f27474",
+    "done": "#eceff4"
+  }
+}

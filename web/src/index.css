@@ -1,0 +1,55 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@source not "../dist";
+
+@font-face { font-family: "Geist Variable"; font-style: normal; font-display: swap; font-weight: 100 900; src: url("../node_modules/@fontsource-variable/geist/files/geist-latin-wght-normal.woff2") format("woff2-variations"); }
+@font-face { font-family: "Geist Mono Variable"; font-style: normal; font-display: swap; font-weight: 100 900; src: url("../node_modules/@fontsource-variable/geist-mono/files/geist-mono-latin-wght-normal.woff2") format("woff2-variations"); }
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+:root {
+  --background: #ffffff; --foreground: #18191b; --card: #ffffff; --subtle: #f7f8fa; --muted: #eff1f4; --muted-foreground: #5c6066;
+  --border: #e6e8ec; --border-strong: #d4d8e0; --primary: #18191b; --primary-foreground: #ffffff; --accent: #5e6ad2; --accent-foreground: #ffffff; --ring: #5e6ad2;
+  color-scheme: light;
+}
+.dark {
+  --background: #0e1015; --foreground: #eceff4; --card: #161a22; --subtle: #12151b; --muted: #1d222c; --muted-foreground: #969fae;
+  --border: #242a35; --border-strong: #343d4d; --primary: #eceff4; --primary-foreground: #0e1015; --accent: #7c86e8; --accent-foreground: #ffffff; --ring: #7c86e8;
+  color-scheme: dark;
+}
+
+@theme inline {
+  --color-background: var(--background); --color-foreground: var(--foreground); --color-card: var(--card); --color-subtle: var(--subtle);
+  --color-muted: var(--muted); --color-muted-foreground: var(--muted-foreground); --color-border: var(--border); --color-border-strong: var(--border-strong);
+  --color-primary: var(--primary); --color-primary-foreground: var(--primary-foreground); --color-accent: var(--accent); --color-accent-foreground: var(--accent-foreground); --color-ring: var(--ring);
+  --font-sans: "Geist Variable", "Inter", ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+  --font-mono: "Geist Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+@layer base {
+  * { @apply border-border outline-ring/40; scrollbar-width: thin; scrollbar-color: var(--border-strong) transparent; }
+  html, body, #root { height: 100%; overflow: hidden; }
+  body { @apply bg-background text-foreground font-sans antialiased; font-feature-settings: "cv11", "ss01"; -webkit-text-size-adjust: 100%; }
+  input, textarea { caret-color: var(--accent); }
+  ::selection { background: color-mix(in srgb, var(--accent) 22%, transparent); }
+}
+
+@layer components {
+  .md { @apply min-w-0 max-w-full text-[13.5px] leading-relaxed; overflow-wrap: anywhere; }
+  .md > * + * { @apply mt-2; }
+  .md h1, .md h2, .md h3, .md h4 { @apply font-semibold tracking-tight mt-3.5 first:mt-0; }
+  .md h1 { @apply text-[15px]; } .md h2 { @apply text-sm; } .md h3, .md h4 { @apply text-[13.5px]; }
+  .md ul { @apply list-disc pl-4.5 space-y-1; } .md ol { @apply list-decimal pl-4.5 space-y-1; }
+  .md li > ul, .md li > ol { @apply mt-1; }
+  .md a { @apply underline underline-offset-4 decoration-accent/45 hover:decoration-accent font-medium text-foreground break-words; overflow-wrap: anywhere; }
+  .md strong { @apply font-semibold; }
+  .md blockquote { @apply border-l border-border-strong pl-3 text-muted-foreground; }
+  .md :not(pre) > code { @apply rounded border border-border/80 bg-muted/80 px-1 py-px font-mono text-[0.84em] break-words; overflow-wrap: anywhere; }
+  .md pre { @apply max-w-full overflow-x-auto rounded-lg border bg-subtle p-3 font-mono text-xs leading-relaxed; }
+  .md pre code { @apply font-mono break-normal; }
+  .md hr { @apply my-3.5 border-border; }
+  .md table { @apply block w-full overflow-x-auto text-xs border-collapse; }
+  .md th, .md td { @apply border px-2 py-1 text-left; } .md th { @apply bg-muted font-medium; }
+  .md-stream > :last-child::after { content: ""; display: inline-block; width: 2px; height: 1.05em; margin-left: 2px; vertical-align: text-bottom; background: var(--accent); animation: caret 1s steps(1) infinite; }
+}
+@keyframes caret { 50% { opacity: 0; } }

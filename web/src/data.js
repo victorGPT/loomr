@@ -1,0 +1,110 @@
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+
+const POLL_MS = 3000;
+
+export async function api(path, body) {
+  const r = await fetch(path, body === undefined ? undefined : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const j = await r.json().catch(() => ({ ok: false, error: "HTTP " + r.status }));
+  if (!r.ok || j.ok === false) throw Object.assign(new Error(j.error || "HTTP " + r.status), { step: j.step });
+  return j;
+}
+
+export const useMedia = (query) => useSyncExternalStore(
+  (cb) => { const m = matchMedia(query); m.addEventListener("change", cb); return () => m.removeEventListener("change", cb); },
+  () => matchMedia(query).matches,
+);
+
+export function useTheme() {
+  const system = useMedia("(prefers-color-scheme: dark)");
+  const [mode, setMode] = useState(() => localStorage.getItem("loomr.theme") || "system");
+  const dark = mode === "dark" || (mode === "system" && system);
+  useEffect(() => { document.documentElement.classList.toggle("dark", dark); }, [dark]);
+  return { dark, toggle: () => { const next = dark ? "light" : "dark"; localStorage.setItem("loomr.theme", next); setMode(next); } };
+}
+
+export function useFeed() {
+  const [repo, setRepoState] = useState(() => localStorage.getItem("loomr.repo") || "");
+  const [data, setData] = useState(null);
+  const [error, setError] = useState(null);
+  const etag = useRef(null);
+  const load = useCallback(async (force = false) => {
+    if (!force && document.hidden) return;
+    try {
+      const r = await fetch("/api/state" + (repo ? "?repo=" + encodeURIComponent(repo) : ""), { headers: etag.current && !force ? { "if-none-match": etag.current } : {} });
+      if (r.status === 404 && repo) { localStorage.setItem("loomr.repo", ""); return setRepoState(""); }
+      if (r.status === 304) return;
+      const body = await r.json();
+      if (!r.ok) throw new Error(body.error || "HTTP " + r.status);
+      etag.current = r.headers.get("etag");
+      setData(body); setError(null);
+    } catch (err) { setError(err.message); }
+  }, [repo]);
+  useEffect(() => {
+    etag.current = null; load(true);
+    const t = setInterval(load, POLL_MS), vis = () => { if (!document.hidden) load(true); };
+    document.addEventListener("visibilitychange", vis);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", vis); };
+  }, [load]);
+  return { data, error, repo, setRepo: (r) => { localStorage.setItem("loomr.repo", r); setRepoState(r); }, reload: () => load(true) };
+}
+
+export function useChat() {
+  const [s, setS] = useState({ repo: localStorage.getItem("loomr.chat.repo") || "", agent: "claude", msgs: [], draft: "", waiting: false, note: "", link: "idle" });
+  const es = useRef(null), cur = useRef(s.repo);
+  const patch = (p) => setS((o) => ({ ...o, ...(typeof p === "function" ? p(o) : p) }));
+  const sync = async (repo) => {
+    try {
+      const j = await api("/api/chat/history?repo=" + encodeURIComponent(repo));
+      if (repo !== cur.current) return;
+      const last = j.messages.at(-1)?.ts ?? "";
+      patch((o) => ({ msgs: [...j.messages, ...o.msgs.filter((m) => m.ts > last)], agent: j.agent, waiting: j.busy, draft: j.draft || "" }));
+    } catch (err) { patch({ note: "读取失败 · " + err.message }); }
+  };
+  const open = useCallback((repo) => {
+    es.current?.close(); cur.current = repo;
+    setS((o) => ({ ...o, repo, msgs: [], draft: "", waiting: false, note: "", link: "connecting" }));
+    if (!repo) return;
+    const src = (es.current = new EventSource("/api/chat/stream?repo=" + encodeURIComponent(repo)));
+    src.onopen = () => { patch({ link: "open" }); sync(repo); };
+    src.onerror = () => { patch({ link: "error" }); if (src.readyState === EventSource.CLOSED) setTimeout(() => { if (es.current === src) open(repo); }, 3000); };
+    src.onmessage = (ev) => {
+      const m = JSON.parse(ev.data);
+      if (m.type === "delta") patch((o) => ({ draft: o.draft + m.text }));
+      else if (m.type === "human") patch((o) => ({ msgs: [...o.msgs, m], waiting: true, note: "" }));
+      else if (m.type === "assistant") patch((o) => ({ msgs: [...o.msgs, m], draft: "", waiting: false }));
+      else if (m.type === "error") patch({ draft: "", waiting: false, note: "编排者出错 · " + m.text });
+      else if (m.type === "reset") patch({ msgs: [], draft: "", waiting: false, note: "已新开会话" });
+    };
+  }, []);
+  useEffect(() => () => es.current?.close(), []);
+  const post = async (action, body) => {
+    try { return await api("/api/chat/" + action, { repo: cur.current, ...body }); }
+    catch (err) { patch({ note: action + " 失败 · " + err.message }); return null; }
+  };
+  return { ...s, open, pick: (r) => { localStorage.setItem("loomr.chat.repo", r); open(r); }, send: (text) => post("send", { text }), reset: async (agent) => { const j = await post("reset", agent ? { agent } : {}); if (j) patch({ agent: j.agent }); } };
+}
+
+export function useTerminal(id, auto = false) {
+  const [s, setS] = useState({ text: "", error: null, loading: false, first: true });
+  const cur = useRef(id); cur.current = id;
+  const read = useCallback(async () => {
+    if (!id) return;
+    setS((o) => ({ ...o, loading: true }));
+    try {
+      const j = await api("/api/terminal?id=" + encodeURIComponent(id));
+      if (cur.current === id) setS((o) => ({ text: j.text || "(空屏)", error: null, loading: false, first: !o.text }));
+    } catch (err) { if (cur.current === id) setS((o) => ({ ...o, error: err.message, loading: false })); }
+  }, [id]);
+  useEffect(() => { setS({ text: "", error: null, loading: Boolean(id), first: true }); read(); }, [read]);
+  useEffect(() => { if (!auto || !id) return; const t = setInterval(() => { if (!document.hidden) read(); }, POLL_MS); return () => clearInterval(t); }, [auto, read]);
+  return { ...s, read };
+}
+
+export function copyText(text) {
+  if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+  const ta = Object.assign(document.createElement("textarea"), { value: text, readOnly: true });
+  ta.style.cssText = "position:fixed;opacity:0";
+  document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, text.length);
+  const ok = document.execCommand("copy"); ta.remove();
+  return ok ? Promise.resolve() : Promise.reject(new Error("execCommand copy refused"));
+}
