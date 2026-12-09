@@ -2,7 +2,7 @@
 import { pruneSnooze, setSnoozeEntry } from "../../mods/spec01-panel/panel.js";
 
 // Snooze lives in localStorage under one key, the same {thread: untilMs} map Herdr keeps in snooze.json.
-// Every read and write prunes what has expired, so a lapsed entry rebounds to 待决 by itself.
+// Every read and write prunes what has expired, so a lapsed entry rebounds to Inbox by itself.
 export const SNOOZE_KEY = "loomr.snooze";
 export function snoozeStore(storage, key = SNOOZE_KEY) {
   const read = (now = Date.now()) => pruneSnooze(storage.getItem(key), now);

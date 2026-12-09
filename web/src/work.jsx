@@ -1,11 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { AlarmClock, ArrowUpRight, ChevronDown, ChevronUp, Copy, GitCommitHorizontal, Inbox, Link2, ListTree, Quote, Reply, RotateCcw, RotateCw, SquareTerminal, X } from "lucide-react";
+import { AlarmClock, ArrowUpRight, ChevronDown, ChevronUp, Copy, GitCommitHorizontal, Inbox, Link2, ListTree, Quote, RotateCcw, RotateCw, SquareTerminal, X } from "lucide-react";
 import { pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, snoozeLeft, SNOOZE_1D_MS, SNOOZE_3D_MS, taskStatus, eventBodyText, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, postByline, summaryOf, SUMMARY_CHARS, plain, ACTION, choicesOf, age, clip, hrefOf } from "../../mods/spec01-panel/panel.js";
 import { Badge, Button, buttonVariants, Card, ScrollArea, Sheet, SheetClose, SheetContent, Skeleton, cn } from "./ui.jsx";
 import { Body, DecisionOptions, Dot, Empty, Markdown, Mono, ReplyBox, TermBadge } from "./bits.jsx";
 import { useTerminal } from "./data.js";
 
-const BLOCKED = { awaiting_approval: ["warning", "待批准"], needs_input: ["info", "需要输入"] };
+const BLOCKED = { awaiting_approval: ["warning", "Approval"], needs_input: ["info", "Needs input"] };
 const TASK_TONE = { blocked: "destructive", working: "success", done: "info", idle: "secondary" };
 const KIND_TONE = { blocked: "text-rose-600 dark:text-rose-400 font-medium", evidence: "text-emerald-700 dark:text-emerald-400 font-medium", decision: "text-violet-700 dark:text-violet-400 font-medium" };
 const GROUP_STEP = 25;
@@ -23,8 +23,8 @@ export function Pending({ threads, events, act, away }) {
   const parked = pendingOf(threads).length - shown.length;
   if (!shown.length) return (
     <div className="flex min-w-0 flex-col items-center gap-2.5">
-      <Empty icon={Inbox} title="没有待决" hint={away ? `其他项目有 ${away} 个待决 · 切到「全部项目」查看` : "worker 卡住求助时会出现在这里。"} />
-      {parked > 0 && <button type="button" data-goto-snoozed onClick={act.showSnoozed} className={ACTION_BTN}>另有 {parked} 项已延后 · 查看</button>}
+      <Empty icon={Inbox} title="No pending decisions" hint={away ? `${away} pending in other projects · switch to All` : "Workers show up here when they need you."} />
+      {parked > 0 && <button type="button" data-goto-snoozed onClick={act.showSnoozed} className={ACTION_BTN}>{parked} snoozed · View</button>}
     </div>
   );
   return shown.map((t) => {
@@ -51,10 +51,10 @@ export function Pending({ threads, events, act, away }) {
         <DecisionOptions choices={choicesOf(t)} disabled={act.busy} onPick={(text) => act.send(t.thread, text)} />
         <div data-pending-reply className="min-w-0"><ReplyBox thread={t.thread} act={act} /></div>
         <div data-pending-actions className="-mx-1.5 -mt-1 flex min-w-0 items-center gap-1">
-          <Act icon={Quote} data-cite={t.thread} title="引用到 1v1 对话输入框" onClick={() => act.cite(t)}>引用</Act>
+          <Act icon={Quote} data-cite={t.thread} title="Quote into the ORCH · 1v1 composer" onClick={() => act.cite(t)}>Quote</Act>
           <div className="ml-auto flex shrink-0 items-center gap-0.5">
-            <Act icon={AlarmClock} data-snooze="1d" title="1 天内不再出现在待决，到期自动回弹" onClick={() => act.snooze(t, SNOOZE_1D_MS, "1天")}>延后 1天</Act>
-            <Act icon={AlarmClock} data-snooze="3d" title="3 天内不再出现在待决，到期自动回弹" onClick={() => act.snooze(t, SNOOZE_3D_MS, "3天")}>延后 3天</Act>
+            <Act icon={AlarmClock} data-snooze="1d" title="Snooze 1 day: hidden from Inbox, back when it expires" onClick={() => act.snooze(t, SNOOZE_1D_MS, "1d")}>1d</Act>
+            <Act icon={AlarmClock} data-snooze="3d" title="Snooze 3 days: hidden from Inbox, back when it expires" onClick={() => act.snooze(t, SNOOZE_3D_MS, "3d")}>3d</Act>
           </div>
         </div>
       </Card>
@@ -62,7 +62,8 @@ export function Pending({ threads, events, act, away }) {
   });
 }
 
-function Pin({ a, act }) {
+// tools=false (Threads cards): the link itself opens; no Copy / Open buttons beside it.
+function Pin({ a, act, tools = true }) {
   const href = hrefOf(a.url);
   return (
     <div data-pin className="flex w-full min-w-0 items-center gap-2 rounded-lg border border-border/80 bg-muted/40 py-1.5 pr-1.5 pl-2.5 transition-colors hover:bg-muted/70">
@@ -72,15 +73,15 @@ function Pin({ a, act }) {
         {href ? <a href={href} target="_blank" rel="noopener noreferrer" title={a.url} className="truncate font-mono text-[11px] text-muted-foreground hover:text-foreground hover:underline">{a.url}</a>
           : <span title={a.url} className="truncate font-mono text-[11px] text-muted-foreground">{a.url}</span>}
       </div>
-      <div className="flex shrink-0 items-center gap-0.5">
-        <Button variant="ghost" size="icon-xs" title="复制" aria-label="复制链接" onClick={() => act.copy(a.url)}><Copy /></Button>
-        {href && <a href={href} target="_blank" rel="noopener noreferrer" title="打开" aria-label="打开链接" className={cn(buttonVariants({ variant: "ghost", size: "icon-xs" }))}><ArrowUpRight /></a>}
-      </div>
+      {tools && <div className="flex shrink-0 items-center gap-0.5">
+        <Button variant="ghost" size="icon-xs" title="Copy" aria-label="Copy link" onClick={() => act.copy(a.url)}><Copy /></Button>
+        {href && <a href={href} target="_blank" rel="noopener noreferrer" title="Open" aria-label="Open link" className={cn(buttonVariants({ variant: "ghost", size: "icon-xs" }))}><ArrowUpRight /></a>}
+      </div>}
     </div>
   );
 }
 
-export const Evidence = ({ ev, act }) => {
+export const Evidence = ({ ev, act, tools = true }) => {
   const url = evidenceUrl(ev);
   return (
     <div className="min-w-0 overflow-hidden rounded-lg border border-border/80 bg-subtle font-mono text-xs">
@@ -94,17 +95,17 @@ export const Evidence = ({ ev, act }) => {
       {(ev.summary || url) && (
         <div className="flex min-w-0 flex-col gap-1.5 border-t border-border/70 px-3 py-2 font-sans text-[12.5px] text-muted-foreground">
           {ev.summary && <span className="min-w-0 break-words [overflow-wrap:anywhere]">{plain(ev.summary)}</span>}
-          {url && <Pin a={{ url }} act={act} />}
+          {url && <Pin a={{ url }} act={act} tools={tools} />}
         </div>
       )}
     </div>
   );
 };
 
-const SEARCH_ORDER = [["needsYou", "待决"], ["inProgress", "进行中"], ["recent", "最近成果"], ["stalled", "停滞待确认"], ["snoozed", "已延后"], ["archived", "更早成果"], ["queued", "待启动"]];
-const FOLDED = [["stalled", "停滞待确认"], ["snoozed", "已延后"], ["archived", "更早成果"], ["queued", "待启动"]];
+const SEARCH_ORDER = [["needsYou", "Inbox"], ["inProgress", "Active"], ["recent", "Recent"], ["stalled", "Stalled"], ["snoozed", "Snoozed"], ["archived", "Older"], ["queued", "Queued"]];
+const FOLDED = [["stalled", "Stalled"], ["snoozed", "Snoozed"], ["archived", "Older"], ["queued", "Queued"]];
 
-// The 交付物 tab: Herdr's deliverableGroups projection. 进行中 and 最近成果 open, the rest folded; 5 rows per group until 展开.
+// The Threads tab: Herdr's deliverableGroups projection. Active and Recent open, the rest folded; 5 rows per group until Show more.
 export function Deliverables({ threads, events, repo, q, act }) {
   const groups = useMemo(() => deliverableGroups(threads, events, { now: act.now, snoozed: act.snoozed, query: q }), [threads, events, act.now, act.snoozed, q]);
   const [limits, setLimits] = useState({});
@@ -141,12 +142,12 @@ export function Deliverables({ threads, events, repo, q, act }) {
             </Card>
             {rest > 0 && (
               <Button type="button" variant="ghost" size="sm" data-group-more={key} onClick={() => bumpLimit(key)} className="w-full justify-center bg-muted/45 text-xs text-muted-foreground">
-                展开其余 {rest} 项
+                Show more
               </Button>
             )}
             {rest === 0 && expandedMore && (
               <Button type="button" variant="ghost" size="xs" onClick={() => resetLimit(key)} className="w-full justify-center text-xs text-muted-foreground">
-                收起至前 {GROUP_ROWS} 项
+                Show less
               </Button>
             )}
           </>
@@ -155,15 +156,15 @@ export function Deliverables({ threads, events, repo, q, act }) {
     );
   };
 
-  if (searching) return groups.total ? <>{SEARCH_ORDER.map(([k, title]) => section(k, title))}</> : <Empty icon={ListTree} title="没有匹配的交付物" hint="试试换个关键词，或清空搜索。" />;
+  if (searching) return groups.total ? <>{SEARCH_ORDER.map(([k, title]) => section(k, title))}</> : <Empty icon={ListTree} title="No matching threads" hint="Try another word, or clear the search." />;
   const primary = groups.inProgress.length + groups.recent.length;
   const folded = FOLDED.reduce((n, [k]) => n + groups[k].length, 0);
-  if (!primary && !folded) return <Empty icon={ListTree} title="暂无交付物" />;
+  if (!primary && !folded) return <Empty icon={ListTree} title="No threads yet" />;
   return (
     <>
-      {section("inProgress", "进行中")}
-      {section("recent", "最近成果")}
-      {!primary && <p className="text-center text-xs text-muted-foreground">暂无进行中或最近 48 小时成果</p>}
+      {section("inProgress", "Active")}
+      {section("recent", "Recent")}
+      {!primary && <p className="text-center text-xs text-muted-foreground">Nothing active or done in the last 48h</p>}
       {FOLDED.map(([k, title]) => section(k, title, true))}
     </>
   );
@@ -171,18 +172,17 @@ export function Deliverables({ threads, events, repo, q, act }) {
 
 function TaskCard({ c, group, events, showRepo, act }) {
   const { thread: t, event: e, count, matchedHistory } = c;
-  const [replying, setReplying] = useState(false);
   const [histLimit, setHistLimit] = useState(HISTORY_PAGE);
   const open = act.open.has(t.thread), term = t.terminal || (e?.role === "worker" ? e.terminal : null);
   const grp = group ?? c.group ?? null;
   const isStalled = grp === "stalled" && !c.matched;
   const parked = grp === "snoozed" && Boolean(c.snoozedUntil);
   const st = parked ? { label: snoozeLeft(c.snoozedUntil, Date.now()), tone: "idle" }
-    : grp === "recent" && !String(t.status).startsWith("VERIFIED") ? { label: "有成果", tone: "done" }
+    : grp === "recent" && !String(t.status).startsWith("VERIFIED") ? { label: "Done", tone: "done" }
     : taskStatus(t.status);
-  const stVariant = st.label === "停滞" ? "warning" : TASK_TONE[st.tone];
+  const stVariant = st.label === "Stalled" ? "warning" : TASK_TONE[st.tone];
   const rawBody = isStalled
-    ? [`目标：${c.goalText || t.title || t.thread}`, c.progressText ? `末条进展：${c.progressText}` : null].filter(Boolean).join(" · ")
+    ? [`Goal: ${c.goalText || t.title || t.thread}`, c.progressText ? `Last: ${c.progressText}` : null].filter(Boolean).join(" · ")
     : (e ? eventBodyText(e) : (t.blocked_reason ? plain(t.blocked_reason) : ""));
   const sum = rawBody ? summaryOf(rawBody, SUMMARY_CHARS) : { text: "", full: "", clipped: false };
   const full = e ? act.bodies[e.id] : undefined;
@@ -210,7 +210,7 @@ function TaskCard({ c, group, events, showRepo, act }) {
           {full != null ? (
             <>
               <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
-                {matchedHistory && <span className="inline-flex items-center rounded bg-accent/12 px-1.5 py-px text-[10.5px] font-medium text-accent">命中 · {age(e.ts, act.now)}</span>}
+                {matchedHistory && <span className="inline-flex items-center rounded bg-accent/12 px-1.5 py-px text-[10.5px] font-medium text-accent">Match · {age(e.ts, act.now)}</span>}
                 <span className="font-medium text-foreground/80">{postByline(e)}</span>
                 <span className="text-muted-foreground/45">·</span>
                 <span className={cn(KIND_TONE[e.kind])}>{ACTION[e.kind] ?? e.kind}</span>
@@ -219,7 +219,7 @@ function TaskCard({ c, group, events, showRepo, act }) {
             </>
           ) : (
             <p data-stream-latest className="min-w-0 text-[13px] leading-relaxed text-muted-foreground break-words [overflow-wrap:anywhere]">
-              {matchedHistory && <span className="mr-1.5 inline-flex items-center rounded bg-accent/12 px-1.5 py-px align-middle text-[10.5px] font-medium text-accent">命中 · {age(e.ts, act.now)}</span>}
+              {matchedHistory && <span className="mr-1.5 inline-flex items-center rounded bg-accent/12 px-1.5 py-px align-middle text-[10.5px] font-medium text-accent">Match · {age(e.ts, act.now)}</span>}
               {e && (
                 <>
                   <span className="font-medium text-foreground/80">{postByline(e)}</span>
@@ -232,14 +232,14 @@ function TaskCard({ c, group, events, showRepo, act }) {
           )}
           {canExpandBody && (
             <button type="button" onClick={() => act.expand(e.id)} className="inline-flex w-fit shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap text-xs font-medium text-muted-foreground transition-colors hover:text-foreground max-lg:min-h-9">
-              {full != null ? <><ChevronUp className="size-3.5 shrink-0" />收起</> : <><ChevronDown className="size-3.5 shrink-0" />展开全文{e.body_ref ? " · " + e.body_ref.bytes + "B" : ""}</>}
+              {full != null ? <><ChevronUp className="size-3.5 shrink-0" />Show less</> : <><ChevronDown className="size-3.5 shrink-0" />Show more{e.body_ref ? " · " + e.body_ref.bytes + "B" : ""}</>}
             </button>
           )}
         </div>
       )}
 
-      {e?.evidence && <Evidence ev={e.evidence} act={act} />}
-      {extraArtifacts.length > 0 && <div className="flex min-w-0 flex-col gap-1.5">{extraArtifacts.map((a) => <Pin key={a.url + a.ts} a={a} act={act} />)}</div>}
+      {e?.evidence && <Evidence ev={e.evidence} act={act} tools={false} />}
+      {extraArtifacts.length > 0 && <div className="flex min-w-0 flex-col gap-1.5">{extraArtifacts.map((a) => <Pin key={a.url + a.ts} a={a} act={act} tools={false} />)}</div>}
 
       <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 pt-0.5 text-xs text-muted-foreground">
         {term && <TermBadge id={term} prefix="@" onPeek={act.peek} />}
@@ -248,19 +248,15 @@ function TaskCard({ c, group, events, showRepo, act }) {
             className={cn("inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs transition-colors hover:bg-muted/75 hover:text-foreground max-lg:h-8",
               open ? "font-medium text-foreground" : "text-muted-foreground")}>
             <ListTree className="size-3.5 shrink-0" />
-            <span>{open ? `收起 · ${count} 条记录` : `${count} 条记录`}</span>
+            <span>{open ? `Hide · ${count} events` : `${count} events`}</span>
           </button>
         )}
         {showRepo && <Mono className="max-w-[35%] truncate text-[11px] text-muted-foreground/75">{t.repo}</Mono>}
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
-          <Act icon={Quote} data-cite={t.thread} title="引用到 1v1 对话输入框" onClick={() => act.cite(t)}>引用</Act>
-          {parked
-            ? <Act icon={RotateCcw} data-unsnooze={t.thread} title="立刻回到待决" onClick={() => act.unsnooze(t)} className="text-foreground">取消延后</Act>
-            : <Act icon={Reply} data-reply-toggle={t.thread} onClick={() => setReplying(!replying)} className={cn(replying && "font-medium text-foreground")}>{replying ? "收起" : "回复"}</Act>}
+          <Act icon={Quote} data-cite={t.thread} title="Quote into the ORCH · 1v1 composer" onClick={() => act.cite(t)}>Quote</Act>
+          {parked && <Act icon={RotateCcw} data-unsnooze={t.thread} title="Back to Inbox now" onClick={() => act.unsnooze(t)} className="text-foreground">Unsnooze</Act>}
         </div>
       </div>
-
-      {replying && <ReplyBox thread={t.thread} act={act} placeholder={`回复 ${t.thread} · 回车发送`} autoFocus onSent={() => setReplying(false)} />}
 
       {open && hist && (
         <div data-history-panel={t.thread} className="flex min-w-0 flex-col gap-3 rounded-lg border border-border/80 bg-subtle p-3">
@@ -278,7 +274,7 @@ function TaskCard({ c, group, events, showRepo, act }) {
                     <Mono className="ml-auto shrink-0 whitespace-nowrap">{age(ev.ts, act.now)}</Mono>
                   </div>
                   {(text || ev.body_ref) && <Body e={ev} shown={clip(text, 280)} act={act} />}
-                  {ev.evidence && <Evidence ev={ev.evidence} act={act} />}
+                  {ev.evidence && <Evidence ev={ev.evidence} act={act} tools={false} />}
                 </li>
               );
             })}
@@ -287,7 +283,7 @@ function TaskCard({ c, group, events, showRepo, act }) {
             <Button type="button" variant="ghost" size="xs" data-history-more={t.thread}
               onClick={() => setHistLimit((n) => n + HISTORY_STEP)}
               className="w-full justify-center text-muted-foreground hover:text-foreground max-lg:h-9">
-              更早（还有 {hist.rest} 条）
+              Older ({hist.rest} more)
             </Button>
           )}
         </div>
@@ -301,18 +297,18 @@ export function TerminalSheet({ id, onClose }) {
   useEffect(() => { const v = pre.current; if (v) v.scrollTop = v.scrollHeight; }, [s.text]);
   return (
     <Sheet open={Boolean(id)} onOpenChange={(o) => !o && onClose()}>
-      <SheetContent title={"终端 " + id}>
+      <SheetContent title={"Terminal " + id}>
         <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4">
-          <SquareTerminal className="size-4 shrink-0 text-muted-foreground" /><span className="whitespace-nowrap text-sm font-semibold">终端</span>
-          <Badge appearance="outline" className="font-mono">{id}</Badge><Mono className="hidden whitespace-nowrap sm:inline">hc read · 只读</Mono>
+          <SquareTerminal className="size-4 shrink-0 text-muted-foreground" /><span className="whitespace-nowrap text-sm font-semibold">Terminal</span>
+          <Badge appearance="outline" className="font-mono">{id}</Badge><Mono className="hidden whitespace-nowrap sm:inline">hc read · read-only</Mono>
           <div className="ml-auto flex shrink-0 items-center gap-1">
-            <Button variant="outline" size="xs" onClick={s.read} disabled={s.loading}><RotateCw className={cn(s.loading && "animate-spin")} />刷新</Button>
-            <SheetClose asChild><Button variant="ghost" size="icon-sm" aria-label="关闭"><X /></Button></SheetClose>
+            <Button variant="outline" size="xs" onClick={s.read} disabled={s.loading}><RotateCw className={cn(s.loading && "animate-spin")} />Refresh</Button>
+            <SheetClose asChild><Button variant="ghost" size="icon-sm" aria-label="Close"><X /></Button></SheetClose>
           </div>
         </div>
         <ScrollArea ref={pre} className="min-h-0 flex-1 bg-[#0c0e13]">
           {s.loading && !s.text ? <div className="flex flex-col gap-2 p-4">{[80, 65, 90, 40, 70].map((w) => <Skeleton key={w} className="h-3 bg-zinc-800" style={{ width: w + "%" }} />)}</div>
-            : s.error ? <div className="p-4 font-mono text-xs text-rose-400">读取失败 · {s.error}</div>
+            : s.error ? <div className="p-4 font-mono text-xs text-rose-400">Read failed · {s.error}</div>
             : <pre className="p-4 font-mono text-xs leading-[1.55] whitespace-pre text-zinc-200">{s.text}</pre>}
         </ScrollArea>
       </SheetContent>

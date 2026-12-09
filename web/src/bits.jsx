@@ -21,7 +21,7 @@ export function TermBadge({ id, onPeek, prefix = "" }) {
   const cls = "inline-flex h-5.5 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border border-border px-1.5 font-mono text-[11px] leading-none text-muted-foreground";
   if (!TERM_RE.test(id ?? "")) return <span className={cls}>{prefix}{id}</span>;
   return (
-    <button type="button" title="查看终端画面" onClick={() => onPeek(id)} className={cn(cls, "cursor-pointer bg-background transition-colors hover:border-border-strong hover:text-foreground max-lg:h-8")}>
+    <button type="button" title="Peek terminal" onClick={() => onPeek(id)} className={cn(cls, "cursor-pointer bg-background transition-colors hover:border-border-strong hover:text-foreground max-lg:h-8")}>
       <SquareTerminal className="size-3 shrink-0" />{prefix}{id}
     </button>
   );
@@ -41,7 +41,7 @@ export function DecisionOptions({ choices, disabled, onPick }) {
               : "border-border bg-background/80 text-foreground/90 hover:border-border-strong hover:bg-muted/60 dark:bg-background/35 dark:hover:bg-muted/60",
           )}>
           <span className="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{c.label}</span>
-          {c.recommended && <span className="mt-0.5 inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-[#4f5bc4] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-white dark:bg-[#5c67d6]">推荐</span>}
+          {c.recommended && <span className="mt-0.5 inline-flex shrink-0 items-center whitespace-nowrap rounded-full bg-[#4f5bc4] px-1.5 py-0.5 text-[10px] leading-none font-semibold text-white dark:bg-[#5c67d6]">Recommended</span>}
         </button>
       ))}
     </div>
@@ -55,20 +55,20 @@ export function Body({ e, shown, act, markdown = true }) {
       {text ? (markdown || full != null ? <Markdown text={text} /> : <p className="min-w-0 text-[13.5px] leading-relaxed break-words whitespace-pre-wrap">{text}</p>) : null}
       {(folded || full != null) && (
         <button type="button" onClick={() => act.expand(e.id)} className="inline-flex w-fit shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap text-xs font-medium text-muted-foreground transition-colors hover:text-foreground max-lg:min-h-9">
-          {full != null ? <><ChevronUp className="size-3.5 shrink-0" />收起</> : <><ChevronDown className="size-3.5 shrink-0" />展开全文{e.body_ref ? " · " + e.body_ref.bytes + "B" : ""}</>}
+          {full != null ? <><ChevronUp className="size-3.5 shrink-0" />Show less</> : <><ChevronDown className="size-3.5 shrink-0" />Show more{e.body_ref ? " · " + e.body_ref.bytes + "B" : ""}</>}
         </button>
       )}
     </div>
   );
 }
 
-export function ReplyBox({ thread, act, placeholder = "自定义回复 · 回车发送", autoFocus, onSent }) {
+export function ReplyBox({ thread, act, placeholder = "Custom reply · Enter to send", autoFocus, onSent }) {
   const [text, setText] = useState(act.drafts[thread] ?? "");
   const change = (v) => { setText(v); act.drafts[thread] = v; };
   return (
     <form className="flex min-w-0 items-center gap-1.5" onSubmit={async (ev) => { ev.preventDefault(); if (await act.send(thread, text)) { change(""); onSent?.(); } }}>
-      <Input name="text" value={text} onChange={(ev) => change(ev.target.value)} placeholder={placeholder} enterKeyHint="send" autoFocus={autoFocus} aria-label={"回复 " + thread} className="h-8 min-w-0 flex-1 max-lg:h-10" />
-      <Button type="submit" variant="outline" size="sm" disabled={act.busy || !text.trim()} className="h-8 shrink-0 whitespace-nowrap px-2.5 max-lg:h-10"><CornerDownLeft className="size-3.5" />发送</Button>
+      <Input name="text" value={text} onChange={(ev) => change(ev.target.value)} placeholder={placeholder} enterKeyHint="send" autoFocus={autoFocus} aria-label={"Reply to " + thread} className="h-8 min-w-0 flex-1 max-lg:h-10" />
+      <Button type="submit" variant="outline" size="sm" disabled={act.busy || !text.trim()} className="h-8 shrink-0 whitespace-nowrap px-2.5 max-lg:h-10"><CornerDownLeft className="size-3.5" />Send</Button>
     </form>
   );
 }

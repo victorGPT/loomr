@@ -9,7 +9,7 @@ import { Evidence } from "./work.jsx";
 const SHELLS = new Set(["zsh", "bash", "sh", "fish", "nu", "pwsh", "tmux"]);
 const AGENT = { "claude-code": "claude", antigravity: "agy" };
 const TONE = { blocked: "destructive", working: "success", done: "info", idle: "secondary" };
-const ASK = { awaiting_approval: "待批准", needs_input: "需要输入" };
+const ASK = { awaiting_approval: "Approval", needs_input: "Needs input" };
 export const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export const isShell = (t) => !t.thread && SHELLS.has(t.agent);
 export const agentOf = (a) => AGENT[a] ?? a;
@@ -56,20 +56,20 @@ export function Sidebar({ data, repo, chat, focus, setFocus, pickRepo }) {
   };
 
   return (
-    <aside aria-label="项目与进程" className="flex min-h-0 min-w-0 flex-col overflow-hidden border-r border-border bg-subtle">
+    <aside aria-label="Projects and live terminals" className="flex min-h-0 min-w-0 flex-col overflow-hidden border-r border-border bg-subtle">
       <ScrollArea className="min-h-0 flex-1">
         <div className="flex min-w-0 flex-col gap-4 p-2">
-          <Section title="项目">{project("", "全部项目")}{projects.map((r) => project(r, r))}</Section>
-          <Section title="实时进程" aside={
+          <Section title="Projects">{project("", "All")}{projects.map((r) => project(r, r))}</Section>
+          <Section title="Live" aside={
             <button type="button" aria-pressed={shells} onClick={() => setShells(!shells)} className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded px-1 py-0.5 text-[11px] font-normal text-muted-foreground transition-colors hover:text-foreground">
               <span className={cn("relative h-3 w-5 shrink-0 rounded-full transition-colors", shells ? "bg-foreground/75" : "bg-foreground/15")}>
                 <span className={cn("absolute top-0.5 size-2 rounded-full bg-background transition-all", shells ? "left-2.5" : "left-0.5")} />
               </span>
-              显示 Shell{hidden ? " " + hidden : ""}
+              Show shell{hidden ? " " + hidden : ""}
             </button>
           }>
             <button type="button" data-orchestrator onClick={() => setFocus(null)} className={cn(rowCls(!focus), "h-8.5")}>
-              <Bot className="size-3.5 shrink-0 opacity-75" /><span className="min-w-0 flex-1 truncate">编排者 · 1v1</span>
+              <Bot className="size-3.5 shrink-0 opacity-75" /><span className="min-w-0 flex-1 truncate">ORCH · 1v1</span>
               <Mono className="shrink-0 text-[10.5px]">{chat.agent}</Mono><Dot led={chatLed} />
             </button>
             <div className="mt-1 flex min-w-0 flex-col gap-0.5">
@@ -90,7 +90,7 @@ export function Sidebar({ data, repo, chat, focus, setFocus, pickRepo }) {
                   </span>
                 </button>
               ))}
-              {!tree.length && <p className="px-2 py-2.5 text-xs leading-relaxed text-muted-foreground">{terms.length ? "当前项目没有 live 进程" : "hc 没有 live 终端（或 hc 不可用）"}</p>}
+              {!tree.length && <p className="px-2 py-2.5 text-xs leading-relaxed text-muted-foreground">{terms.length ? "No live terminals in this project" : "No live hc terminals (or hc is unavailable)"}</p>}
             </div>
           </Section>
         </div>
@@ -109,30 +109,30 @@ const Meta = ({ e, act, children }) => (
 );
 
 const STEP_STYLE = {
-  evidence: { cls: "gap-2.5 border-emerald-500/25 bg-emerald-500/[0.04]", badge: (e) => <Badge variant="success"><CheckCircle2 />验收证据</Badge> },
-  decision: { cls: "gap-2 border-violet-500/25 bg-violet-500/[0.03]", badge: (e) => <Badge variant="violet"><Gavel />{e.role === "orchestrator" ? "编排者决策" : "决策"}</Badge> },
-  reply: { cls: "gap-2 border-violet-500/25 bg-violet-500/[0.03]", badge: () => <Badge variant="violet"><Gavel />回复</Badge> },
-  progress: { cls: "gap-2 border-border bg-card", badge: () => <Badge variant="info"><Activity />进展</Badge> },
+  evidence: { cls: "gap-2.5 border-emerald-500/25 bg-emerald-500/[0.04]", badge: (e) => <Badge variant="success"><CheckCircle2 />Evidence</Badge> },
+  decision: { cls: "gap-2 border-violet-500/25 bg-violet-500/[0.03]", badge: (e) => <Badge variant="violet"><Gavel />{e.role === "orchestrator" ? "Orch decision" : "Decision"}</Badge> },
+  reply: { cls: "gap-2 border-violet-500/25 bg-violet-500/[0.03]", badge: () => <Badge variant="violet"><Gavel />Reply</Badge> },
+  progress: { cls: "gap-2 border-border bg-card", badge: () => <Badge variant="info"><Activity />Progress</Badge> },
 };
 
 function Step({ e, th, open, act }) {
   if (e.kind === "dispatch") return (
     <li data-kind="dispatch" className="flex min-w-0 items-center gap-2 rounded-lg bg-muted/45 px-3 py-2 text-xs text-muted-foreground">
-      <Send className="size-3.5 shrink-0 opacity-70" /><span className="shrink-0 whitespace-nowrap font-medium text-foreground/80">派发</span>
+      <Send className="size-3.5 shrink-0 opacity-70" /><span className="shrink-0 whitespace-nowrap font-medium text-foreground/80">Dispatched</span>
       <Mono className="shrink-0 whitespace-nowrap">→ {e.assignee?.worker ?? "?"}{e.assignee?.terminal ? " @" + e.assignee.terminal : ""}</Mono>
-      {e.body && <span className="min-w-0 flex-1 truncate" title={plain(e.body)}>· 验收 {clip(plain(e.body), 120)}</span>}
+      {e.body && <span className="min-w-0 flex-1 truncate" title={plain(e.body)}>· accept {clip(plain(e.body), 120)}</span>}
       <Mono className="ml-auto shrink-0 whitespace-nowrap">{age(e.ts, act.now)}</Mono>
     </li>
   );
   if (e.kind === "reply" && e.role === "human") return (
     <li data-kind="reply" className="flex min-w-0 flex-col items-end gap-1">
-      <Mono>你 · {age(e.ts, act.now)}</Mono>
+      <Mono>You · {age(e.ts, act.now)}</Mono>
       <div className="max-w-[84%] min-w-0 rounded-2xl rounded-br-sm bg-muted px-3.5 py-2 text-[13.5px] leading-relaxed break-words"><Body e={e} shown={e.body ?? ""} act={act} /></div>
     </li>
   );
   if (e.kind === "blocked") return (
     <li data-kind="blocked" className={cn("flex min-w-0 flex-col gap-3 rounded-xl border p-4", open ? "border-rose-500/35 bg-rose-500/[0.045]" : "border-border bg-card opacity-80")}>
-      <Meta e={e} act={act}><Badge variant={open ? "destructive" : "secondary"}><CircleAlert />{open ? "待决 · " + (ASK[e.blocked_kind] ?? "需要输入") : "已答复的待决"}</Badge></Meta>
+      <Meta e={e} act={act}><Badge variant={open ? "destructive" : "secondary"}><CircleAlert />{open ? "Inbox · " + (ASK[e.blocked_kind] ?? "Needs input") : "Answered"}</Badge></Meta>
       <Body e={e} shown={e.body ?? ""} act={act} />
       <DecisionOptions choices={e.options ?? []} disabled={!open || act.busy} onPick={(label) => act.send(th.thread, label)} />
     </li>
@@ -171,16 +171,16 @@ export function WorkerView({ id, data, onBack, act }) {
   const procRows = [["address", term.address], ["agent", agentOf(term.agent)], ["status", term.status], ["cwd", term.cwd], ["turn", term.turn], ["where", term.where]].filter(([, v]) => v != null && v !== "");
 
   return (
-    <section aria-label="Worker 视图" data-worker={id} className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+    <section aria-label="Worker view" data-worker={id} className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3 lg:px-4">
-        <Button variant="ghost" size="xs" onClick={onBack} aria-label="返回编排者" className="-ml-1 shrink-0 whitespace-nowrap"><ArrowLeft />编排者</Button>
+        <Button variant="ghost" size="xs" onClick={onBack} aria-label="Back to Orch" className="-ml-1 shrink-0 whitespace-nowrap"><ArrowLeft />ORCH</Button>
         <span className="h-3.5 w-px shrink-0 bg-border" /><Dot led={led} />
         <div className="flex min-w-0 flex-1 items-center gap-2" title={term.cwd ? `${term.name || id} · ${term.cwd}` : term.name || id}>
           <span className="min-w-0 truncate text-[13px] font-semibold tracking-tight">{term.name || id}</span>
           <Mono className="shrink-0">{id}</Mono>
           {term.agent && <Badge variant="secondary" className="hidden font-mono text-[10.5px] sm:inline-flex">{agentOf(term.agent)}</Badge>}
         </div>
-        <Button variant="ghost" size="xs" onClick={() => act.term(id)} className="shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground"><SquareTerminal />看终端</Button>
+        <Button variant="ghost" size="xs" onClick={() => act.term(id)} className="shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground"><SquareTerminal />Terminal</Button>
       </div>
 
       <ScrollArea ref={view} className="min-h-0 flex-1">
@@ -189,15 +189,15 @@ export function WorkerView({ id, data, onBack, act }) {
             <>
               <Card data-goal className="flex min-w-0 flex-col gap-3 p-4">
                 <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium text-muted-foreground"><Target className="size-3.5" />任务目标</span>
+                  <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium text-muted-foreground"><Target className="size-3.5" />Goal</span>
                   <Badge variant={TONE[statusLed(th.status)]} className="font-mono">{th.status}</Badge>
                   <Mono className="min-w-0 truncate text-foreground/80">{th.thread}</Mono>
-                  <Mono className="ml-auto shrink-0 whitespace-nowrap">#{th.repo} · 更新 {age(th.updated, act.now)}</Mono>
+                  <Mono className="ml-auto shrink-0 whitespace-nowrap">#{th.repo} · updated {age(th.updated, act.now)}</Mono>
                 </div>
                 <h2 className="text-[15.5px] leading-snug font-semibold tracking-tight break-words [overflow-wrap:anywhere]">{th.title ?? th.thread}</h2>
                 {intent?.body && <div className="min-w-0 border-t border-border/70 pt-3"><Body e={intent} shown={intent.body} act={act} /></div>}
               </Card>
-              <ol aria-label="执行时间线" className="flex min-w-0 flex-col gap-3">
+              <ol aria-label="Timeline" className="flex min-w-0 flex-col gap-3">
                 {events.filter((e) => e !== intent).map((e) => <Step key={e.id} e={e} th={th} open={e === open} act={act} />)}
               </ol>
             </>
@@ -210,15 +210,15 @@ export function WorkerView({ id, data, onBack, act }) {
               <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[13px]">
                 {procRows.map(([k, v]) => [<dt key={k} className="font-mono text-xs leading-5 text-muted-foreground">{k}</dt>, <dd key={k + "v"} className="min-w-0 truncate font-mono text-xs leading-5" title={String(v)}>{String(v)}</dd>])}
               </dl>
-              <p className="text-xs leading-relaxed text-muted-foreground">独立运行在 Herdr Core，未绑定 Loomr 线程。下面的输入框直接发到它的终端；要看原始画面点「看终端」。</p>
-              <Button variant="outline" size="sm" className="w-fit" onClick={() => act.term(term.address)}><SquareTerminal className="size-3.5" />看终端</Button>
+              <p className="text-xs leading-relaxed text-muted-foreground">Runs on its own in Herdr Core, not bound to a Loomr thread. The box below types straight into its terminal; open Terminal for the raw screen.</p>
+              <Button variant="outline" size="sm" className="w-fit" onClick={() => act.term(term.address)}><SquareTerminal className="size-3.5" />Terminal</Button>
             </Card>
           )}
         </div>
       </ScrollArea>
 
       <div className="shrink-0 px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:px-6 lg:pb-4">
-        <Composer label={`对 ${term.name || id} 说`} placeholder={th ? `回复 ${th.thread} · 送达终端并记入时间线` : `直接发到终端 ${id}`} onSend={(text) => (th ? act.send(th.thread, text) : act.sendTerm(id, text))} />
+        <Composer label={`Message ${term.name || id}`} placeholder={th ? `Reply to ${th.thread} · sent to the terminal and logged` : `Send to terminal ${id}`} onSend={(text) => (th ? act.send(th.thread, text) : act.sendTerm(id, text))} />
       </div>
     </section>
   );

@@ -81,8 +81,8 @@ export function agentTitle(a, k, { orchestrator = false, space = null } = {}) {
 export const tabTitle = (tab, lead, k, opts) => (tab.named && realName(tab.name, [lead?.program?.name, lead?.app])) || (lead ? agentTitle(lead, k, opts) : tab.name);
 export const orchestratorFirst = (tabs, isOrch) => [...tabs.filter(isOrch), ...tabs.filter((t) => !isOrch(t))];
 export function mergeQuoteText(existing, quote) {
-  const q = String(quote ?? "").trim();
-  if (!q) return String(existing ?? "");
+  const q = String(quote ?? "").replace(/^\s+/, "");
+  if (!q.trim()) return String(existing ?? "");
   const cur = String(existing ?? "");
   if (!cur.trim()) return q;
   if (cur.includes(q)) return cur;

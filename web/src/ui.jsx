@@ -101,7 +101,7 @@ export const DialogContent = ({ title, description, children, className }) => (
         <D.Description className="text-[13px] leading-relaxed text-muted-foreground">{description}</D.Description>
       </div>
       {children}
-      <D.Close className="absolute top-4 right-4 cursor-pointer rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"><X className="size-4" /><span className="sr-only">关闭</span></D.Close>
+      <D.Close className="absolute top-4 right-4 cursor-pointer rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"><X className="size-4" /><span className="sr-only">Close</span></D.Close>
     </D.Content>
   </D.Portal>
 );

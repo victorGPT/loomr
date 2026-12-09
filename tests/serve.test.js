@@ -57,7 +57,7 @@ test("GET / serves the built web/dist page whole: scripts, styles and fonts inli
   expect(r.headers.get("content-type")).toStartWith("text/html");
   const html = await r.text();
   expect(html).toBe(readFileSync(join(import.meta.dir, "../web/dist/index.html"), "utf8"));
-  for (const s of ['<div id="root">', "待决", "交付物", "apple-mobile-web-app-capable", "prefers-color-scheme", "loomr.theme", "data:font/woff2"]) expect(html).toContain(s);
+  for (const s of ['<div id="root">', "Inbox", "Threads", "apple-mobile-web-app-capable", "prefers-color-scheme", "loomr.theme", "data:font/woff2"]) expect(html).toContain(s);
   expect(html).not.toMatch(/<script[^>]+src=|<link[^>]+rel="stylesheet"/);
   expect((await fetch(base + "/panel.js")).status).toBe(404);
 });
@@ -179,12 +179,14 @@ const until = async (cond, ms = 5000) => {
   throw new Error("timed out waiting for " + cond);
 };
 
-test("GET / holds the pure 1v1 chat pane beside the 待决 | 交付物 workbench (no OKR, no 动态), with 3 tabs on a phone and a terminal drawer", async () => {
+test("GET / holds the pure 1v1 chat pane beside the Inbox | Threads workbench (no OKR, no 动态), English UI copy, 3 tabs on a phone and a terminal drawer", async () => {
   const { base } = await setup();
   const html = await (await fetch(base + "/")).text();
   for (const s of ["OKR", "动态", "data-okr-card", "搜索线程"]) expect(html).not.toContain(s);
-  for (const s of ["搜索说过没、做到哪了…", "进行中", "最近成果", "停滞待确认", "已延后", "更早成果", "展开其余", "延后 1天", "延后 3天", "取消延后", "引用", "已引用进输入框", SNOOZE_KEY]) expect(html).toContain(s);
-  for (const s of ["对话", "agy", "/api/chat/stream?repo=", "/api/chat/history?repo=", "/api/chat/", "chat_repo", "loomr.chat.repo", "(min-width: 1024px)", "/api/terminal?id=", "/api/terminal/send", "/api/body?id=", "/api/reply"]) expect(html).toContain(s);
+  for (const s of ["Search threads…", "Active", "Recent", "Stalled", "Snoozed", "Older", "Show more", "Show less", "Unsnooze", "Quote", "Quoted into composer", "Recommended", "No pending decisions", "No threads yet", SNOOZE_KEY]) expect(html).toContain(s);
+  for (const s of ["Projects", "Live", "ORCH · 1v1", "Show shell", "New", "Connected", "Ask Orch…", "to send", "for newline", "Needs input", "Approval", "Verified", "Re: "]) expect(html).toContain(s);
+  for (const s of ["待决", "交付物", "引用", "延后", "编排者", "搜索说过没"]) expect(html).not.toContain(s);
+  for (const s of ["Chat", "agy", "/api/chat/stream?repo=", "/api/chat/history?repo=", "/api/chat/", "chat_repo", "loomr.chat.repo", "(min-width: 1024px)", "/api/terminal?id=", "/api/terminal/send", "/api/body?id=", "/api/reply"]) expect(html).toContain(s);
   expect(html).not.toContain("/api/chat/ipc");
 });
 
@@ -321,9 +323,9 @@ test("GET /api/state caches steady 304 polls, deduplicates hc ls within TTL, iso
   expect(d3.events.B1.length).toBe(d1.events.B1.length + 1);
 });
 
-// The 待决 | 交付物 logic the page runs, driven without a browser: web/src/snooze.js over a fake Storage, Herdr's
-// deliverableGroups for where a thread lands, and the quote text 引用 merges into the 1v1 composer.
-test("snooze 1天/3天 persists under loomr.snooze, moves a 待决 to 已延后, and an expired entry rebounds and is pruned", () => {
+// The Inbox | Threads logic the page runs, driven without a browser: web/src/snooze.js over a fake Storage, Herdr's
+// deliverableGroups for where a thread lands, and the quote text Quote merges into the 1v1 composer.
+test("snooze 1d/3d persists under loomr.snooze, moves an Inbox card to Snoozed, and an expired entry rebounds and is pruned", () => {
   const box = new Map(), storage = { getItem: (k) => box.get(k) ?? null, setItem: (k, v) => box.set(k, String(v)) };
   const store = snoozeStore(storage), t0 = Date.parse("2026-12-10T08:00:00Z");
   const threads = [
@@ -350,10 +352,10 @@ test("snooze 1天/3天 persists under loomr.snooze, moves a 待决 to 已延后,
   expect(store.read(later)).toEqual({});
 });
 
-test("引用 quotes a thread as 关于「title」(@terminal|thread)： and merges into a draft once", () => {
+test('Quote quotes a thread as Re: "title" (@terminal|thread): and merges into a draft once', () => {
   const q1 = quoteTextFor({ thread: "WEB-DIST", title: "确认构建产物入库方式", terminal: "t7" });
   const q2 = quoteTextFor({ thread: "WEB-HIST", title: "前十明星候选页", terminal: null });
-  expect([q1, q2]).toEqual(["关于「确认构建产物入库方式」(@t7)：", "关于「前十明星候选页」(WEB-HIST)："]);
+  expect([q1, q2]).toEqual(['Re: "确认构建产物入库方式" (@t7): ', 'Re: "前十明星候选页" (WEB-HIST): ']);
   expect(mergeQuoteText("", q1)).toBe(q1);
   expect(mergeQuoteText(q1, q1)).toBe(q1);
   expect(mergeQuoteText("先看这个", q2)).toBe("先看这个\n" + q2);

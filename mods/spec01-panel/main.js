@@ -33,7 +33,7 @@ export default class Spec01Panel extends View {
     this.openSections = new Set(); this.groupLimits = new Map(); this.confirmWithdraw = null; this.withdrawing = new Set();
     this.loaded = false; this.loading = false; this.dirty = true; this.lastLoad = 0; this.error = null; this.receipt = null;
     this.expanded = new Set(); this.fullBodies = new Set(); this.reply = null; this.inputs = new Map();
-    this.search = InputState.new({ placeholder: "搜索说过没、做到哪了…" });
+    this.search = InputState.new({ placeholder: "Search threads…" });
     this.search.on("change", (_e, cx) => cx.notify());
     if (checking()) return;
     this.loadSnooze(cx);
@@ -88,24 +88,24 @@ export default class Spec01Panel extends View {
       try { await writeTextFile(path, text, this.snoozeRaw ?? null); this.snoozeRaw = text; }
       catch {
         try { const cur = await readTextFile(path); await writeTextFile(path, text, cur ?? null); this.snoozeRaw = text; }
-        catch (err) { this.receipt = receiptOf(false, "保存延后失败 · " + firstLine(err?.message ?? err)); cx.notify(); }
+        catch (err) { this.receipt = receiptOf(false, "Snooze save failed · " + firstLine(err?.message ?? err)); cx.notify(); }
       }
     });
   }
 
   snoozeThread(t, ms, label, cx) {
     const now = Date.now(), next = setSnoozeEntry(pruneSnooze(this.snoozed, now), t.thread, now + ms);
-    this.saveSnooze(next, cx, `已延后 ${label} → ${clip(t.title ?? t.thread, 24)}`);
+    this.saveSnooze(next, cx, `Snoozed ${label} → ${clip(t.title ?? t.thread, 24)}`);
   }
 
   unsnoozeThread(t, cx) {
     const now = Date.now(), next = setSnoozeEntry(pruneSnooze(this.snoozed, now), t.thread, 0);
-    this.saveSnooze(next, cx, `已恢复待决 → ${clip(t.title ?? t.thread, 24)}`);
+    this.saveSnooze(next, cx, `Back in Inbox → ${clip(t.title ?? t.thread, 24)}`);
   }
 
   citeThread(t, cx) {
     setShared(QUOTE_SHARED_KEY, { text: quoteTextFor(t), thread: t.thread, at: Date.now() });
-    this.receipt = receiptOf(true, "已引用进输入框 → " + clip(t.title ?? t.thread, 24));
+    this.receipt = receiptOf(true, "Quoted into composer → " + clip(t.title ?? t.thread, 24));
     cx.notify();
   }
 
@@ -114,15 +114,15 @@ export default class Spec01Panel extends View {
     if (this.confirmWithdraw !== t.thread) { this.confirmWithdraw = t.thread; cx.notify(); return; }
     this.confirmWithdraw = null;
     this.withdrawing.add(t.thread);
-    this.receipt = receiptOf(true, "作废中 → " + clip(t.title ?? t.thread, 24));
+    this.receipt = receiptOf(true, "Withdrawing → " + clip(t.title ?? t.thread, 24));
     cx.notify();
     cx.spawn(async (cx) => {
       try {
-        const r = await this.feed(["withdraw", t.thread, "--role", "human", "从交付物面板作废"]);
-        if (r.code !== 0) this.receipt = receiptOf(false, "作废失败 · " + (firstLine(r.stderr || r.stdout) || "exit " + r.code));
-        else { this.receipt = receiptOf(true, "已作废 → " + clip(t.title ?? t.thread, 24)); this.dirty = true; }
+        const r = await this.feed(["withdraw", t.thread, "--role", "human", "withdrawn from the Threads panel"]);
+        if (r.code !== 0) this.receipt = receiptOf(false, "Withdraw failed · " + (firstLine(r.stderr || r.stdout) || "exit " + r.code));
+        else { this.receipt = receiptOf(true, "Withdrawn → " + clip(t.title ?? t.thread, 24)); this.dirty = true; }
       } catch (err) {
-        this.receipt = receiptOf(false, "作废失败 · " + firstLine(err?.message ?? err));
+        this.receipt = receiptOf(false, "Withdraw failed · " + firstLine(err?.message ?? err));
       } finally {
         this.withdrawing.delete(t.thread);
         cx.notify();
@@ -165,7 +165,7 @@ export default class Spec01Panel extends View {
   }
   input(id) {
     if (!this.inputs.has(id)) {
-      const i = InputState.new({ placeholder: "原地回复 · 回车发送" });
+      const i = InputState.new({ placeholder: "Reply · Enter to send" });
       i.on("change", (_e, cx) => cx.notify()); i.on("submit", (_e, cx) => this.send(id, cx));
       this.inputs.set(id, i);
     }
@@ -195,7 +195,6 @@ export default class Spec01Panel extends View {
       this.loadingThreads.delete(threadId); cx.notify();
     });
   }
-  toggleReply(thread, cx) { this.reply = this.reply === thread ? null : thread; this.syncInputs(); if (this.reply) this.input(thread).focus(); cx.notify(); }
   pickScope(repo, cx) { if (repo) this.lastRepo = repo; this.repo = repo; this.scopeOpen = false; cx.notify(); }
   switchScope(peer, hasRepos, cx) {
     if (peer !== undefined) { if (this.repo) this.lastRepo = this.repo; this.repo = peer; this.scopeOpen = false; cx.notify(); }
@@ -206,22 +205,22 @@ export default class Spec01Panel extends View {
   answer(id, text, cx, input = null) {
     const thread = this.threads.find((t) => t.thread === id);
     if (!thread || !text.trim()) return;
-    input?.set_value(""); this.receipt = receiptOf(true, "发送中 → " + (thread.terminal ?? thread.thread)); cx.notify();
+    input?.set_value(""); this.receipt = receiptOf(true, "Sending → " + (thread.terminal ?? thread.thread)); cx.notify();
     cx.spawn(async (cx) => {
       const r = await deliverReply((a) => this.feed(a), thread, text).catch((e) => ({ ok: false, step: "send", target: thread.terminal ?? thread.thread, note: String(e?.message ?? e) }));
       if (!r?.ok) input?.set_value(text); else if (this.reply === id) { this.reply = null; this.syncInputs(); }
-      this.receipt = r?.ok ? receiptOf(true, "已发送 → " + r.target) : receiptOf(false, `发送失败 · ${r.step} → ${r.target} · ${r.note}`);
+      this.receipt = r?.ok ? receiptOf(true, "Sent → " + r.target) : receiptOf(false, `Send failed · ${r.step} → ${r.target} · ${r.note}`);
       this.dirty = true; cx.notify();
     });
   }
 
   openArtifact(url, cx) {
     const target = openTarget(url, home());
-    this.receipt = target ? receiptOf(true, "已打开 → " + target) : receiptOf(false, "无法打开 · " + url); cx.notify();
-    if (target) cx.spawn(async (cx) => { if ((await exec("open", [target]))?.code) { this.receipt = receiptOf(false, "打开失败 · " + target); cx.notify(); } });
+    this.receipt = target ? receiptOf(true, "Opened → " + target) : receiptOf(false, "Can't open · " + url); cx.notify();
+    if (target) cx.spawn(async (cx) => { if ((await exec("open", [target]))?.code) { this.receipt = receiptOf(false, "Open failed · " + target); cx.notify(); } });
   }
-  copyArtifact(url, cx) { cx?.write_to_clipboard?.(url); this.receipt = receiptOf(true, "已复制 → " + clip(url, 48)); cx.notify(); }
-  focus(terminal, cx) { run(...focusCommand(terminal, { agents: agents(), panes: panes() })); this.receipt = receiptOf(true, "已聚焦 → " + terminal); cx.notify(); }
+  copyArtifact(url, cx) { cx?.write_to_clipboard?.(url); this.receipt = receiptOf(true, "Copied → " + clip(url, 48)); cx.notify(); }
+  focus(terminal, cx) { run(...focusCommand(terminal, { agents: agents(), panes: panes() })); this.receipt = receiptOf(true, "Focused → " + terminal); cx.notify(); }
   meta(text, color = INK.dim) { return div().flex_none().text_size(10).font_family(MONO).text_color(color).child(text); }
 
   badge(id, terminal) {
@@ -236,7 +235,7 @@ export default class Spec01Panel extends View {
     if (!text) return null;
     return v_flex().gap(4).w_full()
       .child(div().w_full().whitespace_normal().text_size(size).line_height("21px").text_color(color).child(text))
-      .when(s.clipped, (el) => el.child(div().id(id).self_start().px(6).py(2).ml(-6).rounded(7).cursor_pointer().text_size(11.5).text_color(INK.dim).hover((st) => st.bg(INK.hover).text_color(INK.foreground)).on_click(stop((cx) => this.toggleSet(this.fullBodies, key, cx))).child(open ? "收起" : "展开")));
+      .when(s.clipped, (el) => el.child(div().id(id).self_start().px(6).py(2).ml(-6).rounded(7).cursor_pointer().text_size(11.5).text_color(INK.dim).hover((st) => st.bg(INK.hover).text_color(INK.foreground)).on_click(stop((cx) => this.toggleSet(this.fullBodies, key, cx))).child(open ? "Show less" : "Show more")));
   }
 
   tabKey(id, label, led) { return hwSegment(label, this.tab === id, led).id("ptab-" + id).cursor_pointer().on_click((_e, cx) => { this.tab = id; cx.notify(); }); }
@@ -253,7 +252,7 @@ export default class Spec01Panel extends View {
       return h_flex().id(`opt-${t.thread}-${i}`).items_start().gap(8).w_full().min_h(28).px(10).py(5).rounded(4).cursor_pointer()
         .bg(rec ? INK.solid : INK.well).border(1).border_color(rec ? INK.solid : INK.edge).hover((s) => s.bg(rec ? INK.solidHover : INK.hover)).on_click((_e, cx) => this.answer(t.thread, c.label, cx))
         .child(div().flex_1().min_w(0).whitespace_normal().text_size(12.5).line_height("18px").font_medium().text_color(rec ? INK.solidForeground : INK.foreground).child(c.label))
-        .when(rec, (el) => el.child(div().flex_none().h(16).px(5).flex().items_center().rounded(4).bg("#ffffff26").text_size(9.5).font_bold().text_color(INK.solidForeground).child("推荐")));
+        .when(rec, (el) => el.child(div().flex_none().h(16).px(5).flex().items_center().rounded(4).bg("#ffffff26").text_size(9.5).font_bold().text_color(INK.solidForeground).child("Recommended")));
     }));
     const fill = softFill(), needHair = INK.surfaceSubtle === INK.chrome, recBg = tinted() ? alpha(INK.accent, "16") : INK.well;
     return v_flex().id("choices-" + t.thread).gap(8).w_full().children(list.map((c, i) => {
@@ -261,7 +260,7 @@ export default class Spec01Panel extends View {
       return h_flex().id(`opt-${t.thread}-${i}`).items_start().gap(10).w_full().min_h(38).px(14).py(10).rounded(12).cursor_pointer()
         .bg(rec ? recBg : fill).when(!rec && needHair, (el) => el.border(1).border_color(subtleRule())).hover((s) => s.bg(rec ? recHover() : INK.hover)).on_click((_e, cx) => this.answer(t.thread, c.label, cx))
         .child(div().flex_1().min_w(0).whitespace_normal().text_size(12.5).line_height("19px").when(rec, (el) => el.font_medium()).text_color(INK.foreground).child(c.label))
-        .when(rec, (el) => el.child(div().flex_none().mt(1).h(18).px(7).rounded(9).flex().items_center().bg(tinted() ? INK.surface : INK.chrome).text_size(10.5).font_medium().text_color(tinted() ? INK.accent : INK.foreground).child("推荐")));
+        .when(rec, (el) => el.child(div().flex_none().mt(1).h(18).px(7).rounded(9).flex().items_center().bg(tinted() ? INK.surface : INK.chrome).text_size(10.5).font_medium().text_color(tinted() ? INK.accent : INK.foreground).child("Recommended")));
     }));
   }
 
@@ -272,7 +271,7 @@ export default class Spec01Panel extends View {
       .child(Input.new(input).flex_1().h(28).bg("#00000000").border_0().text_color(INK.foreground).text_size(12.5))
       .child(div().id(sendId).flex_none().h(28).px(12).flex().items_center().rounded(10).text_size(12)
         .when(has, (el) => el.cursor_pointer().bg(INK.accent).text_color(INK.accentForeground).font_medium().hover((s) => s.opacity(0.88)))
-        .when(!has, (el) => el.bg(INK.chrome).text_color(INK.dim)).on_click(stop((cx) => { if (has) this.send(threadId, cx); })).child("发送"));
+        .when(!has, (el) => el.bg(INK.chrome).text_color(INK.dim)).on_click(stop((cx) => { if (has) this.send(threadId, cx); })).child("Send"));
   }
 
   pendingCard(t, now, first = false) {
@@ -281,23 +280,23 @@ export default class Spec01Panel extends View {
     const footer = clean
       ? h_flex().items_center().gap(4).w_full()
           .child(h_flex().flex_1().min_w(0).items_center().gap(2).ml(-7)
-            .child(this.action("cite-p-" + t.thread, "引用", (cx) => this.citeThread(t, cx), INK.dim, true)))
+            .child(this.action("cite-p-" + t.thread, "Quote", (cx) => this.citeThread(t, cx), INK.dim, true)))
           .child(h_flex().flex_none().items_center().gap(2).mr(-7)
-            .child(this.action("snz1-" + t.thread, "延后 1天", (cx) => this.snoozeThread(t, SNOOZE_1D_MS, "1天", cx), INK.dim, true))
-            .child(this.action("snz3-" + t.thread, "延后 3天", (cx) => this.snoozeThread(t, SNOOZE_3D_MS, "3天", cx), INK.dim, true)))
+            .child(this.action("snz1-" + t.thread, "1d", (cx) => this.snoozeThread(t, SNOOZE_1D_MS, "1d", cx), INK.dim, true))
+            .child(this.action("snz3-" + t.thread, "3d", (cx) => this.snoozeThread(t, SNOOZE_3D_MS, "3d", cx), INK.dim, true)))
       : h_flex().items_center().gap(10).w_full().pt(2)
-          .child(this.action("cite-p-" + t.thread, "引用", (cx) => this.citeThread(t, cx)))
+          .child(this.action("cite-p-" + t.thread, "Quote", (cx) => this.citeThread(t, cx)))
           .child(div().flex_1())
-          .child(this.action("snz1-" + t.thread, "延后 1天", (cx) => this.snoozeThread(t, SNOOZE_1D_MS, "1天", cx)))
-          .child(this.action("snz3-" + t.thread, "延后 3天", (cx) => this.snoozeThread(t, SNOOZE_3D_MS, "3天", cx)));
+          .child(this.action("snz1-" + t.thread, "1d", (cx) => this.snoozeThread(t, SNOOZE_1D_MS, "1d", cx)))
+          .child(this.action("snz3-" + t.thread, "3d", (cx) => this.snoozeThread(t, SNOOZE_3D_MS, "3d", cx)));
     const base = clean
       ? v_flex().id("pending-" + t.thread).gap(12).w_full().px(18).pt(first ? 6 : 20).pb(20)
         .child(v_flex().gap(5).w_full()
-          .child(div().w_full().whitespace_normal().text_size(14).line_height("21px").font_semibold().text_color(INK.foreground).child(t.title ?? "（无标题）"))
+          .child(div().w_full().whitespace_normal().text_size(14).line_height("21px").font_semibold().text_color(INK.foreground).child(t.title ?? "(untitled)"))
           .child(h_flex().items_center().gap(6).w_full().child(txt(blockedTag(t.blocked_kind), 11.5, tinted() ? INK.blocked : INK.muted).font_medium()).child(dot()).child(txt(age(t.updated, now))).when(this.repo === null, (el) => el.child(txt("· " + t.repo))).child(div().flex_1()).when(Boolean(t.terminal), (el) => el.child(this.badge("pb-" + t.thread, t.terminal)))))
         .when(Boolean(reason), (el) => el.child(reason))
       : v_flex().id("pending-" + t.thread).gap(8).w_full().px(14).py(12).border_b(1).border_color(INK.hair)
-        .child(h_flex().items_center().gap(8).w_full().child(hwLed("blocked")).child(this.meta(t.thread, INK.muted)).child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().child(t.title ?? "（无标题）")).child(this.meta(age(t.updated, now))))
+        .child(h_flex().items_center().gap(8).w_full().child(hwLed("blocked")).child(this.meta(t.thread, INK.muted)).child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().child(t.title ?? "(untitled)")).child(this.meta(age(t.updated, now))))
         .child(h_flex().items_center().gap(6).w_full().child(this.meta(blockedTag(t.blocked_kind), INK.blocked)).child(this.meta("#" + t.repo)).child(t.worker ? div().flex_1().min_w(0).truncate().text_size(10).font_family(MONO).text_color(INK.dim).child(t.worker) : div().flex_1()).when(Boolean(t.terminal), (el) => el.child(this.badge("pb-" + t.thread, t.terminal))))
         .child(div().w_full().whitespace_normal().text_size(13).line_height("20px").text_color(INK.foreground).child(t.blocked_reason ?? ""));
     return base.when(choices.length > 0, (el) => el.child(this.choices(t, choices)))
@@ -312,8 +311,7 @@ export default class Spec01Panel extends View {
         .child(txt("↗", 10.5, INK.accent)).child(div().flex_1().min_w(0).truncate().text_size(10.5).font_family(MONO).text_color(INK.accent).child(shown));
     }
     return h_flex().id(idPrefix + "-pin").items_center().gap(6).w_full().min_h(28).pl(10).pr(5).py(4).rounded(9).bg(softFill())
-      .child(h_flex().id(idPrefix + "-open").flex_1().min_w(0).items_center().gap(5).cursor_pointer().text_color(tinted() ? INK.accent : INK.foreground).hover((s) => s.opacity(0.75)).on_click(stop((cx) => this.openArtifact(url, cx))).child(txt("↗", 10.5)).child(div().flex_1().min_w(0).truncate().text_size(11.5).child(shown)))
-      .child(div().id(idPrefix + "-copy").flex_none().px(7).py(2).rounded(6).cursor_pointer().text_size(10.5).text_color(INK.dim).hover((s) => s.bg(INK.hover).text_color(INK.foreground)).on_click(stop((cx) => this.copyArtifact(url, cx))).child("复制"));
+      .child(h_flex().id(idPrefix + "-open").flex_1().min_w(0).items_center().gap(5).cursor_pointer().text_color(tinted() ? INK.accent : INK.foreground).hover((s) => s.opacity(0.75)).on_click(stop((cx) => this.openArtifact(url, cx))).child(txt("↗", 10.5)).child(div().flex_1().min_w(0).truncate().text_size(11.5).child(shown)));
   }
 
   artifactLinks(artifacts, idPrefix, skipUrl = null) {
@@ -335,7 +333,7 @@ export default class Spec01Panel extends View {
     return v_flex().gap(4).w_full()
       .when(Boolean(mainText || meta), (el) => el.child(h_flex().w_full().px(10).py(6).gap(6).items_center().rounded(10).bg(fill)
         .child(txt(ok ? "✓" : "✗", 11.5, ok ? (tinted() ? INK.working : INK.muted) : INK.blocked).font_medium())
-        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(INK.muted).child(mainText || "已验证"))
+        .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(INK.muted).child(mainText || "Verified"))
         .when(Boolean(meta), (el) => el.child(div().flex_none().text_size(10.5).font_family(MONO).text_color(INK.dim).child(meta)))))
       .when(Boolean(url), (el) => el.child(this.linkPill(idPrefix, url)));
   }
@@ -350,7 +348,7 @@ export default class Spec01Panel extends View {
 
   timeline(t, events, now) {
     const clean = INK.clean;
-    if (!events.length && this.loadingThreads.has(t.thread)) return div().mt(6).pl(12).text_size(11.5).text_color(INK.dim).on_click(stopOnly).child("加载历史中…");
+    if (!events.length && this.loadingThreads.has(t.thread)) return div().mt(6).pl(12).text_size(11.5).text_color(INK.dim).on_click(stopOnly).child("Loading history…");
     const { items, rest } = historySlice(events, this.historyLimitOf(t.thread));
     const needs = t.needs.length ? "needs " + t.needs.map((n) => n + (t.needs_open.includes(n) ? "✗" : "✓")).join(",") : null, header = [t.status, needs].filter(Boolean).join(" · ");
     return v_flex().gap(clean ? 10 : 8).w_full().mt(clean ? 8 : 4).pl(12).border_l(1).border_color(clean ? subtleRule() : INK.hair).on_click(stopOnly).when(Boolean(header), (el) => el.child(this.meta(header)))
@@ -363,7 +361,7 @@ export default class Spec01Panel extends View {
           .when(Boolean(text), (el) => el.child(div().w_full().whitespace_normal().text_size(12).line_height(clean ? "19px" : "18px").when(clean, (x) => x.text_color(INK.foreground)).child(text)))
           .when(Boolean(fold), (el) => el.child(this.meta(fold))).when(Boolean(e.evidence), (el) => el.child(this.evidenceBar(e.evidence, `tl-${t.thread}-${e.id}`)));
       }))
-      .when(rest > 0, (el) => el.child(flexCenter().id("hist-more-" + t.thread).self_start().h(26).px(10).rounded(8).cursor_pointer().text_size(11.5).text_color(INK.dim).bg(clean ? softFill() : INK.well).hover((s) => s.bg(INK.hover).text_color(INK.foreground)).on_click(stop((cx) => this.moreHistory(t.thread, cx))).child(`更早（还有 ${rest} 条）`)));
+      .when(rest > 0, (el) => el.child(flexCenter().id("hist-more-" + t.thread).self_start().h(26).px(10).rounded(8).cursor_pointer().text_size(11.5).text_color(INK.dim).bg(clean ? softFill() : INK.well).hover((s) => s.bg(INK.hover).text_color(INK.foreground)).on_click(stop((cx) => this.moreHistory(t.thread, cx))).child(`Older (${rest} more)`)));
   }
 
   action(id, label, onClick, color = INK.dim, pill = false) {
@@ -374,15 +372,15 @@ export default class Spec01Panel extends View {
 
   cleanTaskCard(c, now, first = false, group = null) {
     const { thread: t, event: e, count, matchedHistory } = c, events = this.events.get(t.thread)?.events ?? [];
-    const open = this.expanded.has(t.thread), input = this.reply === t.thread ? this.inputs.get(t.thread) : null, terminal = t.terminal || (e?.role === "worker" ? e.terminal : null);
+    const open = this.expanded.has(t.thread), terminal = t.terminal || (e?.role === "worker" ? e.terminal : null);
     const grp = group ?? c.group ?? null;
     const isStalled = grp === "stalled" && !c.matched;
     const isSnoozed = grp === "snoozed" && Boolean(c.snoozedUntil);
-    const badgeOverride = isSnoozed ? { label: snoozeLeft(c.snoozedUntil, now), tone: "idle" } : grp === "recent" && !String(t.status).startsWith("VERIFIED") ? { label: "有成果", tone: "done" } : null;
+    const badgeOverride = isSnoozed ? { label: snoozeLeft(c.snoozedUntil, now), tone: "idle" } : grp === "recent" && !String(t.status).startsWith("VERIFIED") ? { label: "Done", tone: "done" } : null;
     const prefix = e ? [postByline(e), ACTION[e.kind] ?? e.kind].filter(Boolean).join(" · ") : "";
     const rawBody = e ? eventBodyText(e) : (t.blocked_reason ? plain(t.blocked_reason) : "");
     const line = isStalled
-      ? [`目标：${c.goalText || t.title || t.thread}`, c.progressText ? `末条进展：${c.progressText}` : null].filter(Boolean).join(" · ")
+      ? [`Goal: ${c.goalText || t.title || t.thread}`, c.progressText ? `Last: ${c.progressText}` : null].filter(Boolean).join(" · ")
       : (prefix ? (rawBody ? `${prefix} · ${rawBody}` : prefix) : rawBody);
     const bodyKey = e ? `s:${t.thread}:${e.id}` : `s:${t.thread}`;
     const bodyEl = line ? this.cleanBodyText("more-task-" + t.thread, bodyKey, line, INK.muted, 12.5) : null;
@@ -391,47 +389,41 @@ export default class Spec01Panel extends View {
     const extraLinks = this.artifactLinks(c.artifacts, "art-" + t.thread, evUrl);
     const confirming = this.confirmWithdraw === t.thread, busyWithdraw = this.withdrawing.has(t.thread);
     const rightActions = h_flex().flex_none().items_center().gap(2).mr(-7)
+      .child(this.action("cite-" + t.thread, "Quote", (cx) => this.citeThread(t, cx), grp === "stalled" ? INK.foreground : INK.dim, true))
       .when(grp === "stalled", (el) => el
-        .child(this.action("push-" + t.thread, "继续推", (cx) => this.citeThread(t, cx), INK.foreground, true))
         .when(confirming, (x) => x
-          .child(this.action("wd-ok-" + t.thread, "确认作废", (cx) => this.withdrawThread(t, cx), tinted() ? INK.blocked : INK.foreground, true))
-          .child(this.action("wd-no-" + t.thread, "取消", (cx) => this.cancelWithdraw(cx), INK.dim, true)))
-        .when(!confirming, (x) => x.child(this.action("wd-" + t.thread, busyWithdraw ? "作废中…" : "作废", (cx) => this.withdrawThread(t, cx), INK.dim, true))))
-      .when(isSnoozed, (el) => el
-        .child(this.action("cite-" + t.thread, "引用", (cx) => this.citeThread(t, cx), INK.dim, true))
-        .child(this.action("unsnz-" + t.thread, "立刻恢复", (cx) => this.unsnoozeThread(t, cx), tinted() ? INK.accent : INK.foreground, true)))
-      .when(grp !== "stalled" && !isSnoozed, (el) => el
-        .child(this.action("cite-" + t.thread, "引用", (cx) => this.citeThread(t, cx), INK.dim, true))
-        .child(this.action("re-" + t.thread, input ? "收起" : "回复", (cx) => this.toggleReply(t.thread, cx), input ? INK.foreground : INK.dim, true)));
+          .child(this.action("wd-ok-" + t.thread, "Confirm withdraw", (cx) => this.withdrawThread(t, cx), tinted() ? INK.blocked : INK.foreground, true))
+          .child(this.action("wd-no-" + t.thread, "Cancel", (cx) => this.cancelWithdraw(cx), INK.dim, true)))
+        .when(!confirming, (x) => x.child(this.action("wd-" + t.thread, busyWithdraw ? "Withdrawing…" : "Withdraw", (cx) => this.withdrawThread(t, cx), INK.dim, true))))
+      .when(isSnoozed, (el) => el.child(this.action("unsnz-" + t.thread, "Unsnooze", (cx) => this.unsnoozeThread(t, cx), tinted() ? INK.accent : INK.foreground, true)));
     return v_flex().id("task-" + t.thread).w_full().px(18).pt(first ? 8 : 16).pb(16).gap(8).cursor_pointer()
       .hover((s) => s.bg(alpha(INK.hover, "55"))).on_click((_e, cx) => this.toggleExpand(t.thread, cx))
       .child(h_flex().items_start().gap(8).w_full()
         .child(div().flex_1().min_w(0).whitespace_normal().text_size(14).line_height("21px").font_semibold().text_color(INK.foreground).child(t.title ?? t.thread))
         .child(h_flex().flex_none().items_center().gap(6).mt(1).child(this.statusBadge(t, badgeOverride)).child(txt(age(t.updated, now), 11.5, INK.dim))))
       .when(Boolean(matchedHistory && e), (el) => el.child(h_flex().items_center().gap(6).self_start().px(8).py(2).rounded(7).bg(tinted() ? alpha(INK.accent, "16") : INK.well)
-        .child(txt("命中历史 · " + age(e.ts, now), 10.5, tinted() ? INK.accent : INK.foreground).font_medium())))
+        .child(txt("Matched history · " + age(e.ts, now), 10.5, tinted() ? INK.accent : INK.foreground).font_medium())))
       .when(Boolean(bodyEl), (el) => el.child(bodyEl)).when(Boolean(fold), (el) => el.child(this.meta(fold)))
       .when(Boolean(e?.evidence), (el) => el.child(this.evidenceBar(e.evidence, "task-" + t.thread)))
       .when(Boolean(extraLinks), (el) => el.child(extraLinks))
       .child(h_flex().items_center().gap(4).w_full().pt(1)
         .child(h_flex().flex_1().min_w(0).items_center().gap(2).when(Boolean(terminal || count > 0), (el) => el.ml(-7))
           .when(Boolean(terminal), (el) => el.child(this.action("at-" + t.thread, "@" + terminal, (cx) => this.focus(terminal, cx), INK.dim, true)))
-          .when(count > 0, (el) => el.child(this.action("th-" + t.thread, open ? `收起 · ${count} 条记录` : `${count} 条记录`, (cx) => this.toggleExpand(t.thread, cx), open ? INK.foreground : INK.dim, true)))
+          .when(count > 0, (el) => el.child(this.action("th-" + t.thread, open ? `Hide · ${count} events` : `${count} events`, (cx) => this.toggleExpand(t.thread, cx), open ? INK.foreground : INK.dim, true)))
           .when(this.repo === null, (el) => el.child(div().min_w(0).truncate().px(4).text_size(11).text_color(INK.dim).child(t.repo))))
         .child(rightActions))
-      .when(Boolean(input), (el) => el.child(this.cleanReplyBox("send-task-" + t.thread, t.thread, input)))
       .when(open, (el) => el.child(this.timeline(t, events, now)));
   }
 
   taskCard(c, now, first = false, group = null) {
     if (INK.clean) return this.cleanTaskCard(c, now, first, group);
     const { thread: t, event: e, count, matchedHistory } = c, events = this.events.get(t.thread)?.events ?? [];
-    const open = this.expanded.has(t.thread), input = this.reply === t.thread ? this.inputs.get(t.thread) : null, terminal = t.terminal || (e?.role === "worker" ? e.terminal : null);
+    const open = this.expanded.has(t.thread), terminal = t.terminal || (e?.role === "worker" ? e.terminal : null);
     const grp = group ?? c.group ?? null, isStalled = grp === "stalled" && !c.matched, isSnoozed = grp === "snoozed" && Boolean(c.snoozedUntil);
     const badgeOverride = isSnoozed ? { label: snoozeLeft(c.snoozedUntil, now), tone: "idle" } : null;
-    const prefix = e ? [matchedHistory ? "命中 " + age(e.ts, now) : null, postByline(e), ACTION[e.kind] ?? e.kind].filter(Boolean).join(" · ") : "";
+    const prefix = e ? [matchedHistory ? "Match " + age(e.ts, now) : null, postByline(e), ACTION[e.kind] ?? e.kind].filter(Boolean).join(" · ") : "";
     const rawBody = e ? eventBodyText(e) : (t.blocked_reason ? plain(t.blocked_reason) : "");
-    const line = clip(isStalled ? [`目标：${c.goalText || t.title || t.thread}`, c.progressText ? `末条进展：${c.progressText}` : null].filter(Boolean).join(" · ") : (prefix ? (rawBody ? `${prefix} · ${rawBody}` : prefix) : rawBody), ROW_CHARS);
+    const line = clip(isStalled ? [`Goal: ${c.goalText || t.title || t.thread}`, c.progressText ? `Last: ${c.progressText}` : null].filter(Boolean).join(" · ") : (prefix ? (rawBody ? `${prefix} · ${rawBody}` : prefix) : rawBody), ROW_CHARS);
     const evUrl = e?.evidence ? evidenceUrl(e.evidence) : null;
     const extraLinks = this.artifactLinks(c.artifacts, "art-" + t.thread, evUrl);
     const confirming = this.confirmWithdraw === t.thread;
@@ -442,28 +434,27 @@ export default class Spec01Panel extends View {
       .when(Boolean(extraLinks), (el) => el.child(extraLinks))
       .child(h_flex().items_center().gap(10).w_full().pt(1)
         .when(Boolean(terminal), (el) => el.child(this.action("at-" + t.thread, "@" + terminal, (cx) => this.focus(terminal, cx))))
-        .when(count > 0, (el) => el.child(this.action("th-" + t.thread, open ? `收起 · ${count} 条记录` : `${count} 条记录`, (cx) => this.toggleExpand(t.thread, cx), open ? INK.foreground : INK.dim)))
+        .when(count > 0, (el) => el.child(this.action("th-" + t.thread, open ? `Hide · ${count} events` : `${count} events`, (cx) => this.toggleExpand(t.thread, cx), open ? INK.foreground : INK.dim)))
         .when(this.repo === null, (el) => el.child(this.meta("#" + t.repo)))
         .child(div().flex_1())
-        .when(grp === "stalled", (el) => el.child(this.action("push-" + t.thread, "继续推", (cx) => this.citeThread(t, cx), INK.foreground)).child(this.action("wd-" + t.thread, confirming ? "确认作废" : "作废", (cx) => this.withdrawThread(t, cx), confirming ? INK.blocked : INK.dim)))
-        .when(isSnoozed, (el) => el.child(this.action("cite-" + t.thread, "引用", (cx) => this.citeThread(t, cx))).child(this.action("unsnz-" + t.thread, "立刻恢复", (cx) => this.unsnoozeThread(t, cx), INK.foreground)))
-        .when(grp !== "stalled" && !isSnoozed, (el) => el.child(this.action("cite-" + t.thread, "引用", (cx) => this.citeThread(t, cx))).child(this.action("re-" + t.thread, input ? "收起回复" : "回复", (cx) => this.toggleReply(t.thread, cx), input ? INK.foreground : INK.dim))))
-      .when(Boolean(input), (el) => el.child(h_flex().gap(6).items_center().w_full().on_click(stopOnly).child(hwGroove(Input.new(input).h(26).px(8)).flex_1()).child(this.action("send-task-" + t.thread, "发送 ↵", (cx) => this.send(t.thread, cx), INK.foreground))))
+        .child(this.action("cite-" + t.thread, "Quote", (cx) => this.citeThread(t, cx), grp === "stalled" ? INK.foreground : INK.dim))
+        .when(grp === "stalled", (el) => el.child(this.action("wd-" + t.thread, confirming ? "Confirm withdraw" : "Withdraw", (cx) => this.withdrawThread(t, cx), confirming ? INK.blocked : INK.dim)))
+        .when(isSnoozed, (el) => el.child(this.action("unsnz-" + t.thread, "Unsnooze", (cx) => this.unsnoozeThread(t, cx), INK.foreground))))
       .when(open, (el) => el.child(this.timeline(t, events, now)));
   }
 
   empty(text) {
-    const l = this.loaded ? text : "加载中…";
+    const l = this.loaded ? text : "Loading…";
     return INK.clean ? div().w_full().pt(40).flex().justify_center().text_size(12.5).text_color(INK.dim).child(l) : div().pt(24).text_size(12).font_family(MONO).text_color(INK.dim).child(l);
   }
 
   scopeControl(spaceRepo, chips) {
     const now = Date.now(), repos = chips.slice(1).map((c) => c.repo), peer = nextScope(this.repo, spaceRepo, this.lastRepo, repos);
     const offBlocked = offScopeBlocked(this.threads.filter((t) => !(this.snoozed[t.thread] > now)), this.repo), showMore = repos.length > 1 || (repos.length === 1 && peer === undefined);
-    const tip = peer !== undefined ? (peer ? "切换到 " + peer : "切换到全部") : (repos.length ? "选择项目" : "全部项目");
+    const tip = peer !== undefined ? (peer ? "Switch to " + peer : "Switch to All") : (repos.length ? "Pick a project" : "All projects");
     return h_flex().flex_none().items_center().gap(2).mr(-4)
-      .child(h_flex().id("scope-toggle").h(28).px(8).gap(4).items_center().rounded(14).text_color(INK.muted).when(peer !== undefined || repos.length > 0, (el) => el.cursor_pointer().hover((s) => s.bg(INK.hover).text_color(INK.foreground))).tooltip(tip).on_click((_e, cx) => this.switchScope(peer, repos.length > 0, cx)).child(div().max_w(92).truncate().text_size(12).child(this.repo ?? "全部")).when(offBlocked > 0, (el) => el.child(txt("+" + offBlocked, 10.5, tinted() ? INK.blocked : INK.dim).font_medium())))
-      .when(showMore, (el) => el.child(flexCenter().id("scope-more").size(24).rounded(12).cursor_pointer().text_size(10).text_color(this.scopeOpen ? INK.foreground : INK.dim).hover((s) => s.bg(INK.hover).text_color(INK.foreground)).tooltip("切换项目").on_click((_e, cx) => { this.scopeOpen = !this.scopeOpen; cx.notify(); }).child(this.scopeOpen ? "▴" : "▾")));
+      .child(h_flex().id("scope-toggle").h(28).px(8).gap(4).items_center().rounded(14).text_color(INK.muted).when(peer !== undefined || repos.length > 0, (el) => el.cursor_pointer().hover((s) => s.bg(INK.hover).text_color(INK.foreground))).tooltip(tip).on_click((_e, cx) => this.switchScope(peer, repos.length > 0, cx)).child(div().max_w(92).truncate().text_size(12).child(this.repo ?? "All")).when(offBlocked > 0, (el) => el.child(txt("+" + offBlocked, 10.5, tinted() ? INK.blocked : INK.dim).font_medium())))
+      .when(showMore, (el) => el.child(flexCenter().id("scope-more").size(24).rounded(12).cursor_pointer().text_size(10).text_color(this.scopeOpen ? INK.foreground : INK.dim).hover((s) => s.bg(INK.hover).text_color(INK.foreground)).tooltip("Switch project").on_click((_e, cx) => { this.scopeOpen = !this.scopeOpen; cx.notify(); }).child(this.scopeOpen ? "▴" : "▾")));
   }
 
   scopeDrawer(chips) {
@@ -495,16 +486,16 @@ export default class Spec01Panel extends View {
       .child(clean
         ? v_flex().gap(4).w_full()
           .child(h_flex().items_start().gap(10).w_full().child(div().flex_1().min_w(0).whitespace_normal().text_size(14).line_height("21px").font_semibold().text_color(o.stalled ? INK.muted : INK.foreground).child(o.title ?? o.thread)).child(div().flex_none().h(22).px(8).rounded(11).flex().items_center().bg(fill).text_size(11.5).font_family(MONO).font_medium().text_color(o.done ? (tinted() ? INK.working : INK.foreground) : INK.muted).child(`${o.verified}/${o.total}`)))
-          .child(h_flex().items_center().gap(6).w_full().child(txt(stateLabel, 11.5, o.stalled && tinted() ? INK.blocked : INK.dim)).when(o.live > 0, (el) => el.child(txt(`· 在推 ${o.live}`, 11.5, tinted() ? INK.working : INK.muted))).when(o.blocked > 0, (el) => el.child(txt(`· 待决 ${o.blocked}`, 11.5, tinted() ? INK.blocked : INK.foreground).font_medium())))
+          .child(h_flex().items_center().gap(6).w_full().child(txt(stateLabel, 11.5, o.stalled && tinted() ? INK.blocked : INK.dim)).when(o.live > 0, (el) => el.child(txt(`· Live ${o.live}`, 11.5, tinted() ? INK.working : INK.muted))).when(o.blocked > 0, (el) => el.child(txt(`· Blocked ${o.blocked}`, 11.5, tinted() ? INK.blocked : INK.foreground).font_medium())))
         : v_flex().gap(6).w_full()
           .child(h_flex().items_center().gap(8).w_full().child(txt("◎", 12, o.stalled ? INK.dim : INK.accent)).child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().text_color(o.stalled ? INK.muted : INK.foreground).child(o.title ?? o.thread)).child(this.meta(`${o.verified}/${o.total} KR✓`, o.done ? INK.working : INK.muted)))
-          .child(h_flex().items_center().gap(10).w_full().child(this.meta(o.thread)).when(o.live > 0, (el) => el.child(okrDot("在推 " + o.live, INK.working))).when(o.blocked > 0, (el) => el.child(okrDot("待决 " + o.blocked, INK.blocked))).child(div().flex_1()).child(this.meta(stateLabel, o.stalled ? INK.blocked : INK.dim))))
+          .child(h_flex().items_center().gap(10).w_full().child(this.meta(o.thread)).when(o.live > 0, (el) => el.child(okrDot("Live " + o.live, INK.working))).when(o.blocked > 0, (el) => el.child(okrDot("Blocked " + o.blocked, INK.blocked))).child(div().flex_1()).child(this.meta(stateLabel, o.stalled ? INK.blocked : INK.dim))))
       .children(o.artifacts.map((a, i) => clean
         ? h_flex().id(`okr-pin-${o.thread}-${i}`).items_center().gap(8).w_full().min_h(34).pl(12).pr(6).py(5).rounded(10).bg(fill)
           .child(h_flex().id(`okr-open-${o.thread}-${i}`).flex_1().min_w(0).items_center().gap(6).cursor_pointer().text_color(tinted() ? INK.accent : INK.foreground).hover((s) => s.opacity(0.75)).on_click(stop((cx) => this.openArtifact(a.url, cx))).child(txt("↗", 11)).child(div().flex_1().min_w(0).truncate().text_size(12).child(pinText(a))))
-          .child(div().id(`okr-copy-${o.thread}-${i}`).flex_none().px(8).py(3).rounded(7).cursor_pointer().text_size(11).text_color(INK.dim).hover((s) => s.bg(INK.hover).text_color(INK.foreground)).on_click(stop((cx) => this.copyArtifact(a.url, cx))).child("复制"))
+          .child(div().id(`okr-copy-${o.thread}-${i}`).flex_none().px(8).py(3).rounded(7).cursor_pointer().text_size(11).text_color(INK.dim).hover((s) => s.bg(INK.hover).text_color(INK.foreground)).on_click(stop((cx) => this.copyArtifact(a.url, cx))).child("Copy"))
         : h_flex().id(`okr-pin-${o.thread}-${i}`).items_center().gap(6).w_full().h(22).px(4).rounded(4).cursor_pointer().hover((s) => s.bg(INK.hover)).on_click(stop((cx) => this.openArtifact(a.url, cx))).child(div().flex_none().text_size(11).child("🔗")).child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(INK.accent).child(pinText(a)))))
-      .when(o.children.length === 0, (el) => el.child(clean ? txt("暂无 KR · loomr post --parent " + o.thread) : this.meta("还没有 KR · loomr post --parent " + o.thread)))
+      .when(o.children.length === 0, (el) => el.child(clean ? txt("No KRs yet · loomr post --parent " + o.thread) : this.meta("No KRs yet · loomr post --parent " + o.thread)))
       .when(o.children.length > 0, (el) => clean ? el.child(v_flex().gap(2).w_full().pt(2).children(o.children.map(krRow))) : el.children(o.children.map(krRow)));
   }
 
@@ -532,7 +523,7 @@ export default class Spec01Panel extends View {
       return v_flex().id("grp-" + key).w_full()
         .child(bar)
         .children(clean ? divided(shown, (c, f) => this.taskCard(c, now, f, key)) : shown.map((c) => this.taskCard(c, now, false, key)))
-        .when(rest > 0, (el) => el.child(flexCenter().id("more-" + key).mx(18).mt(6).mb(4).h(28).rounded(10).cursor_pointer().text_size(11.5).text_color(INK.dim).bg(clean ? softFill() : INK.well).hover((s) => s.bg(INK.hover).text_color(INK.foreground)).on_click((_e, cx) => this.moreGroup(limKey, cx)).child(`展开其余 ${rest} 项`)));
+        .when(rest > 0, (el) => el.child(flexCenter().id("more-" + key).mx(18).mt(6).mb(4).h(28).rounded(10).cursor_pointer().text_size(11.5).text_color(INK.dim).bg(clean ? softFill() : INK.well).hover((s) => s.bg(INK.hover).text_color(INK.foreground)).on_click((_e, cx) => this.moreGroup(limKey, cx)).child("Show more")));
     }
     const { shown, rest } = sliceGroup(items, this.groupLimitOf(limKey));
     const expandedMore = this.groupLimitOf(limKey) > GROUP_ROWS && items.length > GROUP_ROWS;
@@ -541,8 +532,8 @@ export default class Spec01Panel extends View {
         .child(txt(title, 11.5, INK.dim).font_medium())
         .child(txt(String(items.length), 11, INK.dim)))
       .children(clean ? divided(shown, (c, f) => this.taskCard(c, now, f, key)) : shown.map((c) => this.taskCard(c, now, false, key)))
-      .when(rest > 0, (el) => el.child(flexCenter().id("more-" + key).mx(18).mt(6).mb(4).h(28).rounded(10).cursor_pointer().text_size(11.5).text_color(INK.dim).bg(clean ? softFill() : INK.well).hover((s) => s.bg(INK.hover).text_color(INK.foreground)).on_click((_e, cx) => this.moreGroup(limKey, cx)).child(`展开其余 ${rest} 项`)))
-      .when(rest === 0 && expandedMore, (el) => el.child(flexCenter().id("less-" + key).mx(18).mt(4).mb(4).h(26).rounded(10).cursor_pointer().text_size(11).text_color(INK.dim).hover((s) => s.bg(INK.hover).text_color(INK.foreground)).on_click((_e, cx) => this.resetGroup(limKey, cx)).child("收起至前 5 项")));
+      .when(rest > 0, (el) => el.child(flexCenter().id("more-" + key).mx(18).mt(6).mb(4).h(28).rounded(10).cursor_pointer().text_size(11.5).text_color(INK.dim).bg(clean ? softFill() : INK.well).hover((s) => s.bg(INK.hover).text_color(INK.foreground)).on_click((_e, cx) => this.moreGroup(limKey, cx)).child("Show more")))
+      .when(rest === 0 && expandedMore, (el) => el.child(flexCenter().id("less-" + key).mx(18).mt(4).mb(4).h(26).rounded(10).cursor_pointer().text_size(11).text_color(INK.dim).hover((s) => s.bg(INK.hover).text_color(INK.foreground)).on_click((_e, cx) => this.resetGroup(limKey, cx)).child("Show less")));
   }
 
   groupsFor(threads, now, query = "") {
@@ -559,8 +550,8 @@ export default class Spec01Panel extends View {
       const pending = groups.needsYou.map((c) => c.thread);
       return v_flex().id("pending-list").flex_1().min_h(0).overflow_y_scrollbar().pb(20).when(clean, (el) => el.bg(INK.chrome))
         .when(pending.length === 0, (el) => el.child(v_flex().px(18).items_center().gap(10)
-          .child(this.empty("暂无待决事项"))
-          .when(groups.snoozed.length > 0, (x) => x.child(div().id("goto-snoozed").px(10).py(4).rounded(8).cursor_pointer().text_size(11.5).text_color(INK.dim).hover((s) => s.bg(INK.hover).text_color(INK.foreground)).on_click((_e, cx) => { this.tab = "stream"; this.openSections.add("snoozed"); cx.notify(); }).child(`另有 ${groups.snoozed.length} 项已延后 · 查看`)))))
+          .child(this.empty("No pending decisions"))
+          .when(groups.snoozed.length > 0, (x) => x.child(div().id("goto-snoozed").px(10).py(4).rounded(8).cursor_pointer().text_size(11.5).text_color(INK.dim).hover((s) => s.bg(INK.hover).text_color(INK.foreground)).on_click((_e, cx) => { this.tab = "stream"; this.openSections.add("snoozed"); cx.notify(); }).child(`${groups.snoozed.length} snoozed · View`)))))
         .children(clean ? divided(pending, (t, f) => this.pendingCard(t, now, f)) : pending.map((t) => this.pendingCard(t, now)));
     }
     const query = this.search.value(), skey = `${this.repo}|${query}`;
@@ -569,31 +560,31 @@ export default class Spec01Panel extends View {
     const sections = [];
     if (searching) {
       const order = [
-        ["needsYou", "待决"],
-        ["inProgress", "进行中"],
-        ["recent", "最近成果"],
-        ["stalled", "停滞待确认"],
-        ["snoozed", "已延后"],
-        ["archived", "更早成果"],
-        ["queued", "待启动"],
+        ["needsYou", "Inbox"],
+        ["inProgress", "Active"],
+        ["recent", "Recent"],
+        ["stalled", "Stalled"],
+        ["snoozed", "Snoozed"],
+        ["archived", "Older"],
+        ["queued", "Queued"],
       ];
       for (const [k, label] of order) {
         const el = this.deliverableSection(k, label, groups[k], now, { folded: false, searching: true, first: sections.length === 0 });
         if (el) sections.push(el);
       }
     } else {
-      const top = [["inProgress", "进行中"], ["recent", "最近成果"]];
+      const top = [["inProgress", "Active"], ["recent", "Recent"]];
       for (const [k, label] of top) {
         const el = this.deliverableSection(k, label, groups[k], now, { folded: false, searching: false, first: sections.length === 0 });
         if (el) sections.push(el);
       }
-      const foldedOrder = [["stalled", "停滞待确认"], ["snoozed", "已延后"], ["archived", "更早成果"], ["queued", "待启动"]];
+      const foldedOrder = [["stalled", "Stalled"], ["snoozed", "Snoozed"], ["archived", "Older"], ["queued", "Queued"]];
       const foldedEls = [];
       for (const [k, label] of foldedOrder) {
         const el = this.deliverableSection(k, label, groups[k], now, { folded: true, searching: false });
         if (el) foldedEls.push(el);
       }
-      if (!sections.length && foldedEls.length) sections.push(div().px(18).pt(14).pb(6).text_size(11.5).text_color(INK.dim).child("暂无进行中或最近 48 小时成果"));
+      if (!sections.length && foldedEls.length) sections.push(div().px(18).pt(14).pb(6).text_size(11.5).text_color(INK.dim).child("Nothing active or done in the last 48h"));
       if (foldedEls.length) sections.push(v_flex().w_full().pt(sections.length ? 8 : 0).children(foldedEls));
     }
     return v_flex().flex_1().min_h(0).gap(clean ? 0 : 8).when(clean, (el) => el.bg(INK.chrome))
@@ -604,7 +595,7 @@ export default class Spec01Panel extends View {
             .when(Boolean(query), (el) => el.child(flexCenter().id("search-clear").size(20).rounded(10).cursor_pointer().text_size(12).text_color(INK.dim).hover((s) => s.bg(INK.hover).text_color(INK.foreground)).on_click((_e, cx) => { this.search.set_value(""); cx.notify(); }).child("×"))))
         : div().flex_none().px(14).child(hwGroove(Input.new(this.search).h(30).px(10))))
       .child(v_flex().id("stream-list").flex_1().min_h(0).overflow_y_scrollbar().pb(20).when(!clean, (el) => el.border_t(1).border_color(INK.hair))
-        .when(sections.length === 0, (el) => el.child(div().px(18).child(this.empty(searching ? "没有匹配的交付物" : "暂无交付物"))))
+        .when(sections.length === 0, (el) => el.child(div().px(18).child(this.empty(searching ? "No matching threads" : "No threads yet"))))
         .children(sections));
   }
 
@@ -624,10 +615,10 @@ export default class Spec01Panel extends View {
       const pending = pendingOf(threads).filter((t) => !(this.snoozed[t.thread] > now)).length;
       this.viewCache = { key: vkey, spaceRepo: defaultScope(space, this.threads), chips, threads, view, pending };
     }
-    const { spaceRepo, chips, threads, view, pending } = this.viewCache, notice = this.error ? { ok: false, text: "读取动态失败 · " + this.error } : liveReceipt(this.receipt, now);
+    const { spaceRepo, chips, threads, view, pending } = this.viewCache, notice = this.error ? { ok: false, text: "Feed read failed · " + this.error } : liveReceipt(this.receipt, now);
     const head = clean
-      ? h_flex().flex_none().h(BAR_H).px(14).gap(4).items_center().bg(INK.chrome).child(this.cleanTab("pending", "待决", pending, pending > 0)).child(this.cleanTab("stream", "交付物")).child(div().flex_1()).child(this.scopeControl(spaceRepo, chips))
-      : h_flex().flex_none().h(44).px(14).gap(6).items_center().bg(INK.chrome).border_b(1).border_color(INK.hair).child(hwSegments().child(this.tabKey("pending", `待决 (${pending})`, INK.blocked)).child(this.tabKey("stream", "交付物", INK.working))).child(div().flex_1()).child(hwReadout(`${threads.length} 线程${this.error ? " · 读取失败" : ""}`));
+      ? h_flex().flex_none().h(BAR_H).px(14).gap(4).items_center().bg(INK.chrome).child(this.cleanTab("pending", "Inbox", pending, pending > 0)).child(this.cleanTab("stream", "Threads")).child(div().flex_1()).child(this.scopeControl(spaceRepo, chips))
+      : h_flex().flex_none().h(44).px(14).gap(6).items_center().bg(INK.chrome).border_b(1).border_color(INK.hair).child(hwSegments().child(this.tabKey("pending", `Inbox (${pending})`, INK.blocked)).child(this.tabKey("stream", "Threads", INK.working))).child(div().flex_1()).child(hwReadout(`${threads.length} threads${this.error ? " · read failed" : ""}`));
     return v_flex().size_full().min_h(0).gap(clean ? 0 : 10).bg(INK.chrome).text_color(INK.foreground)
       .child(head)
       .when(clean && this.scopeOpen, (el) => el.child(this.scopeDrawer(chips)))

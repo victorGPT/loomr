@@ -50,7 +50,7 @@ test("动态 is one timeline of posts across threads, newest first, each reply q
   ]);
   const posts = postsOf([a, b], events);
   assert.deepEqual(posts.map((p) => p.event.id), ["a5", "b1", "a4", "a2", "a1"]);
-  assert.deepEqual(posts.map((p) => p.text), ["完成", "选 B", "", "派给 w · 照票验收", "做 A · 细节"]);
+  assert.deepEqual(posts.map((p) => p.text), ["完成", "选 B", "", "→ w · 照票验收", "做 A · 细节"]);
   assert.deepEqual(posts.map((p) => p.quote?.title ?? null), ["做 A", "做 B", "做 A", "做 A", null]);
   assert.equal(posts[1].quote.thread, "B");
   assert.deepEqual(posts.map((p) => handleOf(p.event)), ["t2", "victor", "t2", "t1", "?"]);
@@ -239,11 +239,11 @@ test("OKR tab: each active O's KR progress, LIVE and BLOCKED subtree, ordered bl
   assert.deepEqual(view.okrs.map((o) => o.thread), ["O1", "O5", "O2", "O3", "O4"]);
   const by = Object.fromEntries(view.okrs.map((o) => [o.thread, [o.verified, o.total, o.live, o.blocked, o.stalled, o.done, okrState(o)]]));
   assert.deepEqual(by, {
-    O1: [1, 2, 1, 1, false, false, "活跃"],
-    O5: [0, 0, 0, 0, true, false, "停滞"],
-    O2: [0, 1, 0, 0, true, false, "停滞"],
-    O3: [0, 1, 1, 0, false, false, "活跃"],
-    O4: [1, 1, 0, 0, false, true, "KR 全✓ 待收口"],
+    O1: [1, 2, 1, 1, false, false, "Active"],
+    O5: [0, 0, 0, 0, true, false, "Stalled"],
+    O2: [0, 1, 0, 0, true, false, "Stalled"],
+    O3: [0, 1, 1, 0, false, false, "Active"],
+    O4: [1, 1, 0, 0, false, true, "All KRs ✓ · wrap up"],
   });
   assert.equal(view.okrs[1].last, "2026-12-07T00:00:00Z");
   assert.equal(view.okrs[2].last, "2026-12-07T02:00:00Z");
@@ -268,16 +268,16 @@ test("OKR tab: 主力算力 counts LIVE on any O's subtree, 散票 counts LIVE /
     snap("w", "WITHDRAWN", { children: [], parent_thread: null, retired: { event: "w", ts: "t", successor: null } })];
   const view = okrTab(threads);
   assert.deepEqual([view.liveOnO, view.liveTotal, view.loose], [2, 3, { live: 1, ready: 1, stale: 1 }]);
-  assert.equal(okrSummary(view), "主力算力 2/3 LIVE 在推 O · 散票 LIVE 1 / ready 1");
-  assert.equal(looseLine(view), "非 O 散票：LIVE 1 · ready 1 · stale 1");
+  assert.equal(okrSummary(view), "On O 2/3 live · Loose 1 live / 1 ready");
+  assert.equal(looseLine(view), "Loose: 1 live · 1 ready · 1 stale");
 });
 
-test("OKR tab: no active O in scope leaves an empty state that points at 全部 and post --okr, never a missing tab", () => {
+test("OKR tab: no active O in scope leaves an empty state that points at All and post --okr, never a missing tab", () => {
   const view = okrTab(inScope(forest().map((t) => ({ ...t, repo: t.thread === "loose" ? "solo" : "r" })), "solo"));
   assert.deepEqual(view, { okrs: [], liveOnO: 0, liveTotal: 1, loose: { live: 1, ready: 0, stale: 0 } });
   assert.deepEqual(okrTab([]), { okrs: [], liveOnO: 0, liveTotal: 0, loose: { live: 0, ready: 0, stale: 0 } });
-  assert.match(okrEmpty("project"), /当前项目暂无活跃 O.*切「全部」.*loomr post --okr/);
-  assert.match(okrEmpty("all"), /暂无活跃 O.*loomr post --okr/);
+  assert.match(okrEmpty("project"), /No active O in this project.*switch to All.*loomr post --okr/);
+  assert.match(okrEmpty("all"), /^No active O · .*loomr post --okr/);
   assert.equal(okrTab(forest().filter((t) => t.thread !== "OR")).okrs.length, 5);
 });
 
@@ -325,15 +325,15 @@ test("smart scope: a space opens on its project only when that project has activ
   assert.equal(defaultScope({ name: "nawaban" }, [snap("X", "OPEN", { repo: "nawaban-rex" })]), "nawaban-rex");
   // The chip row: 全部 with every blocked thread, then each active project with its own; a picked idle project stays listed.
   assert.deepEqual(scopeChips(threads), [
-    { repo: null, label: "全部", blocked: 2 }, { repo: "loomr", label: "loomr", blocked: 1 }, { repo: "roubao", label: "roubao", blocked: 1 }]);
-  assert.deepEqual(scopeChips(threads, "nawaban").map((c) => c.label), ["全部", "loomr", "roubao", "nawaban"]);
-  assert.deepEqual(scopeChips([]), [{ repo: null, label: "全部", blocked: 0 }]);
+    { repo: null, label: "All", blocked: 2 }, { repo: "loomr", label: "loomr", blocked: 1 }, { repo: "roubao", label: "roubao", blocked: 1 }]);
+  assert.deepEqual(scopeChips(threads, "nawaban").map((c) => c.label), ["All", "loomr", "roubao", "nawaban"]);
+  assert.deepEqual(scopeChips([]), [{ repo: null, label: "All", blocked: 0 }]);
 });
 
 test("a status line is a 3 s toast: shown before it expires, gone after, never stuck", () => {
   assert.equal(RECEIPT_MS, 3000);
-  const r = receiptOf(true, "已发送 → ROUBAO-EMBED-GPU", 1000);
-  assert.deepEqual(r, { ok: true, text: "已发送 → ROUBAO-EMBED-GPU", until: 4000 });
+  const r = receiptOf(true, "Sent → ROUBAO-EMBED-GPU", 1000);
+  assert.deepEqual(r, { ok: true, text: "Sent → ROUBAO-EMBED-GPU", until: 4000 });
   assert.equal(liveReceipt(r, 1000), r);
   assert.equal(liveReceipt(r, 3999), r);
   assert.equal(liveReceipt(r, 4000), null);
@@ -342,10 +342,12 @@ test("a status line is a 3 s toast: shown before it expires, gone after, never s
   assert.ok(receiptOf(false, "x").until - Date.now() <= RECEIPT_MS);
 });
 
-test("panel copy is plain Chinese: no shouting English tags", () => {
-  assert.deepEqual([blockedTag("awaiting_approval"), blockedTag("needs_input"), blockedTag(null)], ["待批准", "待输入", "待输入"]);
+test("panel copy is plain English: sentence case, no shouting tags, no Chinese UI strings left", () => {
+  assert.deepEqual([blockedTag("awaiting_approval"), blockedTag("needs_input"), blockedTag(null)], ["Approval", "Needs input", "Needs input"]);
   const main = readFileSync(new URL("../mods/spec01-panel/main.js", import.meta.url), "utf8");
+  const pure = readFileSync(new URL("../mods/spec01-panel/panel.js", import.meta.url), "utf8");
   for (const s of ["NO POSTS MATCH", "NO PENDING DECISIONS", "THR ·", "SENT →", "LOADING FEED", "toUpperCase"]) assert.ok(!main.includes(s), s);
+  for (const [f, src] of [["main.js", main], ["panel.js", pure]]) assert.doesNotMatch(src, /[\u4e00-\u9fff]/, f + " has no Chinese copy");
 });
 
 test("on Flockbook's themes the clean skin takes the theme's own colors; our own layouts keep their fixed skins", () => {
@@ -380,10 +382,10 @@ test("Spec01Panel: fields assigned on this never shadow a class method (this.tab
 
 test("minimal clean panel: postByline and one-click nextScope toggle", () => {
   assert.equal(postByline(ev("1", "worker", "progress", { terminal: "t2ky" })), "t2ky");
-  assert.equal(postByline(ev("2", "orchestrator", "reply", { terminal: "t1fh" })), "t1fh 编排者");
-  assert.equal(postByline(ev("3", "orchestrator", "intent")), "编排者");
-  assert.equal(postByline(ev("4", "human", "reply", { author: "local:user:victor" })), "你");
-  assert.equal(postByline(ev("5", "system", "progress")), "系统");
+  assert.equal(postByline(ev("2", "orchestrator", "reply", { terminal: "t1fh" })), "Orch t1fh");
+  assert.equal(postByline(ev("3", "orchestrator", "intent")), "Orch");
+  assert.equal(postByline(ev("4", "human", "reply", { author: "local:user:victor" })), "You");
+  assert.equal(postByline(ev("5", "system", "progress")), "System");
 
   assert.equal(nextScope("roubao", "roubao", null, ["roubao", "loomr"]), null);
   assert.equal(nextScope("loomr", "roubao", null, ["roubao", "loomr"]), null);
@@ -479,7 +481,7 @@ test("Flockbook-native geometry regressions: 56px borderless bar, capsule tabs, 
   assert.ok(body.includes(".rounded(12).bg(softFill())"), "clean search box uses rounded(12) softFill");
   // 3. Calm summary + in-place expand/collapse on pending & stream.
   const bodyText = block("cleanBodyText");
-  assert.ok(bodyText.includes("summaryOf(") && bodyText.includes('"展开"') && bodyText.includes('"收起"'));
+  assert.ok(bodyText.includes("summaryOf(") && bodyText.includes('"Show more"') && bodyText.includes('"Show less"'));
   assert.ok(block("pendingCard").includes("this.cleanBodyText("));
   assert.ok(block("cleanTaskCard").includes("this.cleanBodyText("));
   // 4. Right panel background uses INK.chrome for left-right symmetry in light (#ffffff) and dark (#1c1c1c).
@@ -564,7 +566,7 @@ export default class Harness extends View {
   }
   render() {
     const out = v_flex();
-    const chips = [{ repo: null, label: "全部", blocked: 2 }, { repo: "roubao", label: "roubao", blocked: 2 }, { repo: "loomr", label: "loomr", blocked: 0 }];
+    const chips = [{ repo: null, label: "All", blocked: 2 }, { repo: "roubao", label: "roubao", blocked: 2 }, { repo: "loomr", label: "loomr", blocked: 0 }];
     const view = {
       okrs: [
         { thread: "O1", title: "官网上线", verified: 0, total: 1, live: 1, blocked: 0, stalled: false, done: false, last: now, artifacts: threads[3].artifacts, children: [{ thread: "K2", title: "向量优化", status: "LIVE:t2ky", mark: "●", terminal: "t2ky", depth: 1 }] },
@@ -638,7 +640,7 @@ test("动态 one-task-one-card: active threads newest-first, no retired, latest 
   assert.equal(isNoiseEvent(noisyEvents.at(-2)), true);
   assert.equal(latestEventOf(noisyEvents).id, "n-ev");
   // Status light labels & evidence URL extraction.
-  assert.deepEqual(["LIVE:t1", "BLOCKED:needs_input", "VERIFIED:abc", "STALE", "OPEN"].map((s) => taskStatus(s).label), ["在推", "待决", "已验证", "停滞", "待推"]);
+  assert.deepEqual(["LIVE:t1", "BLOCKED:needs_input", "VERIFIED:abc", "STALE", "OPEN"].map((s) => taskStatus(s).label), ["Live", "Blocked", "Verified", "Stalled", "Queued"]);
   assert.equal(evidenceUrl({ url: "https://a.example/1", summary: "see https://b.example" }), "https://a.example/1");
   assert.equal(evidenceUrl({ summary: "预览 https://b.example/x." }), "https://b.example/x");
   assert.equal(evidenceUrl({ cmd: "curl https://c.example/ok", summary: "ok" }), "https://c.example/ok");
@@ -827,16 +829,16 @@ test("Snooze 持久化辅助、到期自动回弹进 needsYou、非 BLOCKED 忽�
   assert.deepEqual(parseSnooze("not-json"), {});
   assert.deepEqual(parseSnooze('{"A": 123, "B": -5, "C": "bad"}'), { A: 123 });
   assert.equal(snoozeFile("/Users/v"), "/Users/v/loomr/.state/snooze.json");
-  assert.equal(snoozeLeft(now + 30_000, now), "即将到期");
-  assert.equal(snoozeLeft(now + 25 * 60_000, now), "25m 后");
-  assert.equal(snoozeLeft(now + 5 * 3600_000, now), "5h 后");
-  assert.equal(snoozeLeft(now + SNOOZE_1D_MS, now), "1d 后");
-  assert.equal(snoozeLeft(now + 54 * 3600_000, now), "2d 6h 后");
+  assert.equal(snoozeLeft(now + 30_000, now), "due now");
+  assert.equal(snoozeLeft(now + 25 * 60_000, now), "in 25m");
+  assert.equal(snoozeLeft(now + 5 * 3600_000, now), "in 5h");
+  assert.equal(snoozeLeft(now + SNOOZE_1D_MS, now), "in 1d");
+  assert.equal(snoozeLeft(now + 54 * 3600_000, now), "in 2d 6h");
 
   // Quote text format for orchestrator composer.
   assert.equal(QUOTE_SHARED_KEY, "loomr.composer.quote");
-  assert.equal(quoteTextFor(blk1), "关于「决定 A」(@t21)：");
-  assert.equal(quoteTextFor(snap("NO-TERM", "OPEN", { title: "无终端任务" })), "关于「无终端任务」(NO-TERM)：");
+  assert.equal(quoteTextFor(blk1), 'Re: "决定 A" (@t21): ');
+  assert.equal(quoteTextFor(snap("NO-TERM", "OPEN", { title: "无终端任务" })), 'Re: "无终端任务" (NO-TERM): ');
 });
 
 test("property: deliverableGroups preserves partition & ORCA nothingRuns invariant across 500 random boards", () => {
@@ -875,16 +877,27 @@ test("property: deliverableGroups preserves partition & ORCA nothingRuns invaria
   }
 });
 
-test("Spec01Panel UI 回归：顶栏精简为 待决 + 交付物 两 Tab，支持 Snooze 延后/恢复、一键引用与停滞作废", () => {
+test("Spec01Panel UI 回归：顶栏精简为 Inbox + Threads 两 Tab，支持 Snooze 1d/3d/Unsnooze、一键 Quote 与停滞 Withdraw", () => {
   const src = readFileSync(new URL("../mods/spec01-panel/main.js", import.meta.url), "utf8");
   const render = src.match(/^  render\s*\([^)]*\)\s*\{([\s\S]*?)^  \}/m)?.[1] ?? "";
   const cleanHead = render.match(/const head = clean\s*\?([\s\S]*?):\s*h_flex/)?.[1] ?? "";
-  assert.ok(cleanHead.includes('cleanTab("pending", "待决"'), "clean head has 待决 tab");
-  assert.ok(cleanHead.includes('cleanTab("stream", "交付物")'), "clean head has 交付物 tab");
+  assert.ok(cleanHead.includes('cleanTab("pending", "Inbox"'), "clean head has Inbox tab");
+  assert.ok(cleanHead.includes('cleanTab("stream", "Threads")'), "clean head has Threads tab");
   assert.ok(!cleanHead.includes('cleanTab("okr"'), "clean head trims OKR tab to 2 core tabs");
-  assert.ok(src.includes("搜索说过没、做到哪了…"));
-  assert.ok(src.includes("延后 1天") && src.includes("延后 3天") && src.includes("立刻恢复"));
-  assert.ok(src.includes("停滞待确认") && src.includes("已延后") && src.includes("更早成果"));
-  assert.ok(src.includes("继续推") && src.includes("作废") && src.includes('"withdraw"'));
+  assert.ok(src.includes("Search threads…"));
+  assert.ok(src.includes('"1d"') && src.includes('"3d"') && src.includes('"Unsnooze"'));
+  for (const g of ['["inProgress", "Active"]', '["recent", "Recent"]', '["stalled", "Stalled"]', '["snoozed", "Snoozed"]', '["archived", "Older"]']) assert.ok(src.includes(g), g);
+  assert.ok(src.includes('"Quote"') && src.includes('"Reply · Enter to send"') && src.includes('"Recommended"') && src.includes('"Send"'));
+  assert.ok(src.includes('"No pending decisions"') && src.includes('"No threads yet"'));
+  assert.ok(src.includes('"Withdraw"') && src.includes('"withdraw"') && !src.includes('"Resume"'));
+  // Threads cards: one Quote (Unsnooze when snoozed, Withdraw when stalled), no Reply, and pins open on click with no Copy.
+  const blk = (name) => src.match(new RegExp(`^  ${name}\\s*\\([^)]*\\)\\s*\\{([\\s\\S]*?)^  \\}`, "m"))?.[1] ?? "";
+  for (const card of ["cleanTaskCard", "taskCard"]) {
+    const b = blk(card);
+    assert.ok(b.length > 0 && b.includes('"Quote"'), card + " has Quote");
+    assert.ok(!b.includes('"Reply"') && !b.includes("toggleReply") && !b.includes("ReplyBox") && !b.includes('"Send'), card + " has no Reply");
+    assert.equal(b.split('"Quote"').length - 1, 1, card + " has exactly one Quote");
+  }
+  assert.ok(!blk("linkPill").includes("copyArtifact") && blk("linkPill").includes("openArtifact"), "pins open, no Copy");
   assert.ok(src.includes("setShared(QUOTE_SHARED_KEY"));
 });

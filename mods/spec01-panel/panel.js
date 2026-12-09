@@ -1,8 +1,8 @@
 export const STREAM_LIMIT = 40, POST_LIMIT = 120, POST_CHARS = 240, SUMMARY_CHARS = 130, RECEIPT_MS = 3000, HISTORY_PAGE = 10, HISTORY_STEP = 20;
 export const ACTOR = { orchestrator: "O", worker: "W", human: "Y", system: "S" };
-export const ROLE_NAME = { orchestrator: "编排者", worker: "worker", human: "你", system: "系统" };
+export const ROLE_NAME = { orchestrator: "Orch", worker: "worker", human: "You", system: "System" };
 export const ROLE_TAG = { orchestrator: "ORCH", worker: "WORKER", human: "YOU", system: "SYS" };
-export const ACTION = { intent: "发起意图", dispatch: "派单", progress: "报进展", evidence: "贴证据", decision: "做出决定", blocked: "卡住求助", reply: "回复", verify: "跑验证", reparent: "调整归属" };
+export const ACTION = { intent: "intent", dispatch: "dispatched", progress: "progress", evidence: "evidence", decision: "decided", blocked: "blocked", reply: "replied", verify: "verified", reparent: "moved" };
 
 export const feedBin = (h) => `${h}/loomr/bin/loomr`;
 export const stateDir = (h) => `${h}/loomr/.state`;
@@ -56,7 +56,7 @@ export function scopeChips(threads, picked = null) {
   }
   const repos = [...active].sort();
   if (picked && !active.has(picked)) repos.push(picked);
-  return [{ repo: null, label: "全部", blocked: allBlocked }, ...repos.map((r) => ({ repo: r, label: r, blocked: blocked.get(r) ?? 0 }))];
+  return [{ repo: null, label: "All", blocked: allBlocked }, ...repos.map((r) => ({ repo: r, label: r, blocked: blocked.get(r) ?? 0 }))];
 }
 export function nextScope(repo, spaceRepo, lastRepo = null, repos = []) {
   if (repo) return null;
@@ -70,14 +70,14 @@ export const markOf = (s) => (/^(WITHDRAWN|SUPERSEDED)/.test(s) ? "⊘" : s.star
 export const statusLed = (s) => (s.startsWith("BLOCKED") ? "blocked" : s.startsWith("LIVE") ? "working" : s.startsWith("VERIFIED") ? "done" : "idle");
 export function taskStatus(s) {
   const v = String(s ?? "");
-  if (v.startsWith("BLOCKED")) return { label: "待决", tone: "blocked" };
-  if (v.startsWith("LIVE")) return { label: "在推", tone: "working" };
-  if (v.startsWith("VERIFIED")) return { label: "已验证", tone: "done" };
-  if (v === "STALE") return { label: "停滞", tone: "idle" };
-  if (/^(WITHDRAWN|SUPERSEDED)/.test(v)) return { label: "已退休", tone: "idle" };
-  return { label: "待推", tone: "idle" };
+  if (v.startsWith("BLOCKED")) return { label: "Blocked", tone: "blocked" };
+  if (v.startsWith("LIVE")) return { label: "Live", tone: "working" };
+  if (v.startsWith("VERIFIED")) return { label: "Verified", tone: "done" };
+  if (v === "STALE") return { label: "Stalled", tone: "idle" };
+  if (/^(WITHDRAWN|SUPERSEDED)/.test(v)) return { label: "Retired", tone: "idle" };
+  return { label: "Queued", tone: "idle" };
 }
-export const blockedTag = (k) => (k === "awaiting_approval" ? "待批准" : "待输入");
+export const blockedTag = (k) => (k === "awaiting_approval" ? "Approval" : "Needs input");
 
 export function pinArtifacts(list, max = 2) {
   if (!list.length || max <= 0) return [];
@@ -159,10 +159,10 @@ export function okrTab(threads) {
     liveOnO: r.liveOnO, liveTotal: r.liveTotal, loose: r.loose,
   };
 }
-export const okrSummary = (v) => `主力算力 ${v.liveOnO}/${v.liveTotal} LIVE 在推 O · 散票 LIVE ${v.loose.live} / ready ${v.loose.ready}`;
-export const looseLine = (v) => `非 O 散票：LIVE ${v.loose.live} · ready ${v.loose.ready} · stale ${v.loose.stale}`;
-export const okrState = (o) => (o.stalled ? "停滞" : o.done ? "KR 全✓ 待收口" : "活跃");
-export const okrEmpty = (s) => (s === "project" ? "当前项目暂无活跃 O · 切「全部」可查看其他项目的 O，或用 loomr post --okr 新建" : "暂无活跃 O · 用 loomr post --okr 新建");
+export const okrSummary = (v) => `On O ${v.liveOnO}/${v.liveTotal} live · Loose ${v.loose.live} live / ${v.loose.ready} ready`;
+export const looseLine = (v) => `Loose: ${v.loose.live} live · ${v.loose.ready} ready · ${v.loose.stale} stale`;
+export const okrState = (o) => (o.stalled ? "Stalled" : o.done ? "All KRs ✓ · wrap up" : "Active");
+export const okrEmpty = (s) => (s === "project" ? "No active O in this project · switch to All, or start one with loomr post --okr" : "No active O · start one with loomr post --okr");
 export const streamOf = (threads) => threads.filter((t) => !t.retired).sort((a, b) => (a.updated < b.updated ? 1 : a.updated > b.updated ? -1 : 0)).slice(0, STREAM_LIMIT);
 
 const parsed = (r) => { if (r.code !== 0) throw new Error(firstLine(r.stderr || r.stdout) || "feed exit " + r.code); return JSON.parse(r.stdout); };
@@ -221,10 +221,10 @@ export function summaryOf(text, max = SUMMARY_CHARS) {
   return res;
 }
 
-export const fullPostText = (e) => (e.kind === "dispatch" ? ["派给 " + (e.assignee?.worker ?? "?"), plain(e.body)] : e.kind === "intent" ? [plain(e.title), plain(e.body)] : [plain(e.body)]).filter(Boolean).join(" · ");
+export const fullPostText = (e) => (e.kind === "dispatch" ? ["→ " + (e.assignee?.worker ?? "?"), plain(e.body)] : e.kind === "intent" ? [plain(e.title), plain(e.body)] : [plain(e.body)]).filter(Boolean).join(" · ");
 export const postText = (e) => clip(fullPostText(e), POST_CHARS);
 export const handleOf = (e) => e.terminal || String(e.author ?? "?").split(":").at(-1);
-export const postByline = (e) => (e.role === "human" ? "你" : e.role === "system" ? "系统" : e.role === "orchestrator" ? (handleOf(e) === "?" ? "编排者" : `${handleOf(e)} 编排者`) : handleOf(e));
+export const postByline = (e) => (e.role === "human" ? "You" : e.role === "system" ? "System" : e.role === "orchestrator" ? (handleOf(e) === "?" ? "Orch" : `Orch ${handleOf(e)}`) : handleOf(e));
 
 const THREAD_POSTS_CACHE = new WeakMap();
 export function postsOf(threads, events, limit = POST_LIMIT) {
@@ -270,8 +270,8 @@ export function eventsFor(events, threadId) {
 }
 export function eventBodyText(e) {
   if (!e) return "";
-  if (e.kind === "dispatch") return ["派给 " + (e.assignee?.worker ?? "?"), plain(e.body)].filter(Boolean).join(" · ");
-  if (e.kind === "reparent") return plain(e.body) || (e.parent_thread ? "归入 " + e.parent_thread : "脱离父线程");
+  if (e.kind === "dispatch") return ["→ " + (e.assignee?.worker ?? "?"), plain(e.body)].filter(Boolean).join(" · ");
+  if (e.kind === "reparent") return plain(e.body) || (e.parent_thread ? "Moved under " + e.parent_thread : "Detached from parent");
   return plain(e.body);
 }
 export const isNoiseEvent = (e) => !e || (e.role === "system" && e.kind === "progress") || (!plain(e.body) && !e.evidence && e.kind !== "dispatch" && e.kind !== "intent" && e.kind !== "reparent");
@@ -398,18 +398,18 @@ export function nextSnoozeExpiry(map, now = Date.now()) {
 }
 export function snoozeLeft(untilMs, now = Date.now()) {
   const rem = Math.max(0, Number(untilMs) - now);
-  if (rem < 60_000) return "即将到期";
+  if (rem < 60_000) return "due now";
   const mins = Math.ceil(rem / 60_000);
-  if (mins < 60) return `${mins}m 后`;
+  if (mins < 60) return `in ${mins}m`;
   const hrs = Math.floor(rem / 3600_000);
-  if (hrs < 24) return `${hrs}h 后`;
+  if (hrs < 24) return `in ${hrs}h`;
   const days = Math.floor(hrs / 24), remH = hrs % 24;
-  return remH ? `${days}d ${remH}h 后` : `${days}d 后`;
+  return remH ? `in ${days}d ${remH}h` : `in ${days}d`;
 }
 export function quoteTextFor(t) {
   const title = plain(t?.title) || t?.thread || "";
   const ref = t?.terminal ? `(@${t.terminal})` : t?.thread ? `(${t.thread})` : "";
-  return `关于「${title}」${ref}：`;
+  return `Re: "${title}"${ref ? " " + ref : ""}: `;
 }
 export function sliceGroup(items, limit = GROUP_ROWS) {
   if (limit === true) return { shown: items, rest: 0 };

@@ -82,7 +82,7 @@ export function useChat() {
       if (repo !== cur.current) return;
       const last = j.messages.at(-1)?.ts ?? "";
       patch((o) => ({ msgs: [...j.messages, ...o.msgs.filter((m) => m.ts > last)], agent: j.agent, waiting: j.busy, draft: j.draft || "" }));
-    } catch (err) { patch({ note: "读取失败 · " + err.message }); }
+    } catch (err) { patch({ note: "Read failed · " + err.message }); }
   };
   const open = useCallback((repo) => {
     es.current?.close(); cur.current = repo;
@@ -96,14 +96,14 @@ export function useChat() {
       if (m.type === "delta") patch((o) => ({ draft: o.draft + m.text }));
       else if (m.type === "human") patch((o) => ({ msgs: [...o.msgs, m], waiting: true, note: "" }));
       else if (m.type === "assistant") patch((o) => ({ msgs: [...o.msgs, m], draft: "", waiting: false }));
-      else if (m.type === "error") patch({ draft: "", waiting: false, note: "编排者出错 · " + m.text });
-      else if (m.type === "reset") patch({ msgs: [], draft: "", waiting: false, note: "已新开会话" });
+      else if (m.type === "error") patch({ draft: "", waiting: false, note: "Orch error · " + m.text });
+      else if (m.type === "reset") patch({ msgs: [], draft: "", waiting: false, note: "New session started" });
     };
   }, []);
   useEffect(() => () => es.current?.close(), []);
   const post = async (action, body) => {
     try { return await api("/api/chat/" + action, { repo: cur.current, ...body }); }
-    catch (err) { patch({ note: action + " 失败 · " + err.message }); return null; }
+    catch (err) { patch({ note: action + " failed · " + err.message }); return null; }
   };
   return { ...s, open, pick: (r) => { localStorage.setItem("loomr.chat.repo", r); open(r); }, send: (text) => post("send", { text }), reset: async (agent) => { const j = await post("reset", agent ? { agent } : {}); if (j) patch({ agent: j.agent }); } };
 }
@@ -116,7 +116,7 @@ export function useTerminal(id, auto = false) {
     setS((o) => ({ ...o, loading: true }));
     try {
       const j = await api("/api/terminal?id=" + encodeURIComponent(id));
-      if (cur.current === id) setS((o) => ({ text: j.text || "(空屏)", error: null, loading: false, first: !o.text }));
+      if (cur.current === id) setS((o) => ({ text: j.text || "(empty screen)", error: null, loading: false, first: !o.text }));
     } catch (err) { if (cur.current === id) setS((o) => ({ ...o, error: err.message, loading: false })); }
   }, [id]);
   useEffect(() => { setS({ text: "", error: null, loading: Boolean(id), first: true }); read(); }, [read]);
