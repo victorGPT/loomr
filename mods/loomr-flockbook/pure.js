@@ -88,3 +88,16 @@ export function mergeQuoteText(existing, quote) {
   if (cur.includes(q)) return cur;
   return cur.endsWith("\n") ? cur + q : cur + "\n" + q;
 }
+
+// Local Skills join the helper's command list: the helper's entries (builtin, plugin, args) win on name.
+export function mergeSkills(list, skills) {
+  const have = new Set((list ?? []).map((c) => c.name));
+  return [...(list ?? []), ...(skills ?? []).filter((s) => s?.name && !have.has(s.name))];
+}
+
+// "/<query>": names starting with it first, then names containing it (any case); each group in list order.
+export function fuzzyCommands(list, query) {
+  const q = String(query ?? "").toLowerCase(), at = (c) => String(c.name).toLowerCase().indexOf(q);
+  const hit = (list ?? []).filter((c) => at(c) >= 0);
+  return [...hit.filter((c) => at(c) === 0), ...hit.filter((c) => at(c) > 0)];
+}

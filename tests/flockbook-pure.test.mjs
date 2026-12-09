@@ -226,7 +226,7 @@ test("loomr.composer.quote: patch.js anchors composer.js, loomr.js listens to sh
   // Patch anchor verification against the real installed Flockbook composer.js.
   const out = patchFiles(readMod(fb));
   assert.match(out["composer.js"], /watchComposerQuote\(this, _cx\);/);
-  assert.match(out["composer.js"], /import \{ watchComposerQuote \} from "\.\/loomr\.js";/);
+  assert.match(out["composer.js"], /import \{ watchComposerQuote, skillList \} from "\.\/loomr\.js";/);
 
   // Moving the composer.js anchor fails cleanly naming composer.js.
   const composerStep = STEPS.find(([f]) => f === "composer.js");

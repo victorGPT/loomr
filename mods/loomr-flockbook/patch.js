@@ -49,6 +49,8 @@ export const STEPS = [
   ["chat.js", ".when(Boolean(f?.rows.length) && this.away?.address === this.address, (el) =>", ".when(false, (el) =>"],
   ["side.js", "      .child(row(\"side-needs\", \"bell\", \"Needs you\", () => showNeeds(), badge, screen === \"needs\"))\n      .child(row(\"side-overview\", \"grid\", \"Overview\", () => showOverview(), null, screen === \"overview\"))\n", ""],
   ["side.js", "const update = updateLine(t, this);", "const update = null;"],
+  ["composer.js", "  return (list ?? []).filter((c) => String(c.name).toLowerCase().startsWith(q));", "  return fuzzyCommands(list, q);"],
+  ["composer.js", "      const list = r.error ? had?.list ?? [] : (line?.commands ?? []);", "      const list = mergeSkills(r.error ? had?.list ?? [] : (line?.commands ?? []), await skillList(paneOf(a)?.cwd));"],
   ["composer.js", "    this.statusBusy = false;\n  }", "    this.statusBusy = false;\n    watchComposerQuote(this, _cx);\n  }"],
 ];
 
@@ -58,7 +60,7 @@ const IMPORTS = {
   "state.js": 'import { tabLabelOf, agentLabel } from "./loomr.js";\n',
   "needs.js": 'import { sideHidden, sideButton } from "./loomr.js";\n',
   "overview.js": 'import { sideHidden, sideButton } from "./loomr.js";\n',
-  "composer.js": 'import { watchComposerQuote } from "./loomr.js";\n',
+  "composer.js": 'import { watchComposerQuote, skillList } from "./loomr.js";\nimport { fuzzyCommands, mergeSkills } from "./pure.js";\n',
 };
 const RENAMES = [
   [/"flockbook"/g, `"${NAME}"`], [/mods\/flockbook\//g, `mods/${NAME}/`], [/"mods\/flockbook"/g, `"mods/${NAME}"`],

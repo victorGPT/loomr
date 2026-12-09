@@ -503,6 +503,7 @@ export function formatShow({ thread: t, events, cursor }, { since = null, now = 
 }
 
 const USAGE = [
+  "loomr skills [--cwd <dir>] [--json]",
   "loomr ls [--repo <r>] [--filter current|open|ready|stale|blocked|live|all] [--ready|--stale|--all] [--json]",
   "loomr show <thread> [--since <id>] [--full] [--json] | body <event_id> | search <query> [--repo <r>] [--limit N] [--all] [--json]",
   "loomr brief [--repo <r>] [--json] | okr [--repo <r>] [--all] [--json]",
@@ -516,7 +517,7 @@ const USAGE = [
 ].join("\n");
 
 const FLAGS = new Set(["json", "force", "help", "full", "all", "launch", "dry-run", "retire", "ready", "stale", "raw", "okr"]);
-const VALUES = new Set(["repo", "filter", "since", "title", "thread", "parent", "needs", "role", "idempotency-key", "body", "worker", "terminal", "accept", "runtime", "kind", "blocked-kind", "cmd", "exit", "head", "summary", "file", "by", "repo-dir", "agent", "model", "limit", "option", "recommend", "session", "settings", "host", "port", "url", "older-than"]);
+const VALUES = new Set(["repo", "filter", "since", "title", "thread", "parent", "needs", "role", "idempotency-key", "body", "worker", "terminal", "accept", "runtime", "kind", "blocked-kind", "cmd", "exit", "head", "summary", "file", "by", "repo-dir", "agent", "model", "limit", "option", "recommend", "session", "settings", "host", "port", "url", "older-than", "cwd"]);
 export function parseArgv(args) {
   const values = {}, positionals = [];
   for (let i = 0; i < args.length; i++) {
@@ -609,6 +610,10 @@ export async function run(argv, deps = {}) {
   if (command === "guard") return runGuard(rest, { env, stdin, now, exec });
   const { values: v, positionals } = parseArgv(rest);
   if (v.help) return { code: 0, out: USAGE + "\n" };
+  if (command === "skills") {
+    const { scanSkills } = await import("./skills.js"), skills = scanSkills({ cwd: v.cwd ?? null, home: env.HOME });
+    return { code: 0, out: v.json ? JSON.stringify({ ok: true, skills }) + "\n" : skills.map((k) => k.name + "\t" + k.description).join("\n") + "\n" };
+  }
   const file = env.FEED_FILE || DEFAULT_FILE, author = env.FEED_AUTHOR || env.USER || "unknown";
   const terminal = env.FEED_TERMINAL || env.HC_TERMINAL_ID || env.REX_BLOCK || null, key = v["idempotency-key"] ?? null;
   const emit = (val, text) => ({ code: 0, out: v.json ? JSON.stringify(val) + "\n" : text });

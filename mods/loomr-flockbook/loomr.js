@@ -113,3 +113,12 @@ export function watchComposerQuote(composer, cx) {
   composer.quoteSwitchAt = null;
   if (!checking() && cx?.timer?.every) cx.timer.every(80, (c) => applyComposerQuote(composer, c));
 }
+
+// Every local Skill for a folder, from `loomr skills`; [] when it is missing or fails.
+export async function skillList(cwd) {
+  try {
+    const r = await exec("loomr", ["skills", ...(cwd ? ["--cwd", cwd] : []), "--json"], { timeout: 3000 });
+    const j = JSON.parse(r.stdout);
+    return j.ok ? j.skills : [];
+  } catch { return []; }
+}
