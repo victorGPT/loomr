@@ -31,11 +31,37 @@ async function orch(args, env = {}, deps = {}) {
 
 test("loomr --help lists orch", async () => {
   const { out } = await run(["--help"]);
-  expect(out).toContain("loomr orch [--dir <path>] [--agent claude|agy] [--model <m>] [--repo <r>] [--print-cmd]");
+  expect(out).toContain("loomr orch [--dir <path>] [--agent agy|claude] [--model <m>] [--repo <r>] [--print-cmd]");
+  expect(out).toContain("LOOMR_ORCH_AGENT");
 });
 
-test("orch --print-cmd defaults to claude: Edit,Write,NotebookEdit denied, role + L0 brief appended, no Bash allow-list, no state change", async () => {
+test("orch --print-cmd defaults to agy -i with role + L0 brief, no --model, no guard outside a terminal, no state change", async () => {
   const { r, file, repoDir } = await orch(["--print-cmd"]);
+  expect(r.code).toBe(0);
+  const plan = JSON.parse(r.out);
+  expect(plan).toMatchObject({ agent: "agy", cwd: repoDir, repo: "alpha", cmd: "agy", guard: null });
+  expect(plan.args).toHaveLength(2);
+  expect(plan.args[0]).toBe("-i");
+  expect(plan.args[1]).toContain("loomr 编排者，负责 repo alpha");
+  expect(plan.args[1]).toContain("L0 brief · alpha");
+  expect(plan.args).not.toContain("--model");
+  expect(plan.args).not.toContain("--disallowedTools");
+  expect(existsSync(dirname(file) + "/orchestrators")).toBe(false);
+});
+
+test("LOOMR_ORCH_AGENT picks the default agent; an explicit --agent still wins", async () => {
+  const viaEnv = JSON.parse((await orch(["--print-cmd"], { LOOMR_ORCH_AGENT: "claude" })).r.out);
+  expect(viaEnv).toMatchObject({ agent: "claude", cmd: "claude" });
+  expect(viaEnv.args[viaEnv.args.indexOf("--disallowedTools") + 1]).toBe("Edit,Write,NotebookEdit");
+  const flag = JSON.parse((await orch(["--agent", "agy", "--print-cmd"], { LOOMR_ORCH_AGENT: "claude" })).r.out);
+  expect(flag).toMatchObject({ agent: "agy", cmd: "agy" });
+  const empty = JSON.parse((await orch(["--print-cmd"], { LOOMR_ORCH_AGENT: "" })).r.out);
+  expect(empty.agent).toBe("agy");
+  await expect(orch(["--print-cmd"], { LOOMR_ORCH_AGENT: "codex" })).rejects.toThrow(/--agent for orch must be claude\|agy/);
+});
+
+test("orch --agent claude --print-cmd: Edit,Write,NotebookEdit denied, role + L0 brief appended, no Bash allow-list, no state change", async () => {
+  const { r, file, repoDir } = await orch(["--agent", "claude", "--print-cmd"]);
   expect(r.code).toBe(0);
   const plan = JSON.parse(r.out);
   expect(plan).toMatchObject({ agent: "claude", cwd: repoDir, repo: "alpha", cmd: "claude" });
@@ -53,8 +79,8 @@ test("orch --print-cmd defaults to claude: Edit,Write,NotebookEdit denied, role 
   expect(existsSync(dirname(file) + "/orchestrators")).toBe(false);
 });
 
-test("orch --print-cmd inside an hc terminal keys the guard on that terminal and passes --model", async () => {
-  const { r } = await orch(["--print-cmd", "--model", "opus", "--repo", "beta"], { HC_TERMINAL_ID: "t42" });
+test("orch --agent claude --print-cmd inside an hc terminal keys the guard on that terminal and passes --model", async () => {
+  const { r } = await orch(["--agent", "claude", "--print-cmd", "--model", "opus", "--repo", "beta"], { HC_TERMINAL_ID: "t42" });
   const plan = JSON.parse(r.out);
   expect(plan.repo).toBe("beta");
   expect(plan.guard).toEqual({ session: "t42", terminal: "t42" });
@@ -82,9 +108,9 @@ test("orch without --print-cmd turns the guard on for the terminal before the ag
   const spawnTty = async (argv, { cwd, env }) => { seen = { argv, cwd, marker: JSON.parse(readFileSync(markerOf(env.FEED_FILE, "t42"), "utf8")) }; return 7; };
   const res = await orch([], { HC_TERMINAL_ID: "t42" }, { spawnTty });
   expect(res.r.code).toBe(7);
-  expect(seen.argv[0]).toBe("claude");
+  expect(seen.argv[0]).toBe("agy");
   expect(seen.cwd).toBe(res.repoDir);
-  expect(seen.marker).toMatchObject({ terminal: "t42", agent: "claude", repo: "alpha", cwd: res.repoDir });
+  expect(seen.marker).toMatchObject({ terminal: "t42", agent: "agy", repo: "alpha", cwd: res.repoDir });
   expect(existsSync(markerOf(res.file, "t42"))).toBe(false);
 
   // a marker that was there before survives the session

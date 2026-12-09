@@ -1,4 +1,4 @@
-// loomr orch: start an interactive orchestrator (claude or agy) in a repo, warm with its L0 brief, guard on.
+// loomr orch: start an interactive orchestrator (agy by default, or claude) in a repo, warm with its L0 brief, guard on.
 import { existsSync } from "node:fs";
 import { markerOf, setRole } from "./guard.js";
 
@@ -17,7 +17,7 @@ export function guardKey(agent, env, uuid = () => crypto.randomUUID()) {
   return agent === "claude" ? { session: uuid(), terminal: null, own: true } : null;
 }
 
-export function orchPlan({ agent = "claude", model = null, repo, cwd, brief, guard = null }) {
+export function orchPlan({ agent = "agy", model = null, repo, cwd, brief, guard = null }) {
   const prompt = ORCH_ROLE(repo) + "\n\n" + brief.trim();
   const [cmd, ...args] = ORCH_AGENTS[agent]({ model, prompt, session: guard?.own ? guard.session : null });
   return { agent, cwd, repo, cmd, args, briefChars: brief.length, guard: guard && { session: guard.session, terminal: guard.terminal } };

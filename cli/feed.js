@@ -507,14 +507,14 @@ const USAGE = [
   "loomr ls [--repo <r>] [--filter current|open|ready|stale|blocked|live|all] [--ready|--stale|--all] [--json]",
   "loomr show <thread> [--since <id>] [--full] [--json] | body <event_id> | search <query> [--repo <r>] [--limit N] [--all] [--json]",
   "loomr brief [--repo <r>] [--json] | okr [--repo <r>] [--all] [--json]",
-  "loomr orch [--dir <path>] [--agent claude|agy] [--model <m>] [--repo <r>] [--print-cmd]   start the repo's orchestrator here: L0 brief warm-start, guard on, no Edit/Write",
+  "loomr orch [--dir <path>] [--agent agy|claude] [--model <m>] [--repo <r>] [--print-cmd]   start the repo's orchestrator here (agent: $LOOMR_ORCH_AGENT or agy; --model passed through): L0 brief warm-start, guard on; claude also denies Edit/Write",
   "loomr post --repo <r> --title <t> [--thread <id>] [--okr [--force] | --parent <t>] [--needs <a,b>] [--body <t>|-] [--launch --model <m> ...]",
   "loomr dispatch <t> (--worker <w> --terminal <id> --accept <t>|- | --launch --model <m> [--repo-dir <d>] [--agent claude|agy|codex] [--cmd <c>]) [--runtime auto|hc|rex] [--force]",
   "loomr reply <t> --kind progress|evidence|decision|blocked|reply [--role worker|orchestrator|human] [--blocked-kind needs_input|awaiting_approval] [--option <a> ... [--recommend <a>]] [--cmd <c> --exit <n> --head <h> | --file <p>] [--summary <s>] [--url <u>] <text>|-",
   "loomr verify --repo <r> --head <h> (--cmd <c> --exit <n> | --file <p>) [--summary <s>] [--retire]",
   "loomr withdraw|supersede|reparent <t> [--by <t>|--parent <t>|none] [<reason>|-] | retire [<t>|--all] [--dry-run] [--force] | prune [--repo <r>] [--older-than 48h] [--dry-run]",
   "loomr send <terminal> [--runtime auto|hc|rex] [--raw] <text>|- | serve [--host 127.0.0.1] [--port 4200] | guard [on|off|status|install|stop|brief]",
-  "env: FEED_FILE, FEED_AUTHOR, FEED_TERMINAL, FEED_LIVE, REX_BIN, LOOM_NO_NOTIFY=1",
+  "env: FEED_FILE, FEED_AUTHOR, FEED_TERMINAL, FEED_LIVE, REX_BIN, LOOM_NO_NOTIFY=1, LOOMR_ORCH_AGENT (orch default agent, agy)",
 ].join("\n");
 
 const FLAGS = new Set(["json", "force", "help", "full", "all", "launch", "dry-run", "retire", "ready", "stale", "raw", "okr", "print-cmd"]);
@@ -682,7 +682,7 @@ export async function run(argv, deps = {}) {
   if (command === "brief") { const { events, snapshots } = await load(), view = briefView(events, snapshots, { repo: v.repo ?? null, now }); return emit(view, formatBrief(view, now)); }
   if (command === "orch") {
     const [{ ORCH_AGENTS, orchPlan, guardKey, startOrch }, { resolve, basename }] = await Promise.all([import("./orch.js"), import("node:path")]);
-    const agent = v.agent ?? "claude", cwd = resolve(v.dir ?? process.cwd());
+    const agent = v.agent ?? (env.LOOMR_ORCH_AGENT || "agy"), cwd = resolve(v.dir ?? process.cwd());
     if (!ORCH_AGENTS[agent]) usage("--agent for orch must be " + Object.keys(ORCH_AGENTS).join("|"));
     if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) usage("--dir is not a directory: " + cwd);
     const repo = v.repo ?? basename(cwd), { events, snapshots } = await load();
