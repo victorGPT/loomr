@@ -57,7 +57,7 @@ test("GET / serves the built web/dist page whole: scripts, styles and fonts inli
   expect(r.headers.get("content-type")).toStartWith("text/html");
   const html = await r.text();
   expect(html).toBe(readFileSync(join(import.meta.dir, "../web/dist/index.html"), "utf8"));
-  for (const s of ['<div id="root">', "Inbox", "Threads", "apple-mobile-web-app-capable", "prefers-color-scheme", "loomr.theme", "data:font/woff2"]) expect(html).toContain(s);
+  for (const s of ['<div id="root">', "Inbox", "Threads", "apple-mobile-web-app-capable", "theme-color", "loomr.theme", "data:font/woff2"]) expect(html).toContain(s);
   expect(html).not.toMatch(/<script[^>]+src=|<link[^>]+rel="stylesheet"/);
   expect((await fetch(base + "/panel.js")).status).toBe(404);
 });

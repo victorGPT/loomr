@@ -1,20 +1,22 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlarmClock, ArrowUpRight, ChevronDown, ChevronUp, Copy, GitCommitHorizontal, Inbox, Link2, ListTree, Quote, RotateCcw, RotateCw, SquareTerminal, X } from "lucide-react";
 import { pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, isCompactGroup, compactRow, eventBodyText, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, postByline, summaryOf, SUMMARY_CHARS, plain, ACTION, choicesOf, age, clip, hrefOf } from "../../mods/spec01-panel/panel.js";
-import { Badge, Button, buttonVariants, Card, ScrollArea, Sheet, SheetClose, SheetContent, Skeleton, cn } from "./ui.jsx";
-import { Body, DecisionOptions, Dot, Empty, Markdown, Mono, ReplyBox, TermBadge } from "./bits.jsx";
+import { Badge, Button, buttonVariants, ScrollArea, Sheet, SheetClose, SheetContent, Skeleton, cn } from "./ui.jsx";
+import { Body, DecisionOptions, Empty, Markdown, Mono, ReplyBox, TermBadge } from "./bits.jsx";
 import { useTerminal } from "./data.js";
 
 const BLOCKED = { awaiting_approval: ["warning", "Approval"], needs_input: ["info", "Needs input"] };
 const TASK_TONE = { blocked: "destructive", working: "success", done: "info", idle: "secondary" };
 const KIND_TONE = { blocked: "text-rose-600 dark:text-rose-400 font-medium", evidence: "text-emerald-700 dark:text-emerald-400 font-medium", decision: "text-violet-700 dark:text-violet-400 font-medium" };
 const GROUP_STEP = 25;
-const ROW_DOT = { blocked: "bg-rose-500", working: "bg-emerald-500", done: "bg-sky-500", idle: "bg-muted-foreground/45" };
-// A worker stuck on a terminal prompt (permission, trust): loud red, never the calm green Live.
-const TERM_ALERT = "border-rose-500/55 bg-rose-500/15 font-semibold text-rose-600 dark:text-rose-400";
+const ROW_DOT = { blocked: "bg-rose-500", working: "bg-emerald-500", done: "bg-sky-500", idle: "bg-dim/60" };
+// A worker stuck on a terminal prompt (permission, trust): loud soft red, never the calm green Live.
+const TERM_ALERT = "bg-rose-500/12 font-semibold text-rose-600 dark:bg-rose-400/15 dark:text-rose-400";
 
 // A quiet footer action: ghost, small, never a hard border (matches Herdr's dim text actions).
-const ACTION_BTN = "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted/75 hover:text-foreground disabled:pointer-events-none disabled:opacity-50 max-lg:h-8";
+const ACTION_BTN = "inline-flex h-6.5 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg px-2 text-xs text-dim transition-colors hover:bg-muted hover:text-foreground disabled:pointer-events-none disabled:opacity-50 max-lg:h-8";
+// Flockbook lists: white paper, a #efefef hairline between items, nothing boxed.
+const HAIR_LIST = "flex min-w-0 flex-col divide-y divide-border";
 const Act = ({ icon: Icon, children, className, ...p }) => (
   <button type="button" className={cn(ACTION_BTN, className)} {...p}><Icon className="size-3.5 shrink-0" /><span>{children}</span></button>
 );
@@ -30,51 +32,55 @@ export function Pending({ threads, events, act, away }) {
       {parked > 0 && <button type="button" data-goto-snoozed onClick={act.showSnoozed} className={ACTION_BTN}>{parked} snoozed · View</button>}
     </div>
   );
-  return shown.map((t) => {
+  return (
+    <div className={HAIR_LIST}>
+      {shown.map((t) => {
     const ask = (events[t.thread] ?? []).findLast((e) => e.kind === "blocked");
     const [tone, label] = BLOCKED[t.blocked_kind] ?? BLOCKED.needs_input;
     return (
-      <Card key={t.thread} data-pending-card={t.thread} className="flex min-w-0 flex-col gap-3 p-3.5">
-        <div className="flex min-w-0 items-center gap-2">
-          <Badge variant={tone}><Dot led="blocked" className={tone === "warning" ? "bg-amber-500" : "bg-sky-500"} />{label}</Badge>
-          <Mono className="min-w-0 truncate">{t.thread}</Mono>
-          <Mono className="ml-auto shrink-0 whitespace-nowrap">{age(t.updated, act.now)}</Mono>
-        </div>
-        <div className="flex min-w-0 flex-col gap-1">
-          <h3 className="text-[14.5px] leading-snug font-semibold tracking-tight break-words [overflow-wrap:anywhere]">{t.title ?? "(no intent)"}</h3>
-          <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-muted-foreground">
+      <article key={t.thread} data-pending-card={t.thread} className="flex min-w-0 flex-col gap-3 px-2.5 pt-4 pb-3 first:pt-2">
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <div className="flex min-w-0 items-start gap-2">
+            <h3 className="min-w-0 flex-1 text-[14.5px] leading-snug font-semibold tracking-tight text-foreground break-words [overflow-wrap:anywhere]">{t.title ?? "(no intent)"}</h3>
+            <Badge variant={tone} className="mt-px">{label}</Badge>
+          </div>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-dim">
+            <Mono className="min-w-0 truncate">{t.thread}</Mono>
+            <span className="text-dim/60">·</span>
             <Mono className="shrink-0">#{t.repo}</Mono>
-            {t.worker && <Mono className="min-w-0 truncate">{t.worker}</Mono>}
-            {t.terminal && <TermBadge id={t.terminal} onPeek={act.peek} />}
+            {t.terminal && <TermBadge id={t.terminal} prefix="@" onPeek={act.peek} />}
+            <Mono className="ml-auto shrink-0 whitespace-nowrap">{age(t.updated, act.now)}</Mono>
           </div>
         </div>
-        <div data-pending-body className="min-w-0 rounded-lg bg-muted/45 px-3 py-2.5">
+        <div data-pending-body className="min-w-0 text-foreground/90">
           {ask ? <Body e={ask} shown={ask.body ?? ""} act={act} /> : <Markdown text={t.blocked_reason ?? ""} />}
         </div>
         <DecisionOptions choices={choicesOf(t)} disabled={act.busy} onPick={(text) => act.send(t.thread, text)} />
         <div data-pending-reply className="min-w-0"><ReplyBox thread={t.thread} act={act} /></div>
-        <div data-pending-actions className="-mx-1.5 -mt-1 flex min-w-0 items-center gap-1">
+        <div data-pending-actions className="-mx-2 -mt-1 flex min-w-0 items-center gap-1">
           <Act icon={Quote} data-cite={t.thread} title="Quote into the ORCH · 1v1 composer" onClick={() => act.cite(t)}>Quote</Act>
           <div className="ml-auto flex shrink-0 items-center gap-0.5">
             <Act icon={AlarmClock} data-snooze="1d" title="Snooze 1 day: hidden from Inbox, back when it expires" onClick={() => act.snooze(t, SNOOZE_1D_MS, "1d")}>1d</Act>
             <Act icon={AlarmClock} data-snooze="3d" title="Snooze 3 days: hidden from Inbox, back when it expires" onClick={() => act.snooze(t, SNOOZE_3D_MS, "3d")}>3d</Act>
           </div>
         </div>
-      </Card>
+      </article>
     );
-  });
+      })}
+    </div>
+  );
 }
 
 // tools=false (Threads cards): the link itself opens; no Copy / Open buttons beside it.
 function Pin({ a, act, tools = true }) {
   const href = hrefOf(a.url);
   return (
-    <div data-pin className="flex w-full min-w-0 items-center gap-2 rounded-lg border border-border/80 bg-muted/40 py-1.5 pr-1.5 pl-2.5 transition-colors hover:bg-muted/70">
-      <Link2 className="size-3.5 shrink-0 text-accent" />
+    <div data-pin className="flex w-full min-w-0 items-center gap-2 rounded-lg bg-muted py-1.5 pr-1.5 pl-2.5 transition-colors hover:bg-hover">
+      <Link2 className="size-3.5 shrink-0 text-dim" />
       <div className="flex min-w-0 flex-1 flex-col gap-0.5 overflow-hidden">
         {a.label && <span className="truncate text-xs font-medium text-foreground" title={a.label}>{a.label}</span>}
-        {href ? <a href={href} target="_blank" rel="noopener noreferrer" title={a.url} className="truncate font-mono text-[11px] text-muted-foreground hover:text-foreground hover:underline">{a.url}</a>
-          : <span title={a.url} className="truncate font-mono text-[11px] text-muted-foreground">{a.url}</span>}
+        {href ? <a href={href} target="_blank" rel="noopener noreferrer" title={a.url} className="truncate font-mono text-[11px] text-dim hover:text-foreground hover:underline">{a.url}</a>
+          : <span title={a.url} className="truncate font-mono text-[11px] text-dim">{a.url}</span>}
       </div>
       {tools && <div className="flex shrink-0 items-center gap-0.5">
         <Button variant="ghost" size="icon-xs" title="Copy" aria-label="Copy link" onClick={() => act.copy(a.url)}><Copy /></Button>
@@ -87,20 +93,17 @@ function Pin({ a, act, tools = true }) {
 export const Evidence = ({ ev, act, tools = true }) => {
   const url = evidenceUrl(ev);
   return (
-    <div className="min-w-0 overflow-hidden rounded-lg border border-border/80 bg-subtle font-mono text-xs">
-      <div className="flex min-w-0 flex-wrap items-center gap-2 px-3 py-2">
-        {ev.cmd && <span className="min-w-0 flex-1 break-all"><span className="text-muted-foreground select-none">$ </span>{ev.cmd}</span>}
+    // No frame: a dim command line, the summary, then the link as a soft #f4f4f4 capsule.
+    <div data-evidence className="flex min-w-0 flex-col gap-1.5">
+      <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 font-mono text-[11.5px] text-dim">
+        {ev.cmd && <span className="min-w-0 flex-1 break-all"><span className="select-none">$ </span>{ev.cmd}</span>}
         <span className="ml-auto flex shrink-0 items-center gap-1.5">
           {ev.exit != null && <Badge variant={ev.exit === 0 ? "success" : "destructive"} className="font-mono">exit {ev.exit}</Badge>}
-          {ev.head && <Badge appearance="outline" className="font-mono"><GitCommitHorizontal />{ev.head.slice(0, 7)}</Badge>}
+          {ev.head && <Badge className="font-mono"><GitCommitHorizontal />{ev.head.slice(0, 7)}</Badge>}
         </span>
       </div>
-      {(ev.summary || url) && (
-        <div className="flex min-w-0 flex-col gap-1.5 border-t border-border/70 px-3 py-2 font-sans text-[12.5px] text-muted-foreground">
-          {ev.summary && <span className="min-w-0 break-words [overflow-wrap:anywhere]">{plain(ev.summary)}</span>}
-          {url && <Pin a={{ url }} act={act} tools={tools} />}
-        </div>
-      )}
+      {ev.summary && <span className="min-w-0 text-[12.5px] text-muted-foreground break-words [overflow-wrap:anywhere]">{plain(ev.summary)}</span>}
+      {url && <Pin a={{ url }} act={act} tools={tools} />}
     </div>
   );
 };
@@ -125,31 +128,32 @@ export function Deliverables({ threads, events, repo, q, act }) {
     const { shown, rest } = isOpen ? sliceGroup(items, lim) : { shown: [], rest: 0 };
     const expandedMore = lim > GROUP_ROWS && items.length > GROUP_ROWS;
     return (
-      <section key={key} data-deliverable-group={key} className="flex min-w-0 flex-col gap-1.5">
+      <section key={key} data-deliverable-group={key} className="flex min-w-0 flex-col gap-1">
         {folded && !searching ? (
           <Button type="button" variant="ghost" size="sm" data-group-toggle={key} aria-expanded={isOpen} onClick={() => act.toggleGroup(key)}
-            className="h-8 w-full justify-between px-2.5 text-xs font-medium text-muted-foreground hover:text-foreground">
+            className={cn("h-8 w-full justify-between rounded-lg px-2.5 text-xs font-normal hover:text-foreground", isOpen ? "text-muted-foreground" : "text-dim")}>
             <span>{title} ({items.length})</span>
             {isOpen ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}
           </Button>
         ) : (
-          <div className="flex min-w-0 items-center gap-1.5 px-1 text-xs font-medium text-muted-foreground">
-            <span>{title}</span>
+          <div className="flex h-7 min-w-0 items-center gap-1.5 px-2.5 text-xs text-dim">
+            <span className="font-medium text-muted-foreground">{title}</span>
             <Mono>{items.length}</Mono>
           </div>
         )}
         {isOpen && (
           <>
-            <Card data-stream-list={key} className="flex min-w-0 flex-col divide-y divide-border/70 overflow-hidden">
+            {/* Full cards sit on white paper split by hairlines; one-line rows need no rule at all. */}
+            <div data-stream-list={key} className="flex min-w-0 flex-col gap-px">
               {shown.map((c) => <TaskCard key={c.thread.thread} c={c} group={key} events={events[c.thread.thread] ?? []} showRepo={!repo} act={act} />)}
-            </Card>
+            </div>
             {rest > 0 && (
-              <Button type="button" variant="ghost" size="sm" data-group-more={key} onClick={() => bumpLimit(key)} className="w-full justify-center bg-muted/45 text-xs text-muted-foreground">
+              <Button type="button" variant="ghost" size="sm" data-group-more={key} onClick={() => bumpLimit(key)} className="mt-1 h-8 w-full justify-center rounded-xl bg-muted text-xs text-dim hover:bg-hover hover:text-foreground">
                 Show more
               </Button>
             )}
             {rest === 0 && expandedMore && (
-              <Button type="button" variant="ghost" size="xs" onClick={() => resetLimit(key)} className="w-full justify-center text-xs text-muted-foreground">
+              <Button type="button" variant="ghost" size="xs" onClick={() => resetLimit(key)} className="w-full justify-center rounded-xl text-xs text-dim">
                 Show less
               </Button>
             )}
@@ -167,7 +171,7 @@ export function Deliverables({ threads, events, repo, q, act }) {
     <>
       {section("inProgress", "Active")}
       {section("recent", "Recent")}
-      {!primary && <p className="text-center text-xs text-muted-foreground">Nothing active or done in the last 48h</p>}
+      {!primary && <p className="py-2 text-center text-xs text-dim">Nothing active or done in the last 48h</p>}
       {FOLDED.map(([k, title]) => section(k, title, true))}
     </>
   );
@@ -179,8 +183,8 @@ function CompactRow({ c, group, act }) {
   return (
     <article data-stream-card={t.thread} data-compact="row" className="min-w-0">
       <button type="button" data-compact-row={t.thread} aria-expanded={false} onClick={() => act.unfold(t.thread)} title={r.title}
-        className="flex h-10 w-full min-w-0 cursor-pointer items-center gap-2 px-3.5 text-left transition-colors hover:bg-muted/50 max-lg:h-11">
-        <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">{r.title}</span>
+        className="flex h-9 w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-left transition-colors hover:bg-muted max-lg:h-10">
+        <span className="min-w-0 flex-1 truncate text-[13px] text-foreground/90">{r.title}</span>
         <span data-task-status={r.label} title={r.label} className={cn("size-1.5 shrink-0 rounded-full", r.label === "Stalled" ? "bg-amber-500" : ROW_DOT[r.tone])} />
         <Mono data-row-time className="shrink-0 whitespace-nowrap">{r.time}</Mono>
       </button>
@@ -213,15 +217,15 @@ function TaskCard({ c, group, events, showRepo, act }) {
   const extraArtifacts = (c.artifacts ?? []).filter((a) => a?.url && a.url !== evUrl).slice(0, 2);
 
   return (
-    <article data-stream-card={t.thread} data-compact={compact ? "open" : undefined} className="flex min-w-0 flex-col gap-2 px-3.5 py-3.5">
+    <article data-stream-card={t.thread} data-compact={compact ? "open" : undefined} className="flex min-w-0 flex-col gap-2.5 border-b border-border px-2.5 py-4 last:border-b-0">
       <Head {...headProps} className={cn("flex min-w-0 items-start gap-2", headProps.className)}>
-        <Title className="min-w-0 flex-1 text-[14px] leading-snug font-semibold tracking-tight text-foreground break-words [overflow-wrap:anywhere]">
+        <Title className="min-w-0 flex-1 text-[14.5px] leading-snug font-semibold tracking-tight text-foreground break-words [overflow-wrap:anywhere]">
           {t.title ?? t.thread}
         </Title>
         <span className="mt-0.5 flex shrink-0 items-center gap-1.5">
           {st.terminal
-            ? <Badge variant="destructive" data-task-status={st.label} data-terminal-blocked={t.terminal ?? ""} title={`Terminal blocked: @${t.terminal ?? "?"} waits on a prompt`} className={cn("h-5 px-1.5 text-[10.5px]", TERM_ALERT)}><span className="size-1.5 shrink-0 animate-pulse rounded-full bg-rose-500" />{st.label}</Badge>
-            : <Badge variant={stVariant} data-task-status={st.label} className="h-5 px-1.5 text-[10.5px]">{st.label}</Badge>}
+            ? <Badge variant="destructive" data-task-status={st.label} data-terminal-blocked={t.terminal ?? ""} title={`Terminal blocked: @${t.terminal ?? "?"} waits on a prompt`} className={cn("h-5 px-2 text-[11px]", TERM_ALERT)}><span className="size-1.5 shrink-0 animate-pulse rounded-full bg-rose-500" />{st.label}</Badge>
+            : <Badge variant={stVariant} data-task-status={st.label} className="h-5 px-2 text-[11px]">{st.label}</Badge>}
           <Mono className="shrink-0 whitespace-nowrap">{age(t.updated, act.now)}</Mono>
         </span>
       </Head>
@@ -248,7 +252,7 @@ function TaskCard({ c, group, events, showRepo, act }) {
                   <span className={cn(KIND_TONE[e.kind])}>{ACTION[e.kind] ?? e.kind}</span>
                 </>
               )}
-              {sum.text && <>{e && <span className="mx-1 text-muted-foreground/45">·</span>}<span className="text-foreground/85">{sum.text}</span></>}
+              {sum.text && <>{e && <span className="mx-1 text-dim/60">·</span>}<span>{sum.text}</span></>}
             </p>
           )}
           {canExpandBody && (
@@ -262,17 +266,17 @@ function TaskCard({ c, group, events, showRepo, act }) {
       {e?.evidence && <Evidence ev={e.evidence} act={act} tools={false} />}
       {extraArtifacts.length > 0 && <div className="flex min-w-0 flex-col gap-1.5">{extraArtifacts.map((a) => <Pin key={a.url + a.ts} a={a} act={act} tools={false} />)}</div>}
 
-      <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 pt-0.5 text-xs text-muted-foreground">
+      <div className="-mx-1.5 flex min-w-0 flex-wrap items-center gap-x-0.5 gap-y-1 text-xs text-dim">
         {term && <TermBadge id={term} prefix="@" onPeek={act.peek} />}
         {count > 0 && (
           <button type="button" data-history-toggle={t.thread} onClick={toggleHistory}
-            className={cn("inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs transition-colors hover:bg-muted/75 hover:text-foreground max-lg:h-8",
-              open ? "font-medium text-foreground" : "text-muted-foreground")}>
+            className={cn("inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-lg px-1.5 text-xs transition-colors hover:bg-muted hover:text-foreground max-lg:h-8",
+              open ? "font-medium text-foreground" : "text-dim")}>
             <ListTree className="size-3.5 shrink-0" />
             <span>{open ? `Hide · ${count} events` : `${count} events`}</span>
           </button>
         )}
-        {showRepo && <Mono className="max-w-[35%] truncate text-[11px] text-muted-foreground/75">{t.repo}</Mono>}
+        {showRepo && <Mono className="max-w-[35%] truncate px-1 text-[11px]">{t.repo}</Mono>}
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
           <Act icon={Quote} data-cite={t.thread} title="Quote into the ORCH · 1v1 composer" onClick={() => act.cite(t)}>Quote</Act>
           {parked && <Act icon={RotateCcw} data-unsnooze={t.thread} title="Back to Inbox now" onClick={() => act.unsnooze(t)} className="text-foreground">Unsnooze</Act>}
@@ -280,7 +284,7 @@ function TaskCard({ c, group, events, showRepo, act }) {
       </div>
 
       {open && hist && (
-        <div data-history-panel={t.thread} className="flex min-w-0 flex-col gap-3 rounded-lg border border-border/80 bg-subtle p-3">
+        <div data-history-panel={t.thread} className="flex min-w-0 flex-col gap-3 rounded-xl bg-subtle p-3.5">
           <Mono className="truncate">{[t.status, needs].filter(Boolean).join(" · ")}</Mono>
           <ul data-history-list={t.thread} className="relative flex min-w-0 flex-col gap-3 border-l border-border pl-4">
             {hist.items.map((ev) => {
@@ -303,7 +307,7 @@ function TaskCard({ c, group, events, showRepo, act }) {
           {hist.rest > 0 && (
             <Button type="button" variant="ghost" size="xs" data-history-more={t.thread}
               onClick={() => setHistLimit((n) => n + HISTORY_STEP)}
-              className="w-full justify-center text-muted-foreground hover:text-foreground max-lg:h-9">
+              className="w-full justify-center rounded-lg bg-muted text-dim hover:bg-hover hover:text-foreground max-lg:h-9">
               Older ({hist.rest} more)
             </Button>
           )}
@@ -319,9 +323,9 @@ export function TerminalSheet({ id, onClose }) {
   return (
     <Sheet open={Boolean(id)} onOpenChange={(o) => !o && onClose()}>
       <SheetContent title={"Terminal " + id}>
-        <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border px-4">
+        <div className="flex h-12 shrink-0 items-center gap-2 px-4">
           <SquareTerminal className="size-4 shrink-0 text-muted-foreground" /><span className="whitespace-nowrap text-sm font-semibold">Terminal</span>
-          <Badge appearance="outline" className="font-mono">{id}</Badge><Mono className="hidden whitespace-nowrap sm:inline">hc read · read-only</Mono>
+          <Badge className="font-mono">{id}</Badge><Mono className="hidden whitespace-nowrap sm:inline">hc read · read-only</Mono>
           <div className="ml-auto flex shrink-0 items-center gap-1">
             <Button variant="outline" size="xs" onClick={s.read} disabled={s.loading}><RotateCw className={cn(s.loading && "animate-spin")} />Refresh</Button>
             <SheetClose asChild><Button variant="ghost" size="icon-sm" aria-label="Close"><X /></Button></SheetClose>

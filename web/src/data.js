@@ -16,11 +16,14 @@ export const useMedia = (query) => useSyncExternalStore(
   () => matchMedia(query).matches,
 );
 
+// Light-first (Flockbook paper): the system scheme never forces dark; only the header toggle does.
 export function useTheme() {
-  const system = useMedia("(prefers-color-scheme: dark)");
-  const [mode, setMode] = useState(() => localStorage.getItem("loomr.theme") || "system");
-  const dark = mode === "dark" || (mode === "system" && system);
-  useEffect(() => { document.documentElement.classList.toggle("dark", dark); }, [dark]);
+  const [mode, setMode] = useState(() => localStorage.getItem("loomr.theme") || "light");
+  const dark = mode === "dark";
+  useEffect(() => {
+    document.documentElement.classList.toggle("dark", dark);
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#161616" : "#ffffff");
+  }, [dark]);
   return { dark, toggle: () => { const next = dark ? "light" : "dark"; localStorage.setItem("loomr.theme", next); setMode(next); } };
 }
 

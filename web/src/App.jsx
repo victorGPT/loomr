@@ -15,7 +15,7 @@ const ALL = "__all__";
 
 const ScopeSelect = ({ feed, onPick, className, ghost = false }) => (
   <Select value={feed.repo || ALL} onValueChange={(v) => onPick(v === ALL ? "" : v)}>
-    <SelectTrigger aria-label="Project scope" className={cn(ghost && "h-7 border-transparent bg-transparent px-2 text-[13px] font-medium hover:border-transparent hover:bg-muted/75 dark:bg-transparent dark:hover:bg-muted/60", className)}>
+    <SelectTrigger aria-label="Project scope" className={cn("rounded-xl", ghost && "h-7.5 rounded-full bg-transparent px-2.5 text-[13px] font-medium hover:bg-muted", className)}>
       {feed.repo ? <FolderGit2 className="size-3.5 shrink-0 text-muted-foreground" /> : <Layers className="size-3.5 shrink-0 text-muted-foreground" />}
       <SelectValue />
     </SelectTrigger>
@@ -100,24 +100,24 @@ export default function App() {
   const board = (
     <>
       {(!wide || wtab === "deliverables") && (
-        <div className="shrink-0 px-3 pt-2.5 pb-1 lg:px-3.5">
+        <div className="shrink-0 px-4.5 pt-1 pb-2">
           <div className="flex min-w-0 items-center gap-2">
             {!wide && <ScopeSelect feed={feed} onPick={pickRepo} className={cn("shrink-0", wtab === "deliverables" ? "w-[40%] max-w-44" : "max-w-56")} />}
             {wtab === "deliverables" && (
               <div className="relative min-w-0 flex-1">
-                <Search className="pointer-events-none absolute top-1/2 left-2.5 size-3.5 -translate-y-1/2 text-muted-foreground/80" />
+                <Search className="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-dim" />
                 <Input type="search" value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search threads…" enterKeyHint="search" autoComplete="off" aria-label="Search threads"
-                  className="h-8 border-transparent bg-muted/65 pr-7 pl-8 text-[12.5px] hover:bg-muted focus-visible:border-border-strong focus-visible:bg-card max-lg:h-9 max-lg:border-border max-lg:bg-background" />
-                {q && <button type="button" onClick={() => setQ("")} aria-label="Clear search" className="absolute top-1/2 right-1.5 flex size-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-muted-foreground hover:bg-muted-foreground/15 hover:text-foreground"><X className="size-3" /></button>}
+                  className="h-8.5 rounded-xl pr-8 pl-8.5 text-[12.5px] [&::-webkit-search-cancel-button]:appearance-none max-lg:h-10 max-lg:text-sm" />
+                {q && <button type="button" onClick={() => setQ("")} aria-label="Clear search" className="absolute top-1/2 right-2 flex size-5.5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-dim hover:bg-background hover:text-foreground"><X className="size-3" /></button>}
               </div>
             )}
           </div>
         </div>
       )}
       <ScrollArea className="min-h-0 flex-1">
-        <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-2.5 p-3 pt-2 pb-[max(1rem,env(safe-area-inset-bottom))] lg:px-3.5">
-          {feed.error && <div className="flex min-w-0 items-center gap-2 rounded-lg border border-rose-500/25 bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-400"><AlertCircle className="size-4 shrink-0" /><span className="min-w-0 break-words">Feed read failed · {feed.error}</span></div>}
-          {!d ? [0, 1, 2].map((i) => <Card key={i} className="flex flex-col gap-3 p-4"><div className="flex gap-2"><Skeleton className="h-5 w-16" /><Skeleton className="h-5 w-28" /></div><Skeleton className="h-4 w-3/4" /><Skeleton className="h-12 w-full" /></Card>)
+        <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-3 px-2 pt-0.5 pb-[max(1.25rem,env(safe-area-inset-bottom))]">
+          {feed.error && <div className="mx-2.5 flex min-w-0 items-center gap-2 rounded-xl bg-rose-500/10 px-3 py-2 text-xs text-rose-700 dark:text-rose-400"><AlertCircle className="size-4 shrink-0" /><span className="min-w-0 break-words">Feed read failed · {feed.error}</span></div>}
+          {!d ? [0, 1, 2].map((i) => <Card key={i} className="flex flex-col gap-3 bg-transparent px-2.5 py-4"><div className="flex gap-2"><Skeleton className="h-5 w-16" /><Skeleton className="h-5 w-28" /></div><Skeleton className="h-4 w-3/4" /><Skeleton className="h-12 w-full" /></Card>)
             : wtab === "pending" ? <Pending threads={threads} events={events} act={act} away={away} />
             : <Deliverables threads={threads} events={events} repo={feed.repo} q={q} act={act} />}
         </div>
@@ -127,48 +127,48 @@ export default function App() {
 
   return (
     <div className="flex h-dvh w-full flex-col overflow-hidden bg-background pt-[env(safe-area-inset-top)]">
-      <header className="flex h-11 shrink-0 items-center gap-2 border-b border-border bg-subtle/80 px-3 lg:px-3.5">
-        {wide && <Button variant="ghost" size="icon-sm" className="-ml-1" onClick={() => setSide(!sideOpen)} aria-label={sideOpen ? "Collapse sidebar" : "Expand sidebar"} aria-expanded={sideOpen} title={sideOpen ? "Collapse sidebar" : "Expand sidebar"}>{sideOpen ? <PanelLeftClose /> : <PanelLeftOpen />}</Button>}
+      <header className="flex h-12 shrink-0 items-center gap-2 bg-background px-3 lg:px-3.5">
+        {wide && <Button variant="ghost" size="icon-sm" className="-ml-1 rounded-full" onClick={() => setSide(!sideOpen)} aria-label={sideOpen ? "Collapse sidebar" : "Expand sidebar"} aria-expanded={sideOpen} title={sideOpen ? "Collapse sidebar" : "Expand sidebar"}>{sideOpen ? <PanelLeftClose /> : <PanelLeftOpen />}</Button>}
         <div className="flex shrink-0 items-center gap-2">
-          <div className="flex size-5.5 items-center justify-center rounded-md bg-primary text-primary-foreground"><Waypoints className="size-3.5" /></div>
+          <div className="flex size-6 items-center justify-center rounded-lg bg-primary text-primary-foreground"><Waypoints className="size-3.5" /></div>
           <span className="whitespace-nowrap text-[13.5px] font-semibold tracking-tight">Loomr</span>
         </div>
-        {wide && !sideOpen && <><span className="text-muted-foreground/35 select-none">/</span><ScopeSelect feed={feed} onPick={pickRepo} ghost className="max-w-44" /></>}
+        {wide && !sideOpen && <><span className="text-dim/50 select-none">/</span><ScopeSelect feed={feed} onPick={pickRepo} ghost className="max-w-44" /></>}
         {wide && sideOpen && feed.repo && (
-          <><span className="text-muted-foreground/35 select-none">/</span>
-          <button type="button" onClick={() => pickRepo("")} title="Back to All" className="inline-flex h-6 max-w-40 cursor-pointer items-center gap-1 rounded px-1.5 font-mono text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
+          <><span className="text-dim/50 select-none">/</span>
+          <button type="button" onClick={() => pickRepo("")} title="Back to All" className="inline-flex h-7 max-w-40 cursor-pointer items-center gap-1 rounded-full px-2.5 font-mono text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
             <span className="truncate">{feed.repo}</span><X className="size-3 shrink-0 opacity-60" />
           </button></>
         )}
         <div className="ml-auto flex shrink-0 items-center gap-1.5">
-          <span id="count" className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-1.5 font-mono text-[11px] tabular-nums text-muted-foreground">
+          <span id="count" className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap px-1.5 font-mono text-[11px] tabular-nums text-dim">
             <span className={cn("size-1.5 shrink-0 rounded-full", feed.error ? "bg-rose-500" : d ? "bg-emerald-500" : "bg-amber-500 animate-pulse")} />
             {feed.error ? "ERR" : d ? threads.length + " threads" : "Syncing"}
           </span>
-          <Button variant="ghost" size="icon-sm" onClick={theme.toggle} aria-label={theme.dark ? "Light mode" : "Dark mode"} title={theme.dark ? "Light mode" : "Dark mode"}>{theme.dark ? <Sun /> : <Moon />}</Button>
+          <Button variant="ghost" size="icon-sm" className="rounded-full" onClick={theme.toggle} aria-label={theme.dark ? "Light mode" : "Dark mode"} title={theme.dark ? "Light mode" : "Dark mode"}>{theme.dark ? <Sun /> : <Moon />}</Button>
         </div>
       </header>
 
       {wide ? (
         <div data-cols={sideOpen ? 3 : 2} className={cn("grid min-h-0 flex-1 overflow-hidden", sideOpen ? "grid-cols-[clamp(212px,18vw,248px)_minmax(0,1fr)_clamp(352px,31vw,432px)]" : "grid-cols-[minmax(0,1fr)_clamp(380px,36vw,456px)]")}>
           {sideOpen && <Sidebar data={d} repo={feed.repo} chat={chat} focus={focus} setFocus={setFocus} pickRepo={pickRepo} />}
-          <div className="flex min-h-0 min-w-0 flex-col border-r border-border bg-background">
+          <div className={cn("flex min-h-0 min-w-0 flex-col border-r border-border bg-background", sideOpen && "rounded-tl-2xl")}>
             {focus ? <WorkerView id={focus} data={d} onBack={() => setFocus(null)} act={act} /> : <Chat chat={chat} repos={d?.repos ?? []} quote={quote} onQuoted={() => setQuote(null)} />}
           </div>
-          <Tabs value={wtab} onValueChange={setTab} className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-subtle">
-            <TabsList className="shrink-0 bg-subtle">{TABS.slice(1).map(trigger)}</TabsList>{board}
+          <Tabs value={wtab} onValueChange={setTab} className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-background">
+            <TabsList className="shrink-0 px-4">{TABS.slice(1).map(trigger)}</TabsList>{board}
           </Tabs>
         </div>
       ) : (
-        <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-subtle">
-          <TabsList className="shrink-0 bg-background">{TABS.map(trigger)}</TabsList>
+        <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+          <TabsList className="shrink-0 gap-1.5 px-3 pb-1">{TABS.map((t) => <TabsTrigger key={t} value={t} data-tab={t} className="flex-1"><span className="whitespace-nowrap">{TAB_LABEL[t]}</span>{t === "pending" && <Count n={pending} alert />}</TabsTrigger>)}</TabsList>
           {tab === "chat" ? <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"><Chat chat={chat} repos={d?.repos ?? []} quote={quote} onQuoted={() => setQuote(null)} /></div> : board}
         </Tabs>
       )}
 
       <TerminalSheet id={peek} onClose={() => setPeek(null)} />
       {toast && (
-        <div role="status" aria-live="polite" key={toast.at} className="fixed bottom-24 left-1/2 z-50 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-lg border border-border bg-card px-3.5 py-2 text-[13px] shadow-lg animate-in fade-in-0 slide-in-from-bottom-2 lg:top-1.5 lg:bottom-auto lg:rounded-full lg:px-3 lg:py-1.5 lg:text-xs lg:shadow-sm lg:slide-in-from-top-1">
+        <div role="status" aria-live="polite" key={toast.at} className="fixed bottom-24 left-1/2 z-50 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-full bg-card px-4 py-2 text-[13px] shadow-[0_6px_24px_rgba(0,0,0,0.10)] ring-1 ring-black/[0.04] dark:ring-white/[0.06] animate-in fade-in-0 slide-in-from-bottom-2 lg:top-2 lg:bottom-auto lg:px-3.5 lg:py-1.5 lg:text-xs lg:slide-in-from-top-1">
           {toast.ok ? <CheckCircle2 className="size-3.5 shrink-0 text-emerald-600 dark:text-emerald-400" /> : <AlertCircle className="size-3.5 shrink-0 text-rose-600 dark:text-rose-400" />}
           <span className="min-w-0 truncate">{toast.text}</span>
         </div>

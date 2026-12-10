@@ -3,7 +3,7 @@
 // answers blocked cards (including long-copy options), snoozes 1d/3d with auto-rebound, quotes a thread into the 1v1 composer,
 // filters Threads by search,
 // asserts zero horizontal overflow / zero right-edge clipping / zero bounding-box overlap at 1440px, 1080px, 1040px and 390px,
-// toggles light/dark themes, and fails on any console error or page error. Screenshots land in argv[2] (default /tmp/loomr-web-deliv-shots).
+// opens light-first (Flockbook paper) even under a dark system, toggles light/dark themes, and fails on any console error or page error. Screenshots land in argv[2] (default /tmp/loomr-web-deliv-shots).
 // Uses Playwright's cached chrome-headless-shell (never the user's Chrome, so no keychain prompt); CHROME_PATH overrides.
 import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
@@ -95,8 +95,10 @@ const browser = await chromium.launch({ executablePath, args: ["--use-mock-keych
 const errors = [];
 const checks = [];
 const check = (name, ok) => { checks.push([name, ok]); console.log((ok ? "PASS " : "FAIL ") + name); };
-const open = async (opts) => {
+// theme: "dark" stores the header toggle's choice before load; the page is light-first and never follows a dark system.
+const open = async ({ theme, ...opts }) => {
   const ctx = await browser.newContext({ deviceScaleFactor: 2, ...opts });
+  if (theme) await ctx.addInitScript((m) => localStorage.setItem("loomr.theme", m), theme);
   const page = await ctx.newPage();
   page.on("console", (m) => { if (m.type() === "error") errors.push("console: " + m.text()); });
   page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
@@ -110,6 +112,8 @@ const valueOf = async (loc, want) => {
   while (v !== want && Date.now() < end) { await new Promise((r) => setTimeout(r, 50)); v = await loc.inputValue(); }
   if (v !== want) throw new Error("composer holds " + JSON.stringify(v) + ", want " + JSON.stringify(want));
 };
+// Screenshots wait for the 4s toast to leave, so it never covers the content being shown.
+const settle = (p) => p.locator('[role="status"]').waitFor({ state: "detached", timeout: 6000 }).catch(() => {});
 const step = async (name, fn) => { try { await fn(); check(name, true); } catch (err) { check(name + " · " + err.message.split("\n").filter((l) => l.trim()).slice(0, 3).join(" | "), false); } };
 
 // Geometric regression checks: zero horizontal overflow, zero right-edge clipping, single-line status chrome,
@@ -242,7 +246,14 @@ try {
     await page.keyboard.press("Enter");
     await page.getByText("echo: 截图前最后确认一下？").waitFor();
   });
-  await step("dark theme follows the system", async () => { if (!(await page.evaluate(() => document.documentElement.classList.contains("dark")))) throw new Error("no .dark"); });
+  await step("light-first: a dark system still opens Flockbook paper, the header toggle switches to dark", async () => {
+    const isDark = () => page.evaluate(() => document.documentElement.classList.contains("dark"));
+    if (await isDark()) throw new Error("opened .dark under a dark system");
+    const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    if (bg !== "rgb(255, 255, 255)") throw new Error("paper background is " + bg);
+    await page.getByLabel("Dark mode").click();
+    if (!(await isDark())) throw new Error("no .dark after the toggle");
+  });
   await page.mouse.move(0, 0);
   await page.screenshot({ path: join(out, "desktop-dark-chat.png") });
 
@@ -517,7 +528,7 @@ try {
   });
 
   // 1280×800 MacBook laptop viewport: 3 columns, zero overflow, single-line status, long options & Threads checks.
-  const lap1280 = await open({ viewport: { width: 1280, height: 800 }, colorScheme: "dark" });
+  const lap1280 = await open({ viewport: { width: 1280, height: 800 }, colorScheme: "dark", theme: "dark" });
   await step("1280×800 dark: 3 columns, long pending options, and Threads pass geometric checks", async () => {
     await lap1280.locator('[data-cols="3"]').waitFor();
     await lap1280.getByText("向量模型要不要上常驻 GPU").waitFor();
@@ -531,7 +542,7 @@ try {
   });
 
   // 1080×900 narrow laptop viewport: default 3-column workbench, zero overflow, zero overlap, zero Threads right clip.
-  const lapDark = await open({ viewport: { width: 1080, height: 900 }, colorScheme: "dark" });
+  const lapDark = await open({ viewport: { width: 1080, height: 900 }, colorScheme: "dark", theme: "dark" });
   await step("1080×900 dark: 3 columns fit comfortably with zero overflow, single-line status, and non-overlapping long options", async () => {
     await lapDark.locator('[data-cols="3"]').waitFor();
     await lapDark.getByText("向量模型要不要上常驻 GPU").waitFor();
@@ -580,7 +591,7 @@ try {
   });
 
   // 1040×800 narrow desktop: left column folded by default, header scope selector shown, toggle unfolds cleanly.
-  const mid = await open({ viewport: { width: 1040, height: 800 }, colorScheme: "dark" });
+  const mid = await open({ viewport: { width: 1040, height: 800 }, colorScheme: "dark", theme: "dark" });
   await step("1040px: left column folded by default, header button unfolds it with zero overflow", async () => {
     await mid.locator('[data-cols="2"]').waitFor();
     await mid.getByLabel("Ask Orch").waitFor();
@@ -610,7 +621,10 @@ try {
     await phone.locator('[data-pending-card="WEB-GPU"]').getByText("向量模型要不要上常驻 GPU").waitFor();
     await assertNoOverflow(phone);
     await assertLongDecisionGeometry(phone, "WEB-GPU");
+    await phone.evaluate(() => document.activeElement?.blur());
+    await settle(phone);
     await phone.screenshot({ path: join(out, "phone-light.png") });
+    await phone.screenshot({ path: join(out, "phone-inbox.png") });
     await phone.getByTitle("Peek terminal").first().click();
     await phone.getByRole("dialog").getByText("158 pass").waitFor();
     await phone.keyboard.press("Escape");
@@ -625,9 +639,14 @@ try {
     await phone.getByRole("tab", { name: /Threads/ }).click();
     await phone.locator('[data-stream-card="WEB-HIST"]').waitFor();
     await assertNoOverflow(phone);
+    await settle(phone);
+    await phone.screenshot({ path: join(out, "phone-threads.png") });
     await phone.getByRole("tab", { name: /Chat/ }).click();
     await phone.getByLabel("Ask Orch").waitFor();
+    await phone.getByText("O-WEB 进展").waitFor();
     await assertNoOverflow(phone);
+    await settle(phone);
+    await phone.screenshot({ path: join(out, "phone-chat.png") });
   });
 } finally {
   await browser.close();

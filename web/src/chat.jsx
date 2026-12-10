@@ -9,7 +9,7 @@ const LINK = { open: ["bg-emerald-500", "Connected"], connecting: ["bg-amber-500
 
 const Assistant = ({ children }) => (
   <div className="flex min-w-0 gap-3">
-    <div className="mt-0.5 flex size-6.5 shrink-0 items-center justify-center rounded-full border border-border bg-subtle"><Bot className="size-3.5 text-muted-foreground" /></div>
+    <div className="mt-0.5 flex size-6.5 shrink-0 items-center justify-center rounded-full bg-muted"><Bot className="size-3.5 text-muted-foreground" /></div>
     <div className="min-w-0 flex-1 pt-0.5">{children}</div>
   </div>
 );
@@ -32,14 +32,14 @@ export function Composer({ disabled, onSend, label = "Ask Orch", placeholder = "
   const submit = async () => { const t = text.trim(); if (!t || disabled) return; setText(""); if (!(await onSend(t))) setText(t); };
   return (
     <form className="mx-auto w-full max-w-3xl" onSubmit={(e) => { e.preventDefault(); submit(); }}>
-      <div className="rounded-xl border border-border bg-card shadow-[0_1px_2px_rgba(16,24,40,0.03)] transition-[box-shadow,border-color] focus-within:border-ring/70 focus-within:ring-2 focus-within:ring-ring/20 dark:shadow-none">
+      <div className="rounded-2xl border border-border-strong/70 bg-card shadow-[0_2px_14px_rgba(0,0,0,0.05)] transition-[box-shadow,border-color] focus-within:border-border-strong focus-within:shadow-[0_4px_20px_rgba(0,0,0,0.08)] dark:shadow-[0_2px_14px_rgba(0,0,0,0.35)]">
         <textarea ref={ta} rows={1} value={text} name="text" enterKeyHint="send" aria-label={label} placeholder={disabled ? "Pick a project first" : placeholder} disabled={disabled}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); } }}
-          className="block max-h-[200px] w-full resize-none bg-transparent px-3.5 pt-2.5 pb-1 text-[13.5px] leading-relaxed outline-none placeholder:text-muted-foreground/80 disabled:cursor-not-allowed" />
-        <div className="flex items-center justify-between gap-2 px-3 pb-2">
-          <span className="truncate text-[11px] text-muted-foreground/80"><kbd className="font-mono">Enter</kbd> to send · <kbd className="font-mono">Shift+Enter</kbd> for newline</span>
-          <Button type="submit" size="icon-xs" className="size-7 rounded-full max-lg:size-8" disabled={disabled || !text.trim()} aria-label="Send"><ArrowUp className="size-3.5" /></Button>
+          className="block max-h-[200px] w-full resize-none bg-transparent px-4 pt-3 pb-1 text-[14px] leading-relaxed outline-none placeholder:text-dim disabled:cursor-not-allowed max-lg:text-[15px]" />
+        <div className="flex items-center justify-between gap-2 pr-2 pb-2 pl-4">
+          <span className="truncate text-[11px] text-dim max-sm:invisible"><kbd className="font-mono">Enter</kbd> to send · <kbd className="font-mono">Shift+Enter</kbd> for newline</span>
+          <Button type="submit" size="icon-xs" className="size-8 rounded-full disabled:bg-muted disabled:text-dim disabled:opacity-100" disabled={disabled || !text.trim()} aria-label="Send"><ArrowUp className="size-4" /></Button>
         </div>
       </div>
     </form>
@@ -54,26 +54,26 @@ export function Chat({ chat, repos, quote, onQuoted }) {
 
   return (
     <section aria-label="Orch chat" className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-      <div className="flex h-11 shrink-0 items-center gap-2 border-b border-border px-3 lg:px-4">
+      <div className="flex h-12 shrink-0 items-center gap-2 px-3 lg:px-4">
         <Select value={chat.repo || undefined} onValueChange={chat.pick}>
-          <SelectTrigger aria-label="Project" className="h-7 max-w-[44%] min-w-0 border-transparent bg-transparent px-2 font-mono text-[13px] font-medium hover:border-transparent hover:bg-muted/75 max-lg:h-8 dark:bg-transparent dark:hover:bg-muted/60">
+          <SelectTrigger aria-label="Project" className="h-8 max-w-[44%] min-w-0 bg-transparent px-2.5 font-mono text-[13px] font-medium hover:bg-muted">
             <FolderGit2 className="size-3.5 shrink-0 text-muted-foreground" /><SelectValue placeholder="Pick a project" />
           </SelectTrigger>
           <SelectContent>{names.map((n) => <SelectItem key={n} value={n}><span className="font-mono text-[12.5px]">{n}</span></SelectItem>)}</SelectContent>
         </Select>
         <div className="ml-auto flex shrink-0 items-center gap-2">
-          <div role="radiogroup" aria-label="Orch agent" className="inline-flex h-7 shrink-0 items-center rounded-md bg-muted/85 p-0.5 max-lg:h-8">
+          <div role="radiogroup" aria-label="Orch agent" className="inline-flex h-7.5 shrink-0 items-center rounded-full bg-muted p-0.5 max-lg:h-8">
             {AGENTS.map((a) => (
               <button key={a} type="button" role="radio" aria-checked={chat.agent === a} disabled={!chat.repo}
                 onClick={() => a !== chat.agent && setAsk({ title: `Switch to ${a}?`, description: `Clears the current ${chat.repo} chat and starts a new ${a} session.`, run: () => chat.reset(a) })}
-                className={cn("h-full cursor-pointer whitespace-nowrap rounded-[5px] px-2 font-mono text-[11px] font-medium transition-colors disabled:cursor-not-allowed",
-                  chat.agent === a ? "bg-card text-foreground shadow-2xs ring-1 ring-border/80" : "text-muted-foreground hover:text-foreground")}>{a}</button>
+                className={cn("h-full cursor-pointer whitespace-nowrap rounded-full px-2.5 font-mono text-[11px] font-medium transition-colors disabled:cursor-not-allowed",
+                  chat.agent === a ? "bg-background text-foreground shadow-[0_1px_3px_rgba(0,0,0,0.08)]" : "text-dim hover:text-foreground")}>{a}</button>
             ))}
           </div>
           <span data-chat-status className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap text-[11px] text-muted-foreground sm:inline-flex" title={chat.link}>
             <span className={cn("size-1.5 shrink-0 rounded-full", dot)} /><span>{label}</span>
           </span>
-          <Button variant="ghost" size="xs" disabled={!chat.repo} className="h-7 shrink-0 whitespace-nowrap text-muted-foreground hover:text-foreground max-lg:h-8"
+          <Button variant="ghost" size="xs" disabled={!chat.repo} className="h-7.5 shrink-0 rounded-full px-2.5 whitespace-nowrap text-muted-foreground hover:text-foreground max-lg:h-8"
             onClick={() => setAsk({ title: "New session?", description: `Clears the ${chat.repo} chat and starts a new session.`, run: () => chat.reset() })}>
             <SquarePen className="size-3.5" /><span className="max-sm:sr-only">New</span>
           </Button>
@@ -81,16 +81,16 @@ export function Chat({ chat, repos, quote, onQuoted }) {
       </div>
 
       <ScrollArea ref={view} className="min-h-0 flex-1">
-        <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-5 px-4 py-6 lg:px-6">
+        <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-6 px-4 py-5 lg:px-6">
           {!chat.msgs.length && !chat.draft && !chat.waiting && (
             <div className="flex flex-col items-center gap-2.5 py-20 text-center">
-              <div className="flex size-10 items-center justify-center rounded-xl border border-border bg-subtle"><MessagesSquare className="size-4.5 text-muted-foreground" /></div>
+              <div className="flex size-10 items-center justify-center rounded-full bg-muted"><MessagesSquare className="size-4.5 text-dim" /></div>
               <div className="text-[13.5px] font-medium">{chat.repo ? <>ORCH · 1v1 · <span className="font-mono">{chat.repo}</span></> : "Pick a project to start"}</div>
               <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">Just you and Orch here. Worker evidence reaches Orch in the background.</p>
             </div>
           )}
           {chat.msgs.map((m, i) => m.role === "human"
-            ? <div key={m.ts + i} className="flex min-w-0 justify-end"><div className="max-w-[82%] min-w-0 rounded-2xl rounded-br-sm bg-muted px-3.5 py-2 text-[13.5px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{m.text}</div></div>
+            ? <div key={m.ts + i} className="flex min-w-0 justify-end"><div className="max-w-[82%] min-w-0 rounded-[18px] rounded-br-md bg-muted px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{m.text}</div></div>
             : <Assistant key={m.ts + i}><Markdown text={m.text} /></Assistant>)}
           {chat.draft ? <Assistant><Markdown text={chat.draft} className="md-stream" /></Assistant> : chat.waiting ? (
             <Assistant>
@@ -100,11 +100,11 @@ export function Chat({ chat, repos, quote, onQuoted }) {
               </div>
             </Assistant>
           ) : null}
-          {chat.note && <div className="mx-auto rounded-full border border-border bg-subtle px-3 py-1 text-xs text-muted-foreground">{chat.note}</div>}
+          {chat.note && <div className="mx-auto rounded-full bg-muted px-3 py-1 text-xs text-muted-foreground">{chat.note}</div>}
         </div>
       </ScrollArea>
 
-      <div className="shrink-0 px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:px-6 lg:pb-4"><Composer disabled={!chat.repo} onSend={chat.send} quote={quote} onQuoted={onQuoted} /></div>
+      <div className="shrink-0 px-3 pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:px-6 lg:pb-5"><Composer disabled={!chat.repo} onSend={chat.send} quote={quote} onQuoted={onQuoted} /></div>
 
       <Dialog open={Boolean(ask)} onOpenChange={(o) => !o && setAsk(null)}>
         {ask && (

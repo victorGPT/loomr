@@ -7,20 +7,22 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* Flockbook paper (1:1 with the Herdr loomr + spec01-panel mods): white paper, #fafafa side, #f4f4f4 soft fills, no hard frames. */
 :root {
-  --background: #ffffff; --foreground: #18191b; --card: #ffffff; --subtle: #f7f8fa; --muted: #eff1f4; --muted-foreground: #5c6066;
-  --border: #e6e8ec; --border-strong: #d4d8e0; --primary: #18191b; --primary-foreground: #ffffff; --accent: #5e6ad2; --accent-foreground: #ffffff; --ring: #5e6ad2;
+  --background: #ffffff; --foreground: #171717; --card: #ffffff; --subtle: #fafafa; --muted: #f4f4f4; --hover: #ececec; --muted-foreground: #525252; --dim: #8a8a8a;
+  --border: #efefef; --border-strong: #e3e3e3; --primary: #171717; --primary-foreground: #ffffff; --accent: #4f5bd5; --accent-foreground: #ffffff; --ring: #a3a3a3;
   color-scheme: light;
 }
+/* Dark is the same calm paper, inverted: soft fills instead of high-contrast frames. */
 .dark {
-  --background: #0e1015; --foreground: #eceff4; --card: #161a22; --subtle: #12151b; --muted: #1d222c; --muted-foreground: #969fae;
-  --border: #242a35; --border-strong: #343d4d; --primary: #eceff4; --primary-foreground: #0e1015; --accent: #7c86e8; --accent-foreground: #ffffff; --ring: #7c86e8;
+  --background: #161616; --foreground: #ededed; --card: #1c1c1c; --subtle: #1b1b1b; --muted: #232323; --hover: #2b2b2b; --muted-foreground: #a3a3a3; --dim: #737373;
+  --border: #262626; --border-strong: #333333; --primary: #ededed; --primary-foreground: #161616; --accent: #8b94ec; --accent-foreground: #ffffff; --ring: #5c5c5c;
   color-scheme: dark;
 }
 
 @theme inline {
   --color-background: var(--background); --color-foreground: var(--foreground); --color-card: var(--card); --color-subtle: var(--subtle);
-  --color-muted: var(--muted); --color-muted-foreground: var(--muted-foreground); --color-border: var(--border); --color-border-strong: var(--border-strong);
+  --color-muted: var(--muted); --color-hover: var(--hover); --color-dim: var(--dim); --color-muted-foreground: var(--muted-foreground); --color-border: var(--border); --color-border-strong: var(--border-strong);
   --color-primary: var(--primary); --color-primary-foreground: var(--primary-foreground); --color-accent: var(--accent); --color-accent-foreground: var(--accent-foreground); --color-ring: var(--ring);
   --font-sans: "Geist Variable", "Inter", ui-sans-serif, system-ui, -apple-system, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
   --font-mono: "Geist Mono Variable", "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
@@ -43,9 +45,9 @@
   .md li > ul, .md li > ol { @apply mt-1; }
   .md a { @apply underline underline-offset-4 decoration-accent/45 hover:decoration-accent font-medium text-foreground break-words; overflow-wrap: anywhere; }
   .md strong { @apply font-semibold; }
-  .md blockquote { @apply border-l border-border-strong pl-3 text-muted-foreground; }
-  .md :not(pre) > code { @apply rounded border border-border/80 bg-muted/80 px-1 py-px font-mono text-[0.84em] break-words; overflow-wrap: anywhere; }
-  .md pre { @apply max-w-full overflow-x-auto rounded-lg border bg-subtle p-3 font-mono text-xs leading-relaxed; }
+  .md blockquote { @apply border-l-2 border-border-strong pl-3 text-muted-foreground; }
+  .md :not(pre) > code { @apply rounded-md bg-muted px-1 py-px font-mono text-[0.84em] break-words; overflow-wrap: anywhere; }
+  .md pre { @apply max-w-full overflow-x-auto rounded-xl bg-muted p-3 font-mono text-xs leading-relaxed; }
   .md pre code { @apply font-mono break-normal; }
   .md hr { @apply my-3.5 border-border; }
   .md table { @apply block w-full overflow-x-auto text-xs border-collapse; }

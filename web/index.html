@@ -7,15 +7,15 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="Loomr">
-<meta name="theme-color" content="#f7f8fa" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#0e1015" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#ffffff">
 <meta name="color-scheme" content="light dark">
 <title>Loomr</title>
 <script>
   (function () {
-    var m = localStorage.getItem("loomr.theme");
-    var dark = m === "dark" || (m !== "light" && matchMedia("(prefers-color-scheme: dark)").matches);
+    // Light-first (Flockbook paper): dark only when the user picked it with the header toggle.
+    var dark = localStorage.getItem("loomr.theme") === "dark";
     document.documentElement.classList.toggle("dark", dark);
+    if (dark) document.querySelector('meta[name="theme-color"]').content = "#161616";
   })();
 </script>
 </head>
