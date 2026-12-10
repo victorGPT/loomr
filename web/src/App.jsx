@@ -130,8 +130,8 @@ export default function App() {
   );
 
   return (
-    <div className="flex h-dvh w-full flex-col overflow-hidden bg-background pt-[env(safe-area-inset-top)]">
-      <header className="flex h-12 shrink-0 items-center gap-2 bg-background px-3 lg:px-3.5">
+    <div className="flex h-dvh w-full max-w-full min-w-0 flex-col overflow-hidden overflow-x-hidden bg-background pt-[env(safe-area-inset-top)]">
+      <header className="flex h-12 min-w-0 shrink-0 items-center gap-2 overflow-x-hidden bg-background px-3 lg:px-3.5">
         {wide && <Button variant="ghost" size="icon-sm" className="-ml-1 rounded-full" onClick={() => setSide(!sideOpen)} aria-label={sideOpen ? "Collapse sidebar" : "Expand sidebar"} aria-expanded={sideOpen} title={sideOpen ? "Collapse sidebar" : "Expand sidebar"}>{sideOpen ? <PanelLeftClose /> : <PanelLeftOpen />}</Button>}
         <div className="flex shrink-0 items-center gap-2">
           <div className="flex size-6 items-center justify-center rounded-lg bg-primary text-primary-foreground"><Waypoints className="size-3.5" /></div>
@@ -156,7 +156,7 @@ export default function App() {
       {wide ? (
         <div data-cols={sideOpen ? 3 : 2} className={cn("grid min-h-0 flex-1 overflow-hidden", sideOpen ? "grid-cols-[clamp(212px,18vw,248px)_minmax(0,1fr)_clamp(352px,31vw,432px)]" : "grid-cols-[minmax(0,1fr)_clamp(380px,36vw,456px)]")}>
           {sideOpen && <Sidebar data={d} repo={feed.repo} chat={chat} orch={orch} focus={focus} setFocus={setFocus} pickRepo={pickRepo} />}
-          <div className={cn("flex min-h-0 min-w-0 flex-col border-r border-border bg-background", sideOpen && "rounded-tl-2xl")}>
+          <div className={cn("flex min-h-0 min-w-0 flex-col overflow-x-hidden border-r border-border bg-background", sideOpen && "rounded-tl-2xl")}>
             {focus ? <WorkerView id={focus} data={d} onBack={() => setFocus(null)} act={act} /> : <Chat chat={chat} orch={orch} repos={d?.repos ?? []} quote={quote} onQuoted={() => setQuote(null)} />}
           </div>
           <Tabs value={wtab} onValueChange={setTab} className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-background">
@@ -164,9 +164,9 @@ export default function App() {
           </Tabs>
         </div>
       ) : (
-        <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
+        <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden overflow-x-hidden bg-background">
           <TabsList className="shrink-0 gap-1.5 px-3 pb-1">{TABS.map((t) => <TabsTrigger key={t} value={t} data-tab={t} className="flex-1"><span className="whitespace-nowrap">{TAB_LABEL[t]}</span>{t === "pending" && <Count n={pending} alert />}</TabsTrigger>)}</TabsList>
-          {tab === "chat" ? <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"><Chat chat={chat} orch={orch} repos={d?.repos ?? []} quote={quote} onQuoted={() => setQuote(null)} /></div> : board}
+          {tab === "chat" ? <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background"><Chat chat={chat} orch={orch} repos={d?.repos ?? []} quote={quote} onQuoted={() => setQuote(null)} /></div> : board}
         </Tabs>
       )}
 

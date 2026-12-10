@@ -101,6 +101,37 @@ export function setRole(feedFile, session, on, meta = {}) {
   return true;
 }
 
+// The exact inverse of install: drops only the hooks whose command ends in "loomr guard", "loomr guard stop" or
+// "loomr guard brief", then the entries and events that held nothing else (and hooks itself if it ends up empty).
+// Every other hook, matcher, key and order is kept. No file, or no loomr hook: nothing written. Bad JSON throws, untouched.
+const OURS = /\bloomr guard( stop| brief)?$/;
+export function uninstall(settingsPath, { dryRun = false } = {}) {
+  let text;
+  try { text = readFileSync(settingsPath, "utf8"); } catch (err) { if (err.code === "ENOENT") return []; throw err; }
+  const settings = JSON.parse(text), hooks = settings?.hooks, removed = [];
+  if (!hooks || typeof hooks !== "object" || Array.isArray(hooks)) return [];
+  for (const [event, list] of Object.entries(hooks)) {
+    if (!Array.isArray(list)) continue;
+    const kept = [];
+    let changed = false;
+    for (const e of list) {
+      const hs = Array.isArray(e?.hooks) ? e.hooks : null, mine = hs?.filter((h) => OURS.test(String(h?.command ?? "").trim())) ?? [];
+      if (!mine.length) { kept.push(e); continue; }
+      changed = true;
+      removed.push(...mine.map((h) => event + ": " + h.command));
+      const rest = hs.filter((h) => !mine.includes(h));
+      if (rest.length) kept.push({ ...e, hooks: rest });
+    }
+    if (!changed) continue;
+    if (kept.length) hooks[event] = kept; else delete hooks[event];
+  }
+  if (!removed.length || dryRun) return removed;
+  if (!Object.keys(hooks).length) delete settings.hooks;
+  writeFileSync(settingsPath + ".loomr.tmp", JSON.stringify(settings, null, 2) + "\n");
+  renameSync(settingsPath + ".loomr.tmp", settingsPath);
+  return removed;
+}
+
 export function install(settingsPath, bin) {
   let text = "{}";
   try { text = readFileSync(settingsPath, "utf8"); } catch (err) { if (err.code !== "ENOENT") throw err; }

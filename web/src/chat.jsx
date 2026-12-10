@@ -3,16 +3,17 @@ import { ArrowUp, Bot, ChevronRight, FolderGit2, MessagesSquare, SquarePen } fro
 import { Button, Dialog, DialogClose, DialogContent, ScrollArea, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, cn } from "./ui.jsx";
 import { Markdown } from "./bits.jsx";
 import { mergeQuoteText } from "../../mods/loomr-flockbook/pure.js";
-import { chatMode, orchAgent, orchLabel, quietDetail, quietText, withPending } from "./orch.js";
+import { chatMode, orchAgent, orchLabel, orchNote, orchStale, quietDetail, quietText, withPending } from "./orch.js";
 
 const AGENTS = ["claude", "agy"];
 const ORCH_LINK = { working: ["bg-sky-500 animate-pulse", "Working"], blocked: ["bg-rose-500", "Blocked"], done: ["bg-emerald-500", "Live"], idle: ["bg-emerald-500", "Live"] };
+const ORCH_STALE = ["bg-amber-500", "Retrying"];
 const LINK = { open: ["bg-emerald-500", "Connected"], connecting: ["bg-amber-500 animate-pulse", "Connecting"], error: ["bg-rose-500", "Reconnecting"], idle: ["bg-zinc-400", "Offline"] };
 
 const Assistant = ({ children }) => (
   <div className="flex min-w-0 gap-3">
     <div className="mt-0.5 flex size-6.5 shrink-0 items-center justify-center rounded-full bg-muted"><Bot className="size-3.5 text-muted-foreground" /></div>
-    <div className="min-w-0 flex-1 pt-0.5">{children}</div>
+    <div className="min-w-0 flex-1 pt-0.5 break-words [overflow-wrap:anywhere]">{children}</div>
   </div>
 );
 
@@ -104,28 +105,32 @@ export function Chat({ chat, orch, repos, quote, onQuoted }) {
   useEffect(() => { stick.current = true; }, [mode, orch.terminal, chat.repo, orch.pending.length]);
   useEffect(() => { const v = view.current; if (v && stick.current) v.scrollTop = v.scrollHeight; },
     [mode, orch.terminal, orch.rows, orch.pending.length, orch.note, orch.error, chat.msgs, chat.draft, chat.waiting, chat.note]);
-  const [dot, label] = herdr ? ORCH_LINK[orch.status] ?? ORCH_LINK.idle : mode === "loading" ? LINK.connecting : chat.waiting ? ["bg-sky-500 animate-pulse", "Thinking"] : LINK[chat.link] ?? LINK.idle;
-  const note = herdr ? orch.note || (orch.error ? "Herdr feed unavailable · " + orch.error : "") : mode === "local" ? chat.note : "";
+  const stale = herdr && orchStale(orch, rows.length);
+  const [dot, label] = stale ? ORCH_STALE : herdr ? ORCH_LINK[orch.status] ?? ORCH_LINK.idle : mode === "loading" ? LINK.connecting : chat.waiting ? ["bg-sky-500 animate-pulse", "Thinking"] : LINK[chat.link] ?? LINK.idle;
+  const note = herdr ? orchNote(orch, rows.length) : mode === "local" ? chat.note : "";
 
   return (
-    <section aria-label="Orch chat" data-chat-mode={mode} data-orch={herdr ? orch.terminal : undefined} className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-      <div className="flex h-12 shrink-0 items-center gap-2 px-3 lg:px-4">
+    <section aria-label="Orch chat" data-chat-mode={mode} data-orch={herdr ? orch.terminal : undefined} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
+      <div className="flex h-12 min-w-0 shrink-0 items-center gap-2 overflow-x-hidden px-3 lg:px-4">
         <Select value={chat.repo || undefined} onValueChange={chat.pick}>
           <SelectTrigger aria-label="Project" className="h-8 max-w-[44%] min-w-0 bg-transparent px-2.5 font-mono text-[13px] font-medium hover:bg-muted">
             <FolderGit2 className="size-3.5 shrink-0 text-muted-foreground" /><SelectValue placeholder="Pick a project" />
           </SelectTrigger>
           <SelectContent>{names.map((n) => <SelectItem key={n} value={n}><span className="font-mono text-[12.5px]">{n}</span></SelectItem>)}</SelectContent>
         </Select>
-        <div className="ml-auto flex min-w-0 items-center gap-2">
+        <div className="ml-auto flex min-w-0 flex-1 items-center justify-end gap-2">
           {herdr ? (
-            // Live Herdr orchestrators of this repo, guarded first: one soft capsule each, the picked one raised.
-            <div role="radiogroup" aria-label="Live orchestrator" className="inline-flex h-7.5 min-w-0 items-center overflow-x-auto rounded-full bg-muted p-0.5 [scrollbar-width:none] max-lg:h-8">
+            // Live Herdr orchestrators of this repo, guarded first: one soft capsule each, the picked one raised. 3+ of them on a
+            // phone scroll sideways inside this lane (ml-auto keeps a short row right-aligned and a long one scrollable from its start).
+            <div data-orch-lane className="no-scrollbar flex min-w-0 flex-1 overflow-x-auto overscroll-x-contain">
+            <div role="radiogroup" aria-label="Live orchestrator" className="ml-auto inline-flex h-7.5 shrink-0 items-center whitespace-nowrap rounded-full bg-muted p-0.5 max-lg:h-8">
               {orch.list.map((o) => (
                 <button key={o.terminal} type="button" role="radio" aria-checked={orch.terminal === o.terminal} data-orch-pick={o.terminal} title={(o.name || o.terminal) + (o.cwd ? " · " + o.cwd : "") + (o.guarded ? " · guarded" : "")}
                   onClick={() => orch.select(o.terminal)}
                   className={cn("h-full shrink-0 cursor-pointer whitespace-nowrap rounded-full px-2.5 font-mono text-[11px] font-medium transition-colors",
                     orch.terminal === o.terminal ? "bg-background text-foreground shadow-[0_1px_3px_rgba(0,0,0,0.08)]" : "text-dim hover:text-foreground")}>{orchLabel(o)}</button>
               ))}
+            </div>
             </div>
           ) : mode === "local" ? (
             <div role="radiogroup" aria-label="Orch agent" className="inline-flex h-7.5 shrink-0 items-center rounded-full bg-muted p-0.5 max-lg:h-8">
@@ -137,7 +142,7 @@ export function Chat({ chat, orch, repos, quote, onQuoted }) {
               ))}
             </div>
           ) : null}
-          <span data-chat-status className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap text-[11px] text-muted-foreground sm:inline-flex" title={herdr ? "Herdr " + orch.terminal + " · " + (orch.status ?? "live") : chat.link}>
+          <span data-chat-status className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap text-[11px] text-muted-foreground sm:inline-flex" title={stale ? "Herdr " + orch.terminal + " · retrying · " + orch.error : herdr ? "Herdr " + orch.terminal + " · " + (orch.status ?? "live") : chat.link}>
             <span className={cn("size-1.5 shrink-0 rounded-full", dot)} /><span>{label}</span>
           </span>
           {mode === "local" && (
@@ -149,8 +154,8 @@ export function Chat({ chat, orch, repos, quote, onQuoted }) {
         </div>
       </div>
 
-      <ScrollArea ref={view} className="min-h-0 flex-1">
-        <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-6 px-4 py-5 lg:px-6">
+      <ScrollArea ref={view} className="min-h-0 min-w-0 flex-1" viewportClassName="overflow-x-hidden">
+        <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-6 overflow-x-hidden px-4 py-5 lg:px-6">
           {herdr ? (
             <>
               {!rows.length && (orch.fed || orch.error) && (

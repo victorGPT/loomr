@@ -4,7 +4,7 @@ import { makeRuntime, spawnExec } from "./runtime.js";
 import { flushNotifyQueue, writeServePid, clearServePid } from "./notify-queue.js";
 import { chatHub, REPO_RE } from "./chat.js";
 import { guardedTerminals } from "./guard.js";
-import { listLiveOrchestrators, readOrchFeed, sendToOrch, ORCH_TERMINAL_RE, FEED_LIMIT } from "./orch-bridge.js";
+import { listLiveOrchestrators, readOrchFeed, sendToOrch, modfeedBin, ORCH_TERMINAL_RE, FEED_LIMIT } from "./orch-bridge.js";
 import { firstLine } from "../mods/spec01-panel/panel.js";
 import PAGE from "../web/dist/index.html" with { type: "text" };
 
@@ -137,17 +137,30 @@ const sse = (chat, repo) => {
   }), { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
 };
 
-export function handler({ env = process.env, exec, chat } = {}) {
+export function handler({ env = process.env, exec, chat, modfeedTimeoutMs } = {}) {
   const file = env.FEED_FILE || DEFAULT_FILE, runExec = exec ?? spawnExec, respCache = new Map();
   chat ??= defaultChat(file, env, exec);
   let hcBox = null, hcFlight = null;
   const getHc = () => (hcBox && Date.now() - hcBox.at < HC_TTL_MS ? Promise.resolve(hcBox.data) : (hcFlight ??= queryHc(runExec).then((data) => { hcBox = { at: Date.now(), data }; hcFlight = null; return data; })));
   // /api/orch/feed: one modfeed run per terminal+limit per ORCH_FEED_TTL_MS, concurrent polls share it; ETag over the body.
-  const orchFeeds = new Map();
+  // Single-flight goes down to the process too: a modfeed that outlived readOrchFeed's timeout keeps running, so the next
+  // 2s poll joins that same process (any limit) instead of stacking another flockbook-modfeed beside it.
+  const orchFeeds = new Map(), modfeedRuns = new Map();
+  const feedExec = (cmd) => {
+    if (cmd[0] !== modfeedBin(env)) return runExec(cmd);
+    const key = cmd.join("\0");
+    let run = modfeedRuns.get(key);
+    if (!run) {
+      run = Promise.resolve().then(() => runExec(cmd));
+      run.finally(() => modfeedRuns.delete(key)).catch(() => {});
+      modfeedRuns.set(key, run);
+    }
+    return run;
+  };
   const orchFeed = (terminal, limit) => {
     const key = terminal + "|" + limit, hit = orchFeeds.get(key);
     if (hit && (hit.flight || Date.now() - hit.at < ORCH_FEED_TTL_MS)) return hit.flight ?? Promise.resolve(hit);
-    const flight = getHc().then((hc) => readOrchFeed({ terminal, limit, env, exec: runExec, terminals: hc.list })).then((view) => {
+    const flight = getHc().then((hc) => readOrchFeed({ terminal, limit, env, exec: feedExec, terminals: hc.list, timeoutMs: modfeedTimeoutMs })).then((view) => {
       const text = JSON.stringify(view), box = { at: Date.now(), text, ok: view.ok, etag: '"' + Bun.hash(text).toString(36) + '"' };
       if (orchFeeds.size >= 64) orchFeeds.clear();
       orchFeeds.set(key, box);

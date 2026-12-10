@@ -9,7 +9,7 @@ import { readEvents, foldThreads, DEFAULT_FILE } from "./feed.js";
 
 export const ORCH_TERMINAL_RE = /^[A-Za-z0-9._-]{1,64}$/;
 export const SHELLS = new Set(["zsh", "bash", "fish", "sh", "shell", "nu", "pwsh", "tmux"]);
-export const FEED_LIMIT = 80, FEED_MAX = 500, MODFEED_TIMEOUT_MS = 8000;
+export const FEED_LIMIT = 80, FEED_MAX = 500, MODFEED_TIMEOUT_MS = 15000;
 const bare = (a) => String(a ?? "").replace(/^hc:/, "");
 const errOf = (e) => String(e?.message ?? e);
 

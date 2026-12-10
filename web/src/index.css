@@ -7,6 +7,9 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
+/* A sideways lane that scrolls by touch or trackpad without drawing a scrollbar (the orchestrator capsules on a phone). */
+@utility no-scrollbar { scrollbar-width: none; &::-webkit-scrollbar { display: none; } }
+
 /* Flockbook paper (1:1 with the Herdr loomr + spec01-panel mods): white paper, #fafafa side, #f4f4f4 soft fills, no hard frames. */
 :root {
   --background: #ffffff; --foreground: #171717; --card: #ffffff; --subtle: #fafafa; --muted: #f4f4f4; --hover: #ececec; --muted-foreground: #525252; --dim: #8a8a8a;

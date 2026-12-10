@@ -29,3 +29,8 @@ export const settled = (p, rows, now = Date.now()) => now - p.at > PENDING_TTL_M
 export const prunePending = (pending, rows, now = Date.now()) => pending.filter((p) => !settled(p, rows, now));
 // Feed rows, then the sends the orchestrator has not echoed yet as soft user bubbles.
 export const withPending = (rows, pending) => [...rows, ...pending.map((p) => ({ id: p.id, k: "user", text: p.text, pending: true }))];
+
+// A failed or timed-out poll never replaces a conversation already on screen: with rows shown it is only a quiet "Retrying"
+// status (the next poll retries by itself); with nothing shown yet the note says why the pane is empty.
+export const orchStale = (orch, shown) => Boolean(orch.error && shown > 0);
+export const orchNote = (orch, shown) => orch.note || (orch.error && !(shown > 0) ? "Herdr feed unavailable · " + orch.error : "");

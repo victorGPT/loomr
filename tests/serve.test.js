@@ -8,7 +8,7 @@ import { chatHub, spawnAgent } from "../cli/chat.js";
 import { deliverableGroups, quoteTextFor, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, compactRow, isCompactGroup } from "../mods/spec01-panel/panel.js";
 import { mergeQuoteText } from "../mods/loomr-flockbook/pure.js";
 import { SNOOZE_KEY, snoozeStore } from "../web/src/snooze.js";
-import { chatMode, orchLabel, pickOrch, quietText, quietDetail, pendingOf, settled, prunePending, withPending, orchKey, PENDING_TTL_MS } from "../web/src/orch.js";
+import { chatMode, orchLabel, pickOrch, quietText, quietDetail, pendingOf, settled, prunePending, withPending, orchKey, orchNote, orchStale, PENDING_TTL_MS } from "../web/src/orch.js";
 
 // hc mock: "ls" lists t9 as live; "send" fails when sendFails is set. Every call is recorded.
 function fakeHc() {
@@ -197,6 +197,14 @@ test("GET / Chat prefers the live Herdr orchestrator: /api/orch/list → /api/or
   for (const s of ["/api/orch/list?repo=", "/api/orch/list", "/api/orch/feed?terminal=", "&limit=", "/api/orch/send", "if-none-match", "visibilitychange", "Live orchestrator", "loomr.orch.", "quiet tool call", "data-quiet", "Looking for a live orchestrator", "Herdr feed unavailable"]) expect(html).toContain(s);
   // the local /api/chat/* session stays as the fallback
   for (const s of ["/api/chat/stream?repo=", "Orch agent", "New session?"]) expect(html).toContain(s);
+});
+
+test("web/src/orch.js: a failed poll over a shown conversation is a quiet Retrying status, never the bottom note", () => {
+  const err = { note: "", error: "flockbook-modfeed timed out after 15000ms" };
+  expect([orchStale(err, 3), orchNote(err, 3)]).toEqual([true, ""]);
+  expect([orchStale(err, 0), orchNote(err, 0)]).toEqual([false, "Herdr feed unavailable · flockbook-modfeed timed out after 15000ms"]);
+  expect(orchNote({ ...err, note: "Send failed → t1 · x" }, 3)).toBe("Send failed → t1 · x");
+  expect([orchStale({ note: "", error: null }, 3), orchNote({ note: "", error: null }, 0)]).toEqual([false, ""]);
 });
 
 test("web/src/orch.js: guarded-first pick that sticks, mode gate, quiet chip copy, optimistic sends settled only by a new feed row", () => {

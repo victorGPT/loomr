@@ -524,7 +524,7 @@ const USAGE = [
   "loomr reply <t> --kind progress|evidence|decision|blocked|reply [--role worker|orchestrator|human] [--blocked-kind needs_input|awaiting_approval] [--option <a> ... [--recommend <a>]] [--cmd <c> --exit <n> --head <h> | --file <p>] [--summary <s>] [--url <u>] <text>|-",
   "loomr verify --repo <r> --head <h> (--cmd <c> --exit <n> | --file <p>) [--summary <s>] [--retire]",
   "loomr withdraw|supersede|reparent <t> [--by <t>|--parent <t>|none] [<reason>|-] | retire [<t>|--all] [--dry-run] [--force] | prune [--repo <r>] [--older-than 48h] [--dry-run]",
-  "loomr send <terminal> [--runtime auto|hc|rex] [--raw] <text>|- | serve [--host 127.0.0.1] [--port 4200] | guard [on|off|status|install|stop|brief]",
+  "loomr send <terminal> [--runtime auto|hc|rex] [--raw] <text>|- | serve [--host 127.0.0.1] [--port 4200] | guard [on|off|status|install|uninstall [--dry-run]|stop|brief]",
   "env: FEED_FILE, FEED_AUTHOR, FEED_TERMINAL, FEED_LIVE, REX_BIN, LOOM_NO_NOTIFY=1, LOOMR_ORCH_AGENT (orch default agent, agy)",
 ].join("\n");
 
@@ -607,7 +607,14 @@ async function runGuard(rest, { env, stdin, now, exec }) {
     const settings = v.settings ?? home + "/.claude/settings.json";
     return { code: 0, out: (guardMod.install(settings, home + "/.local/bin/loomr") ? "installed " : "ok     ") + "PreToolUse+Stop+SessionStart loomr guard in " + settings + "\n" };
   }
-  if (!["on", "off", "status"].includes(sub)) usage("guard takes on|off|status|install|stop|brief, or hook input on stdin");
+  if (sub === "uninstall") {
+    const settings = v.settings ?? home + "/.claude/settings.json", dry = Boolean(v["dry-run"]);
+    let removed;
+    try { removed = guardMod.uninstall(settings, { dryRun: dry }); } catch (e) { throw new Exit(1, "refuse: " + settings + " is not valid JSON, left untouched (" + e.message + ")"); }
+    if (!removed.length) return { code: 0, out: "ok     no loomr guard hook in " + settings + "\n" };
+    return { code: 0, out: removed.map((r) => (dry ? "would  unhook " : "unhook ") + r + " in " + settings + "\n").join("") };
+  }
+  if (!["on", "off", "status"].includes(sub)) usage("guard takes on|off|status|install|uninstall|stop|brief, or hook input on stdin");
   const session = v.session ?? env.CLAUDE_CODE_SESSION_ID ?? env.HC_TERMINAL_ID ?? env.REX_BLOCK;
   if (!session) usage(`guard ${sub} needs --session <id> (or run it inside Claude Code, hc or rex)`);
   const terminal = env.FEED_TERMINAL || env.HC_TERMINAL_ID || env.REX_BLOCK || null;

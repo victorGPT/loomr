@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { run } from "../cli/feed.js";
 import { setRole } from "../cli/guard.js";
 import { listLiveOrchestrators, readOrchFeed, sendToOrch, parseModfeed, foldOrch, modfeedBin, herdrHome } from "../cli/orch-bridge.js";
-import { serve } from "../cli/serve.js";
+import { serve, handler, ORCH_FEED_TTL_MS } from "../cli/serve.js";
 
 const MODFEED = "/fake/flockbook-modfeed";
 const TERMS = [
@@ -173,4 +173,31 @@ test("serve: GET /api/orch/list, GET /api/orch/feed (TTL cache + ETag 304), POST
   // a send drops the cached feed: the next poll re-reads modfeed
   await fetch(base + "/api/orch/feed?terminal=t10&limit=4");
   expect(modfeedRuns()).toBe(2);
+});
+
+test("serve: modfeed is single-flight per process — overlapping polls (any limit) and polls after a timeout join the running modfeed", async () => {
+  const file = await feedFile(), base = fakeExec();
+  let spawns = 0, finish = null;
+  const exec = (cmd) => {
+    if (cmd[0] !== MODFEED) return base.exec(cmd);
+    spawns++;
+    return new Promise((res) => { finish = () => res({ code: 0, stdout: jsonl(ROWS), stderr: "" }); });
+  };
+  const h = handler({ env: { FEED_FILE: file, FLOCKBOOK_MODFEED: MODFEED, HOME: "/h" }, exec, chat: quietChat, modfeedTimeoutMs: 300 });
+  const get = async (limit) => (await h(new Request("http://127.0.0.1:4200/api/orch/feed?terminal=t10&limit=" + limit, { headers: { host: "127.0.0.1:4200" } }))).json();
+  const first = await Promise.all([get(4), get(4), get(80), get(4)]);
+  expect(spawns).toBe(1);
+  for (const r of first) expect(r).toMatchObject({ ok: false, rows: [], error: "flockbook-modfeed timed out after 300ms" });
+  await Bun.sleep(ORCH_FEED_TTL_MS + 50); // the failed view's TTL is over; the modfeed process is still running
+  const late = get(4);
+  await Bun.sleep(20);
+  finish();
+  expect(await late).toMatchObject({ ok: true, terminal: "t10", total: 8 });
+  expect(spawns).toBe(1);
+  await Bun.sleep(ORCH_FEED_TTL_MS + 50);
+  const next = get(4);
+  await Bun.sleep(20);
+  finish();
+  expect((await next).ok).toBe(true);
+  expect(spawns).toBe(2); // once it exited, the next poll starts a fresh one
 });

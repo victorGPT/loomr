@@ -11,7 +11,7 @@
 import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
-import { chromium } from "playwright-core";
+import { chromium, webkit } from "playwright-core";
 import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 import { chatHub, spawnAgent } from "../cli/chat.js";
@@ -29,6 +29,7 @@ const TERM = "$ bun test\nbun test v1.4.4\n\ntests/serve.test.js:\n✓ GET / ser
 const HC = { terminals: [
   { address: "t1", agent: "antigravity", cwd: "/Users/me/alpha", state: "live", status: "idle", turn: 40, where: "alpha / 1" },
   { address: "t2", agent: "claude-code", cwd: "/Users/me/alpha", state: "live", status: "working", turn: 7, where: "alpha / 6" },
+  { address: "t2qm", agent: "antigravity", cwd: "/Users/me/alpha", state: "live", status: "idle", turn: 2, where: "alpha / 7" },
   { address: "t9", name: "claude-web-ui", agent: "claude-code", parent: "t1", cwd: "/Users/me/alpha-web-ui", state: "live", status: "working", turn: 12, where: "alpha / web-ui" },
   { address: "t8", name: "vite-dev", agent: "node", parent: "t9", cwd: "/Users/me/alpha-web-ui/web", state: "live", turn: 0, where: "alpha / web-ui" },
   { address: "t6", name: "claude-web-perm", agent: "claude-code", parent: "t1", cwd: "/Users/me/alpha-web-perm", state: "live", status: "blocked", turn: 4, where: "alpha / 5" },
@@ -39,7 +40,7 @@ const HC = { terminals: [
 ] };
 // The live orchestrators' structured conversations, as flockbook-modfeed would stream them; hc send to one appends the turn
 // and its answer, like the real orchestrator replying in Herdr. t4 (beta) is live but unknown to modfeed: an error row.
-const O_WEB = "## O-WEB 进展\n\n- **WEB-UI** LIVE @t9：四格已接上，正在调暗色边框\n- **WEB-DIST** 待你拍板：产物是否入库（推荐提交 `web/dist/index.html`）\n- **WEB-API** ✓ 已验证\n\n```sh\nloomr okr --repo alpha\n```\n\n详见 [预览](https://example.com/loomr)。";
+const O_WEB = "## O-WEB 进展\n\n- **WEB-UI** LIVE @t9：四格已接上，正在调暗色边框\n- **WEB-DIST** 待你拍板：产物是否入库（推荐提交 `web/dist/index.html`）\n- **WEB-API** ✓ 已验证\n- **WEB-PATH** 改在 `/Users/me/alpha-web-ui/web/src/components/OrchestratorCapsuleStrip.jsx`，见 https://example.com/loomr/very/long/path/that/never/breaks/anywhere\n\n```sh\nloomr okr --repo alpha\n```\n\n详见 [预览](https://example.com/loomr)。";
 const ORCH_ROWS = {
   t1: [
     { id: "u1", k: "user", text: "O-WEB 现在进展怎么样？", ts: 1 },
@@ -57,7 +58,9 @@ const ORCH_ROWS = {
 };
 const sends = [];
 const jsonl = (xs) => xs.map((x) => JSON.stringify(x)).join("\n") + "\n";
-const modfeed = (t) => ORCH_ROWS[t]
+let feedDown = null; // set: every modfeed run fails with this message (a flaky or timed-out flockbook-modfeed)
+const modfeed = (t) => feedDown ? { code: 1, stdout: jsonl([{ type: "error", code: "timeout", message: feedDown }]), stderr: "" }
+  : ORCH_ROWS[t]
   ? { code: 0, stdout: jsonl([{ type: "header", cmd: "feed", protocol: 1 }, ...ORCH_ROWS[t].map((r) => ({ type: "row", ...r })), { type: "end", ok: true }]), stderr: "" }
   : { code: 1, stdout: jsonl([{ type: "error", code: "no-terminal", message: "no terminal " + t + " in herdr-core" }]), stderr: "" };
 const orchSend = (t, text) => {
@@ -136,9 +139,11 @@ const baseLocal = "http://127.0.0.1:" + serverLocal.port;
 const cache = join(homedir(), process.platform === "darwin" ? "Library/Caches/ms-playwright" : ".cache/ms-playwright");
 const shell = existsSync(cache) && readdirSync(cache).filter((d) => d.startsWith("chromium_headless_shell-")).sort().at(-1);
 const executablePath = process.env.CHROME_PATH ?? (shell && readdirSync(join(cache, shell)).filter((d) => d.startsWith("chrome-headless-shell-")).map((d) => join(cache, shell, d, "chrome-headless-shell"))[0]);
-if (!executablePath) throw new Error("no chrome-headless-shell: bunx playwright install chromium-headless-shell, or set CHROME_PATH");
+// SMOKE_ENGINE=webkit runs the same suite in Playwright's WebKit (the iPhone's engine); Chromium is the default.
+const onWebkit = process.env.SMOKE_ENGINE === "webkit";
+if (!executablePath && !onWebkit) throw new Error("no chrome-headless-shell: bunx playwright install chromium-headless-shell, or set CHROME_PATH");
 
-const browser = await chromium.launch({ executablePath, args: ["--use-mock-keychain", "--password-store=basic"] });
+const browser = onWebkit ? await webkit.launch(process.env.WEBKIT_PATH ? { executablePath: process.env.WEBKIT_PATH } : {}) : await chromium.launch({ executablePath, args: ["--use-mock-keychain", "--password-store=basic"] });
 const errors = [];
 const checks = [];
 const check = (name, ok) => { checks.push([name, ok]); console.log((ok ? "PASS " : "FAIL ") + name); };
@@ -167,6 +172,26 @@ const step = async (name, fn) => { try { await fn(); check(name, true); } catch 
 
 // Geometric regression checks: zero horizontal overflow, zero right-edge clipping, single-line status chrome,
 // and zero bounding-box overlap between pending body, multi-line option buttons, and reply input.
+// 3+ live orchestrators on a 390px phone: the page never gets wider than the screen (scrollWidth <= 390, strictly), the
+// capsules scroll sideways inside their own lane on one line, and the conversation's text keeps clear of the right edge.
+async function assertPhoneCapsules(page, vw) {
+  const m = await page.evaluate(() => {
+    const doc = document.documentElement, body = document.body, pane = document.querySelector('section[aria-label="Orch chat"]');
+    const group = pane.querySelector('[role="radiogroup"][aria-label="Live orchestrator"]'), lane = group.closest("[data-orch-lane]") ?? group;
+    const radios = [...group.querySelectorAll('[role="radio"]')].map((b) => { const r = b.getBoundingClientRect(); return { h: Math.round(r.height), lines: Math.round(r.height / parseFloat(getComputedStyle(b).lineHeight || "16")) }; });
+    const lr = lane.getBoundingClientRect();
+    const text = [...pane.querySelectorAll("[data-row] p, [data-row] li, [data-row] h2, [data-row] pre, [data-row='user'] > div")].map((el) => el.getBoundingClientRect()).filter((r) => r.width > 0);
+    return { doc: doc.scrollWidth, body: body.scrollWidth, pane: pane.scrollWidth, n: radios.length, radios, lane: { right: lr.right, sw: lane.scrollWidth, cw: lane.clientWidth }, textRight: Math.max(...text.map((r) => r.right)) };
+  });
+  const bad = [];
+  if (m.doc > vw || m.body > vw || m.pane > vw) bad.push("page wider than the phone: " + JSON.stringify({ doc: m.doc, body: m.body, pane: m.pane }));
+  if (m.n < 3) bad.push("expected 3+ capsules, got " + m.n);
+  if (m.radios.some((r) => r.h > 34)) bad.push("a capsule wrapped: " + JSON.stringify(m.radios));
+  if (m.lane.right > vw) bad.push("capsule lane clipped past the right edge " + m.lane.right);
+  if (!(m.textRight <= vw - 12)) bad.push("conversation text runs into the right edge: " + m.textRight);
+  if (bad.length) throw new Error(bad.join("; "));
+}
+
 async function assertNoOverflow(page) {
   const bad = await page.evaluate(() => {
     const issues = [];
@@ -294,7 +319,7 @@ try {
   await step("Chat connects to alpha's live Herdr orchestrators: guarded t1 first, t1 · agy / t2 · claude capsules, no claude|agy + New", async () => {
     await page.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
     const caps = (await chatPane.getByRole("radiogroup", { name: "Live orchestrator" }).getByRole("radio").allInnerTexts()).map((t) => t.trim());
-    if (caps.join("|") !== "t1 · agy|t2 · claude") throw new Error("capsules are " + caps.join("|"));
+    if (caps.join("|") !== "t1 · agy|t2 · claude|t2qm · agy") throw new Error("capsules are " + caps.join("|"));
     if ((await chatPane.getByRole("radio", { name: "t1 · agy" }).getAttribute("aria-checked")) !== "true") throw new Error("t1 not picked");
     if (await chatPane.getByRole("radiogroup", { name: "Orch agent" }).count()) throw new Error("claude|agy switch still shown");
     if (await chatPane.getByRole("button", { name: "New" }).count()) throw new Error("New session button still shown");
@@ -760,9 +785,27 @@ try {
     await assertNoOverflow(phone);
     const head = await pane.evaluate((el) => { const r = el.firstElementChild.getBoundingClientRect(); return { w: el.firstElementChild.scrollWidth, cw: el.firstElementChild.clientWidth, right: r.right }; });
     if (head.w > head.cw + 1 || head.right > 391) throw new Error("phone chat header overflows " + JSON.stringify(head));
+    await assertPhoneCapsules(phone, 390);
+    for (const w of [375, 360, 320]) { await phone.setViewportSize({ width: w, height: 800 }); await settle(phone); await assertPhoneCapsules(phone, w); }
+    await phone.setViewportSize({ width: 390, height: 844 });
     await phone.evaluate(() => document.activeElement?.blur());
     await settle(phone);
     await phone.screenshot({ path: join(out, "phone-herdr-chat.png") });
+  });
+
+  await step("a failing modfeed poll keeps the conversation: no 'Herdr feed unavailable' under it, a quiet Retrying status, Live again after", async () => {
+    const p = await open({ viewport: { width: 1440, height: 900 }, colorScheme: "light" }), pane = p.locator('section[aria-label="Orch chat"]');
+    await p.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
+    await pane.getByText("收到：截图前最后确认一下？").waitFor();
+    feedDown = "flockbook-modfeed timed out after 15000ms";
+    try {
+      await pane.locator("[data-chat-status]", { hasText: "Retrying" }).waitFor({ timeout: 8000 });
+      if (await pane.getByText("Herdr feed unavailable").count()) throw new Error("feed error note shown over a live conversation");
+      if (!(await pane.getByText("收到：截图前最后确认一下？").isVisible())) throw new Error("conversation dropped on a failed poll");
+      if (!(await pane.locator("[data-chat-status]").getAttribute("title"))?.includes("timed out")) throw new Error("status title lacks the error");
+    } finally { feedDown = null; }
+    await pane.locator("[data-chat-status]", { hasText: /Live|Working/ }).waitFor({ timeout: 8000 });
+    await p.context().close();
   });
 
   const local = await open({ url: baseLocal, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
