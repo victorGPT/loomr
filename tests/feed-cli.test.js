@@ -1485,3 +1485,65 @@ test("an idle/done hc terminal whose worker already handed in evidence leaves Ac
   expect(c.delivered_at).toBeNull();
   expect(groupOf(c)).toBe("inProgress");
 });
+
+test("relatedThreads: same-repo parent, then needs, then verified/evidenced siblings newest first; capped at 3, deduped, never cross-repo or retired", async () => {
+  const { relatedThreads } = await import("../cli/launch.js");
+  const T = (thread, x = {}) => ({ thread, repo: "app", title: thread + " title", status: "OPEN", parent_thread: null, needs: [], verified: false, evidence_head: null, retired: null, updated: "2026-12-01T00:00:00Z", ...x });
+  const P = T("P"), N1 = T("N1"), N2 = T("N2");
+  const S1 = T("S1", { parent_thread: "P", verified: true, status: "VERIFIED:aaa1111", updated: "2026-12-03T00:00:00Z" });
+  const S2 = T("S2", { parent_thread: "P", evidence_head: "bbb2222", status: "STALE", updated: "2026-12-05T00:00:00Z" });
+  const S3 = T("S3", { parent_thread: "P" });
+  const target = T("ME", { parent_thread: "P", needs: ["N1"] });
+  const all = [P, N1, N2, S1, S2, S3, target];
+  expect(relatedThreads(target, all)).toEqual([
+    { rel: "parent", thread: "P", title: "P title", status: "OPEN" },
+    { rel: "needs", thread: "N1", title: "N1 title", status: "OPEN" },
+    { rel: "sibling", thread: "S2", title: "S2 title", status: "STALE" },
+  ]);
+  // limit 3 cuts by priority: parent + two needs leave no room for siblings.
+  expect(relatedThreads({ ...target, needs: ["N1", "N2"] }, all).map((r) => r.rel + ":" + r.thread)).toEqual(["parent:P", "needs:N1", "needs:N2"]);
+  expect(relatedThreads(target, all, 5).map((r) => r.rel + ":" + r.thread)).toEqual(["parent:P", "needs:N1", "sibling:S2", "sibling:S1"]);
+  // Dedup: a need that is also a verified sibling appears once, under its first (higher) rel; the parent listed as a need too.
+  expect(relatedThreads({ ...target, needs: ["P", "S1"] }, all, 5).map((r) => r.rel + ":" + r.thread)).toEqual(["parent:P", "needs:S1", "sibling:S2"]);
+  // Never cross-repo, never retired, never itself.
+  const far = [T("P", { repo: "other" }), T("N1", { retired: { event: "e", ts: "t", successor: null }, status: "WITHDRAWN" }),
+    T("S1", { parent_thread: "P", verified: true, retired: { event: "e", ts: "t", successor: "S2" }, status: "SUPERSEDED:S2" }),
+    T("S2", { parent_thread: "P", evidence_head: "c", repo: "other" }), target];
+  expect(relatedThreads({ ...target, needs: ["N1", "ME"] }, far)).toEqual([]);
+  // No parent: no siblings even if others share parent_thread null; unknown ids are skipped.
+  expect(relatedThreads(T("LONE", { needs: ["NOPE"] }), [T("A", { verified: true }), T("LONE")])).toEqual([]);
+});
+
+test("firstPrompt: no related threads keeps the prompt byte-identical; related ones append door numbers only, never bodies", async () => {
+  const { firstPrompt } = await import("../cli/launch.js");
+  const base = firstPrompt("T", "x");
+  expect(firstPrompt("T", "x", [])).toBe(base);
+  expect(base.split("\n")).toHaveLength(3);
+  const withRel = firstPrompt("T", "x", [{ rel: "parent", thread: "P", title: "Parent work", status: "OPEN" }, { rel: "needs", thread: "N", title: "Need", status: "VERIFIED:a" }, { rel: "sibling", thread: "S", title: "Sib", status: "STALE" }]);
+  expect(withRel).toBe(base + "\n相关线程（按需 loomr show <ID>）：\n- [parent] P：Parent work\n- [needs] N：Need\n- [sibling] S：Sib");
+});
+
+test("dispatch --launch hands the worker its same-repo parent/needs/sibling door numbers, and a thread with none gets the plain prompt", async () => {
+  const file = tempFile();
+  const rig = launchRig();
+  const post = (...a) => feed(file, ["post", "--repo", "app", ...a]);
+  await post("--title", "Epic", "--thread", "EPIC", "--body", "SECRET-PARENT-BODY");
+  await post("--title", "Schema first", "--thread", "SCHEMA");
+  await post("--title", "Done sibling", "--thread", "SIB-OK", "--parent", "EPIC");
+  await post("--title", "Idle sibling", "--thread", "SIB-IDLE", "--parent", "EPIC");
+  await post("--title", "Dropped sibling", "--thread", "SIB-GONE", "--parent", "EPIC");
+  await feed(file, ["post", "--repo", "other", "--title", "Foreign sibling", "--thread", "SIB-FAR", "--parent", "EPIC"]);
+  await feed(file, ["reply", "SIB-OK", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234def", "done"], { author: "w1", terminal: "t9" });
+  await feed(file, ["reply", "SIB-FAR", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "fff1234def", "done"], { author: "w2", terminal: "t8" });
+  await feed(file, ["reply", "SIB-GONE", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "eee1234def", "done"], { author: "w3", terminal: "t7" });
+  await feed(file, ["withdraw", "SIB-GONE", "dropped"]);
+  await post("--title", "Ship it", "--thread", "SHIP-IT", "--parent", "EPIC", "--needs", "SCHEMA");
+  await post("--title", "Alone", "--thread", "ALONE");
+  expect((await feed(file, ["dispatch", "SHIP-IT", "--launch", "--runtime", "hc", "--repo-dir", rig.repo, "--model", "opus"], { exec: rig.exec })).code).toBe(0);
+  expect((await feed(file, ["dispatch", "ALONE", "--launch", "--runtime", "hc", "--repo-dir", rig.repo, "--model", "opus"], { exec: rig.exec })).code).toBe(0);
+  const promptOf = (i) => rig.runs[i].at(-1);
+  const { firstPrompt, DEFAULT_ACCEPT } = await import("../cli/launch.js");
+  expect(promptOf(0)).toBe(firstPrompt("SHIP-IT", DEFAULT_ACCEPT) + "\n相关线程（按需 loomr show <ID>）：\n- [parent] EPIC：Epic\n- [needs] SCHEMA：Schema first\n- [sibling] SIB-OK：Done sibling");
+  expect(promptOf(0)).not.toContain("SECRET-PARENT-BODY");
+  expect(promptOf(1)).toBe(firstPrompt("ALONE", DEFAULT_ACCEPT));
+});

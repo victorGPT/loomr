@@ -643,7 +643,7 @@ export async function run(argv, deps = {}) {
   };
   const launchThread = async (threadId, acceptText, k = key) => {
     if (v.terminal) usage("--launch starts its own terminal; drop --terminal");
-    const [{ AGENTS, DEFAULT_ACCEPT, slugOf, nameOf, firstPrompt, gitRoot, ensureWorktree, dropWorktree }, { resolve }] = await Promise.all([import("./launch.js"), import("node:path")]);
+    const [{ AGENTS, DEFAULT_ACCEPT, slugOf, nameOf, firstPrompt, relatedThreads, gitRoot, ensureWorktree, dropWorktree }, { resolve }] = await Promise.all([import("./launch.js"), import("node:path")]);
     const agent = v.agent ?? "claude";
     if (!AGENTS[agent]) usage("--agent must be " + Object.keys(AGENTS).join("|"));
     if (!v.cmd && agent === "claude" && !v.model) usage("--launch with claude needs --model <m> (e.g. opus|sonnet)");
@@ -654,7 +654,7 @@ export async function run(argv, deps = {}) {
     const done = await write(async (events) => {
       const t = await claimable(events, threadId), worker = v.worker ?? `${agent}-${slugOf(t.thread)}`;
       const tree = await ensureWorktree(repo, t.thread).catch((e) => { throw new Exit(1, e.message); });
-      const argv = ["env", "FEED_FILE=" + resolve(file), "FEED_THREAD=" + t.thread, "FEED_AUTHOR=" + worker, ...(v.cmd ? ["sh", "-c", v.cmd] : AGENTS[agent](v.model, firstPrompt(t.thread, body)))];
+      const argv = ["env", "FEED_FILE=" + resolve(file), "FEED_THREAD=" + t.thread, "FEED_AUTHOR=" + worker, ...(v.cmd ? ["sh", "-c", v.cmd] : AGENTS[agent](v.model, firstPrompt(t.thread, body, relatedThreads(t, foldThreads(events)))))];
       started = await makeRuntime(runtime, { env, exec }).launch({ cwd: tree.worktree, argv, label: t.thread, name: nameOf(t.thread), parent: env.HC_TERMINAL_ID || null });
       if (!started.ok) { await dropWorktree(repo, tree); throw new Exit(1, `launch on ${runtime} failed: ${started.note}`); }
       started.worktree = tree.worktree;
