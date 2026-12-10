@@ -36,8 +36,8 @@ export async function state(file, { repo = null, env = process.env, exec = spawn
   const snapshots = foldThreads(events);
   const live = env.FEED_LIVE !== undefined
     ? env.FEED_LIVE.split(",").map((t) => t.trim()).filter(Boolean)
-    : [...hc.list.filter((t) => t?.state === "live").flatMap((t) => [t.address, t.name].filter(Boolean)),
-      ...(liveCandidates(snapshots).some((t) => t.runtime === "rex") ? await makeRuntime("rex", { env, exec }).liveTerminals() : [])];
+    : new Map([...hc.list.filter((t) => t?.state === "live").flatMap((t) => [t.address, t.name].filter(Boolean).map((id) => [id, t.status ?? null])),
+      ...(liveCandidates(snapshots).some((t) => t.runtime === "rex") ? await makeRuntime("rex", { env, exec }).liveStatus() : [])]);
   withStatus(snapshots, live);
   const current = [], inRepo = [], known = new Set(), stats = new Map();
   for (const t of snapshots) {

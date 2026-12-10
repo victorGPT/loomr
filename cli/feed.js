@@ -14,6 +14,9 @@ export const BRIEF_HINT = "L1: loomr show <T> --since <cursor> · L2: loomr body
 export const DEFAULT_FILE = process.env.HOME + "/loomr/.state/feed-v2.jsonl";
 
 const ROLE_SET = new Set(ROLES), KIND_SET = new Set(KINDS), RETIRE_SET = new Set(RETIRE_KINDS), BLOCKED_SET = new Set(BLOCKED_KINDS);
+// Only these answer a blocked question; progress (a note), evidence and intent leave it in the Inbox. A passing verify of the
+// evidence head written after the blocked also clears it (finalizeFold).
+const UNBLOCK_SET = new Set(["reply", "decision", "dispatch", "withdraw", "supersede"]);
 const FIELD_SET = new Set([...FIELDS, ...SPARSE]);
 const ISO_FAST = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,6})?Z$/;
 const SHA64 = /^[0-9a-f]{64}$/, LINK = /https?:\/\/[^\s"'<>()[\]{}，。、；！？]+/i;
@@ -203,7 +206,7 @@ export function artifactOf(e) {
 const blankThread = (thread, e) => ({
   thread, status: "OPEN", repo: e.repo, title: null, goal: false, parent_thread: null, needs: [], needs_open: [], children: [],
   author: e.author, created: e.ts, updated: e.ts, events: 0, terminal: null, runtime: null, worker: null, worktree: null, dispatcher_terminal: null,
-  blocked_kind: null, blocked_reason: null, blocked_options: null, evidence_head: null, verified: false, verify: null, retired: null, needs_retired: {}, artifacts: [],
+  blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_at: null, delivered_at: null, terminal_status: null, evidence_head: null, verified: false, verify: null, retired: null, needs_retired: {}, artifacts: [],
 });
 
 function foldOne(state, e) {
@@ -211,6 +214,7 @@ function foldOne(state, e) {
     let b = state.verifies.get(e.repo);
     if (!b) state.verifies.set(e.repo, (b = { list: [], byShort: new Map() }));
     const v = { id: e.id, ts: e.ts, head: e.evidence.head, exit: e.evidence.exit, cmd: e.evidence.cmd };
+    state.seq.set(v, ++state.n);
     b.list.push(v); if (v.head.length >= 7) b.byShort.set(v.head.slice(0, 7), v);
     return;
   }
@@ -222,9 +226,12 @@ function foldOne(state, e) {
   else if (k === "dispatch") { const a = e.assignee; t.worker = a.worker; t.terminal = a.terminal; t.runtime = a.terminal ? a.runtime ?? runtimeOf(a.terminal) : null; if (a.worktree !== undefined) t.worktree = a.worktree; if (e.terminal != null) t.dispatcher_terminal = e.terminal; }
   else if (k === "reparent") t.parent_thread = e.parent_thread;
   else if (RETIRE_SET.has(k)) t.retired = { event: e.id, ts: e.ts, successor: e.successor };
-  if (e.role !== "system" && k !== "reparent") {
-    if (k === "blocked") { t.blocked_kind = e.blocked_kind; t.blocked_reason = e.body; t.blocked_options = e.options; }
-    else { t.blocked_kind = null; t.blocked_reason = null; t.blocked_options = null; }
+  if (e.role !== "system") {
+    if (k === "blocked") { t.blocked_kind = e.blocked_kind; t.blocked_reason = e.body; t.blocked_options = e.options; t.blocked_at = e.ts; state.seq.set(t, ++state.n); }
+    else if (UNBLOCK_SET.has(k)) { t.blocked_kind = null; t.blocked_reason = null; t.blocked_options = null; }
+    // Delivered: the worker's latest evidence with no dispatch or human reply after it.
+    if (k === "evidence" && e.role === "worker") t.delivered_at = e.ts;
+    else if (k === "dispatch" || (k === "reply" && e.role === "human")) t.delivered_at = null;
   }
   if (e.evidence) {
     if (e.evidence.head && e.repo === t.repo) t.evidence_head = e.evidence.head;
@@ -248,6 +255,7 @@ function finalizeFold(state) {
       }
       t.verify = hit || own.list[own.list.length - 1] || null;
       t.verified = Boolean(t.evidence_head && t.verify?.exit === 0 && sameHead(t.evidence_head, t.verify.head));
+      if (t.verified && t.blocked_kind && state.seq.get(t.verify) > state.seq.get(state.threads.get(t.thread))) { t.blocked_kind = null; t.blocked_reason = null; t.blocked_options = null; }
     }
     if (t.parent_thread) byId.get(t.parent_thread)?.children.push(t.thread);
   }
@@ -302,11 +310,11 @@ export function foldThreads(events) {
       baseSnaps = prev.baseSnaps.slice(); indexById = prev.indexById;
       for (let i = delta.from; i < events.length; i++) {
         const idx = indexById.get(events[i].thread), raw = state.threads.get(events[i].thread);
-        baseSnaps[idx] = { ...baseSnaps[idx], events: raw.events, updated: raw.updated };
+        baseSnaps[idx] = { ...baseSnaps[idx], events: raw.events, updated: raw.updated, delivered_at: raw.delivered_at };
       }
     } else ({ baseSnaps, indexById } = finalizeFold(state));
   } else {
-    state = { verifies: new Map(), threads: new Map(), applied: events.length };
+    state = { verifies: new Map(), threads: new Map(), applied: events.length, seq: new WeakMap(), n: 0 };
     for (let i = 0; i < events.length; i++) foldOne(state, events[i]);
     ({ baseSnaps, indexById } = finalizeFold(state));
   }
@@ -322,22 +330,24 @@ export function threadStatus(t, live) {
   return (t.evidence_head && t.verify) || t.terminal ? "STALE" : "OPEN";
 }
 
+// live: terminal ids (array or Set), or a Map id → runtime status (hc: working|idle|done|blocked|…, rex: null).
 export function withStatus(snapshots, live = []) {
-  const set = live instanceof Set ? live : live.length ? new Set(live) : EMPTY_SET;
+  const set = live instanceof Set || live instanceof Map ? live : live.length ? new Set(live) : EMPTY_SET;
+  const stamp = (t, s) => { t.status = threadStatus(t, s); t.terminal_status = s instanceof Map && t.terminal ? s.get(t.terminal) ?? null : null; };
   const meta = SNAP_META.get(snapshots);
   if (meta) {
     if (set.size) {
-      for (const t of snapshots) t.status = threadStatus(t, set);
+      for (const t of snapshots) stamp(t, set);
       meta.liveKey = [...set].sort().join("\0");
     } else {
-      if (meta.liveKey) for (const t of snapshots) t.status = threadStatus(t, EMPTY_SET);
+      if (meta.liveKey) for (const t of snapshots) stamp(t, EMPTY_SET);
       meta.liveKey = "";
     }
     return snapshots;
   }
   let byId = null;
   for (const t of snapshots) {
-    t.status = threadStatus(t, set);
+    stamp(t, set);
     if (!t.needs.length) { t.needs_open = []; t.needs_retired = {}; continue; }
     if (!byId) { byId = new Map(); for (const x of snapshots) byId.set(x.thread, x); }
     const open = [], ret = {};
@@ -566,7 +576,7 @@ async function evidenceFrom(v) {
 }
 export async function liveTerminals(snapshots, env, exec) {
   if (env.FEED_LIVE !== undefined) return env.FEED_LIVE.split(",").map((t) => t.trim()).filter(Boolean);
-  return (await Promise.all([...new Set(liveCandidates(snapshots).map((t) => t.runtime))].map((n) => makeRuntime(n, { env, exec }).liveTerminals()))).flat();
+  return new Map((await Promise.all([...new Set(liveCandidates(snapshots).map((t) => t.runtime))].map((n) => makeRuntime(n, { env, exec }).liveStatus()))).flatMap((m) => [...m]));
 }
 
 let guardMod;

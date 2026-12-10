@@ -901,3 +901,19 @@ test("Spec01Panel UI 回归：顶栏精简为 Inbox + Threads 两 Tab，支持 S
   assert.ok(!blk("linkPill").includes("copyArtifact") && blk("linkPill").includes("openArtifact"), "pins open, no Copy");
   assert.ok(src.includes("setShared(QUOTE_SHARED_KEY"));
 });
+
+test("deliverableGroups: an idle/done terminal with handed-in evidence is Recent (48h), not Active; working or no runtime status stays Active", () => {
+  const now = Date.parse("2026-12-09T12:00:00Z"), h = (n) => new Date(now - n * 3600e3).toISOString();
+  const threads = [
+    snap("IDLE-DONE", "LIVE:t1", { terminal: "t1", updated: h(9), delivered_at: h(9), terminal_status: "idle" }),
+    snap("DONE-ST", "LIVE:t2", { terminal: "t2", updated: h(3), delivered_at: h(3), terminal_status: "done" }),
+    snap("WORKING", "LIVE:t3", { terminal: "t3", updated: h(9), delivered_at: h(9), terminal_status: "working" }),
+    snap("NO-META", "LIVE:t4", { terminal: "t4", updated: h(9), delivered_at: h(9) }),
+    snap("IDLE-NO-EVIDENCE", "LIVE:t5", { terminal: "t5", updated: h(1), delivered_at: null, terminal_status: "idle" }),
+    snap("IDLE-OLD", "LIVE:t6", { terminal: "t6", updated: h(72), delivered_at: h(72), terminal_status: "idle" }),
+  ];
+  const g = deliverableGroups(threads, new Map(), { now });
+  assert.deepEqual(g.inProgress.map((c) => c.thread.thread), ["IDLE-NO-EVIDENCE", "WORKING", "NO-META"]);
+  assert.deepEqual(g.recent.map((c) => c.thread.thread), ["DONE-ST", "IDLE-DONE"]);
+  assert.deepEqual(g.stalled.map((c) => c.thread.thread), ["IDLE-OLD"]);
+});

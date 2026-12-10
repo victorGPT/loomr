@@ -28,6 +28,9 @@ export function clip(text, max) {
 
 export const isPending = (t) => t.status.startsWith("BLOCKED");
 export const isLive = (t) => t.status.startsWith("LIVE");
+// A LIVE terminal that already handed in evidence and sits idle/done is not working: only with real runtime status
+// (terminal_status from hc); a bare id set leaves terminal_status null and the thread stays live.
+export const isIdleDelivered = (t) => isLive(t) && Boolean(t.delivered_at) && /^(idle|done)$/.test(String(t.terminal_status ?? ""));
 export const isReady = (t) => !t.retired && !t.goal && !t.shell && t.status === "OPEN" && t.needs_open.length === 0;
 export const isStale = (t) => !t.retired && t.status === "STALE";
 export const pendingOf = (threads) => threads.filter(isPending);
@@ -452,8 +455,10 @@ export function deliverableGroups(threads, events, { now = Date.now(), snoozed =
     if (isPending(t)) {
       if (snoozedUntil > now) { base.group = "snoozed"; base.snoozedUntil = snoozedUntil; snoozedList.push(base); }
       else { base.group = "needsYou"; needsYou.push(base); }
-    } else if (isLive(t)) {
+    } else if (isLive(t) && !isIdleDelivered(t)) {
       base.group = "inProgress"; inProgress.push(base);
+    } else if (isIdleDelivered(t) && now - parseMs(t.delivered_at) <= RECENT_WINDOW_MS) {
+      base.group = "recent"; recent.push(base);
     } else if (isVerified(t)) {
       if (actMs > 0 && now - actMs <= RECENT_WINDOW_MS) { base.group = "recent"; recent.push(base); }
       else { base.group = "archived"; archived.push(base); }

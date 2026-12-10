@@ -360,3 +360,20 @@ test('Quote quotes a thread as Re: "title" (@terminal|thread): and merges into a
   expect(mergeQuoteText(q1, q1)).toBe(q1);
   expect(mergeQuoteText("先看这个", q2)).toBe("先看这个\n" + q2);
 });
+
+test("state() carries hc terminal status, so the Web Threads tab files an idle terminal with handed-in evidence under Recent", async () => {
+  const file = join(mkdtempSync(join(tmpdir(), "serve-idle-")), "feed-v2.jsonl");
+  const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t0" };
+  await run(["post", "--repo", "r", "--title", "Ship", "--thread", "S"], { env });
+  await run(["dispatch", "S", "--worker", "w", "--terminal", "t9", "--accept", "x"], { env, exec: async () => ({ code: 0, stdout: "{}", stderr: "" }) });
+  await run(["reply", "S", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234", "done"], { env: { ...env, FEED_AUTHOR: "w", FEED_TERMINAL: "t9" } });
+  const at = async (status) => {
+    const s = await state(file, { env: {}, hcData: { list: [{ address: "t9", state: "live", status }], sig: status } });
+    const t = s.threads.find((x) => x.thread === "S");
+    return { t, group: Object.entries(deliverableGroups(s.threads, s.events, {})).find(([, v]) => Array.isArray(v) && v.some((c) => c.thread.thread === "S"))?.[0] };
+  };
+  const idle = await at("idle");
+  expect(idle.t).toMatchObject({ status: "LIVE:t9", terminal_status: "idle" });
+  expect(idle.group).toBe("recent");
+  expect((await at("working")).group).toBe("inProgress");
+});

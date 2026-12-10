@@ -6,7 +6,7 @@ export const RUNTIMES = {
   hc: {
     bin: () => "hc",
     ls: ["ls", "--json"],
-    live: (l) => (l.terminals ?? []).filter((t) => t.state === "live").flatMap((t) => [t.address, t.name].filter(Boolean)),
+    live: (l) => (l.terminals ?? []).filter((t) => t.state === "live").flatMap((t) => [t.address, t.name].filter(Boolean).map((id) => [id, t.status ?? null])),
     send: (id, text) => [["send", id, text]],
     close: (id) => [["kill", id], ["rm", id]],
     launch: ({ cwd, argv, label, name, parent }) => ["run", "--bg", "--json", ...(parent ? ["--parent", parent, "--outlive-parent"] : ["--no-parent"]), "--no-notify", ...(name ? ["--name", name] : []), "--cwd", cwd, "--label", "thread=" + label, "--", ...argv],
@@ -15,7 +15,7 @@ export const RUNTIMES = {
   rex: {
     bin: (env) => env.REX_BIN || Bun.which("rex") || REX_APP,
     ls: ["block", "ls", "--json"],
-    live: (l) => (l.blocks ?? []).map((b) => b.block_id),
+    live: (l) => (l.blocks ?? []).map((b) => [b.block_id, null]),
     send: (id, text) => [["send", "-b", id, text], ["send-key", "-b", id, "enter"]],
     close: (id) => [["block", "close", id]],
     launch: ({ cwd, argv, label }) => ["run", "--json", "--focus=false", "--cwd", cwd, "--label", label, "--", ...argv],
@@ -47,11 +47,13 @@ export function makeRuntime(name, { env = process.env, exec = spawnExec } = {}) 
   };
   const runtime = {
     name,
-    async liveTerminals() {
+    // Live terminal id → runtime status (hc: working|idle|done|…; rex: null).
+    async liveStatus() {
       const r = await call(spec.ls);
-      if (r.code !== 0) return [];
-      try { return spec.live(JSON.parse(r.stdout)); } catch { return []; }
+      if (r.code !== 0) return new Map();
+      try { return new Map(spec.live(JSON.parse(r.stdout))); } catch { return new Map(); }
     },
+    async liveTerminals() { return [...(await runtime.liveStatus()).keys()]; },
     async isLive(id) { return (await runtime.liveTerminals()).includes(id); },
     send: (id, text) => runSteps(spec.send(id, text)),
     close: (id) => runSteps(spec.close(id)),

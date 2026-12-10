@@ -1425,3 +1425,63 @@ test("skills: both SKILL.md stay short, share the launch prompt's axis verbatim,
   for (const k of ["人类关心的交付物", "--parent", "IDLE", "withdraw", "journal/YYYY-MM.md"]) expect(orch).toContain(k);
   for (const k of ["--url", "人话结论", "PR"]) expect(worker).toContain(k);
 });
+
+test("blocked survives orchestrator/worker progress and worker evidence; decision, human reply, dispatch and a later passing verify clear it", async () => {
+  const file = tempFile();
+  await seed(file);
+  const status = async () => JSON.parse((await feed(file, ["ls", "--json"], { live: "t9" })).out).find((t) => t.thread === "C").status;
+  const block = () => feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "A or B?"], { author: "w1", terminal: "t9" });
+  await block();
+  await feed(file, ["reply", "C", "--kind", "progress", "--role", "orchestrator", "顺手记一条进度"]);
+  await feed(file, ["reply", "C", "--kind", "progress", "still waiting"], { author: "w1", terminal: "t9" });
+  await feed(file, ["reply", "C", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234def", "done"], { author: "w1", terminal: "t9" });
+  expect(await status()).toBe("BLOCKED:awaiting_approval");
+  expect(JSON.parse((await feed(file, ["ls", "--json", "--filter", "blocked"], { live: "t9" })).out).map((t) => t.thread)).toEqual(["C"]);
+  await feed(file, ["reply", "C", "--kind", "decision", "--role", "orchestrator", "go A"]);
+  expect(await status()).toBe("LIVE:t9");
+  await block();
+  await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", "B"]);
+  expect(await status()).toBe("LIVE:t9");
+  await block();
+  await feed(file, ["dispatch", "C", "--worker", "w2", "--terminal", "t7", "--force", "--accept", "x"]);
+  expect(await status()).toBe("STALE");
+  await block();
+  expect(await status()).toBe("BLOCKED:awaiting_approval");
+  await feed(file, ["verify", "--repo", "nawaban", "--head", "abc1234", "--cmd", "bun run check", "--exit", "0"]);
+  expect(await status()).toMatch(/^VERIFIED:abc1234/);
+});
+
+test("an idle/done hc terminal whose worker already handed in evidence leaves Active for Recent; working, re-dispatch or a bare id set keep it Active", async () => {
+  const file = tempFile();
+  await seed(file);
+  let hcStatus = "working";
+  const exec = async (cmd) => (cmd.includes("ls") ? { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t9", state: "live", status: hcStatus }] }), stderr: "" } : { code: 0, stdout: "", stderr: "" });
+  const now = Date.now();
+  const snapC = async (opts = { exec }) => JSON.parse((await feed(file, ["ls", "--json"], opts)).out).find((t) => t.thread === "C");
+  const groupOf = (t) => Object.entries(panel.deliverableGroups([t], new Map(), { now })).find(([, v]) => Array.isArray(v) && v.some((c) => c.thread.thread === "C"))?.[0];
+  await feed(file, ["reply", "C", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234def", "done"], { author: "w1", terminal: "t9" });
+  await feed(file, ["reply", "C", "--kind", "progress", "--role", "orchestrator", "note"]);
+  let c = await snapC();
+  expect(c).toMatchObject({ status: "LIVE:t9", terminal_status: "working" });
+  expect(c.delivered_at).toBeTruthy();
+  expect(groupOf(c)).toBe("inProgress");
+  for (const s of ["idle", "done"]) {
+    hcStatus = s;
+    c = await snapC();
+    expect(c).toMatchObject({ status: "LIVE:t9", terminal_status: s });
+    expect(groupOf(c)).toBe("recent");
+  }
+  const bare = await snapC({ live: "t9" });
+  expect(bare.terminal_status).toBeNull();
+  expect(groupOf(bare)).toBe("inProgress");
+  await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", "one more fix"]);
+  c = await snapC();
+  expect(c.delivered_at).toBeNull();
+  expect(groupOf(c)).toBe("inProgress");
+  await feed(file, ["reply", "C", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234def", "fixed"], { author: "w1", terminal: "t9" });
+  expect(groupOf(await snapC())).toBe("recent");
+  await feed(file, ["dispatch", "C", "--worker", "w1", "--terminal", "t9", "--force", "--accept", "redo"]);
+  c = await snapC();
+  expect(c.delivered_at).toBeNull();
+  expect(groupOf(c)).toBe("inProgress");
+});
