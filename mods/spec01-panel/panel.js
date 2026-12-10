@@ -90,13 +90,20 @@ export function cardStatus(c, group = null, now = Date.now()) {
   if (grp === "recent" && !String(t.status).startsWith("VERIFIED")) return { label: "Done", tone: "done" };
   return taskStatus(t.status, t.terminal_status);
 }
+// A verified or retired thread's terminal is spent: show @terminal only while it may still be live (a runtime status says so).
+const SETTLED_RE = /^(VERIFIED|WITHDRAWN|SUPERSEDED)/;
+export function rowTerminal(t, e = null) {
+  const term = t?.terminal || (e?.role === "worker" ? e.terminal : null);
+  return term && !(SETTLED_RE.test(String(t?.status ?? "")) && !t?.terminal_status) ? term : null;
+}
+export const verifiedMark = (t) => (String(t?.status ?? "").startsWith("VERIFIED") ? "✓" : null);
 // Only Active (and Inbox hits in search) show full cards; every other Threads group is one title row until clicked.
 export const COMPACT_GROUPS = new Set(["recent", "stalled", "snoozed", "archived", "queued"]);
 export const isCompactGroup = (g) => COMPACT_GROUPS.has(g);
 // One collapsed row: the title, a status dot (label as its tooltip) and a time: the snooze countdown while snoozed, else age.
 export function compactRow(c, group = null, now = Date.now()) {
   const t = c.thread, grp = group ?? c.group ?? null, st = cardStatus(c, grp, now);
-  return { title: t.title ?? t.thread, label: st.label, tone: st.tone, time: grp === "snoozed" && c.snoozedUntil ? st.label : age(t.updated, now) };
+  return { title: t.title ?? t.thread, label: st.label, tone: st.tone, time: grp === "snoozed" && c.snoozedUntil ? st.label : age(t.updated, now), mark: verifiedMark(t) };
 }
 export const blockedTag = (k) => (k === "awaiting_approval" ? "Approval" : "Needs input");
 
@@ -429,7 +436,7 @@ export function snoozeLeft(untilMs, now = Date.now()) {
 }
 export function quoteTextFor(t) {
   const title = plain(t?.title) || t?.thread || "";
-  const ref = t?.terminal ? `(@${t.terminal})` : t?.thread ? `(${t.thread})` : "";
+  const term = rowTerminal(t), ref = term ? `(@${term})` : t?.thread ? `(${t.thread})` : "";
   return `Re: "${title}"${ref ? " " + ref : ""}: `;
 }
 export function sliceGroup(items, limit = GROUP_ROWS) {

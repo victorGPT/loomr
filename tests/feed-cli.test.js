@@ -1600,3 +1600,14 @@ test("worker clock: FEED_THREAD worker gets wall-clock, elapsed, idle and 1h cac
   const showAfter = (await workerCall(["show", "TIMED"], t0 + 65.5 * 60e3)).out.trim().split("\n");
   expect(showAfter.at(-2)).toBe("clock 2026-12-10T11:05:30.000Z · elapsed 1h5m · idle <1m");
 });
+
+test("post rejects a stray positional (a thread id missing its --thread) with exit 2 and writes nothing", async () => {
+  const file = tempFile();
+  for (const args of [["post", "MY-THREAD", "--repo", "r", "--title", "t"], ["post", "--repo", "r", "--title", "t", "MY-THREAD"], ["post", "--okr", "MY-THREAD", "--repo", "r", "--title", "t"]]) {
+    const res = await feed(file, args);
+    expect([res.code, res.err]).toEqual([2, "post takes no positional arguments — pass --thread <id> (got: MY-THREAD)"]);
+  }
+  expect(existsSync(file) ? readFileSync(file, "utf8").trim() : "").toBe("");
+  const ok = await feed(file, ["post", "--repo", "r", "--title", "t", "--thread", "MY-THREAD"]);
+  expect([ok.code, ok.out.trim().split(" ")[2]]).toEqual([0, "MY-THREAD"]);
+});

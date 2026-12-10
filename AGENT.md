@@ -87,7 +87,7 @@ Pinned artifacts keep a stage result (a Tailscale preview, a prototype path) fro
 
 ## Write
 
-`FEED_FILE` points every command at another log; use a copy for trial writes. Each write prints `ok <event_id> <thread>`, or `dup <event_id> <thread>` when the idempotency key was already used. Author defaults to `FEED_AUTHOR` (else `USER`), terminal to `FEED_TERMINAL` (else `HC_TERMINAL_ID`, else `REX_BLOCK`). A body of `-` is read from stdin. A body over 1KB is written once to `blobs/<sha256>` and the log line keeps its preview, so a long log goes in with one write and the log stays small.
+`FEED_FILE` points every command at another log; use a copy for trial writes. Each write prints `ok <event_id> <thread>`, or `dup <event_id> <thread>` when the idempotency key was already used. Author defaults to `FEED_AUTHOR` (else `USER`), terminal to `FEED_TERMINAL` (else `HC_TERMINAL_ID`, else `REX_BLOCK`). A body of `-` is read from stdin. `post` takes no positional argument: a bare word (usually a thread id missing its `--thread`) exits 2 with `post takes no positional arguments — pass --thread <id>` instead of posting under a random `t…` id. A body over 1KB is written once to `blobs/<sha256>` and the log line keeps its preview, so a long log goes in with one write and the log stays small.
 
 ```
 bin/feed post --repo <r> --title "..." [--thread <id>] [--okr [--force] | --parent <t>] [--needs <t1,t2>] [--role orchestrator|human] [--idempotency-key <k>] [--body "..."|-]

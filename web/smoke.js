@@ -654,11 +654,20 @@ try {
     await page.locator('[data-pending-card="WEB-DIST"]').waitFor({ timeout: 8000 });
     if (Object.keys(await snoozeOf()).length) throw new Error("expired entry kept");
   });
-  await step("Threads tab: deliverableGroups (Active + Recent expanded, 5 rows + Show more, rest folded), batched history (10 + Older), full-history search, Quote, open link, long body expand, inline reply, zero overflow", async () => {
+  await step("Threads tab: deliverableGroups (only Active expanded; Recent folded to one header until clicked, then 5 rows + Show more; rest folded), verified rows drop the dead @terminal for ✓, batched history (10 + Older), full-history search, Quote, open link, long body expand, inline reply, zero overflow", async () => {
     await page.getByRole("tab", { name: /Threads/ }).click();
     await page.getByPlaceholder("Search threads…").waitFor();
     const recent = page.locator('[data-deliverable-group="recent"]');
-    if ((await recent.locator("[data-stream-card]").count()) !== 5) throw new Error("Recent should show 5 rows by default");
+    // Finished work never reads as open work: Recent starts as one folded header row, like Snoozed/Older.
+    const recentToggle = recent.locator('[data-group-toggle="recent"]');
+    if ((await recentToggle.getAttribute("aria-expanded")) !== "false") throw new Error("Recent should start folded");
+    if (await recent.locator("[data-stream-card]").count()) throw new Error("folded Recent leaks rows");
+    if (!/^Recent \(7\)$/.test((await recentToggle.innerText()).trim())) throw new Error("Recent header reads " + (await recentToggle.innerText()));
+    const firstGroup = await page.locator("[data-deliverable-group]").first().getAttribute("data-deliverable-group");
+    if (firstGroup !== "inProgress") throw new Error("Active should lead the Threads tab, got " + firstGroup);
+    await recentToggle.click();
+    if ((await recentToggle.getAttribute("aria-expanded")) !== "true") throw new Error("Recent should open on click");
+    if ((await recent.locator("[data-stream-card]").count()) !== 5) throw new Error("Recent should show 5 rows once opened");
     await recent.locator('[data-group-more="recent"]').getByText("Show more", { exact: true }).click();
     if ((await recent.locator("[data-stream-card]").count()) !== 7) throw new Error("Show more should reveal all 7 rows");
     await recent.getByRole("button", { name: "Show less", exact: true }).click();
@@ -682,8 +691,16 @@ try {
     await page.mouse.move(0, 0);
     await page.screenshot({ path: join(out, "desktop-compact-threads.png") });
     // Clicking a row opens the full card in place; clicking its head again folds it back.
+    // WEB-API is VERIFIED with no live terminal: its row shows a ✓ (no dot), its card no dead @t3, its Quote no (@t3).
+    if ((await recent.locator('[data-compact-row="WEB-API"] [data-verified-mark]').innerText()).trim() !== "✓") throw new Error("verified row should show ✓");
     await recent.locator('[data-compact-row="WEB-API"]').click();
     await recent.locator('[data-stream-card="WEB-API"][data-compact="open"] [data-cite]').waitFor();
+    const apiCard = recent.locator('[data-stream-card="WEB-API"]');
+    if (/@t3\b/.test(await apiCard.innerText())) throw new Error("verified card still shows its dead @t3");
+    if ((await apiCard.locator("[data-verified-mark]").count()) < 1) throw new Error("verified card should carry a ✓ mark");
+    await apiCard.locator("[data-cite]").click();
+    await valueOf(composer, 'Re: "HTTP API 契约回归" (WEB-API): ');
+    await composer.fill("");
     await recent.locator('[data-stream-card="WEB-API"] [data-compact-row="WEB-API"][aria-expanded="true"]').click();
     await recent.locator('[data-stream-card="WEB-API"][data-compact="row"]').waitFor();
     await recent.locator('[data-compact-row="WEB-HIST"]').click();
@@ -789,6 +806,7 @@ try {
     await assertSingleLineChrome(lap1280);
     await assertLongDecisionGeometry(lap1280, "WEB-GPU");
     await lap1280.getByRole("tab", { name: /Threads/ }).click();
+    await lap1280.locator('[data-group-toggle="recent"]').click(); // Recent starts folded
     await lap1280.locator('[data-stream-card="WEB-HIST"]').waitFor();
     await assertNoOverflow(lap1280);
     await assertSingleLineChrome(lap1280);
@@ -808,6 +826,7 @@ try {
   });
   await step("1080×900 dark Threads: search box, 5-row groups, pin link and Quote strictly inside the right column", async () => {
     await lapDark.getByRole("tab", { name: /Threads/ }).click();
+    await lapDark.locator('[data-group-toggle="recent"]').click(); // Recent starts folded
     await lapDark.getByPlaceholder("Search threads…").waitFor();
     await lapDark.locator('[data-compact-row="WEB-HIST"]').click();
     await lapDark.locator('[data-stream-card="WEB-HIST"] [data-cite]').waitFor();
@@ -838,6 +857,7 @@ try {
     await assertLongDecisionGeometry(lapLight, "WEB-GPU");
     await lapLight.screenshot({ path: join(out, "laptop-1080-light-pending.png") });
     await lapLight.getByRole("tab", { name: /Threads/ }).click();
+    await lapLight.locator('[data-group-toggle="recent"]').click(); // Recent starts folded
     await lapLight.locator('[data-stream-card="WEB-HIST"]').waitFor();
     await assertNoOverflow(lapLight);
     await lapLight.screenshot({ path: join(out, "laptop-1080-light-deliverables.png") });
@@ -890,6 +910,7 @@ try {
   });
   await step("phone Chat & Threads tabs fit cleanly with zero overflow", async () => {
     await phone.getByRole("tab", { name: /Threads/ }).click();
+    await phone.locator('[data-group-toggle="recent"]').click(); // Recent starts folded
     await phone.locator('[data-stream-card="WEB-HIST"]').waitFor();
     await assertNoOverflow(phone);
     await settle(phone);

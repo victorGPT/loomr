@@ -13,7 +13,7 @@ import {
   okrTab, descendantsOf, markOf, okrSummary, looseLine, okrState, okrEmpty,
   pinArtifacts, pinsOf, hrefOf, openTarget, pinText,
   activeRepos, defaultScope, scopeChips, nextScope, RECEIPT_MS, receiptOf, liveReceipt, blockedTag,
-  cardStatus, isCompactGroup, compactRow, COMPACT_GROUPS, terminalBlocked,
+  cardStatus, isCompactGroup, compactRow, COMPACT_GROUPS, terminalBlocked, rowTerminal, verifiedMark,
 } from "../mods/spec01-panel/panel.js";
 import { SKINS, inkOf, nativeTheme } from "../mods/spec01-kit/skins.js";
 
@@ -929,10 +929,10 @@ test("Threads compact rows: every group but Active folds to one line (title, sta
   for (const g of ["inProgress", "needsYou", null, undefined]) assert.equal(isCompactGroup(g), false, String(g));
   for (const g of COMPACT_GROUPS) assert.equal(isCompactGroup(g), true, g);
   const done = { thread: snap("D", "LIVE:t1", { title: "Ship the page", updated: h(3), terminal: "t1", terminal_status: "idle", delivered_at: h(3) }) };
-  assert.deepEqual(compactRow(done, "recent", now), { title: "Ship the page", label: "Done", tone: "done", time: "3h" });
+  assert.deepEqual(compactRow(done, "recent", now), { title: "Ship the page", label: "Done", tone: "done", time: "3h", mark: null });
   const parked = { thread: snap("S", "BLOCKED:needs_input", { title: null, updated: h(1) }), snoozedUntil: now + 26 * 3600e3 };
-  assert.deepEqual(compactRow(parked, "snoozed", now), { title: "S", label: "in 1d 2h", tone: "idle", time: "in 1d 2h" });
-  assert.deepEqual(compactRow({ thread: snap("O", "STALE", { updated: h(30) }) }, "stalled", now), { title: "O title", label: "Stalled", tone: "idle", time: "1d" });
+  assert.deepEqual(compactRow(parked, "snoozed", now), { title: "S", label: "in 1d 2h", tone: "idle", time: "in 1d 2h", mark: null });
+  assert.deepEqual(compactRow({ thread: snap("O", "STALE", { updated: h(30) }) }, "stalled", now), { title: "O title", label: "Stalled", tone: "idle", time: "1d", mark: null });
   assert.equal(compactRow({ thread: snap("V", "VERIFIED:abc", { updated: h(80) }) }, "archived", now).label, "Verified");
 });
 
@@ -966,4 +966,42 @@ test("Spec01Panel source: non-Active cards render foldedRow until unfolded, a cl
   const badge = blk("statusBadge");
   assert.ok(badge.includes("taskStatus(t.status, t.terminal_status)") && badge.includes("TERM_ALERT") && badge.includes("Terminal blocked"));
   assert.match(src, /const TERM_ALERT = "#[0-9a-f]{6}";/);
+});
+
+test("verified/retired rows drop their dead @terminal (row meta and Quote) for a ✓; live, blocked and open rows keep theirs", () => {
+  const worker = ev("w1", "worker", "evidence", { terminal: "t2db" });
+  const verified = snap("V", "VERIFIED:abc1234", { title: "交付页", terminal: "t2db" });
+  assert.equal(rowTerminal(verified, worker), null);
+  assert.equal(rowTerminal(snap("V2", "VERIFIED:children"), worker), null, "a worker event's terminal is dead too");
+  for (const s of ["WITHDRAWN", "SUPERSEDED:N"]) assert.equal(rowTerminal(snap("R", s, { terminal: "t2db" })), null, s);
+  assert.equal(rowTerminal(snap("R", "WITHDRAWN", { terminal: "t2db", terminal_status: "idle" })), "t2db", "a runtime status proves it is still live");
+  for (const s of ["LIVE:t2db", "BLOCKED:needs_input", "OPEN", "STALE"]) assert.equal(rowTerminal(snap("L", s, { terminal: "t2db" })), "t2db", s);
+  assert.equal(rowTerminal(snap("L", "OPEN"), worker), "t2db");
+  assert.equal(rowTerminal(snap("L", "OPEN"), ev("o", "orchestrator", "decision", { terminal: "t1" })), null);
+  assert.equal(quoteTextFor(verified), 'Re: "交付页" (V): ');
+  assert.ok(!quoteTextFor(verified).includes("@"));
+  assert.equal(quoteTextFor(snap("L", "LIVE:t2db", { title: "进行中", terminal: "t2db" })), 'Re: "进行中" (@t2db): ');
+  assert.deepEqual(["VERIFIED:abc", "VERIFIED:children", "LIVE:t1", "WITHDRAWN", "OPEN"].map((s) => verifiedMark(snap("x", s))), ["✓", "✓", null, null, null]);
+  const now = Date.parse("2026-12-09T12:00:00Z");
+  assert.equal(compactRow({ thread: { ...verified, updated: new Date(now - 3600e3).toISOString() } }, "recent", now).mark, "✓");
+  // Both panel cards route the footer tag through rowTerminal and draw the ✓ when it is gone.
+  const src = readFileSync(new URL("../mods/spec01-panel/main.js", import.meta.url), "utf8");
+  assert.equal(src.split("terminal = rowTerminal(t, e), mark = terminal ? null : verifiedMark(t)").length - 1, 2);
+  assert.ok(!/terminal = t\.terminal \|\| \(e\?\.role === "worker"/.test(src), "no card reads the raw terminal");
+  const web = readFileSync(new URL("../web/src/work.jsx", import.meta.url), "utf8");
+  assert.ok(web.includes("term = rowTerminal(t, e)") && web.includes("data-verified-mark"));
+});
+
+test("Threads: only Active opens by default; Recent folds to one header row like Snoozed/Older (panel and web)", () => {
+  const src = readFileSync(new URL("../mods/spec01-panel/main.js", import.meta.url), "utf8");
+  const body = src.match(/^  body\s*\([^)]*\)\s*\{([\s\S]*?)^  \}/m)?.[1] ?? "";
+  const folded = body.match(/const foldedOrder = (\[[^\n]*\]);/)?.[1];
+  assert.ok(folded, "foldedOrder found");
+  assert.deepEqual(JSON.parse(folded).map(([k]) => k), ["recent", "stalled", "snoozed", "archived", "queued"]);
+  assert.ok(!/const top = /.test(body), "no open top list besides Active");
+  assert.ok(body.includes('this.deliverableSection("inProgress", "Active", groups.inProgress, now, { folded: false'));
+  const web = readFileSync(new URL("../web/src/work.jsx", import.meta.url), "utf8");
+  const FOLDED = web.match(/^const FOLDED = (\[[^\n]*\]);/m)?.[1];
+  assert.deepEqual(JSON.parse(FOLDED).map(([k]) => k), ["recent", "stalled", "snoozed", "archived", "queued"]);
+  assert.ok(!web.includes('{section("recent", "Recent")}'), "web no longer opens Recent at the top");
 });

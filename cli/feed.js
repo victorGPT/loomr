@@ -727,6 +727,8 @@ export async function run(argv, deps = {}) {
     return { code: 0, out: (await fullBody(file, e)) ?? "" };
   }
   if (command === "post") {
+    // A bare word here is almost always a thread id missing its --thread; posting anyway would bury it under a random t… slug.
+    if (positionals.length) usage(`post takes no positional arguments — pass --thread <id> (got: ${positionals.join(" ")})`);
     if (!v.repo || !v.title) usage("post needs --repo and --title");
     if (v.okr && v.parent) usage("--okr marks a top-level O; drop --parent");
     const needs = (v.needs ?? "").split(",").map((t) => t.trim()).filter(Boolean), thread = v.thread ?? "t" + newEventId(now).slice(1, 11), body = await textArg(v.body, stdin);

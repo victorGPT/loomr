@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlarmClock, ArrowUpRight, ChevronDown, ChevronUp, Copy, GitCommitHorizontal, Inbox, Link2, ListTree, Quote, RotateCcw, RotateCw, SquareTerminal, X } from "lucide-react";
-import { pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, isCompactGroup, compactRow, eventBodyText, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, postByline, summaryOf, SUMMARY_CHARS, plain, ACTION, choicesOf, age, clip, hrefOf } from "../../mods/spec01-panel/panel.js";
+import { pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, isCompactGroup, compactRow, rowTerminal, verifiedMark, eventBodyText, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, postByline, summaryOf, SUMMARY_CHARS, plain, ACTION, choicesOf, age, clip, hrefOf } from "../../mods/spec01-panel/panel.js";
 import { Badge, Button, buttonVariants, ScrollArea, Sheet, SheetClose, SheetContent, Skeleton, cn } from "./ui.jsx";
 import { Body, DecisionOptions, Empty, Markdown, Mono, ReplyBox, TermBadge } from "./bits.jsx";
 import { useTerminal } from "./data.js";
@@ -109,9 +109,9 @@ export const Evidence = ({ ev, act, tools = true }) => {
 };
 
 const SEARCH_ORDER = [["needsYou", "Inbox"], ["inProgress", "Active"], ["recent", "Recent"], ["stalled", "Stalled"], ["snoozed", "Snoozed"], ["archived", "Older"], ["queued", "Queued"]];
-const FOLDED = [["stalled", "Stalled"], ["snoozed", "Snoozed"], ["archived", "Older"], ["queued", "Queued"]];
+const FOLDED = [["recent", "Recent"], ["stalled", "Stalled"], ["snoozed", "Snoozed"], ["archived", "Older"], ["queued", "Queued"]];
 
-// The Threads tab: Herdr's deliverableGroups projection. Active and Recent open, the rest folded; 5 rows per group until Show more.
+// The Threads tab: Herdr's deliverableGroups projection. Only Active opens; Recent and the rest fold to a header row; 5 rows per group until Show more.
 export function Deliverables({ threads, events, repo, q, act }) {
   const groups = useMemo(() => deliverableGroups(threads, events, { now: act.now, snoozed: act.snoozed, query: q }), [threads, events, act.now, act.snoozed, q]);
   const [limits, setLimits] = useState({});
@@ -164,14 +164,12 @@ export function Deliverables({ threads, events, repo, q, act }) {
   };
 
   if (searching) return groups.total ? <>{SEARCH_ORDER.map(([k, title]) => section(k, title))}</> : <Empty icon={ListTree} title="No matching threads" hint="Try another word, or clear the search." />;
-  const primary = groups.inProgress.length + groups.recent.length;
   const folded = FOLDED.reduce((n, [k]) => n + groups[k].length, 0);
-  if (!primary && !folded) return <Empty icon={ListTree} title="No threads yet" />;
+  if (!groups.inProgress.length && !folded) return <Empty icon={ListTree} title="No threads yet" />;
   return (
     <>
       {section("inProgress", "Active")}
-      {section("recent", "Recent")}
-      {!primary && <p className="py-2 text-center text-xs text-dim">Nothing active or done in the last 48h</p>}
+      {!groups.inProgress.length && <p className="py-2 text-center text-xs text-dim">{groups.recent.length ? "Nothing active" : "Nothing active or done in the last 48h"}</p>}
       {FOLDED.map(([k, title]) => section(k, title, true))}
     </>
   );
@@ -185,7 +183,9 @@ function CompactRow({ c, group, act }) {
       <button type="button" data-compact-row={t.thread} aria-expanded={false} onClick={() => act.unfold(t.thread)} title={r.title}
         className="flex h-9 w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-left transition-colors hover:bg-muted max-lg:h-10">
         <span className="min-w-0 flex-1 truncate text-[13px] text-foreground/90">{r.title}</span>
-        <span data-task-status={r.label} title={r.label} className={cn("size-1.5 shrink-0 rounded-full", r.label === "Stalled" ? "bg-amber-500" : ROW_DOT[r.tone])} />
+        {r.mark
+          ? <span data-task-status={r.label} data-verified-mark title={r.label} className="shrink-0 text-[11.5px] leading-none text-emerald-600 dark:text-emerald-400">{r.mark}</span>
+          : <span data-task-status={r.label} title={r.label} className={cn("size-1.5 shrink-0 rounded-full", r.label === "Stalled" ? "bg-amber-500" : ROW_DOT[r.tone])} />}
         <Mono data-row-time className="shrink-0 whitespace-nowrap">{r.time}</Mono>
       </button>
     </article>
@@ -197,7 +197,7 @@ function TaskCard({ c, group, events, showRepo, act }) {
   const [histLimit, setHistLimit] = useState(HISTORY_PAGE);
   const grp = group ?? c.group ?? null, compact = isCompactGroup(grp);
   if (compact && !act.unfolded.has(t.thread)) return <CompactRow c={c} group={grp} act={act} />;
-  const open = act.open.has(t.thread), term = t.terminal || (e?.role === "worker" ? e.terminal : null);
+  const open = act.open.has(t.thread), term = rowTerminal(t, e), mark = term ? null : verifiedMark(t);
   const isStalled = grp === "stalled" && !c.matched;
   const parked = grp === "snoozed" && Boolean(c.snoozedUntil);
   const st = cardStatus(c, grp, Date.now());
@@ -268,6 +268,7 @@ function TaskCard({ c, group, events, showRepo, act }) {
 
       <div className="-mx-1.5 flex min-w-0 flex-wrap items-center gap-x-0.5 gap-y-1 text-xs text-dim">
         {term && <TermBadge id={term} prefix="@" onPeek={act.peek} />}
+        {mark && <span data-verified-mark title="Verified" className="inline-flex h-6 shrink-0 items-center px-1.5 text-[11.5px] text-emerald-600 dark:text-emerald-400">{mark}</span>}
         {count > 0 && (
           <button type="button" data-history-toggle={t.thread} onClick={toggleHistory}
             className={cn("inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-lg px-1.5 text-xs transition-colors hover:bg-muted hover:text-foreground max-lg:h-8",

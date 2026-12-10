@@ -8,7 +8,7 @@ import {
   taskStatus, eventBodyText, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP,
   plain, calmText, summaryOf, SUMMARY_CHARS, foldHint, ROLE_NAME, ACTION, postByline, evidenceLine, deliverReply, focusCommand, statusLed,
   blockedTag, age, clip, inScope, offScopeBlocked, choicesOf, defaultScope, scopeChips, nextScope, receiptOf, liveReceipt, okrTab, okrSummary,
-  looseLine, okrState, okrEmpty, openTarget, pinText, cardStatus, isCompactGroup, compactRow,
+  looseLine, okrState, okrEmpty, openTarget, pinText, cardStatus, isCompactGroup, compactRow, rowTerminal, verifiedMark,
 } from "./panel.js";
 
 const TICK_MS = 1000, REFRESH_MS = 5000, ROW_CHARS = 280, GROUP_STEP = 25;
@@ -388,11 +388,13 @@ export default class Spec01Panel extends View {
   foldedRow(c, now, first = false, group = null) {
     const t = c.thread, r = compactRow(c, group, now), click = (_e, cx) => this.toggleUnfold(t.thread, cx);
     if (!INK.clean) return h_flex().id("row-" + t.thread).w_full().h(30).px(14).gap(8).items_center().border_b(1).border_color(INK.hair).cursor_pointer().hover((s) => s.bg(INK.hover)).on_click(click)
-      .child(hwLed(r.tone)).child(div().flex_1().min_w(0).truncate().text_size(12.5).child(r.title)).child(this.meta(r.time));
+      .child(r.mark ? div().id("rowmark-" + t.thread).flex_none().text_size(11).text_color(INK.dim).tooltip(r.label).child(r.mark) : hwLed(r.tone)).child(div().flex_1().min_w(0).truncate().text_size(12.5).child(r.title)).child(this.meta(r.time));
     return h_flex().id("row-" + t.thread).w_full().h(36).px(18).mt(first ? 2 : 0).gap(8).items_center().cursor_pointer().hover((s) => s.bg(alpha(INK.hover, "55"))).on_click(click)
       .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(INK.foreground).child(r.title))
       .child(h_flex().flex_none().items_center().gap(6)
-        .child(div().id("rowdot-" + t.thread).size(6).flex_none().rounded_full().bg(r.tone === "idle" ? INK.dim : INK[r.tone] ?? INK.dim).tooltip(r.label))
+        .child(r.mark
+          ? div().id("rowmark-" + t.thread).flex_none().text_size(11.5).text_color(tinted() ? INK.working : INK.dim).tooltip(r.label).child(r.mark)
+          : div().id("rowdot-" + t.thread).size(6).flex_none().rounded_full().bg(r.tone === "idle" ? INK.dim : INK[r.tone] ?? INK.dim).tooltip(r.label))
         .child(txt(r.time, 11.5, INK.dim)));
   }
 
@@ -400,7 +402,7 @@ export default class Spec01Panel extends View {
     const { thread: t, event: e, count, matchedHistory } = c, events = this.events.get(t.thread)?.events ?? [];
     const grp = group ?? c.group ?? null, compact = isCompactGroup(grp);
     if (compact && !this.unfolded.has(t.thread)) return this.foldedRow(c, now, first, grp);
-    const open = this.expanded.has(t.thread), terminal = t.terminal || (e?.role === "worker" ? e.terminal : null);
+    const open = this.expanded.has(t.thread), terminal = rowTerminal(t, e), mark = terminal ? null : verifiedMark(t);
     const isStalled = grp === "stalled" && !c.matched;
     const isSnoozed = grp === "snoozed" && Boolean(c.snoozedUntil);
     const badgeOverride = cardStatus(c, grp, now);
@@ -436,6 +438,7 @@ export default class Spec01Panel extends View {
       .child(h_flex().items_center().gap(4).w_full().pt(1)
         .child(h_flex().flex_1().min_w(0).items_center().gap(2).when(Boolean(terminal || count > 0), (el) => el.ml(-7))
           .when(Boolean(terminal), (el) => el.child(this.action("at-" + t.thread, "@" + terminal, (cx) => this.focus(terminal, cx), INK.dim, true)))
+          .when(Boolean(mark), (el) => el.child(div().id("mark-" + t.thread).flex_none().px(4).text_size(11.5).text_color(tinted() ? INK.working : INK.dim).tooltip("Verified").child(mark)))
           .when(count > 0, (el) => el.child(this.action("th-" + t.thread, open ? `Hide · ${count} events` : `${count} events`, (cx) => this.toggleExpand(t.thread, cx), open ? INK.foreground : INK.dim, true)))
           .when(this.repo === null, (el) => el.child(div().min_w(0).truncate().px(4).text_size(11).text_color(INK.dim).child(t.repo))))
         .child(rightActions))
@@ -447,7 +450,7 @@ export default class Spec01Panel extends View {
     const { thread: t, event: e, count, matchedHistory } = c, events = this.events.get(t.thread)?.events ?? [];
     const grp = group ?? c.group ?? null, compact = isCompactGroup(grp);
     if (compact && !this.unfolded.has(t.thread)) return this.foldedRow(c, now, first, grp);
-    const open = this.expanded.has(t.thread), terminal = t.terminal || (e?.role === "worker" ? e.terminal : null);
+    const open = this.expanded.has(t.thread), terminal = rowTerminal(t, e), mark = terminal ? null : verifiedMark(t);
     const isStalled = grp === "stalled" && !c.matched, isSnoozed = grp === "snoozed" && Boolean(c.snoozedUntil);
     const badgeOverride = cardStatus(c, grp, now);
     const prefix = e ? [matchedHistory ? "Match " + age(e.ts, now) : null, postByline(e), ACTION[e.kind] ?? e.kind].filter(Boolean).join(" · ") : "";
@@ -463,6 +466,7 @@ export default class Spec01Panel extends View {
       .when(Boolean(extraLinks), (el) => el.child(extraLinks))
       .child(h_flex().items_center().gap(10).w_full().pt(1)
         .when(Boolean(terminal), (el) => el.child(this.action("at-" + t.thread, "@" + terminal, (cx) => this.focus(terminal, cx))))
+        .when(Boolean(mark), (el) => el.child(this.meta(mark, INK.working)))
         .when(count > 0, (el) => el.child(this.action("th-" + t.thread, open ? `Hide · ${count} events` : `${count} events`, (cx) => this.toggleExpand(t.thread, cx), open ? INK.foreground : INK.dim)))
         .when(this.repo === null, (el) => el.child(this.meta("#" + t.repo)))
         .child(div().flex_1())
@@ -602,18 +606,16 @@ export default class Spec01Panel extends View {
         if (el) sections.push(el);
       }
     } else {
-      const top = [["inProgress", "Active"], ["recent", "Recent"]];
-      for (const [k, label] of top) {
-        const el = this.deliverableSection(k, label, groups[k], now, { folded: false, searching: false, first: sections.length === 0 });
-        if (el) sections.push(el);
-      }
-      const foldedOrder = [["stalled", "Stalled"], ["snoozed", "Snoozed"], ["archived", "Older"], ["queued", "Queued"]];
+      // Only Active opens by default; Recent (finished work) folds to one header row like the archive groups.
+      const active = this.deliverableSection("inProgress", "Active", groups.inProgress, now, { folded: false, searching: false, first: true });
+      if (active) sections.push(active);
+      const foldedOrder = [["recent", "Recent"], ["stalled", "Stalled"], ["snoozed", "Snoozed"], ["archived", "Older"], ["queued", "Queued"]];
       const foldedEls = [];
       for (const [k, label] of foldedOrder) {
         const el = this.deliverableSection(k, label, groups[k], now, { folded: true, searching: false });
         if (el) foldedEls.push(el);
       }
-      if (!sections.length && foldedEls.length) sections.push(div().px(18).pt(14).pb(6).text_size(11.5).text_color(INK.dim).child("Nothing active or done in the last 48h"));
+      if (!sections.length && foldedEls.length) sections.push(div().px(18).pt(14).pb(6).text_size(11.5).text_color(INK.dim).child(groups.recent.length ? "Nothing active" : "Nothing active or done in the last 48h"));
       if (foldedEls.length) sections.push(v_flex().w_full().pt(sections.length ? 8 : 0).children(foldedEls));
     }
     return v_flex().flex_1().min_h(0).gap(clean ? 0 : 8).when(clean, (el) => el.bg(INK.chrome))
