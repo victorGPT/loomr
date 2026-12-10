@@ -17,12 +17,15 @@ const out = process.argv[2] ?? "/tmp/loomr-web-deliv-shots";
 mkdirSync(out, { recursive: true });
 const dir = mkdtempSync(join(tmpdir(), "loomr-web-feed-"));
 const file = join(dir, "feed-v2.jsonl");
-const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", FEED_LIVE: "t7,t9" };
+const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", FEED_LIVE: "t6,t7,t9" };
+// The server reads liveness and runtime status from the hc fixture (no FEED_LIVE), so terminal_status reaches the page.
+const { FEED_LIVE: _seedOnly, ...serveEnv } = env;
 const TERM = "$ bun test\nbun test v1.4.4\n\ntests/serve.test.js:\n✓ GET / serves the built web/dist page whole\n✓ POST /api/reply sends to the live terminal first\n\n 158 pass\n 0 fail\nRan 158 tests across 13 files. [5.31s]\n$ ";
 const HC = { terminals: [
   { address: "t1", agent: "antigravity", cwd: "/Users/me/alpha", state: "live", status: "working", turn: 40, where: "alpha / 1" },
   { address: "t9", name: "claude-web-ui", agent: "claude-code", parent: "t1", cwd: "/Users/me/alpha-web-ui", state: "live", status: "working", turn: 12, where: "alpha / web-ui" },
   { address: "t8", name: "vite-dev", agent: "node", parent: "t9", cwd: "/Users/me/alpha-web-ui/web", state: "live", turn: 0, where: "alpha / web-ui" },
+  { address: "t6", name: "claude-web-perm", agent: "claude-code", parent: "t1", cwd: "/Users/me/alpha-web-perm", state: "live", status: "blocked", turn: 4, where: "alpha / 5" },
   { address: "t7", name: "claude-web-dist", agent: "claude-code", parent: "t1", cwd: "/Users/me/alpha-web-dist", state: "live", status: "done", turn: 3, where: "alpha / 2" },
   { address: "t5", agent: "zsh", cwd: "/Users/me/alpha", state: "live", turn: 0, where: "alpha / 3" },
   { address: "t4", name: "beta-docs", agent: "claude-code", cwd: "/Users/me/beta", state: "live", status: "done", turn: 2, where: "beta / 1" },
@@ -46,6 +49,10 @@ await feed(["dispatch", "WEB-UI", "--worker", "claude-web-ui", "--terminal", "t9
 await feed(["reply", "WEB-UI", "--kind", "progress", "-"], "对话、待决、OKR、动态四格已接上 **/api/state**，正在调暗色边框。", worker("t9"));
 await feed(["reply", "WEB-UI", "--kind", "decision", "--role", "orchestrator", "-"], "暗色边框统一用 `border` token，不再手写 zinc 色值。");
 await feed(["reply", "WEB-UI", "--kind", "evidence", "--cmd", "bun run build", "--exit", "0", "--head", "e29d7630c0ffee", "--summary", "桌面暗色截图与长标题验收阶段成果预览页", "--url", "https://example.com/loomr/desktop-dark.png", "-"], "产物 720KB 单文件", worker("t9"));
+// A worker stuck on a terminal trust/permission prompt: hc says t6 is blocked, so Active badges it a loud Blocked.
+await feed(["post", "--repo", "alpha", "--parent", "O-WEB", "--thread", "WEB-PERM", "--title", "终端权限确认框卡住的 worker（醒目 Blocked 徽章回归）"]);
+await feed(["dispatch", "WEB-PERM", "--worker", "claude-web-perm", "--terminal", "t6", "--accept", "照完成标准贴证据"]);
+await feed(["reply", "WEB-PERM", "--kind", "progress", "-"], "正在改 web/src/work.jsx，等终端里的权限确认。", worker("t6"));
 await feed(["post", "--repo", "alpha", "--parent", "WEB-UI", "--thread", "WEB-MD", "--title", "对话气泡支持 Markdown、代码横向滚动与超长外链安全换行"]);
 await feed(["post", "--repo", "alpha", "--parent", "O-WEB", "--thread", "WEB-DIST", "--title", "确认构建产物入库方式"]);
 await feed(["dispatch", "WEB-DIST", "--worker", "claude-web-dist", "--terminal", "t7", "--accept", "给出方案"]);
@@ -76,7 +83,7 @@ writeFileSync(join(dir, "chat", "alpha.jsonl"), [
 
 const chat = chatHub({ dir: join(dir, "chat"), env: { ...process.env, FAKE_LOG: join(dir, "stdin.log") }, cwdOf: () => dir, brief: async () => "",
   spawn: (argv, opts) => spawnAgent(["bun", join(import.meta.dir, "../tests/fake-agent.js"), ...argv.slice(1)], opts) });
-const server = serve({ port: 0, env, exec, chat });
+const server = serve({ port: 0, env: serveEnv, exec, chat });
 const base = "http://127.0.0.1:" + server.port;
 
 const cache = join(homedir(), process.platform === "darwin" ? "Library/Caches/ms-playwright" : ".cache/ms-playwright");
@@ -103,7 +110,7 @@ const valueOf = async (loc, want) => {
   while (v !== want && Date.now() < end) { await new Promise((r) => setTimeout(r, 50)); v = await loc.inputValue(); }
   if (v !== want) throw new Error("composer holds " + JSON.stringify(v) + ", want " + JSON.stringify(want));
 };
-const step = async (name, fn) => { try { await fn(); check(name, true); } catch (err) { check(name + " · " + err.message.split("\n")[0], false); } };
+const step = async (name, fn) => { try { await fn(); check(name, true); } catch (err) { check(name + " · " + err.message.split("\n").filter((l) => l.trim()).slice(0, 3).join(" | "), false); } };
 
 // Geometric regression checks: zero horizontal overflow, zero right-edge clipping, single-line status chrome,
 // and zero bounding-box overlap between pending body, multi-line option buttons, and reply input.
@@ -357,13 +364,17 @@ try {
     await page.getByText("No pending decisions").waitFor();
     await page.locator("[data-goto-snoozed]").getByText("2 snoozed · View").click();
     const grp = page.locator('[data-deliverable-group="snoozed"]');
-    await grp.locator('[data-stream-card="WEB-DIST"] [data-task-status]').getByText(/^in \d+h$/).waitFor();
-    await grp.locator('[data-stream-card="WEB-GPU"] [data-task-status]').getByText(/^in \d+d/).waitFor();
+    await grp.locator('[data-stream-card="WEB-DIST"][data-compact="row"] [data-row-time]').getByText(/^in \d+h$/).waitFor();
+    await grp.locator('[data-stream-card="WEB-GPU"][data-compact="row"] [data-row-time]').getByText(/^in \d+d/).waitFor();
+    if (await grp.locator("[data-unsnooze]").count()) throw new Error("snoozed rows should fold Unsnooze away until opened");
     await assertNoOverflow(page);
     await grp.scrollIntoViewIfNeeded();
     await page.mouse.move(0, 0);
     await page.screenshot({ path: join(out, "desktop-snoozed.png") });
+    await grp.locator('[data-compact-row="WEB-DIST"]').click();
+    await grp.locator('[data-stream-card="WEB-DIST"] [data-task-status]').getByText(/^in \d+h$/).waitFor();
     await grp.locator('[data-unsnooze="WEB-DIST"]').click();
+    await grp.locator('[data-compact-row="WEB-GPU"]').click();
     await grp.locator('[data-unsnooze="WEB-GPU"]').click();
     await grp.waitFor({ state: "detached" });
     if (Object.keys(await snoozeOf()).length) throw new Error("snooze map not cleared");
@@ -388,6 +399,31 @@ try {
     if ((await recent.locator("[data-stream-card]").count()) !== 7) throw new Error("Show more should reveal all 7 rows");
     await recent.getByRole("button", { name: "Show less", exact: true }).click();
     for (const k of ["stalled", "snoozed", "archived"]) if (await page.locator(`[data-deliverable-group="${k}"] [data-stream-card]`).count()) throw new Error(k + " should be folded");
+    // Non-Active rows are one line by default: title + status dot + time, no body, links or actions.
+    if ((await recent.locator('[data-compact="row"]').count()) !== 5) throw new Error("Recent rows should all be compact by default");
+    if (await recent.locator("[data-cite], [data-pin], [data-stream-latest], [data-history-toggle], [data-unsnooze]").count()) throw new Error("compact rows leak body/links/actions");
+    for (const h of await recent.locator('[data-compact="row"]').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height))) if (h > 48) throw new Error("compact row is not one line: " + h + "px");
+    const titleClip = await recent.locator('[data-compact-row="WEB-HIST"] span').first().evaluate((el) => ({ ws: getComputedStyle(el).whiteSpace, of: getComputedStyle(el).textOverflow }));
+    if (titleClip.ws !== "nowrap" || titleClip.of !== "ellipsis") throw new Error("compact title should truncate on one line: " + JSON.stringify(titleClip));
+    // Active keeps full cards; a worker whose terminal hc reports blocked badges a loud Blocked instead of Live.
+    const active = page.locator('[data-deliverable-group="inProgress"]');
+    if (await active.locator('[data-compact="row"]').count()) throw new Error("Active must not fold to rows");
+    const perm = active.locator('[data-stream-card="WEB-PERM"] [data-terminal-blocked="t6"]');
+    if ((await perm.innerText()).trim() !== "Blocked") throw new Error("terminal-blocked badge reads " + (await perm.innerText()));
+    const permColor = await perm.evaluate((el) => getComputedStyle(el).color);
+    const [pr, pg, pb] = (permColor.match(/[\d.]+/g) ?? []).map(Number);
+    if (!(pr > 150 && pr > pg * 1.5 && pr > pb * 1.2) && !/oklch\(0\.(6|7)\d* 0\.[12]\d* (1[0-9]|[0-9])\./.test(permColor)) throw new Error("terminal-blocked badge is not red/amber: " + permColor);
+    if ((await active.locator('[data-stream-card="WEB-UI"] [data-task-status]').innerText()).trim() !== "Live") throw new Error("a working terminal should stay Live");
+    await page.locator('[data-deliverable-group="inProgress"]').evaluate((el) => el.closest("[data-radix-scroll-area-viewport]").scrollTo(0, 0));
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(out, "desktop-compact-threads.png") });
+    // Clicking a row opens the full card in place; clicking its head again folds it back.
+    await recent.locator('[data-compact-row="WEB-API"]').click();
+    await recent.locator('[data-stream-card="WEB-API"][data-compact="open"] [data-cite]').waitFor();
+    await recent.locator('[data-stream-card="WEB-API"] [data-compact-row="WEB-API"][aria-expanded="true"]').click();
+    await recent.locator('[data-stream-card="WEB-API"][data-compact="row"]').waitFor();
+    await recent.locator('[data-compact-row="WEB-HIST"]').click();
+    await recent.locator('[data-stream-card="WEB-HIST"][data-compact="open"]').waitFor();
     const link = page.locator('[data-stream-card="WEB-HIST"] [data-pin] a[href]').first();
     if ((await link.getAttribute("href")) !== "https://example.com/loomr/stars-preview") throw new Error("WEB-HIST open link href " + (await link.getAttribute("href")));
     await composer.fill("先看这个");
@@ -411,6 +447,7 @@ try {
     await page.mouse.move(0, 0);
     await page.waitForTimeout(4200);
     await page.screenshot({ path: join(out, "desktop-deliverables.png") });
+    await page.screenshot({ path: join(out, "desktop-compact-unfolded.png") });
     // Expand history: default shows recent 10 items + Older (4 more); clicking Older reveals all 14.
     await histCard.locator('[data-history-toggle="WEB-HIST"]').getByText("14 events").click();
     await histCard.locator('[data-history-list="WEB-HIST"]').waitFor();
@@ -442,12 +479,14 @@ try {
     // Expanding the folded section reveals BETA-DOCS and long body expand still works.
     await page.locator('[data-group-toggle="queued"]').click();
     await page.locator('[data-stream-card="BETA-DOCS"]').getByText("整理 README 的安装段落").waitFor();
+    await page.locator('[data-compact-row="BETA-DOCS"]').click();
     await page.locator('[data-stream-card="BETA-DOCS"]').getByRole("button", { name: /^Show more/ }).click();
     await page.locator('[data-stream-card="BETA-DOCS"]').getByText("结尾").waitFor();
     // Threads cards carry one action, Quote (plus Unsnooze while snoozed): no Reply, no Copy / Open buttons; the link itself opens.
-    const cards = page.locator("[data-stream-card]"), nCards = await cards.count();
+    const cards = page.locator('[data-stream-card]:not([data-compact="row"])'), nCards = await cards.count();
+    if (await page.locator('[data-compact="row"] [data-cite]').count()) throw new Error("compact rows carry no Quote");
     if (await page.locator('[data-stream-card] [data-reply-toggle], [data-stream-card] [aria-label="Copy link"], [data-stream-card] [aria-label="Open link"], [data-stream-card] input[aria-label^="Reply to"]').count()) throw new Error("Threads card still shows Reply / Copy / Open");
-    if ((await page.locator("[data-stream-card] [data-cite]").count()) !== nCards) throw new Error("every Threads card needs exactly one Quote");
+    if ((await page.locator('[data-stream-card]:not([data-compact="row"]) [data-cite]').count()) !== nCards) throw new Error("every open Threads card needs exactly one Quote");
     if (await page.locator('[data-stream-card]').getByRole("button", { name: /^(Reply|Copy)$/ }).count()) throw new Error("Threads card still has a Reply/Copy button");
     await assertNoOverflow(page);
   });
@@ -506,6 +545,7 @@ try {
   await step("1080×900 dark Threads: search box, 5-row groups, pin link and Quote strictly inside the right column", async () => {
     await lapDark.getByRole("tab", { name: /Threads/ }).click();
     await lapDark.getByPlaceholder("Search threads…").waitFor();
+    await lapDark.locator('[data-compact-row="WEB-HIST"]').click();
     await lapDark.locator('[data-stream-card="WEB-HIST"] [data-cite]').waitFor();
     await lapDark.getByRole("link", { name: "https://example.com/loomr/stars-preview" }).first().waitFor();
     await assertNoOverflow(lapDark);

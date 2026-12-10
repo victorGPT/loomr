@@ -92,7 +92,7 @@ Pinned artifacts keep a stage result (a Tailscale preview, a prototype path) fro
 ```
 bin/feed post --repo <r> --title "..." [--thread <id>] [--okr [--force] | --parent <t>] [--needs <t1,t2>] [--role orchestrator|human] [--idempotency-key <k>] [--body "..."|-]
 bin/feed dispatch <thread> --worker <name> --terminal <t> [--runtime auto|hc|rex] [--force] --accept "..."|-
-bin/feed dispatch <thread> --launch [--repo-dir <path>] [--agent claude|agy|codex] [--model <m>] [--runtime auto|hc|rex] [--force] [--worker <name>] [--accept "..."|-] [--cmd "..."]
+bin/feed dispatch <thread> --launch [--repo-dir <path>] [--agent claude|agy|codex|pi] [--model <m>] [--runtime auto|hc|rex] [--force] [--worker <name>] [--accept "..."|-] [--cmd "..."]
 bin/feed reply <thread> --kind progress|evidence|decision|blocked|reply [--role worker|orchestrator|human] [--blocked-kind needs_input|awaiting_approval] [--option <text> --option <text> ... [--recommend <text>]] [--cmd "..." --exit 0 --head <sha> | --file <path> [--head <sha256>]] [--summary "..."] [--url <url|path>] [--idempotency-key <k>] "<text>"|-
 bin/feed verify --repo <r> --head <sha> (--cmd "..." --exit 0 | --file <path>) [--summary "..."]
 bin/feed retire [<thread> | --all] [--dry-run] [--force]

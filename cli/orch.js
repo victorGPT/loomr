@@ -1,4 +1,4 @@
-// loomr orch: start an interactive orchestrator (agy by default, or claude) in a repo, warm with its L0 brief, guard on.
+// loomr orch: start an interactive orchestrator (agy by default, or claude, or pi) in a repo, warm with its L0 brief, guard on.
 import { existsSync } from "node:fs";
 import { markerOf, setRole } from "./guard.js";
 
@@ -7,6 +7,7 @@ export const ORCH_ROLE = (repo) => `你是 loomr 编排者，负责 repo ${repo}
 export const ORCH_AGENTS = {
   claude: ({ model, prompt, session }) => ["claude", "--disallowedTools", DENIED, ...(model ? ["--model", model] : []), ...(session ? ["--session-id", session] : []), "--append-system-prompt", prompt],
   agy: ({ model, prompt }) => ["agy", ...(model ? ["--model", model] : []), "-i", prompt],
+  pi: ({ model, prompt }) => ["pi", ...(model ? ["--model", model] : []), prompt],
 };
 
 // Guard key: the terminal the orchestrator runs in (hc or rex, which Herdr pins by the marker's terminal);

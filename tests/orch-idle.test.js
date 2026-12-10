@@ -5,6 +5,8 @@ import { join, dirname, basename } from "node:path";
 import { run } from "../cli/feed.js";
 import { nudgeIdle, nudgeText, serve, DAY_MS } from "../cli/serve.js";
 import { setRole, markerOf } from "../cli/guard.js";
+import { AGENTS as LAUNCH_AGENTS } from "../cli/launch.js";
+import { ORCH_AGENTS } from "../cli/orch.js";
 
 const HOUR = 3600e3, BASE = Date.parse("2026-12-01T12:00:00Z");
 const tmp = () => mkdtempSync(join(tmpdir(), "orch-idle-"));
@@ -31,7 +33,8 @@ async function orch(args, env = {}, deps = {}) {
 
 test("loomr --help lists orch", async () => {
   const { out } = await run(["--help"]);
-  expect(out).toContain("loomr orch [--dir <path>] [--agent agy|claude] [--model <m>] [--repo <r>] [--print-cmd]");
+  expect(out).toContain("loomr orch [--dir <path>] [--agent agy|claude|pi] [--model <m>] [--repo <r>] [--print-cmd]");
+  expect(out).toContain("[--agent claude|agy|codex|pi]");
   expect(out).toContain("LOOMR_ORCH_AGENT");
 });
 
@@ -86,6 +89,27 @@ test("orch --agent claude --print-cmd inside an hc terminal keys the guard on th
   expect(plan.guard).toEqual({ session: "t42", terminal: "t42" });
   expect(plan.args).not.toContain("--session-id");
   expect(plan.args.slice(0, 4)).toEqual(["--disallowedTools", "Edit,Write,NotebookEdit", "--model", "opus"]);
+});
+
+test("orch --agent pi --print-cmd: pi is a first-class orchestrator, prompt as its one positional, --model passed through", async () => {
+  const bare = JSON.parse((await orch(["--agent", "pi", "--print-cmd"])).r.out);
+  expect(bare).toMatchObject({ agent: "pi", cmd: "pi", repo: "alpha", guard: null });
+  expect(bare.args).toHaveLength(1);
+  expect(bare.args[0]).toContain("loomr 编排者，负责 repo alpha");
+  expect(bare.args[0]).toContain("L0 brief · alpha");
+  expect(bare.args).not.toContain("--disallowedTools");
+  const { r } = await orch(["--agent", "pi", "--model", "sonnet", "--print-cmd"], { HC_TERMINAL_ID: "t42" });
+  const plan = JSON.parse(r.out);
+  expect(plan).toMatchObject({ agent: "pi", cmd: "pi", guard: { session: "t42", terminal: "t42" } });
+  expect(plan.args.slice(0, 2)).toEqual(["--model", "sonnet"]);
+  expect(plan.args).toHaveLength(3);
+  expect(JSON.parse((await orch(["--print-cmd"], { LOOMR_ORCH_AGENT: "pi" })).r.out).agent).toBe("pi");
+});
+
+test("dispatch --launch --agent pi: launch AGENTS builds pi [--model m] <prompt>", () => {
+  expect(LAUNCH_AGENTS.pi("opus", "go")).toEqual(["pi", "--model", "opus", "go"]);
+  expect(LAUNCH_AGENTS.pi(null, "go")).toEqual(["pi", "go"]);
+  expect(ORCH_AGENTS.pi({ model: null, prompt: "p" })).toEqual(["pi", "p"]);
 });
 
 test("orch --agent agy --model gemini-4-neon-xhigh --print-cmd builds a clean agy -i", async () => {

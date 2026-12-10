@@ -553,7 +553,7 @@ test("dispatch --launch rejects a retired thread, a non-repo dir, an unknown age
   const go = (extra) => feed(file, ["dispatch", "GONE", "--launch", "--runtime", "hc", "--repo-dir", rig.repo, ...extra], { exec: rig.exec });
   expect((await go([])).err).toContain("--launch with claude needs --model");
   expect((await go(["--model", "opus"])).err).toStartWith("retired: GONE is WITHDRAWN");
-  expect((await go(["--agent", "vim"])).err).toBe("--agent must be claude|codex|agy");
+  expect((await go(["--agent", "vim"])).err).toBe("--agent must be claude|codex|agy|pi");
   expect((await go(["--terminal", "t1"])).err).toBe("--launch starts its own terminal; drop --terminal");
   expect((await feed(file, ["dispatch", "GONE", "--launch", "--model", "opus", "--runtime", "hc", "--repo-dir", rig.root], { exec: rig.exec })).err).toStartWith("--repo-dir is not inside a git repo");
   expect(rig.runs).toHaveLength(0);

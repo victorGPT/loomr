@@ -71,14 +71,32 @@ export const receiptOf = (ok, text, now = Date.now()) => ({ ok, text, until: now
 export const liveReceipt = (r, now = Date.now()) => (r && now < r.until ? r : null);
 export const markOf = (s) => (/^(WITHDRAWN|SUPERSEDED)/.test(s) ? "⊘" : s.startsWith("VERIFIED") ? "✓" : s.startsWith("LIVE") ? "●" : s.startsWith("BLOCKED") ? "⟂" : "○");
 export const statusLed = (s) => (s.startsWith("BLOCKED") ? "blocked" : s.startsWith("LIVE") ? "working" : s.startsWith("VERIFIED") ? "done" : "idle");
-export function taskStatus(s) {
+// terminalStatus: hc's runtime status of the bound terminal. A live worker stuck on a terminal prompt (permission, trust)
+// reads as a loud Blocked, never a calm Live: terminal marks it so the badge can say where to look.
+export function taskStatus(s, terminalStatus = null) {
   const v = String(s ?? "");
   if (v.startsWith("BLOCKED")) return { label: "Blocked", tone: "blocked" };
-  if (v.startsWith("LIVE")) return { label: "Live", tone: "working" };
+  if (v.startsWith("LIVE")) return terminalStatus === "blocked" ? { label: "Blocked", tone: "blocked", terminal: true } : { label: "Live", tone: "working" };
   if (v.startsWith("VERIFIED")) return { label: "Verified", tone: "done" };
   if (v === "STALE") return { label: "Stalled", tone: "idle" };
   if (/^(WITHDRAWN|SUPERSEDED)/.test(v)) return { label: "Retired", tone: "idle" };
   return { label: "Queued", tone: "idle" };
+}
+export const terminalBlocked = (t) => isLive(t) && t.terminal_status === "blocked";
+// The badge a Threads card shows: snooze countdown while snoozed, Done for a delivered Recent, else the thread's own status.
+export function cardStatus(c, group = null, now = Date.now()) {
+  const t = c.thread, grp = group ?? c.group ?? null;
+  if (grp === "snoozed" && c.snoozedUntil) return { label: snoozeLeft(c.snoozedUntil, now), tone: "idle" };
+  if (grp === "recent" && !String(t.status).startsWith("VERIFIED")) return { label: "Done", tone: "done" };
+  return taskStatus(t.status, t.terminal_status);
+}
+// Only Active (and Inbox hits in search) show full cards; every other Threads group is one title row until clicked.
+export const COMPACT_GROUPS = new Set(["recent", "stalled", "snoozed", "archived", "queued"]);
+export const isCompactGroup = (g) => COMPACT_GROUPS.has(g);
+// One collapsed row: the title, a status dot (label as its tooltip) and a time: the snooze countdown while snoozed, else age.
+export function compactRow(c, group = null, now = Date.now()) {
+  const t = c.thread, grp = group ?? c.group ?? null, st = cardStatus(c, grp, now);
+  return { title: t.title ?? t.thread, label: st.label, tone: st.tone, time: grp === "snoozed" && c.snoozedUntil ? st.label : age(t.updated, now) };
 }
 export const blockedTag = (k) => (k === "awaiting_approval" ? "Approval" : "Needs input");
 

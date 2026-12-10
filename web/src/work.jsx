@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { AlarmClock, ArrowUpRight, ChevronDown, ChevronUp, Copy, GitCommitHorizontal, Inbox, Link2, ListTree, Quote, RotateCcw, RotateCw, SquareTerminal, X } from "lucide-react";
-import { pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, snoozeLeft, SNOOZE_1D_MS, SNOOZE_3D_MS, taskStatus, eventBodyText, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, postByline, summaryOf, SUMMARY_CHARS, plain, ACTION, choicesOf, age, clip, hrefOf } from "../../mods/spec01-panel/panel.js";
+import { pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, isCompactGroup, compactRow, eventBodyText, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, postByline, summaryOf, SUMMARY_CHARS, plain, ACTION, choicesOf, age, clip, hrefOf } from "../../mods/spec01-panel/panel.js";
 import { Badge, Button, buttonVariants, Card, ScrollArea, Sheet, SheetClose, SheetContent, Skeleton, cn } from "./ui.jsx";
 import { Body, DecisionOptions, Dot, Empty, Markdown, Mono, ReplyBox, TermBadge } from "./bits.jsx";
 import { useTerminal } from "./data.js";
@@ -9,6 +9,9 @@ const BLOCKED = { awaiting_approval: ["warning", "Approval"], needs_input: ["inf
 const TASK_TONE = { blocked: "destructive", working: "success", done: "info", idle: "secondary" };
 const KIND_TONE = { blocked: "text-rose-600 dark:text-rose-400 font-medium", evidence: "text-emerald-700 dark:text-emerald-400 font-medium", decision: "text-violet-700 dark:text-violet-400 font-medium" };
 const GROUP_STEP = 25;
+const ROW_DOT = { blocked: "bg-rose-500", working: "bg-emerald-500", done: "bg-sky-500", idle: "bg-muted-foreground/45" };
+// A worker stuck on a terminal prompt (permission, trust): loud red, never the calm green Live.
+const TERM_ALERT = "border-rose-500/55 bg-rose-500/15 font-semibold text-rose-600 dark:text-rose-400";
 
 // A quiet footer action: ghost, small, never a hard border (matches Herdr's dim text actions).
 const ACTION_BTN = "inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-xs text-muted-foreground transition-colors hover:bg-muted/75 hover:text-foreground disabled:pointer-events-none disabled:opacity-50 max-lg:h-8";
@@ -170,17 +173,33 @@ export function Deliverables({ threads, events, repo, q, act }) {
   );
 }
 
+// Every Threads group but Active: one line (title, status dot, time) until clicked; a click opens the full card in place.
+function CompactRow({ c, group, act }) {
+  const t = c.thread, r = compactRow(c, group, Date.now());
+  return (
+    <article data-stream-card={t.thread} data-compact="row" className="min-w-0">
+      <button type="button" data-compact-row={t.thread} aria-expanded={false} onClick={() => act.unfold(t.thread)} title={r.title}
+        className="flex h-10 w-full min-w-0 cursor-pointer items-center gap-2 px-3.5 text-left transition-colors hover:bg-muted/50 max-lg:h-11">
+        <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground">{r.title}</span>
+        <span data-task-status={r.label} title={r.label} className={cn("size-1.5 shrink-0 rounded-full", r.label === "Stalled" ? "bg-amber-500" : ROW_DOT[r.tone])} />
+        <Mono data-row-time className="shrink-0 whitespace-nowrap">{r.time}</Mono>
+      </button>
+    </article>
+  );
+}
+
 function TaskCard({ c, group, events, showRepo, act }) {
   const { thread: t, event: e, count, matchedHistory } = c;
   const [histLimit, setHistLimit] = useState(HISTORY_PAGE);
+  const grp = group ?? c.group ?? null, compact = isCompactGroup(grp);
+  if (compact && !act.unfolded.has(t.thread)) return <CompactRow c={c} group={grp} act={act} />;
   const open = act.open.has(t.thread), term = t.terminal || (e?.role === "worker" ? e.terminal : null);
-  const grp = group ?? c.group ?? null;
   const isStalled = grp === "stalled" && !c.matched;
   const parked = grp === "snoozed" && Boolean(c.snoozedUntil);
-  const st = parked ? { label: snoozeLeft(c.snoozedUntil, Date.now()), tone: "idle" }
-    : grp === "recent" && !String(t.status).startsWith("VERIFIED") ? { label: "Done", tone: "done" }
-    : taskStatus(t.status);
+  const st = cardStatus(c, grp, Date.now());
   const stVariant = st.label === "Stalled" ? "warning" : TASK_TONE[st.tone];
+  const Head = compact ? "button" : "div", Title = compact ? "span" : "h3";
+  const headProps = compact ? { type: "button", "data-compact-row": t.thread, "aria-expanded": true, onClick: () => act.unfold(t.thread), className: "w-full cursor-pointer text-left" } : {};
   const rawBody = isStalled
     ? [`Goal: ${c.goalText || t.title || t.thread}`, c.progressText ? `Last: ${c.progressText}` : null].filter(Boolean).join(" · ")
     : (e ? eventBodyText(e) : (t.blocked_reason ? plain(t.blocked_reason) : ""));
@@ -194,16 +213,18 @@ function TaskCard({ c, group, events, showRepo, act }) {
   const extraArtifacts = (c.artifacts ?? []).filter((a) => a?.url && a.url !== evUrl).slice(0, 2);
 
   return (
-    <article data-stream-card={t.thread} className="flex min-w-0 flex-col gap-2 px-3.5 py-3.5">
-      <div className="flex min-w-0 items-start gap-2">
-        <h3 className="min-w-0 flex-1 text-[14px] leading-snug font-semibold tracking-tight text-foreground break-words [overflow-wrap:anywhere]">
+    <article data-stream-card={t.thread} data-compact={compact ? "open" : undefined} className="flex min-w-0 flex-col gap-2 px-3.5 py-3.5">
+      <Head {...headProps} className={cn("flex min-w-0 items-start gap-2", headProps.className)}>
+        <Title className="min-w-0 flex-1 text-[14px] leading-snug font-semibold tracking-tight text-foreground break-words [overflow-wrap:anywhere]">
           {t.title ?? t.thread}
-        </h3>
-        <div className="mt-0.5 flex shrink-0 items-center gap-1.5">
-          <Badge variant={stVariant} data-task-status={st.label} className="h-5 px-1.5 text-[10.5px]">{st.label}</Badge>
+        </Title>
+        <span className="mt-0.5 flex shrink-0 items-center gap-1.5">
+          {st.terminal
+            ? <Badge variant="destructive" data-task-status={st.label} data-terminal-blocked={t.terminal ?? ""} title={`Terminal blocked: @${t.terminal ?? "?"} waits on a prompt`} className={cn("h-5 px-1.5 text-[10.5px]", TERM_ALERT)}><span className="size-1.5 shrink-0 animate-pulse rounded-full bg-rose-500" />{st.label}</Badge>
+            : <Badge variant={stVariant} data-task-status={st.label} className="h-5 px-1.5 text-[10.5px]">{st.label}</Badge>}
           <Mono className="shrink-0 whitespace-nowrap">{age(t.updated, act.now)}</Mono>
-        </div>
-      </div>
+        </span>
+      </Head>
 
       {(e || rawBody) && (
         <div className="flex min-w-0 flex-col gap-1.5">

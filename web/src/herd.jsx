@@ -13,7 +13,7 @@ const ASK = { awaiting_approval: "Approval", needs_input: "Needs input" };
 export const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export const isShell = (t) => !t.thread && SHELLS.has(t.agent);
 export const agentOf = (a) => AGENT[a] ?? a;
-export const termLed = (t, byId) => (byId.get(t.thread)?.status?.startsWith("BLOCKED") ? "blocked" : t.status === "working" ? "busy" : t.status === "done" ? "ok" : "idle");
+export const termLed = (t, byId) => (byId.get(t.thread)?.status?.startsWith("BLOCKED") || t.status === "blocked" ? "blocked" : t.status === "working" ? "busy" : t.status === "done" ? "ok" : "idle");
 
 export function treeOf(terms) {
   const shown = new Map(terms.map((t) => [t.address, t])), kids = new Map(), out = [], seen = new Set();

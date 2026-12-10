@@ -37,7 +37,7 @@ export default function App() {
   const setTab = (t) => { localStorage.setItem("loomr.tab", t); setTabState(t); };
   const [q, setQ] = useState(""), [peek, setPeek] = useState(null), [bodies, setBodies] = useState({});
   const [open, setOpen] = useState(() => new Set()), [busy, setBusy] = useState(false), [toast, setToast] = useState(null);
-  const [groups, setGroups] = useState(() => new Set()), [quote, setQuote] = useState(null);
+  const [groups, setGroups] = useState(() => new Set()), [quote, setQuote] = useState(null), [unfolded, setUnfolded] = useState(() => new Set());
   const drafts = useRef({}).current, started = useRef(false), d = feed.data;
 
   useEffect(() => {
@@ -59,7 +59,13 @@ export default function App() {
   const act = {
     now: Date.parse(d?.now ?? "") || Date.now(), bodies, drafts, busy, open, peek: wide ? setFocus : setPeek, term: setPeek,
     toggle: (id) => setOpen((s) => { const n = new Set(s); n.has(id) ? n.delete(id) : n.add(id); return n; }),
-    snoozed: snz.map, groups,
+    snoozed: snz.map, groups, unfolded,
+    // A compact Threads row opens into its full card; folding it again also closes its history.
+    unfold: (id) => {
+      const folding = unfolded.has(id);
+      setUnfolded((s) => { const n = new Set(s); folding ? n.delete(id) : n.add(id); return n; });
+      if (folding) setOpen((o) => { const m = new Set(o); m.delete(id); return m; });
+    },
     toggleGroup: (k) => setGroups((s) => { const n = new Set(s); n.has(k) ? n.delete(k) : n.add(k); return n; }),
     showSnoozed: () => { setGroups((s) => new Set(s).add("snoozed")); setQ(""); setTab("deliverables"); },
     snooze: (t, ms, label) => { snz.snooze(t.thread, ms); notify(true, `Snoozed ${label} → ${clip(t.title ?? t.thread, 24)}`); },

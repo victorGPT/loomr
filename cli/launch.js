@@ -6,6 +6,7 @@ export const AGENTS = {
   claude: (model, prompt) => ["claude", ...(model ? ["--model", model] : []), prompt],
   codex: (model, prompt) => ["codex", ...(model ? ["-m", model] : []), prompt],
   agy: (model, prompt) => ["agy", ...(model ? ["--model", model] : []), "-i", prompt],
+  pi: (model, prompt) => ["pi", ...(model ? ["--model", model] : []), prompt],
 };
 export const DEFAULT_ACCEPT = "照线程正文的完成标准逐条贴证据";
 export const slugOf = (thread) => thread.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "thread";

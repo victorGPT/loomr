@@ -5,7 +5,7 @@ import { join, dirname } from "node:path";
 import { run, readEvents, reduceThreads } from "../cli/feed.js";
 import { serve, hostOk, state } from "../cli/serve.js";
 import { chatHub, spawnAgent } from "../cli/chat.js";
-import { deliverableGroups, quoteTextFor, SNOOZE_1D_MS, SNOOZE_3D_MS } from "../mods/spec01-panel/panel.js";
+import { deliverableGroups, quoteTextFor, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, compactRow, isCompactGroup } from "../mods/spec01-panel/panel.js";
 import { mergeQuoteText } from "../mods/loomr-flockbook/pure.js";
 import { SNOOZE_KEY, snoozeStore } from "../web/src/snooze.js";
 
@@ -376,4 +376,26 @@ test("state() carries hc terminal status, so the Web Threads tab files an idle t
   expect(idle.t).toMatchObject({ status: "LIVE:t9", terminal_status: "idle" });
   expect(idle.group).toBe("recent");
   expect((await at("working")).group).toBe("inProgress");
+});
+
+test("state() carries hc terminal_status blocked: the thread stays Active and badges a loud Blocked; the built page folds non-Active rows", async () => {
+  const file = join(mkdtempSync(join(tmpdir(), "serve-tblocked-")), "feed-v2.jsonl");
+  const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t0" };
+  await run(["post", "--repo", "r", "--title", "Stuck on trust prompt", "--thread", "K"], { env });
+  await run(["dispatch", "K", "--worker", "w", "--terminal", "t9", "--accept", "x"], { env, exec: async () => ({ code: 0, stdout: "{}", stderr: "" }) });
+  await run(["reply", "K", "--kind", "progress", "editing"], { env: { ...env, FEED_AUTHOR: "w", FEED_TERMINAL: "t9" } });
+  const at = async (status) => {
+    const s = await state(file, { env: {}, hcData: { list: [{ address: "t9", state: "live", status }], sig: status } });
+    const t = s.threads.find((x) => x.thread === "K"), g = deliverableGroups(s.threads, s.events, {});
+    return { t, card: g.inProgress.find((c) => c.thread.thread === "K") };
+  };
+  const stuck = await at("blocked");
+  expect(stuck.t).toMatchObject({ status: "LIVE:t9", terminal_status: "blocked" });
+  expect(cardStatus(stuck.card, "inProgress")).toEqual({ label: "Blocked", tone: "blocked", terminal: true });
+  const fine = await at("working");
+  expect(cardStatus(fine.card, "inProgress")).toEqual({ label: "Live", tone: "working" });
+  expect(isCompactGroup("inProgress")).toBe(false);
+  expect(compactRow(fine.card, "recent").label).toBe("Done");
+  const html = readFileSync(join(import.meta.dir, "../web/dist/index.html"), "utf8");
+  for (const s of ["data-compact-row", "data-row-time", "data-terminal-blocked", "Terminal blocked: @"]) expect(html).toContain(s);
 });

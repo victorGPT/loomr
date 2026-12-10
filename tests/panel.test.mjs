@@ -13,6 +13,7 @@ import {
   okrTab, descendantsOf, markOf, okrSummary, looseLine, okrState, okrEmpty,
   pinArtifacts, pinsOf, hrefOf, openTarget, pinText,
   activeRepos, defaultScope, scopeChips, nextScope, RECEIPT_MS, receiptOf, liveReceipt, blockedTag,
+  cardStatus, isCompactGroup, compactRow, COMPACT_GROUPS, terminalBlocked,
 } from "../mods/spec01-panel/panel.js";
 import { SKINS, inkOf, nativeTheme } from "../mods/spec01-kit/skins.js";
 
@@ -524,6 +525,7 @@ const threads = [
   { thread: "O1", status: "OPEN", repo: "roubao", title: "官网上线", updated: now, events: 2, terminal: null, needs: [], needs_open: [], children: ["K2"], goal: true, parent_thread: null, verified: false, retired: null, artifacts: [{ url: "https://roubao.ai/preview", label: "原型", thread: "O1", ts: now, explicit: true }] },
   { thread: "O2", status: "OPEN", repo: "roubao", title: "播放页优化", updated: ago(36), events: 2, terminal: null, needs: [], needs_open: [], children: [], goal: true, parent_thread: null, verified: false, retired: null, artifacts: [] },
   { thread: "K2", status: "LIVE:t2ky", repo: "roubao", title: "向量优化", updated: now, events: 3, terminal: "t2ky", needs: [], needs_open: [], children: [], goal: false, parent_thread: "O1", verified: false, retired: null, artifacts: [] },
+  { thread: "K3", status: "LIVE:t2kz", repo: "roubao", title: "卡在终端权限确认框的 worker", updated: now, events: 1, terminal: "t2kz", terminal_status: "blocked", needs: [], needs_open: [], children: [], goal: false, parent_thread: "O1", verified: false, retired: null, artifacts: [] },
   { thread: "LONG", status: "VERIFIED:abcdef1", repo: "roubao", title: "130 条历史分批展开验证", updated: now, events: 130, terminal: "t21y", needs: [], needs_open: [], children: [], goal: false, parent_thread: null, verified: true, retired: null, artifacts: [] },
   { thread: "OLDV", status: "VERIFIED:1122334", repo: "roubao", title: "三天前更早成果验证", updated: ago(72), events: 1, terminal: null, needs: [], needs_open: [], children: [], goal: false, parent_thread: null, verified: true, retired: null, artifacts: [] },
 ];
@@ -559,6 +561,8 @@ export default class Harness extends View {
     this.panel.confirmWithdraw = "O2";
     this.panel.expanded.add("K2");
     this.panel.expanded.add("LONG");
+    this.panel.unfolded.add("LONG");
+    this.panel.unfolded.add("O2");
     this.panel.fullBodies.add("p:P2");
     this.panel.fullBodies.add("s:K2:e3");
     this.panel.reply = "K2";
@@ -916,4 +920,50 @@ test("deliverableGroups: an idle/done terminal with handed-in evidence is Recent
   assert.deepEqual(g.inProgress.map((c) => c.thread.thread), ["IDLE-NO-EVIDENCE", "WORKING", "NO-META"]);
   assert.deepEqual(g.recent.map((c) => c.thread.thread), ["DONE-ST", "IDLE-DONE"]);
   assert.deepEqual(g.stalled.map((c) => c.thread.thread), ["IDLE-OLD"]);
+});
+
+
+test("Threads compact rows: every group but Active folds to one line (title, status dot, time); Inbox hits in search stay full", () => {
+  const now = Date.parse("2026-12-09T12:00:00Z"), h = (n) => new Date(now - n * 3600e3).toISOString();
+  assert.deepEqual([...COMPACT_GROUPS].sort(), ["archived", "queued", "recent", "snoozed", "stalled"]);
+  for (const g of ["inProgress", "needsYou", null, undefined]) assert.equal(isCompactGroup(g), false, String(g));
+  for (const g of COMPACT_GROUPS) assert.equal(isCompactGroup(g), true, g);
+  const done = { thread: snap("D", "LIVE:t1", { title: "Ship the page", updated: h(3), terminal: "t1", terminal_status: "idle", delivered_at: h(3) }) };
+  assert.deepEqual(compactRow(done, "recent", now), { title: "Ship the page", label: "Done", tone: "done", time: "3h" });
+  const parked = { thread: snap("S", "BLOCKED:needs_input", { title: null, updated: h(1) }), snoozedUntil: now + 26 * 3600e3 };
+  assert.deepEqual(compactRow(parked, "snoozed", now), { title: "S", label: "in 1d 2h", tone: "idle", time: "in 1d 2h" });
+  assert.deepEqual(compactRow({ thread: snap("O", "STALE", { updated: h(30) }) }, "stalled", now), { title: "O title", label: "Stalled", tone: "idle", time: "1d" });
+  assert.equal(compactRow({ thread: snap("V", "VERIFIED:abc", { updated: h(80) }) }, "archived", now).label, "Verified");
+});
+
+test("terminal_status blocked: a live worker stuck on a terminal prompt badges as a loud Blocked, never a calm Live", () => {
+  assert.deepEqual(taskStatus("LIVE:t1", "blocked"), { label: "Blocked", tone: "blocked", terminal: true });
+  for (const s of [null, "working", "idle", "done"]) assert.deepEqual(taskStatus("LIVE:t1", s), { label: "Live", tone: "working" }, String(s));
+  assert.deepEqual(taskStatus("BLOCKED:needs_input", "blocked"), { label: "Blocked", tone: "blocked" }, "a thread-level ask stays the Inbox kind");
+  const stuck = snap("K", "LIVE:t9", { terminal: "t9", terminal_status: "blocked" });
+  assert.equal(terminalBlocked(stuck), true);
+  assert.equal(terminalBlocked({ ...stuck, status: "STALE" }), false);
+  assert.equal(terminalBlocked({ ...stuck, terminal_status: "working" }), false);
+  assert.deepEqual(cardStatus({ thread: stuck }, "inProgress"), { label: "Blocked", tone: "blocked", terminal: true });
+  // A stuck terminal is not idle/done, so it stays in Active where the alert badge shows.
+  const g = deliverableGroups([{ ...stuck, delivered_at: "2026-12-07T00:00:00Z" }], new Map(), { now: Date.parse("2026-12-07T01:00:00Z") });
+  assert.deepEqual(g.inProgress.map((c) => c.thread.thread), ["K"]);
+});
+
+test("Spec01Panel source: non-Active cards render foldedRow until unfolded, a click toggles in place; statusBadge flags a blocked terminal", () => {
+  const src = readFileSync(new URL("../mods/spec01-panel/main.js", import.meta.url), "utf8");
+  const blk = (name) => src.match(new RegExp(`^  ${name}\\s*\\([^)]*\\)\\s*\\{([\\s\\S]*?)^  \\}`, "m"))?.[1] ?? "";
+  for (const card of ["cleanTaskCard", "taskCard"]) {
+    const b = blk(card);
+    assert.match(b, /if \(compact && !this\.unfolded\.has\(t\.thread\)\) return this\.foldedRow\(/, card + " folds non-Active groups");
+    assert.ok(b.includes("compact ? this.toggleUnfold(t.thread, cx) : this.toggleExpand(t.thread, cx)"), card + " folds back on a second click");
+    assert.ok(b.includes("cardStatus(c, grp, now)"), card + " uses the shared badge");
+  }
+  const row = blk("foldedRow");
+  assert.ok(row.includes(".truncate()") && row.includes("compactRow(c, group, now)") && row.includes("this.toggleUnfold("), "one truncated line, click unfolds");
+  for (const s of ['"Quote"', "evidenceBar", "artifactLinks", "cleanBodyText", '"Unsnooze"', '"Withdraw"']) assert.ok(!row.includes(s), "row has no " + s);
+  assert.ok(blk("toggleUnfold").includes("this.unfolded.delete(") && blk("toggleUnfold").includes("this.unfolded.add("));
+  const badge = blk("statusBadge");
+  assert.ok(badge.includes("taskStatus(t.status, t.terminal_status)") && badge.includes("TERM_ALERT") && badge.includes("Terminal blocked"));
+  assert.match(src, /const TERM_ALERT = "#[0-9a-f]{6}";/);
 });

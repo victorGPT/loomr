@@ -4,15 +4,17 @@ import { exec, home, checking, agents, panes, run, window, watchFolder, nextComm
 import { INK, skin, MONO, alpha, hwKey, hwLed, hwReadout, hwSegment, hwSegments, hwGroove } from "./kit/tokens.js";
 import {
   feedBin, stateDir, loadFeed, pendingOf, deliverableGroups, GROUP_ROWS, SNOOZE_1D_MS, SNOOZE_3D_MS, QUOTE_SHARED_KEY,
-  snoozeFile, parseSnooze, pruneSnooze, setSnoozeEntry, nextSnoozeExpiry, snoozeLeft, quoteTextFor, sliceGroup, firstLine,
+  snoozeFile, parseSnooze, pruneSnooze, setSnoozeEntry, nextSnoozeExpiry, quoteTextFor, sliceGroup, firstLine,
   taskStatus, eventBodyText, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP,
   plain, calmText, summaryOf, SUMMARY_CHARS, foldHint, ROLE_NAME, ACTION, postByline, evidenceLine, deliverReply, focusCommand, statusLed,
   blockedTag, age, clip, inScope, offScopeBlocked, choicesOf, defaultScope, scopeChips, nextScope, receiptOf, liveReceipt, okrTab, okrSummary,
-  looseLine, okrState, okrEmpty, openTarget, pinText,
+  looseLine, okrState, okrEmpty, openTarget, pinText, cardStatus, isCompactGroup, compactRow,
 } from "./panel.js";
 
 const TICK_MS = 1000, REFRESH_MS = 5000, ROW_CHARS = 280, GROUP_STEP = 25;
 const BAR_H = 56;
+// A worker stuck on a terminal prompt must be loud on every skin, monochrome ones included: a fixed alert red.
+const TERM_ALERT = "#e5484d";
 const subtleRule = () => alpha(INK.hair, "70");
 const tinted = () => INK.blocked !== INK.foreground;
 const softFill = () => (INK.surfaceSubtle === INK.chrome ? INK.surface : INK.surfaceSubtle);
@@ -32,7 +34,7 @@ export default class Spec01Panel extends View {
     this.snoozed = {}; this.snoozeRaw = null; this.snoozeLoaded = false; this.snoozeRev = 0; this.nextWake = null;
     this.openSections = new Set(); this.groupLimits = new Map(); this.confirmWithdraw = null; this.withdrawing = new Set();
     this.loaded = false; this.loading = false; this.dirty = true; this.lastLoad = 0; this.error = null; this.receipt = null;
-    this.expanded = new Set(); this.fullBodies = new Set(); this.reply = null; this.inputs = new Map();
+    this.expanded = new Set(); this.unfolded = new Set(); this.fullBodies = new Set(); this.reply = null; this.inputs = new Map();
     this.search = InputState.new({ placeholder: "Search threads…" });
     this.search.on("change", (_e, cx) => cx.notify());
     if (checking()) return;
@@ -177,6 +179,12 @@ export default class Spec01Panel extends View {
     if (this.expanded.has(threadId)) { this.expanded.delete(threadId); this.historyLimits.delete(threadId); cx.notify(); return; }
     this.expanded.add(threadId);
     if (!this.events.has(threadId) && !this.loadingThreads.has(threadId)) this.loadThread(threadId, cx);
+    cx.notify();
+  }
+  // A compact row (any Threads group but Active) opens into its full card in place; a second click folds it back.
+  toggleUnfold(threadId, cx) {
+    if (this.unfolded.has(threadId)) { this.unfolded.delete(threadId); this.expanded.delete(threadId); this.historyLimits.delete(threadId); }
+    else this.unfolded.add(threadId);
     cx.notify();
   }
   historyLimitOf(threadId) { return this.historyLimits.get(threadId) ?? HISTORY_PAGE; }
@@ -339,7 +347,13 @@ export default class Spec01Panel extends View {
   }
 
   statusBadge(t, custom = null) {
-    const { label, tone } = custom ?? taskStatus(t.status), fill = softFill();
+    const { label, tone, terminal } = custom ?? taskStatus(t.status, t.terminal_status), fill = softFill();
+    if (terminal) {
+      const tip = "Terminal blocked: @" + (t.terminal ?? "?") + " waits on a prompt";
+      if (!INK.clean) return div().id("tb-" + t.thread).flex_none().h(16).px(5).flex().items_center().rounded(3).bg(TERM_ALERT).text_color("#ffffff").text_size(10.5).font_bold().font_family(MONO).tooltip(tip).child(label);
+      return h_flex().id("tb-" + t.thread).flex_none().h(20).px(7).gap(5).rounded(10).items_center().bg(alpha(TERM_ALERT, "24")).border(1).border_color(alpha(TERM_ALERT, "66")).tooltip(tip)
+        .child(div().size(6).flex_none().rounded_full().bg(TERM_ALERT)).child(div().text_size(11).font_semibold().text_color(TERM_ALERT).child(label));
+    }
     if (!INK.clean) return this.meta(label, tone === "blocked" ? INK.blocked : tone === "working" ? INK.working : INK.dim);
     const bg = tone === "blocked" ? (tinted() ? alpha(INK.blocked, "18") : INK.well) : tone === "working" ? (tinted() ? alpha(INK.working, "16") : fill) : fill;
     const fg = tone === "blocked" ? (tinted() ? INK.blocked : INK.foreground) : tone === "working" ? (tinted() ? INK.working : INK.muted) : INK.dim;
@@ -370,13 +384,26 @@ export default class Spec01Panel extends View {
       .when(!pill, (el) => el.hover((s) => s.text_color(INK.foreground))).on_click(stop(onClick)).child(label);
   }
 
+  // One collapsed line for a non-Active Threads card: truncated title, a status dot (its label as tooltip) and a time; click opens the card.
+  foldedRow(c, now, first = false, group = null) {
+    const t = c.thread, r = compactRow(c, group, now), click = (_e, cx) => this.toggleUnfold(t.thread, cx);
+    if (!INK.clean) return h_flex().id("row-" + t.thread).w_full().h(30).px(14).gap(8).items_center().border_b(1).border_color(INK.hair).cursor_pointer().hover((s) => s.bg(INK.hover)).on_click(click)
+      .child(hwLed(r.tone)).child(div().flex_1().min_w(0).truncate().text_size(12.5).child(r.title)).child(this.meta(r.time));
+    return h_flex().id("row-" + t.thread).w_full().h(36).px(18).mt(first ? 2 : 0).gap(8).items_center().cursor_pointer().hover((s) => s.bg(alpha(INK.hover, "55"))).on_click(click)
+      .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(INK.foreground).child(r.title))
+      .child(h_flex().flex_none().items_center().gap(6)
+        .child(div().id("rowdot-" + t.thread).size(6).flex_none().rounded_full().bg(r.tone === "idle" ? INK.dim : INK[r.tone] ?? INK.dim).tooltip(r.label))
+        .child(txt(r.time, 11.5, INK.dim)));
+  }
+
   cleanTaskCard(c, now, first = false, group = null) {
     const { thread: t, event: e, count, matchedHistory } = c, events = this.events.get(t.thread)?.events ?? [];
+    const grp = group ?? c.group ?? null, compact = isCompactGroup(grp);
+    if (compact && !this.unfolded.has(t.thread)) return this.foldedRow(c, now, first, grp);
     const open = this.expanded.has(t.thread), terminal = t.terminal || (e?.role === "worker" ? e.terminal : null);
-    const grp = group ?? c.group ?? null;
     const isStalled = grp === "stalled" && !c.matched;
     const isSnoozed = grp === "snoozed" && Boolean(c.snoozedUntil);
-    const badgeOverride = isSnoozed ? { label: snoozeLeft(c.snoozedUntil, now), tone: "idle" } : grp === "recent" && !String(t.status).startsWith("VERIFIED") ? { label: "Done", tone: "done" } : null;
+    const badgeOverride = cardStatus(c, grp, now);
     const prefix = e ? [postByline(e), ACTION[e.kind] ?? e.kind].filter(Boolean).join(" · ") : "";
     const rawBody = e ? eventBodyText(e) : (t.blocked_reason ? plain(t.blocked_reason) : "");
     const line = isStalled
@@ -397,7 +424,7 @@ export default class Spec01Panel extends View {
         .when(!confirming, (x) => x.child(this.action("wd-" + t.thread, busyWithdraw ? "Withdrawing…" : "Withdraw", (cx) => this.withdrawThread(t, cx), INK.dim, true))))
       .when(isSnoozed, (el) => el.child(this.action("unsnz-" + t.thread, "Unsnooze", (cx) => this.unsnoozeThread(t, cx), tinted() ? INK.accent : INK.foreground, true)));
     return v_flex().id("task-" + t.thread).w_full().px(18).pt(first ? 8 : 16).pb(16).gap(8).cursor_pointer()
-      .hover((s) => s.bg(alpha(INK.hover, "55"))).on_click((_e, cx) => this.toggleExpand(t.thread, cx))
+      .hover((s) => s.bg(alpha(INK.hover, "55"))).on_click((_e, cx) => (compact ? this.toggleUnfold(t.thread, cx) : this.toggleExpand(t.thread, cx)))
       .child(h_flex().items_start().gap(8).w_full()
         .child(div().flex_1().min_w(0).whitespace_normal().text_size(14).line_height("21px").font_semibold().text_color(INK.foreground).child(t.title ?? t.thread))
         .child(h_flex().flex_none().items_center().gap(6).mt(1).child(this.statusBadge(t, badgeOverride)).child(txt(age(t.updated, now), 11.5, INK.dim))))
@@ -418,17 +445,19 @@ export default class Spec01Panel extends View {
   taskCard(c, now, first = false, group = null) {
     if (INK.clean) return this.cleanTaskCard(c, now, first, group);
     const { thread: t, event: e, count, matchedHistory } = c, events = this.events.get(t.thread)?.events ?? [];
+    const grp = group ?? c.group ?? null, compact = isCompactGroup(grp);
+    if (compact && !this.unfolded.has(t.thread)) return this.foldedRow(c, now, first, grp);
     const open = this.expanded.has(t.thread), terminal = t.terminal || (e?.role === "worker" ? e.terminal : null);
-    const grp = group ?? c.group ?? null, isStalled = grp === "stalled" && !c.matched, isSnoozed = grp === "snoozed" && Boolean(c.snoozedUntil);
-    const badgeOverride = isSnoozed ? { label: snoozeLeft(c.snoozedUntil, now), tone: "idle" } : null;
+    const isStalled = grp === "stalled" && !c.matched, isSnoozed = grp === "snoozed" && Boolean(c.snoozedUntil);
+    const badgeOverride = cardStatus(c, grp, now);
     const prefix = e ? [matchedHistory ? "Match " + age(e.ts, now) : null, postByline(e), ACTION[e.kind] ?? e.kind].filter(Boolean).join(" · ") : "";
     const rawBody = e ? eventBodyText(e) : (t.blocked_reason ? plain(t.blocked_reason) : "");
     const line = clip(isStalled ? [`Goal: ${c.goalText || t.title || t.thread}`, c.progressText ? `Last: ${c.progressText}` : null].filter(Boolean).join(" · ") : (prefix ? (rawBody ? `${prefix} · ${rawBody}` : prefix) : rawBody), ROW_CHARS);
     const evUrl = e?.evidence ? evidenceUrl(e.evidence) : null;
     const extraLinks = this.artifactLinks(c.artifacts, "art-" + t.thread, evUrl);
     const confirming = this.confirmWithdraw === t.thread;
-    return v_flex().id("task-" + t.thread).gap(6).w_full().px(14).pt(12).pb(10).border_b(1).border_color(INK.hair).cursor_pointer().hover((s) => s.bg(INK.hover)).on_click((_e, cx) => this.toggleExpand(t.thread, cx))
-      .child(h_flex().items_center().gap(8).w_full().child(hwLed(statusLed(t.status))).child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().child(t.title ?? t.thread)).child(this.statusBadge(t, badgeOverride)).child(this.meta(age(t.updated, now))))
+    return v_flex().id("task-" + t.thread).gap(6).w_full().px(14).pt(12).pb(10).border_b(1).border_color(INK.hair).cursor_pointer().hover((s) => s.bg(INK.hover)).on_click((_e, cx) => (compact ? this.toggleUnfold(t.thread, cx) : this.toggleExpand(t.thread, cx)))
+      .child(h_flex().items_center().gap(8).w_full().child(hwLed(badgeOverride.terminal ? TERM_ALERT : statusLed(t.status))).child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().child(t.title ?? t.thread)).child(this.statusBadge(t, badgeOverride)).child(this.meta(age(t.updated, now))))
       .when(Boolean(line), (el) => el.child(div().w_full().whitespace_normal().text_size(12.5).line_height("19px").text_color(INK.muted).child(line)))
       .when(Boolean(e?.evidence), (el) => el.child(this.evidenceBar(e.evidence, "task-" + t.thread)))
       .when(Boolean(extraLinks), (el) => el.child(extraLinks))
