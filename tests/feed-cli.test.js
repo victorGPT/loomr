@@ -195,12 +195,25 @@ test("hc and rex adapters parse live terminals, send text, and fail soft when th
 test("feed send routes through the runtime and exits 1 with the runtime's reason on failure", async () => {
   const file = tempFile();
   const rt = fakeRuntimes();
-  expect((await feed(file, ["send", "block:9", "hello"], { exec: rt.exec })).out).toBe("sent rex block:9\n");
-  expect((await feed(file, ["send", "t3", "--runtime", "hc", "-"], { exec: rt.exec, input: "from stdin" })).out).toBe("sent hc t3\n");
-  expect(rt.calls.at(-1)).toEqual(["hc", "send", "t3", "from stdin"]);
-  const bad = await feed(file, ["send", "t3", "x"], { exec: async () => ({ code: 11, stdout: "", stderr: "error: t3 has finished" }) });
+  expect((await feed(file, ["send", "block:9", "<hc> hello"], { exec: rt.exec })).out).toBe("sent rex block:9\n");
+  expect((await feed(file, ["send", "t3", "--runtime", "hc", "-"], { exec: rt.exec, input: "<loomr> from stdin" })).out).toBe("sent hc t3\n");
+  expect(rt.calls.at(-1)).toEqual(["hc", "send", "t3", "<loomr> from stdin"]);
+  const bad = await feed(file, ["send", "t3", "<hc> x"], { exec: async () => ({ code: 11, stdout: "", stderr: "error: t3 has finished" }) });
   expect(bad).toMatchObject({ code: 1, err: "send to hc t3 failed: error: t3 has finished" });
-  expect((await feed(file, ["send", "t3", "--runtime", "tmux", "x"])).code).toBe(2);
+  expect((await feed(file, ["send", "t3", "--runtime", "tmux", "<hc> x"])).code).toBe(2);
+});
+
+test("send refuses an agent message without an <hc>/<loomr> envelope (exit 2, runtime never called); envelopes and --raw go through", async () => {
+  const file = tempFile(), rt = fakeRuntimes();
+  for (const text of ["hello", "  please rebase", "<hcx> nope", "x <hc> late"]) {
+    const res = await feed(file, ["send", "t3", text], { exec: rt.exec });
+    expect([text, res.code, res.err]).toEqual([text, 2, "refused: agent-to-agent message must start with <hc> or <loomr> (pass --raw for raw input)"]);
+  }
+  expect((await feed(file, ["send", "t3", "-"], { exec: rt.exec, input: "from stdin" })).code).toBe(2);
+  expect(rt.calls).toEqual([]);
+  for (const text of ["<hc> rebase", "<hc from=t2> x", "  <loomr> T1 decision: B", "<LOOMR>x"]) expect((await feed(file, ["send", "t3", text], { exec: rt.exec })).out).toBe("sent hc t3\n");
+  expect((await feed(file, ["send", "--raw", "t3", "plain human text"], { exec: rt.exec })).out).toBe("sent hc t3\n");
+  expect(rt.calls.filter((c) => c[1] === "send").map((c) => c[3])).toEqual(["<hc> rebase", "<hc from=t2> x", "  <loomr> T1 decision: B", "<LOOMR>x", "plain human text"]);
 });
 
 test("VERIFIED is a fact about a head: later verifies of other heads keep it, a later failing verify of the same head drops it", () => {
@@ -844,13 +857,13 @@ test("ls --ready and ls --stale filter ready queue and stale threads accurately"
 
 test("send auto-logs a reply to the bound active thread unless --raw is set", async () => {
   const ctx = await repoWithThread("SEND-LOG");
-  const logged = await run(["send", ctx.terminal, "please add test"], { env: { FEED_FILE: ctx.file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" }, exec: ctx.fake.exec });
+  const logged = await run(["send", ctx.terminal, "<hc> please add test"], { env: { FEED_FILE: ctx.file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" }, exec: ctx.fake.exec });
   expect(logged.code).toBe(0);
   expect(logged.out).toContain("logged ");
   expect(logged.out).toContain("SEND-LOG");
   const evs1 = await readEvents(ctx.file);
   expect(evs1.at(-1).kind).toBe("reply");
-  expect(evs1.at(-1).body).toBe("please add test");
+  expect(evs1.at(-1).body).toBe("<hc> please add test");
   const raw = await run(["send", "--raw", ctx.terminal, "panel raw"], { env: { FEED_FILE: ctx.file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" }, exec: ctx.fake.exec });
   expect(raw.code).toBe(0);
   expect(raw.out).not.toContain("logged ");

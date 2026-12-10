@@ -595,7 +595,7 @@ export async function liveTerminals(snapshots, env, exec) {
 let guardMod;
 async function runGuard(rest, { env, stdin, now, exec }) {
   const file = env.FEED_FILE || DEFAULT_FILE, home = env.HOME ?? "";
-  if ((!rest.length || (rest.length === 1 && (rest[0] === "stop" || rest[0] === "brief"))) && !existsSync(dirname(file) + "/orchestrators")) return { code: 0, out: "" };
+  if (((!rest.length && !env.HC_TERMINAL_ID) || (rest.length === 1 && (rest[0] === "stop" || rest[0] === "brief"))) && !existsSync(dirname(file) + "/orchestrators")) return { code: 0, out: "" };
   guardMod ??= await import("./guard.js");
   const parsed = rest.length ? parseArgv(rest) : { values: {}, positionals: [] };
   if (parsed.values.help) return { code: 0, out: USAGE + "\n" };
@@ -835,6 +835,8 @@ export async function run(argv, deps = {}) {
   }
   if (command === "send") {
     const target = positionals[0] || usage("send needs <terminal>"), text = (await textArg(positionals[1], stdin)) || usage("send needs a text (or -)");
+    guardMod ??= await import("./guard.js");
+    if (!v.raw && !guardMod.ENVELOPE.test(text)) throw new Exit(2, "refused: agent-to-agent message must start with <hc> or <loomr> (pass --raw for raw input)");
     const name = pickRuntime(target, v.runtime), sent = await makeRuntime(name, { env, exec }).send(target, text);
     if (!sent.ok) throw new Exit(1, `send to ${name} ${target} failed: ${sent.note}`);
     let logged = "";
@@ -853,6 +855,6 @@ export async function main(argv, deps) {
 }
 if (import.meta.main) {
   const a = process.argv.slice(2);
-  if (a[0] === "guard" && (a.length === 1 || (a.length === 2 && (a[1] === "stop" || a[1] === "brief"))) && !existsSync(dirname(process.env.FEED_FILE || DEFAULT_FILE) + "/orchestrators")) process.exit(0);
+  if (a[0] === "guard" && ((a.length === 1 && !process.env.HC_TERMINAL_ID) || (a.length === 2 && (a[1] === "stop" || a[1] === "brief"))) && !existsSync(dirname(process.env.FEED_FILE || DEFAULT_FILE) + "/orchestrators")) process.exit(0);
   main(a).then((code) => { process.exitCode = code; });
 }

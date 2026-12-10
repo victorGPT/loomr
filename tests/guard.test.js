@@ -3,7 +3,7 @@ import { mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../cli/feed.js";
-import { hook, verdict, bashTargets, install, asksHuman, isOrchestrator, HOOK_MATCHER, BRIEF_MATCHER } from "../cli/guard.js";
+import { hook, verdict, bashTargets, bareHcSend, install, asksHuman, isOrchestrator, HOOK_MATCHER, BRIEF_MATCHER } from "../cli/guard.js";
 
 const box = () => {
   const home = mkdtempSync(join(tmpdir(), "guard-home-"));
@@ -13,8 +13,8 @@ const box = () => {
   return { home, repo, feed: join(home, "state", "feed-v2.jsonl") };
 };
 
-async function cli(b, args, input = "") {
-  const env = { HOME: b.home, FEED_FILE: b.feed, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" };
+async function cli(b, args, input = "", extra = {}) {
+  const env = { HOME: b.home, FEED_FILE: b.feed, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", ...extra };
   try { return { ...(await run(args, { env, stdin: () => input })), err: "" }; } catch (err) { return { code: err.exit ?? 2, out: "", err: err.message }; }
 }
 
@@ -104,6 +104,35 @@ test("bashTargets ignores heredoc bodies and quoted prose, keeps real targets", 
   expect(bashTargets("cat > a.js <<EOF\nx\nEOF")).toEqual(["a.js"]);
   expect(bashTargets("cmd 2>/dev/null >&2")).toEqual(["/dev/null"]);
   expect(verdict({ tool_name: "Bash", cwd: "/", tool_input: { command: "echo > ~/proj/a.js" } }, "/nohome")).toBeNull();
+});
+
+const bareSends = ['hc send t1 hello', 'hc send t1 "please rebase"', "hc send t1 'ok go'", 'cd x && hc send --if idle t1 "hi" 2>&1 | tail -1', 'FOO=1 /opt/bin/hc send t1 "hi $X"'];
+const envelopedSends = ['hc send t1 "<hc> please rebase"', "hc send t1 '<loomr> T1 decision: B'", 'hc send t1 "<hc from=t2> x"', 'hc send --from t2 t1 "plain"', 'hc send --from=t2 t1 plain', "hc send --help", "hc send -h",
+  "hc send t1 -", "echo hi | hc send t1 -", 'hc send t1 "$MSG"', 'git commit -m "hc send t1 hi"', "echo 'hc send t1 hi'", "cat <<'EOF'\nhc send t1 hi\nEOF", "# hc send t1 hi\ngit status", "hc ls --json", "loomr send t1 hi"];
+
+test("bareHcSend: inline unwrapped hc send trips; envelopes, --from, --help, stdin, expansions and quoted prose pass", () => {
+  for (const c of bareSends) expect([c, bareHcSend(c)]).toEqual([c, true]);
+  for (const c of envelopedSends) expect([c, bareHcSend(c)]).toEqual([c, false]);
+});
+
+test("envelope gate: inside an hc terminal a bare hc send exits 2 for workers and orchestrators; enveloped sends and non-hc shells pass", async () => {
+  const b = box(), hcEnv = { HC_TERMINAL_ID: "t7" };
+  const bash = (command, extra) => call(b, "Bash", { command }, extra);
+  for (const c of bareSends) {
+    const worker = await cli(b, ["guard"], bash(c), hcEnv);
+    expect([c, worker.code]).toEqual([c, 2]);
+    expect(worker.err).toBe('blocked: hc send between agents must start with <hc> or <loomr> (or pass --from). Retry with "<hc> ..."');
+    expect((await cli(b, ["guard"], bash(c, { agent_id: "sub1" }), hcEnv)).code).toBe(2);
+    expect((await cli(b, ["guard"], bash(c))).code).toBe(0); // not an hc terminal: untouched
+  }
+  for (const c of envelopedSends) expect([c, (await cli(b, ["guard"], bash(c), hcEnv)).code]).toEqual([c, 0]);
+  await cli(b, ["guard", "on", "--session", "t7"]);
+  for (const c of bareSends) {
+    const orch = await cli(b, ["guard"], bash(c), hcEnv);
+    expect([c, orch.code, orch.err]).toEqual([c, 2, 'blocked: hc send between agents must start with <hc> or <loomr> (or pass --from). Retry with "<hc> ..."']);
+  }
+  for (const c of envelopedSends) expect([c, (await cli(b, ["guard"], bash(c), hcEnv)).code]).toEqual([c, 0]);
+  expect((await cli(b, ["guard"], bash("echo x > cli/a.js"), hcEnv)).err).toContain("loomr post"); // the write guard still applies after it
 });
 
 test("install registers PreToolUse + Stop + SessionStart(compact|clear) once each, keeps other hooks, replaces older loomr guard entries", async () => {
@@ -206,6 +235,19 @@ test("compiled binary: non-orchestrator pass path median < 15ms", async () => {
   const median = times.sort((x, y) => x - y)[12];
   console.log("guard pass path median " + median.toFixed(1) + "ms");
   expect(median).toBeLessThan(15);
+  const hcEnv = { ...env, HC_TERMINAL_ID: "t7" }, wrapped = Buffer.from(call(b, "Bash", { command: 'hc send t1 "<hc> rebase onto main"' }));
+  const hcTimes = [];
+  for (let i = 0; i < 25; i++) {
+    const t0 = performance.now();
+    const r = Bun.spawnSync([bin, "guard"], { stdin: wrapped, env: hcEnv });
+    hcTimes.push(performance.now() - t0);
+    expect(r.exitCode).toBe(0);
+  }
+  const hcMedian = hcTimes.sort((x, y) => x - y)[12];
+  console.log("guard hc-terminal envelope pass path median " + hcMedian.toFixed(1) + "ms");
+  expect(hcMedian).toBeLessThan(15);
+  const bare = Bun.spawnSync([bin, "guard"], { stdin: Buffer.from(call(b, "Bash", { command: "hc send t1 rebase onto main" })), env: hcEnv });
+  expect([bare.exitCode, bare.stderr.toString()]).toEqual([2, 'feed: blocked: hc send between agents must start with <hc> or <loomr> (or pass --from). Retry with "<hc> ..."\n']);
   await cli(b, ["guard", "on", "--session", "S1"]);
   const blocked = Bun.spawnSync([bin, "guard"], { stdin: input, env });
   expect(blocked.exitCode).toBe(2);

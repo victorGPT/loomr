@@ -29,9 +29,11 @@ export function isRepoCode(path, home) {
   return false;
 }
 
+const HEREDOC = /<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2(?=\n|$)/g;
+
 export function bashTargets(command) {
   const s = command
-    .replace(/<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2(?=\n|$)/g, "")
+    .replace(HEREDOC, "")
     .replace(/(["'])(.*?)\1/g, (_, q, body) => (/[\s<>|;&]/.test(body) ? q + q : body));
   const out = [...s.matchAll(/(?:^|[^<>])(?:&|\d)?>>?\|?\s*([^\s;|&<>()]+)/g)].map((m) => m[1]);
   for (const seg of s.split(/[;|&\n]+/)) {
@@ -41,6 +43,71 @@ export function bashTargets(command) {
     if (cmd === "tee" || (/^(sed|gsed|perl|ruby)$/.test(cmd) && args.some((a) => /^-[a-zA-Z]*i/.test(a)))) out.push(...args.filter((a) => !a.startsWith("-")));
   }
   return out;
+}
+
+// Agent-to-agent envelope: Orch mode folds a message that starts with <hc> / <hc ...> / <loomr> into its quiet chip.
+export const ENVELOPE = /^\s*<(hc|loomr)(\s|>)/i;
+export const ENVELOPE_REASON = 'blocked: hc send between agents must start with <hc> or <loomr> (or pass --from). Retry with "<hc> ..."';
+
+// The simple commands in a Bash command line as arrays of words, quotes removed. Heredoc bodies and # comments are
+// dropped, redirections and their targets skipped, and ; | & ( ) newline split commands, so quoted prose
+// (git commit -m "hc send t1 x") stays one word. A word that starts with a $ or ` expansion is null: not inspectable.
+export function shellCommands(command) {
+  const s = command.replace(HEREDOC, "").replace(/\\\n/g, " "), cmds = [];
+  let words = [], w = null, dyn = false, skip = false;
+  const add = (t, expands = false) => { if ((w ?? "") === "" && expands) dyn = true; w = (w ?? "") + t; };
+  const end = () => { if (w !== null && !skip) words.push(dyn ? null : w); if (w !== null) skip = false; w = null; dyn = false; };
+  const split = () => { end(); skip = false; if (words.length) cmds.push(words); words = []; };
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "'") { const j = s.indexOf("'", i + 1), k = j < 0 ? s.length : j; add(s.slice(i + 1, k)); i = k; }
+    else if (c === '"') {
+      if (w === null) w = "";
+      let j = i + 1;
+      for (; j < s.length && s[j] !== '"'; j++) {
+        if (s[j] === "\\" && j + 1 < s.length && '"\\$`'.includes(s[j + 1])) add(s[++j]);
+        else add(s[j], s[j] === "$" || s[j] === "`");
+      }
+      i = j;
+    }
+    else if (c === "\\") { add(s[i + 1] ?? ""); i++; }
+    else if (c === "#" && w === null) { const j = s.indexOf("\n", i); i = (j < 0 ? s.length : j) - 1; }
+    else if (c === "\n") split();
+    else if (/\s/.test(c)) end();
+    else if (c === "<" || c === ">" || (c === "&" && s[i + 1] === ">")) {
+      if (w !== null && /^\d+$/.test(w) && !dyn) { w = null; } else end();
+      while (/[<>&|]/.test(s[i + 1] ?? "")) i++;
+      skip = true;
+    }
+    else if (";|&()".includes(c)) split();
+    else add(c, c === "$" || c === "`");
+  }
+  split();
+  return cmds;
+}
+
+// True when the command line runs `hc send <t> <text>` whose text is inline, inspectable and not in an envelope.
+// Passes --help/-h, --from, a text on stdin (none or -), and a text that starts with an expansion.
+export function bareHcSend(command) {
+  for (const words of shellCommands(command)) {
+    const at = words.findIndex((x) => x === null || !/^(sudo|env|command|exec|nohup|time|\w+=.*)$/.test(x));
+    if (at < 0 || words[at] === null || !/(^|\/)hc$/.test(words[at])) continue;
+    const args = words.slice(at + 1), sub = args.findIndex((x) => x === null || !x.startsWith("-"));
+    if (sub < 0 || args[sub] !== "send") continue;
+    const pos = [];
+    let help = false, from = false;
+    for (let i = sub + 1, rest = false; i < args.length; i++) {
+      const a = args[i];
+      if (rest || a === null || a === "-" || !a.startsWith("-")) { pos.push(a); continue; }
+      if (a === "--") rest = true;
+      else if (a === "--help" || a === "-h") help = true;
+      else if (a === "--from" || a.startsWith("--from=")) from = true;
+      else if (a === "--if" || a === "--timeout") i++;
+    }
+    if (help || from || pos.length < 2 || pos[1] === null || pos[1] === "-") continue;
+    if (!ENVELOPE.test(pos.slice(1).join(" "))) return true;
+  }
+  return false;
 }
 
 export function verdict(input, home) {
@@ -60,7 +127,16 @@ function armed(text, feedFile, env) {
   return (isOrchestrator(feedFile, input.session_id) || isOrchestrator(feedFile, env.HC_TERMINAL_ID) || isOrchestrator(feedFile, env.REX_BLOCK)) ? input : null;
 }
 
-export const hook = (text, feedFile, home, env = {}) => { const i = armed(text, feedFile, env); return i && verdict(i, home); };
+// Inside an hc terminal (workers and orchestrators alike, armed or not) a bare agent-to-agent `hc send` is refused first.
+export function envelopeVerdict(text, env = {}) {
+  if (!env.HC_TERMINAL_ID || !/\bhc\b[\s\S]*\bsend\b/.test(text)) return null;
+  let input;
+  try { input = JSON.parse(text); } catch { return null; }
+  const cmd = input?.tool_name === "Bash" ? input.tool_input?.command : null;
+  return typeof cmd === "string" && bareHcSend(cmd) ? ENVELOPE_REASON : null;
+}
+
+export const hook = (text, feedFile, home, env = {}) => { const e = envelopeVerdict(text, env); if (e) return e; const i = armed(text, feedFile, env); return i && verdict(i, home); };
 
 export async function stopHook(text, feedFile, env, now, load) {
   const input = armed(text, feedFile, env);
