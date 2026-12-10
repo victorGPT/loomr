@@ -1,5 +1,6 @@
 import { openSync, closeSync, readSync, writeSync, readFileSync, statSync, mkdirSync, existsSync, writeFileSync, renameSync, appendFileSync } from "node:fs";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
+import { enqueueNotification, serveAlive } from "./notify-queue.js";
 import { pinArtifacts, hrefOf, clip, oneLine, buildOkr, markOf, isLive, isReady, isStale } from "../mods/spec01-panel/panel.js";
 
 export { pinArtifacts, hrefOf, clip };
@@ -741,7 +742,17 @@ export async function run(argv, deps = {}) {
         ? [target.dispatcher_terminal, null, `<loomr> ${target.thread} evidence ready (${clip(evidence?.summary || body, 80)}) · loomr show ${target.thread}`]
         : v.kind === "decision" && target.terminal ? [target.terminal, target.runtime, `<loomr> ${target.thread} decision: ${clip(body, 120)} · loomr show ${target.thread}`] : [];
       if (to && to !== terminal) {
-        try { const rt = makeRuntime(rtName ?? runtimeOf(to), { env, exec }); if ((await rt.isLive(to)) && (await rt.send(to, msg)).ok) return { code: 0, out: done.out + `notified ${to}\n` }; } catch {}
+        try {
+          const rt = makeRuntime(rtName ?? runtimeOf(to), { env, exec }), live = await rt.liveStatus();
+          if (live.has(to)) {
+            // Interrupt-free: an orchestrator mid-turn gets the evidence later, merged, from serve's flush (cli/notify-queue.js).
+            if (v.kind === "evidence" && live.get(to) === "working" && serveAlive(file)) {
+              enqueueNotification(file, { to, runtime: rt.name, thread: target.thread, summary: clip(evidence?.summary || body, 80), msg });
+              return { code: 0, out: done.out + `queued ${to} (working)\n` };
+            }
+            if ((await rt.send(to, msg)).ok) return { code: 0, out: done.out + `notified ${to}\n` };
+          }
+        } catch {}
       }
     }
     return done;

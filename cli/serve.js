@@ -1,6 +1,7 @@
 import { basename, dirname } from "node:path";
 import { readEvents, feedStamp, foldThreads, withStatus, sortThreads, okrView, liveCandidates, liveTerminals, fullBody, relTime, run, DEFAULT_FILE } from "./feed.js";
 import { makeRuntime, spawnExec } from "./runtime.js";
+import { flushNotifyQueue, writeServePid, clearServePid } from "./notify-queue.js";
 import { chatHub, REPO_RE } from "./chat.js";
 import { guardedTerminals } from "./guard.js";
 import { firstLine } from "../mods/spec01-panel/panel.js";
@@ -219,15 +220,25 @@ export function handler({ env = process.env, exec, chat } = {}) {
   };
 }
 
-export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle } = {}) => {
+export const NOTIFY_FLUSH_MS = 2000;
+export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue } = {}) => {
   const file = env.FEED_FILE || DEFAULT_FILE;
   chat ??= defaultChat(file, env, exec);
   const watch = () => readEvents(file).then(chat.watch, () => {}), nudgedMap = new Map();
   watch();
   const timers = [setInterval(watch, 3000)];
   if (nudgeEveryMs > 0) timers.push(setInterval(() => Promise.resolve().then(() => nudge({ file, env, exec, chat, now: Date.now(), nudgedMap })).catch(() => {}), nudgeEveryMs));
+  if (notifyFlushMs > 0) {
+    let flushing = false;
+    timers.push(setInterval(() => {
+      if (flushing) return;
+      flushing = true;
+      Promise.resolve().then(() => flush({ file, env, exec, now: Date.now() })).catch(() => {}).finally(() => { flushing = false; });
+    }, notifyFlushMs));
+  }
   for (const t of timers) t.unref?.();
   const server = Bun.serve({ hostname: host, port, idleTimeout: 0, fetch: handler({ env, exec, chat }) }), stop = server.stop.bind(server);
-  server.stop = (...a) => { for (const t of timers) clearInterval(t); return stop(...a); };
+  try { writeServePid(file); } catch {}
+  server.stop = (...a) => { for (const t of timers) clearInterval(t); clearServePid(file); return stop(...a); };
   return server;
 };
