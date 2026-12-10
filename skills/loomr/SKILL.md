@@ -20,3 +20,4 @@ loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option "<A>" -
 ```
 
 不建吃灰散票：顺手发现的小问题当场修掉并加回归测试，或记进 `nmem` / 本线程 `reply`。
+非阻塞环境或工具异常跑 `harness-friction --tool <名> "<现象>"` 记账后继续；留意 `show`/`reply` 回显的运行时长与 1h cache TTL 节奏。

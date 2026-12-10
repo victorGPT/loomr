@@ -1546,4 +1546,43 @@ test("dispatch --launch hands the worker its same-repo parent/needs/sibling door
   expect(promptOf(0)).toBe(firstPrompt("SHIP-IT", DEFAULT_ACCEPT) + "\n相关线程（按需 loomr show <ID>）：\n- [parent] EPIC：Epic\n- [needs] SCHEMA：Schema first\n- [sibling] SIB-OK：Done sibling");
   expect(promptOf(0)).not.toContain("SECRET-PARENT-BODY");
   expect(promptOf(1)).toBe(firstPrompt("ALONE", DEFAULT_ACCEPT));
+  expect(promptOf(1)).toContain("harness-friction --tool");
+});
+
+test("worker clock: FEED_THREAD worker gets wall-clock, elapsed, idle and 1h cache-TTL pacing on show and reply; orchestrator and other threads stay unchanged", async () => {
+  const file = tempFile();
+  const t0 = Date.parse("2026-12-10T10:00:00.000Z");
+  await feed(file, ["post", "--repo", "app", "--title", "Timed task", "--thread", "TIMED"], { now: t0 });
+  await feed(file, ["post", "--repo", "app", "--title", "Other task", "--thread", "OTHER"], { now: t0 });
+  await feed(file, ["dispatch", "TIMED", "--worker", "w1", "--terminal", "t9", "--accept", "ship"], { now: t0 });
+
+  const workerCall = (args, now) => run(args, {
+    env: { FEED_FILE: file, FEED_THREAD: "TIMED", FEED_AUTHOR: "w1", FEED_TERMINAL: "t9", FEED_LIVE: "t9", LOOM_NO_NOTIFY: "1" },
+    exec: fakeRuntimes().exec,
+    stdin: () => "",
+    now,
+  });
+
+  // Orchestrator show (no FEED_THREAD): no clock line.
+  const orchShow = await feed(file, ["show", "TIMED"], { live: "t9", now: t0 + 25 * 60e3 });
+  expect(orchShow.out).not.toContain("clock ");
+
+  // Worker show on another thread: no clock line.
+  const otherShow = await workerCall(["show", "OTHER"], t0 + 25 * 60e3);
+  expect(otherShow.out).not.toContain("clock ");
+
+  // Worker show at +25m: prints clock + elapsed 25m + idle 25m right above cursor line, no cache-ttl warning yet.
+  const show25 = (await workerCall(["show", "TIMED"], t0 + 25 * 60e3)).out.trim().split("\n");
+  expect(show25.at(-1)).toMatch(/^cursor e/);
+  expect(show25.at(-2)).toBe("clock 2026-12-10T10:25:00.000Z · elapsed 25m · idle 25m");
+
+  // Worker reply at +65m (idle 65m >= 45m): echoes clock with 1h5m elapsed, 1h5m prior idle, and cache-ttl nudge.
+  const rep65 = await workerCall(["reply", "TIMED", "--kind", "progress", "halfway"], t0 + 65 * 60e3);
+  const repLines = rep65.out.trim().split("\n");
+  expect(repLines[0]).toMatch(/^ok e\S+ TIMED$/);
+  expect(repLines[1]).toBe("clock 2026-12-10T11:05:00.000Z · elapsed 1h5m · idle 1h5m · cache-ttl 接近 1h，注意补 progress 或收口");
+
+  // Worker show 30s after that reply: elapsed is 1h5m, idle resets to <1m, cache-ttl warning clears.
+  const showAfter = (await workerCall(["show", "TIMED"], t0 + 65.5 * 60e3)).out.trim().split("\n");
+  expect(showAfter.at(-2)).toBe("clock 2026-12-10T11:05:30.000Z · elapsed 1h5m · idle <1m");
 });
