@@ -4,6 +4,9 @@
 // filters Threads by search,
 // asserts zero horizontal overflow / zero right-edge clipping / zero bounding-box overlap at 1440px, 1080px, 1040px and 390px,
 // opens light-first (Flockbook paper) even under a dark system, toggles light/dark themes, and fails on any console error or page error. Screenshots land in argv[2] (default /tmp/loomr-web-deliv-shots).
+// Chat: alpha has two live Herdr orchestrators (t1 agy, guarded; t2 claude), so the Chat tab reads /api/orch/list, polls
+// /api/orch/feed (ETag 304s) for the faked flockbook-modfeed rows, folds quiet chips, sends via /api/orch/send (hc send) and
+// switches capsules; a second server whose hc lists no orchestrator proves the fallback to the local /api/chat/* session.
 // Uses Playwright's cached chrome-headless-shell (never the user's Chrome, so no keychain prompt); CHROME_PATH overrides.
 import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
@@ -12,6 +15,7 @@ import { chromium } from "playwright-core";
 import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 import { chatHub, spawnAgent } from "../cli/chat.js";
+import { setRole } from "../cli/guard.js";
 
 const out = process.argv[2] ?? "/tmp/loomr-web-deliv-shots";
 mkdirSync(out, { recursive: true });
@@ -19,10 +23,12 @@ const dir = mkdtempSync(join(tmpdir(), "loomr-web-feed-"));
 const file = join(dir, "feed-v2.jsonl");
 const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", FEED_LIVE: "t6,t7,t9" };
 // The server reads liveness and runtime status from the hc fixture (no FEED_LIVE), so terminal_status reaches the page.
-const { FEED_LIVE: _seedOnly, ...serveEnv } = env;
+const MODFEED = "/fake/flockbook-modfeed";
+const { FEED_LIVE: _seedOnly, ...seedless } = env, serveEnv = { ...seedless, FLOCKBOOK_MODFEED: MODFEED };
 const TERM = "$ bun test\nbun test v1.4.4\n\ntests/serve.test.js:\n✓ GET / serves the built web/dist page whole\n✓ POST /api/reply sends to the live terminal first\n\n 158 pass\n 0 fail\nRan 158 tests across 13 files. [5.31s]\n$ ";
 const HC = { terminals: [
-  { address: "t1", agent: "antigravity", cwd: "/Users/me/alpha", state: "live", status: "working", turn: 40, where: "alpha / 1" },
+  { address: "t1", agent: "antigravity", cwd: "/Users/me/alpha", state: "live", status: "idle", turn: 40, where: "alpha / 1" },
+  { address: "t2", agent: "claude-code", cwd: "/Users/me/alpha", state: "live", status: "working", turn: 7, where: "alpha / 6" },
   { address: "t9", name: "claude-web-ui", agent: "claude-code", parent: "t1", cwd: "/Users/me/alpha-web-ui", state: "live", status: "working", turn: 12, where: "alpha / web-ui" },
   { address: "t8", name: "vite-dev", agent: "node", parent: "t9", cwd: "/Users/me/alpha-web-ui/web", state: "live", turn: 0, where: "alpha / web-ui" },
   { address: "t6", name: "claude-web-perm", agent: "claude-code", parent: "t1", cwd: "/Users/me/alpha-web-perm", state: "live", status: "blocked", turn: 4, where: "alpha / 5" },
@@ -31,7 +37,44 @@ const HC = { terminals: [
   { address: "t4", name: "beta-docs", agent: "claude-code", cwd: "/Users/me/beta", state: "live", status: "done", turn: 2, where: "beta / 1" },
   { address: "t3", agent: "claude-code", cwd: "/Users/me/alpha", state: "exited", where: "alpha / 4" },
 ] };
-const exec = async (cmd) => (cmd[1] === "read" ? { code: 0, stdout: TERM, stderr: "" } : cmd[1] === "ls" ? { code: 0, stdout: JSON.stringify(HC), stderr: "" } : { code: 0, stdout: "", stderr: "" });
+// The live orchestrators' structured conversations, as flockbook-modfeed would stream them; hc send to one appends the turn
+// and its answer, like the real orchestrator replying in Herdr. t4 (beta) is live but unknown to modfeed: an error row.
+const O_WEB = "## O-WEB 进展\n\n- **WEB-UI** LIVE @t9：四格已接上，正在调暗色边框\n- **WEB-DIST** 待你拍板：产物是否入库（推荐提交 `web/dist/index.html`）\n- **WEB-API** ✓ 已验证\n\n```sh\nloomr okr --repo alpha\n```\n\n详见 [预览](https://example.com/loomr)。";
+const ORCH_ROWS = {
+  t1: [
+    { id: "u1", k: "user", text: "O-WEB 现在进展怎么样？", ts: 1 },
+    { id: "tl1", k: "tools", ts: 2, chips: [{ text: "Read 2 files", calls: [{ name: "Read" }, { name: "Read" }] }, { text: "Bash", calls: [{ name: "Bash" }] }] },
+    { id: "n1", k: "user", from: "t9 worker", text: "<loomr> WEB-UI evidence ready (bun run build exit 0)", ts: 3 },
+    { id: "n2", k: "user", text: "<hc> t9 finished", ts: 4 },
+    { id: "a1", k: "assistant", text: O_WEB, ts: 5 },
+    { id: "f-a1", k: "footer", text: "16:22 · Worked 50s · 5 tools" },
+  ],
+  t2: [
+    { id: "v1", k: "user", text: "t2 这边只盯 beta 的文档", ts: 1 },
+    { id: "b1", k: "assistant", text: "好的，t2 的独立会话：只看 **BETA-DOCS**。", ts: 2 },
+    { id: "f-b1", k: "footer", text: "15:02 · Worked 8s" },
+  ],
+};
+const sends = [];
+const jsonl = (xs) => xs.map((x) => JSON.stringify(x)).join("\n") + "\n";
+const modfeed = (t) => ORCH_ROWS[t]
+  ? { code: 0, stdout: jsonl([{ type: "header", cmd: "feed", protocol: 1 }, ...ORCH_ROWS[t].map((r) => ({ type: "row", ...r })), { type: "end", ok: true }]), stderr: "" }
+  : { code: 1, stdout: jsonl([{ type: "error", code: "no-terminal", message: "no terminal " + t + " in herdr-core" }]), stderr: "" };
+const orchSend = (t, text) => {
+  const rows = ORCH_ROWS[t], n = rows?.length;
+  // loomr's own evidence/idle notes (the notify queue flushes them to an idle orchestrator) are handled quietly
+  if (/^\s*<(loomr|hc)>/.test(text)) return rows?.push({ id: "n" + n, k: "user", text, ts: n }, { id: "t" + n, k: "tools", ts: n, calls: [{ name: "Bash" }] });
+  sends.push([t, text]);
+  if (rows) rows.push({ id: "u" + n, k: "user", text, ts: n }, { id: "t" + n, k: "tools", ts: n, calls: [{ name: "Read" }] }, { id: "a" + n, k: "assistant", text: "收到：" + text, ts: n + 1 }, { id: "f" + n, k: "footer", text: "16:30 · Worked 3s · 1 tool" });
+};
+const hcExec = (hc) => async (cmd) => {
+  if (cmd[0] === MODFEED) return modfeed(cmd[cmd.indexOf("--terminal") + 1]);
+  if (cmd[0] === "hc" && cmd[1] === "send" && cmd.length === 4 && ORCH_ROWS[cmd[2]]) orchSend(cmd[2], cmd[3]);
+  return cmd[1] === "read" ? { code: 0, stdout: TERM, stderr: "" } : cmd[1] === "ls" ? { code: 0, stdout: JSON.stringify(hc), stderr: "" } : { code: 0, stdout: "", stderr: "" };
+};
+const exec = hcExec(HC);
+// Same desk without any live top-level agent: Chat falls back to the local /api/chat/* orchestrator.
+const execLocal = hcExec({ terminals: HC.terminals.filter((t) => t.parent || t.agent === "zsh") });
 const feed = async (args, input = "", as = {}) => {
   const r = await run(args, { env: { ...env, ...as }, exec, stdin: () => input });
   if (r.code !== 0) throw new Error("seed " + args.join(" ") + ": " + (r.err || r.out));
@@ -83,8 +126,12 @@ writeFileSync(join(dir, "chat", "alpha.jsonl"), [
 
 const chat = chatHub({ dir: join(dir, "chat"), env: { ...process.env, FAKE_LOG: join(dir, "stdin.log") }, cwdOf: () => dir, brief: async () => "",
   spawn: (argv, opts) => spawnAgent(["bun", join(import.meta.dir, "../tests/fake-agent.js"), ...argv.slice(1)], opts) });
+// t1 is the guarded orchestrator: it leads the capsules although t2 is the one working.
+setRole(file, "S-guard", true, { terminal: "t1", agent: "antigravity", repo: "alpha" });
 const server = serve({ port: 0, env: serveEnv, exec, chat });
 const base = "http://127.0.0.1:" + server.port;
+const serverLocal = serve({ port: 0, env: serveEnv, exec: execLocal, chat });
+const baseLocal = "http://127.0.0.1:" + serverLocal.port;
 
 const cache = join(homedir(), process.platform === "darwin" ? "Library/Caches/ms-playwright" : ".cache/ms-playwright");
 const shell = existsSync(cache) && readdirSync(cache).filter((d) => d.startsWith("chromium_headless_shell-")).sort().at(-1);
@@ -96,13 +143,15 @@ const errors = [];
 const checks = [];
 const check = (name, ok) => { checks.push([name, ok]); console.log((ok ? "PASS " : "FAIL ") + name); };
 // theme: "dark" stores the header toggle's choice before load; the page is light-first and never follows a dark system.
-const open = async ({ theme, ...opts }) => {
+const feedStatus = [];
+const open = async ({ theme, url = base, ...opts }) => {
   const ctx = await browser.newContext({ deviceScaleFactor: 2, ...opts });
   if (theme) await ctx.addInitScript((m) => localStorage.setItem("loomr.theme", m), theme);
   const page = await ctx.newPage();
   page.on("console", (m) => { if (m.type() === "error") errors.push("console: " + m.text()); });
   page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
-  await page.goto(base);
+  page.on("response", (r) => { if (r.url().includes("/api/orch/feed")) feedStatus.push(r.status()); });
+  await page.goto(url);
   return page;
 };
 // Polls a textarea's value: the quote lands one React commit after the click.
@@ -241,10 +290,59 @@ try {
     await assertSingleLineChrome(page);
     await assertLongDecisionGeometry(page, "WEB-GPU");
   });
-  await step("chat send streams the orchestrator's reply", async () => {
+  const chatPane = page.locator('section[aria-label="Orch chat"]');
+  await step("Chat connects to alpha's live Herdr orchestrators: guarded t1 first, t1 · agy / t2 · claude capsules, no claude|agy + New", async () => {
+    await page.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
+    const caps = (await chatPane.getByRole("radiogroup", { name: "Live orchestrator" }).getByRole("radio").allInnerTexts()).map((t) => t.trim());
+    if (caps.join("|") !== "t1 · agy|t2 · claude") throw new Error("capsules are " + caps.join("|"));
+    if ((await chatPane.getByRole("radio", { name: "t1 · agy" }).getAttribute("aria-checked")) !== "true") throw new Error("t1 not picked");
+    if (await chatPane.getByRole("radiogroup", { name: "Orch agent" }).count()) throw new Error("claude|agy switch still shown");
+    if (await chatPane.getByRole("button", { name: "New" }).count()) throw new Error("New session button still shown");
+    if ((await chatPane.locator("[data-chat-status]").innerText()).trim() !== "Live") throw new Error("status should read Live for an idle orchestrator");
+    await page.locator("[data-orchestrator]").getByText("t1 · agy").waitFor();
+  });
+  await step("Herdr rows render as one conversation: user bubble, Markdown answer, quiet chip that expands, footer timestamp", async () => {
+    await chatPane.locator('[data-row="user"]').getByText("O-WEB 现在进展怎么样？").waitFor();
+    await chatPane.locator('[data-row="assistant"] h2').getByText("O-WEB 进展").waitFor();
+    const chip = chatPane.locator('[data-quiet="quiet-tl1"] button');
+    if ((await chip.innerText()).trim() !== "2 notes · 3 quiet tool calls") throw new Error("quiet chip reads " + (await chip.innerText()));
+    if (await chatPane.getByText("WEB-UI evidence ready").count()) throw new Error("a <loomr> note leaked out of the quiet chip");
+    await chatPane.locator('[data-row="footer"]').getByText("16:22 · Worked 50s · 5 tools").waitFor();
+    await chip.click();
+    const detail = chatPane.locator('[data-quiet="quiet-tl1"] [data-quiet-detail]');
+    await detail.getByText("3 tool calls (read, edit, shell…) done without a reply").waitFor();
+    await detail.getByText("已静默处理 2 条协作 · 3 次工具调用").waitFor();
+    await assertNoOverflow(page);
+    await assertSingleLineChrome(page);
+  });
+  await step("the feed is polled every 2s with an ETag: steady polls come back 304", async () => {
+    const from = feedStatus.length;
+    await page.waitForTimeout(4600);
+    const seen = feedStatus.slice(from);
+    if (seen.length < 2) throw new Error("only " + seen.length + " feed polls in 4.6s");
+    if (!seen.includes(304)) throw new Error("no 304 among " + seen.join(","));
+  });
+  await step("send goes to the live orchestrator via /api/orch/send (hc send t1), shows at once and its answer lands in the feed", async () => {
     await page.getByLabel("Ask Orch").fill("截图前最后确认一下？");
     await page.keyboard.press("Enter");
-    await page.getByText("echo: 截图前最后确认一下？").waitFor();
+    await chatPane.locator('[data-row="user"]').getByText("截图前最后确认一下？").waitFor();
+    await chatPane.getByText("收到：截图前最后确认一下？").waitFor();
+    if (JSON.stringify(sends.at(-1)) !== JSON.stringify(["t1", "截图前最后确认一下？"])) throw new Error("hc send got " + JSON.stringify(sends));
+    if ((await chatPane.locator('[data-row="user"]').getByText("截图前最后确认一下？").count()) !== 1) throw new Error("optimistic bubble not replaced by the feed row");
+    if (await chatPane.locator('[data-pending="true"]').count()) throw new Error("a pending bubble is left behind");
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(out, "desktop-light-herdr-chat.png") });
+  });
+  await step("a capsule switches to the other live orchestrator (t2 · claude), remembered per repo, and back", async () => {
+    await chatPane.getByRole("radio", { name: "t2 · claude" }).click();
+    await page.locator('[data-chat-mode="herdr"][data-orch="t2"]').waitFor();
+    await chatPane.getByText("t2 的独立会话").waitFor();
+    if (await chatPane.getByText("O-WEB 现在进展怎么样？").count()) throw new Error("t1's rows still shown on t2");
+    if ((await chatPane.locator("[data-chat-status]").innerText()).trim() !== "Working") throw new Error("t2 should read Working");
+    if ((await page.evaluate(() => localStorage.getItem("loomr.orch.alpha"))) !== "t2") throw new Error("pick not remembered");
+    await chatPane.getByRole("radio", { name: "t1 · agy" }).click();
+    await page.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
+    await chatPane.getByText("收到：截图前最后确认一下？").waitFor();
   });
   await step("light-first: a dark system still opens Flockbook paper, the header toggle switches to dark", async () => {
     const isDark = () => page.evaluate(() => document.documentElement.classList.contains("dark"));
@@ -297,7 +395,7 @@ try {
     await noTui(w);
     await page.locator("[data-orchestrator]").click();
     await page.getByLabel("Ask Orch").waitFor();
-    await page.getByText("echo: 截图前最后确认一下？").waitFor();
+    await page.getByText("收到：截图前最后确认一下？").waitFor();
   });
   await step("desktop terminal badge focuses the BLOCKED worker: an open question with one-click options, no drawer", async () => {
     await page.getByTitle("Peek terminal").first().click();
@@ -648,9 +746,45 @@ try {
     await settle(phone);
     await phone.screenshot({ path: join(out, "phone-chat.png") });
   });
+  await step("phone 390px Chat: the same live t1 conversation as the desk (capsules, quiet chip, footer), sends into t1, zero overflow", async () => {
+    const pane = phone.locator('section[aria-label="Orch chat"]');
+    await phone.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
+    await pane.getByRole("radio", { name: "t1 · agy" }).waitFor();
+    await pane.getByRole("radio", { name: "t2 · claude" }).waitFor();
+    await pane.getByText("收到：截图前最后确认一下？").waitFor();
+    await pane.locator("[data-quiet]").first().waitFor();
+    await phone.getByLabel("Ask Orch").fill("手机上接着问");
+    await pane.getByRole("button", { name: "Send" }).click();
+    await pane.getByText("收到：手机上接着问").waitFor();
+    if (JSON.stringify(sends.at(-1)) !== JSON.stringify(["t1", "手机上接着问"])) throw new Error("phone hc send got " + JSON.stringify(sends.at(-1)));
+    await assertNoOverflow(phone);
+    const head = await pane.evaluate((el) => { const r = el.firstElementChild.getBoundingClientRect(); return { w: el.firstElementChild.scrollWidth, cw: el.firstElementChild.clientWidth, right: r.right }; });
+    if (head.w > head.cw + 1 || head.right > 391) throw new Error("phone chat header overflows " + JSON.stringify(head));
+    await phone.evaluate(() => document.activeElement?.blur());
+    await settle(phone);
+    await phone.screenshot({ path: join(out, "phone-herdr-chat.png") });
+  });
+
+  const local = await open({ url: baseLocal, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+  await step("no live Herdr orchestrator: Chat falls back to the local /api/chat/* session (claude|agy + New, history, streamed echo)", async () => {
+    await local.locator('[data-chat-mode="local"]').waitFor();
+    await local.getByRole("radiogroup", { name: "Orch agent" }).waitFor();
+    await local.getByRole("button", { name: "New" }).waitFor();
+    await local.getByText("O-WEB 进展").waitFor();
+    if (await local.getByRole("radiogroup", { name: "Live orchestrator" }).count()) throw new Error("orchestrator capsules shown without one");
+    const before = sends.length;
+    await local.getByLabel("Ask Orch").fill("回退模式还在吗？");
+    await local.keyboard.press("Enter");
+    await local.getByText("echo: 回退模式还在吗？").waitFor();
+    if (sends.length !== before) throw new Error("fallback chat reached hc send");
+    await assertNoOverflow(local);
+    await local.mouse.move(0, 0);
+    await local.screenshot({ path: join(out, "desktop-fallback-chat.png") });
+  });
 } finally {
   await browser.close();
   server.stop(true);
+  serverLocal.stop(true);
   await chat.close();
 }
 check("0 console errors and 0 page errors" + (errors.length ? " · " + errors.join(" | ") : ""), errors.length === 0);

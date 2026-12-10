@@ -4,10 +4,12 @@ import { makeRuntime, spawnExec } from "./runtime.js";
 import { flushNotifyQueue, writeServePid, clearServePid } from "./notify-queue.js";
 import { chatHub, REPO_RE } from "./chat.js";
 import { guardedTerminals } from "./guard.js";
+import { listLiveOrchestrators, readOrchFeed, sendToOrch, ORCH_TERMINAL_RE, FEED_LIMIT } from "./orch-bridge.js";
 import { firstLine } from "../mods/spec01-panel/panel.js";
 import PAGE from "../web/dist/index.html" with { type: "text" };
 
 const HC_TTL_MS = 1500;
+export const ORCH_FEED_TTL_MS = 1500;
 const json = (v, status = 200, headers = {}) => Response.json(v, { status, headers });
 const bad = (status, error) => json({ ok: false, error }, status);
 const str = (o, k, trim = false) => (typeof o?.[k] === "string" ? (trim ? o[k].trim() : o[k]) : "");
@@ -140,6 +142,20 @@ export function handler({ env = process.env, exec, chat } = {}) {
   chat ??= defaultChat(file, env, exec);
   let hcBox = null, hcFlight = null;
   const getHc = () => (hcBox && Date.now() - hcBox.at < HC_TTL_MS ? Promise.resolve(hcBox.data) : (hcFlight ??= queryHc(runExec).then((data) => { hcBox = { at: Date.now(), data }; hcFlight = null; return data; })));
+  // /api/orch/feed: one modfeed run per terminal+limit per ORCH_FEED_TTL_MS, concurrent polls share it; ETag over the body.
+  const orchFeeds = new Map();
+  const orchFeed = (terminal, limit) => {
+    const key = terminal + "|" + limit, hit = orchFeeds.get(key);
+    if (hit && (hit.flight || Date.now() - hit.at < ORCH_FEED_TTL_MS)) return hit.flight ?? Promise.resolve(hit);
+    const flight = getHc().then((hc) => readOrchFeed({ terminal, limit, env, exec: runExec, terminals: hc.list })).then((view) => {
+      const text = JSON.stringify(view), box = { at: Date.now(), text, ok: view.ok, etag: '"' + Bun.hash(text).toString(36) + '"' };
+      if (orchFeeds.size >= 64) orchFeeds.clear();
+      orchFeeds.set(key, box);
+      return box;
+    }, (e) => { orchFeeds.delete(key); throw e; });
+    orchFeeds.set(key, { flight });
+    return flight;
+  };
 
   return async (req) => {
     const url = new URL(req.url), path = url.pathname;
@@ -180,6 +196,24 @@ export function handler({ env = process.env, exec, chat } = {}) {
         if (!text) return bad(400, "send needs JSON {id, text} with a non-empty text");
         try { await run(["send", "--raw", id, "-"], { env, exec, stdin: () => text }); } catch (e) { return bad(502, String(e?.message ?? e)); }
         return json({ ok: true, id });
+      }
+      if (req.method === "GET" && path === "/api/orch/list") {
+        const repo = url.searchParams.get("repo") || null, hc = await getHc();
+        return json({ ok: true, repo, orchestrators: await listLiveOrchestrators({ file, env, exec: runExec, repo, terminals: hc.list }) }, 200, { "cache-control": "no-store" });
+      }
+      if (req.method === "GET" && path === "/api/orch/feed") {
+        const terminal = url.searchParams.get("terminal") ?? "", limit = Number.parseInt(url.searchParams.get("limit") ?? "", 10) || FEED_LIMIT;
+        if (!ORCH_TERMINAL_RE.test(terminal)) return bad(400, "terminal must match " + ORCH_TERMINAL_RE.source);
+        const box = await orchFeed(terminal, limit), headers = { "cache-control": "no-store", etag: box.etag };
+        if (req.headers.get("if-none-match") === box.etag) return new Response(null, { status: 304, headers });
+        return new Response(box.text, { status: 200, headers: { "content-type": "application/json", ...headers } });
+      }
+      if (path === "/api/orch/send") {
+        const { input, error } = await jsonPost(req); if (error) return error;
+        const r = await sendToOrch({ terminal: input?.terminal, text: input?.text, env, exec: runExec, terminals: (await getHc()).list });
+        if (!r.ok) return json({ ok: false, terminal: r.terminal, error: r.error }, r.code ?? 502);
+        for (const k of orchFeeds.keys()) if (k.startsWith(r.terminal + "|")) orchFeeds.delete(k);
+        return json({ ok: true, terminal: r.terminal });
       }
       if (path.startsWith("/api/chat/")) {
         const action = path.slice(10);

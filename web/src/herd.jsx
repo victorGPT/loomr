@@ -4,6 +4,7 @@ import { plain, clip, statusLed, age, handleOf, ROLE_NAME } from "../../mods/spe
 import { Badge, Button, Card, ScrollArea, cn } from "./ui.jsx";
 import { Body, Count, DecisionOptions, Dot, Mono } from "./bits.jsx";
 import { Composer } from "./chat.jsx";
+import { chatMode, orchLabel } from "./orch.js";
 import { Evidence } from "./work.jsx";
 
 const SHELLS = new Set(["zsh", "bash", "sh", "fish", "nu", "pwsh", "tmux"]);
@@ -34,14 +35,17 @@ const Section = ({ title, aside, children }) => (
 const rowCls = (on) => cn("flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-left text-[12.5px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
   on ? "bg-hover font-medium text-foreground" : "text-muted-foreground hover:bg-foreground/[0.035] hover:text-foreground");
 
-export function Sidebar({ data, repo, chat, focus, setFocus, pickRepo }) {
+export function Sidebar({ data, repo, chat, orch, focus, setFocus, pickRepo }) {
   const [shells, setShells] = useState(false);
   const terms = data?.terminals ?? [], byId = new Map((data?.threads ?? []).map((t) => [t.thread, t]));
   const blocked = new Map((data?.repos ?? []).map((r) => [r.repo, r.blocked]));
   const projects = [...new Set([...(data?.repos ?? []).map((r) => r.repo), ...terms.map((t) => t.repo)].filter(Boolean))].sort();
   const scoped = terms.filter((t) => !repo || t.repo === repo), hidden = scoped.filter(isShell).length;
   const tree = treeOf(shells ? scoped : scoped.filter((t) => !isShell(t)));
-  const chatLed = chat.waiting ? "busy" : chat.link === "open" ? "ok" : chat.link === "error" ? "blocked" : "idle";
+  const herdr = orch && chatMode(orch) === "herdr", orchs = new Set(herdr ? orch.list.map((o) => o.terminal) : []);
+  const chatLed = herdr ? (orch.status === "working" ? "busy" : orch.status === "blocked" ? "blocked" : "ok")
+    : chat.waiting ? "busy" : chat.link === "open" ? "ok" : chat.link === "error" ? "blocked" : "idle";
+  const goTerm = (t) => { if (orchs.has(t)) { orch.select(t); setFocus(null); } else setFocus(t); };
   const allBlocked = [...blocked.values()].reduce((a, b) => a + b, 0);
 
   const project = (r, label) => {
@@ -71,12 +75,12 @@ export function Sidebar({ data, repo, chat, focus, setFocus, pickRepo }) {
           }>
             <button type="button" data-orchestrator onClick={() => setFocus(null)} className={cn(rowCls(!focus), "h-8.5")}>
               <Bot className="size-3.5 shrink-0 opacity-75" /><span className="min-w-0 flex-1 truncate">ORCH · 1v1</span>
-              <Mono className="shrink-0 text-[10.5px]">{chat.agent}</Mono><Dot led={chatLed} />
+              <Mono className="shrink-0 text-[10.5px]">{herdr ? orchLabel(orch.live ?? { terminal: orch.terminal }) : chat.agent}</Mono><Dot led={chatLed} />
             </button>
             <div className="mt-1 flex min-w-0 flex-col gap-0.5">
               {tree.map(({ t, depth }) => (
                 <button key={t.address} type="button" data-terminal={t.address} title={t.cwd ? `${t.name || t.address} · ${t.cwd}` : t.address}
-                  onClick={() => setFocus(t.address)} className={cn(rowCls(focus === t.address), "py-1.5")} style={{ paddingLeft: 10 + Math.min(depth, 3) * 14 }}>
+                  data-live-orch={orchs.has(t.address) ? "true" : undefined} onClick={() => goTerm(t.address)} className={cn(rowCls(focus === t.address), "py-1.5")} style={{ paddingLeft: 10 + Math.min(depth, 3) * 14 }}>
                   {depth > 0 && <span aria-hidden className="-mr-0.5 shrink-0 text-[12px] leading-none text-dim">↳</span>}
                   <Dot led={termLed(t, byId)} />
                   <span className="flex min-w-0 flex-1 flex-col gap-0.5">

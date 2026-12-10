@@ -6,7 +6,7 @@ import { Count } from "./bits.jsx";
 import { Chat } from "./chat.jsx";
 import { Deliverables, Pending, TerminalSheet, livePending } from "./work.jsx";
 import { REPO_RE, Sidebar, WorkerView } from "./herd.jsx";
-import { api, copyText, useChat, useFeed, useMedia, useSnooze, useTheme } from "./data.js";
+import { api, copyText, useChat, useFeed, useMedia, useOrch, useSnooze, useTheme } from "./data.js";
 
 // Same mental model as Herdr's right column: Inbox | Threads on a desk, Chat joins them as a third tab on a phone.
 const TABS = ["chat", "pending", "deliverables"];
@@ -29,7 +29,7 @@ const ScopeSelect = ({ feed, onPick, className, ghost = false }) => (
 );
 
 export default function App() {
-  const theme = useTheme(), feed = useFeed(), chat = useChat(), snz = useSnooze();
+  const theme = useTheme(), feed = useFeed(), chat = useChat(), orch = useOrch(chat.repo), snz = useSnooze();
   const wide = useMedia("(min-width: 1024px)"), tri = useMedia("(min-width: 1080px)");
   const [side, setSide] = useState(null), sideOpen = wide && (side ?? tri);
   const [focus, setFocus] = useState(null);
@@ -40,10 +40,14 @@ export default function App() {
   const [groups, setGroups] = useState(() => new Set()), [quote, setQuote] = useState(null), [unfolded, setUnfolded] = useState(() => new Set());
   const drafts = useRef({}).current, started = useRef(false), d = feed.data;
 
+  // First Chat project: the remembered one, else the scoped repo; under All, the first repo with a live Herdr orchestrator.
   useEffect(() => {
-    const pick = chat.repo || (d && (feed.repo || d.chat_repo || d.repos[0]?.repo));
-    if (started.current || !pick) return;
-    started.current = true; chat.open(pick);
+    if (started.current || !(chat.repo || d)) return;
+    started.current = true;
+    const fixed = chat.repo || feed.repo, fallback = () => d?.chat_repo || d?.repos[0]?.repo;
+    if (fixed) return chat.open(fixed);
+    api("/api/orch/list").then((j) => (j.orchestrators ?? []).map((o) => o.repo).find((r) => REPO_RE.test(r ?? "")), () => null)
+      .then((r) => { const pick = r || fallback(); if (pick) chat.open(pick); else started.current = false; });
   }, [d]);
   useEffect(() => { if (!toast) return; const t = setTimeout(() => setToast(null), 4000); return () => clearTimeout(t); }, [toast]);
 
@@ -151,9 +155,9 @@ export default function App() {
 
       {wide ? (
         <div data-cols={sideOpen ? 3 : 2} className={cn("grid min-h-0 flex-1 overflow-hidden", sideOpen ? "grid-cols-[clamp(212px,18vw,248px)_minmax(0,1fr)_clamp(352px,31vw,432px)]" : "grid-cols-[minmax(0,1fr)_clamp(380px,36vw,456px)]")}>
-          {sideOpen && <Sidebar data={d} repo={feed.repo} chat={chat} focus={focus} setFocus={setFocus} pickRepo={pickRepo} />}
+          {sideOpen && <Sidebar data={d} repo={feed.repo} chat={chat} orch={orch} focus={focus} setFocus={setFocus} pickRepo={pickRepo} />}
           <div className={cn("flex min-h-0 min-w-0 flex-col border-r border-border bg-background", sideOpen && "rounded-tl-2xl")}>
-            {focus ? <WorkerView id={focus} data={d} onBack={() => setFocus(null)} act={act} /> : <Chat chat={chat} repos={d?.repos ?? []} quote={quote} onQuoted={() => setQuote(null)} />}
+            {focus ? <WorkerView id={focus} data={d} onBack={() => setFocus(null)} act={act} /> : <Chat chat={chat} orch={orch} repos={d?.repos ?? []} quote={quote} onQuoted={() => setQuote(null)} />}
           </div>
           <Tabs value={wtab} onValueChange={setTab} className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-background">
             <TabsList className="shrink-0 px-4">{TABS.slice(1).map(trigger)}</TabsList>{board}
@@ -162,7 +166,7 @@ export default function App() {
       ) : (
         <Tabs value={tab} onValueChange={setTab} className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-background">
           <TabsList className="shrink-0 gap-1.5 px-3 pb-1">{TABS.map((t) => <TabsTrigger key={t} value={t} data-tab={t} className="flex-1"><span className="whitespace-nowrap">{TAB_LABEL[t]}</span>{t === "pending" && <Count n={pending} alert />}</TabsTrigger>)}</TabsList>
-          {tab === "chat" ? <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"><Chat chat={chat} repos={d?.repos ?? []} quote={quote} onQuoted={() => setQuote(null)} /></div> : board}
+          {tab === "chat" ? <div className="flex min-h-0 min-w-0 flex-1 flex-col bg-background"><Chat chat={chat} orch={orch} repos={d?.repos ?? []} quote={quote} onQuoted={() => setQuote(null)} /></div> : board}
         </Tabs>
       )}
 

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { nextSnoozeExpiry } from "../../mods/spec01-panel/panel.js";
 import { SNOOZE_KEY, snoozeStore } from "./snooze.js";
+import { ORCH_FEED_LIMIT, ORCH_LIST_MS, ORCH_POLL_MS, orchKey, pendingOf, pickOrch, prunePending } from "./orch.js";
 
 const POLL_MS = 3000;
 
@@ -109,6 +110,82 @@ export function useChat() {
     catch (err) { patch({ note: action + " failed · " + err.message }); return null; }
   };
   return { ...s, open, pick: (r) => { localStorage.setItem("loomr.chat.repo", r); open(r); }, send: (text) => post("send", { text }), reset: async (agent) => { const j = await post("reset", agent ? { agent } : {}); if (j) patch({ agent: j.agent }); } };
+}
+
+// The Chat tab's live Herdr orchestrator for a repo: /api/orch/list picks it (guarded first), /api/orch/feed is polled
+// every ORCH_POLL_MS with an ETag while the page is visible, /api/orch/send types into it. No live one: list stays [].
+const ORCH_BLANK = { loaded: false, list: [], terminal: null, rows: [], status: null, error: null, fed: false, pending: [], note: "" };
+export function useOrch(repo) {
+  const [s, setS] = useState(() => ({ ...ORCH_BLANK, repo }));
+  const cur = useRef({ repo, terminal: null }), rows = useRef([]), etag = useRef(null);
+  cur.current.repo = repo; cur.current.terminal = s.repo === repo ? s.terminal : null; rows.current = s.rows;
+  const patch = (p) => setS((o) => ({ ...o, ...(typeof p === "function" ? p(o) : p) }));
+
+  useEffect(() => {
+    setS({ ...ORCH_BLANK, repo });
+    if (!repo) return;
+    let dead = false;
+    const load = async (force = false) => {
+      if (!force && document.hidden) return;
+      try {
+        const j = await api("/api/orch/list?repo=" + encodeURIComponent(repo));
+        if (dead) return;
+        const list = Array.isArray(j.orchestrators) ? j.orchestrators : [];
+        setS((o) => {
+          const terminal = pickOrch(list, o.terminal, localStorage.getItem(orchKey(repo)));
+          return terminal === o.terminal ? { ...o, loaded: true, list } : { ...o, ...ORCH_BLANK, repo, loaded: true, list, terminal };
+        });
+      } catch { if (!dead) patch((o) => (o.loaded ? {} : { loaded: true })); }
+    };
+    load(true);
+    const t = setInterval(load, ORCH_LIST_MS), vis = () => { if (!document.hidden) load(true); };
+    document.addEventListener("visibilitychange", vis);
+    return () => { dead = true; clearInterval(t); document.removeEventListener("visibilitychange", vis); };
+  }, [repo]);
+
+  const terminal = s.repo === repo ? s.terminal : null;
+  const pull = useCallback(async (force = false) => {
+    if (!terminal || (!force && document.hidden)) return;
+    try {
+      const r = await fetch("/api/orch/feed?terminal=" + encodeURIComponent(terminal) + "&limit=" + ORCH_FEED_LIMIT, { headers: etag.current && !force ? { "if-none-match": etag.current } : {} });
+      if (cur.current.terminal !== terminal || r.status === 304) return;
+      const j = await r.json().catch(() => ({ ok: false, error: "HTTP " + r.status }));
+      if (cur.current.terminal !== terminal) return;
+      etag.current = r.headers.get("etag");
+      if (!j.ok) return patch({ error: j.error || "HTTP " + r.status, fed: true });
+      patch((o) => ({ rows: j.rows ?? [], status: j.status ?? o.status, error: null, fed: true, pending: prunePending(o.pending, j.rows ?? []) }));
+    } catch (err) { if (cur.current.terminal === terminal) patch({ error: err.message }); }
+  }, [terminal]);
+  useEffect(() => {
+    etag.current = null;
+    if (!terminal) return;
+    pull(true);
+    const t = setInterval(pull, ORCH_POLL_MS), vis = () => { if (!document.hidden) pull(true); };
+    document.addEventListener("visibilitychange", vis);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", vis); };
+  }, [pull]);
+
+  const send = async (text) => {
+    const t = cur.current.terminal;
+    if (!t) return false;
+    const p = pendingOf(rows.current, text);
+    patch((o) => ({ pending: [...o.pending, p], note: "" }));
+    try {
+      await api("/api/orch/send", { terminal: t, text });
+      etag.current = null; pull(true); setTimeout(() => pull(true), 900);
+      return true;
+    } catch (err) {
+      patch((o) => ({ pending: o.pending.filter((x) => x.id !== p.id), note: "Send failed → " + t + " · " + err.message }));
+      return false;
+    }
+  };
+  const select = (t) => {
+    if (!t || t === cur.current.terminal || !s.list.some((o) => o.terminal === t)) return;
+    localStorage.setItem(orchKey(repo), t);
+    patch((o) => ({ ...ORCH_BLANK, repo: o.repo, loaded: true, list: o.list, terminal: t }));
+  };
+  const view = s.repo === repo ? s : { ...ORCH_BLANK, repo }, live = view.list.find((o) => o.terminal === terminal) ?? null;
+  return { ...view, repo, terminal, live, status: view.status ?? live?.status ?? null, send, select, reload: () => pull(true) };
 }
 
 export function useTerminal(id, auto = false) {

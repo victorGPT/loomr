@@ -8,6 +8,7 @@ import { chatHub, spawnAgent } from "../cli/chat.js";
 import { deliverableGroups, quoteTextFor, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, compactRow, isCompactGroup } from "../mods/spec01-panel/panel.js";
 import { mergeQuoteText } from "../mods/loomr-flockbook/pure.js";
 import { SNOOZE_KEY, snoozeStore } from "../web/src/snooze.js";
+import { chatMode, orchLabel, pickOrch, quietText, quietDetail, pendingOf, settled, prunePending, withPending, orchKey, PENDING_TTL_MS } from "../web/src/orch.js";
 
 // hc mock: "ls" lists t9 as live; "send" fails when sendFails is set. Every call is recorded.
 function fakeHc() {
@@ -188,6 +189,42 @@ test("GET / holds the pure 1v1 chat pane beside the Inbox | Threads workbench (n
   for (const s of ["待决", "交付物", "引用", "延后", "编排者", "搜索说过没"]) expect(html).not.toContain(s);
   for (const s of ["Chat", "agy", "/api/chat/stream?repo=", "/api/chat/history?repo=", "/api/chat/", "chat_repo", "loomr.chat.repo", "(min-width: 1024px)", "/api/terminal?id=", "/api/terminal/send", "/api/body?id=", "/api/reply"]) expect(html).toContain(s);
   expect(html).not.toContain("/api/chat/ipc");
+});
+
+test("GET / Chat prefers the live Herdr orchestrator: /api/orch/list → /api/orch/feed (ETag) → /api/orch/send, capsules replace claude|agy + New", async () => {
+  const { base } = await setup();
+  const html = await (await fetch(base + "/")).text();
+  for (const s of ["/api/orch/list?repo=", "/api/orch/list", "/api/orch/feed?terminal=", "&limit=", "/api/orch/send", "if-none-match", "visibilitychange", "Live orchestrator", "loomr.orch.", "quiet tool call", "data-quiet", "Looking for a live orchestrator", "Herdr feed unavailable"]) expect(html).toContain(s);
+  // the local /api/chat/* session stays as the fallback
+  for (const s of ["/api/chat/stream?repo=", "Orch agent", "New session?"]) expect(html).toContain(s);
+});
+
+test("web/src/orch.js: guarded-first pick that sticks, mode gate, quiet chip copy, optimistic sends settled only by a new feed row", () => {
+  const list = [{ terminal: "t2rb", agent: "antigravity", guarded: true }, { terminal: "t1fh", agent: "claude-code" }];
+  expect(list.map(orchLabel)).toEqual(["t2rb · agy", "t1fh · claude"]);
+  expect(pickOrch(list)).toBe("t2rb");
+  expect(pickOrch(list, "t1fh", "t2rb")).toBe("t1fh");
+  expect(pickOrch(list, "gone", "t1fh")).toBe("t1fh");
+  expect(pickOrch([], "t1fh")).toBeNull();
+  expect(orchKey("roubao")).toBe("loomr.orch.roubao");
+  expect(chatMode({ repo: "", loaded: false, list: [] })).toBe("local");
+  expect(chatMode({ repo: "a", loaded: false, list: [] })).toBe("loading");
+  expect(chatMode({ repo: "a", loaded: true, list: [] })).toBe("local");
+  expect(chatMode({ repo: "a", loaded: true, list })).toBe("herdr");
+  expect(quietText({ count: 3, notes: 0, tools: 3 })).toBe("3 quiet tool calls");
+  expect(quietText({ count: 4, notes: 2, tools: 4 })).toBe("2 notes · 4 quiet tool calls");
+  expect(quietText({ count: 1, notes: 1, tools: 0 })).toBe("1 note");
+  expect(quietDetail({ count: 4, notes: 2, tools: 1 })).toEqual(["1 tool call (read, edit, shell…) done without a reply", "2 collaboration notes from <loomr> / <hc> (worker evidence, idle nudges)", "4 folded rows"]);
+  // an identical earlier message does not settle a new send; the orchestrator's echo (whitespace-normalized) does
+  const rows = [{ id: "u1", k: "user", text: "继续" }, { id: "a1", k: "assistant", text: "好" }];
+  const p = pendingOf(rows, " 继续 ", 1000);
+  expect(p).toMatchObject({ text: "继续", at: 1000, before: ["u1"] });
+  expect(settled(p, rows, 2000)).toBe(false);
+  expect(withPending(rows, [p]).map((r) => [r.k, r.text, Boolean(r.pending)])).toEqual([["user", "继续", false], ["assistant", "好", false], ["user", "继续", true]]);
+  const echoed = [...rows, { id: "u2", k: "user", text: "继续\n" }];
+  expect(settled(p, echoed, 2000)).toBe(true);
+  expect(prunePending([p], echoed, 2000)).toEqual([]);
+  expect(prunePending([p], rows, 1000 + PENDING_TTL_MS + 1)).toEqual([]);
 });
 
 test("GET /api/state lists hc's live terminals tied to threads and repos, and degrades to [] when hc fails", async () => {
