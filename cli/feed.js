@@ -207,7 +207,7 @@ export function artifactOf(e) {
 const blankThread = (thread, e) => ({
   thread, status: "OPEN", repo: e.repo, title: null, goal: false, parent_thread: null, needs: [], needs_open: [], children: [],
   author: e.author, created: e.ts, updated: e.ts, events: 0, terminal: null, runtime: null, worker: null, worktree: null, dispatcher_terminal: null,
-  blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_at: null, delivered_at: null, terminal_status: null, evidence_head: null, verified: false, verify: null, retired: null, needs_retired: {}, artifacts: [],
+  blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_at: null, dispatched_at: null, delivered_at: null, terminal_status: null, evidence_head: null, verified: false, verify: null, retired: null, needs_retired: {}, artifacts: [],
 });
 
 function foldOne(state, e) {
@@ -224,7 +224,7 @@ function foldOne(state, e) {
   t.events++; if (e.ts > t.updated) t.updated = e.ts;
   const k = e.kind;
   if (k === "intent") { t.title = e.title; t.goal = e.goal === true; t.repo = e.repo; t.parent_thread = e.parent_thread; t.needs = e.needs; t.author = e.author; t.created = e.ts; }
-  else if (k === "dispatch") { const a = e.assignee; t.worker = a.worker; t.terminal = a.terminal; t.runtime = a.terminal ? a.runtime ?? runtimeOf(a.terminal) : null; if (a.worktree !== undefined) t.worktree = a.worktree; if (e.terminal != null) t.dispatcher_terminal = e.terminal; }
+  else if (k === "dispatch") { const a = e.assignee; t.worker = a.worker; t.terminal = a.terminal; t.dispatched_at = e.ts; t.runtime = a.terminal ? a.runtime ?? runtimeOf(a.terminal) : null; if (a.worktree !== undefined) t.worktree = a.worktree; if (e.terminal != null) t.dispatcher_terminal = e.terminal; }
   else if (k === "reparent") t.parent_thread = e.parent_thread;
   else if (RETIRE_SET.has(k)) t.retired = { event: e.id, ts: e.ts, successor: e.successor };
   if (e.role !== "system") {
@@ -384,6 +384,16 @@ export function relTime(ts, now = Date.now()) {
   const s = Math.max(0, Math.round((now - Date.parse(ts)) / 1000));
   return s < 60 ? "now" : s < 3600 ? Math.floor(s / 60) + "m" : s < 172800 ? Math.floor(s / 3600) + "h" : Math.floor(s / 86400) + "d";
 }
+export function fmtElapsed(ms) {
+  const m = Math.floor(Math.max(0, ms) / 60000);
+  return m < 1 ? "<1m" : m < 60 ? m + "m" : Math.floor(m / 60) + "h" + (m % 60 ? (m % 60) + "m" : "");
+}
+export function workerClockLine(t, now = Date.now(), prevUpdated = t?.updated) {
+  if (!t?.dispatched_at) return null;
+  const elapsed = now - Date.parse(t.dispatched_at), idle = prevUpdated ? now - Date.parse(prevUpdated) : 0;
+  if (!Number.isFinite(elapsed) || !Number.isFinite(idle)) return null;
+  return `clock ${new Date(now).toISOString()} · elapsed ${fmtElapsed(elapsed)} · idle ${fmtElapsed(idle)}${idle >= 45 * 60e3 ? " · cache-ttl 接近 1h，注意补 progress 或收口" : ""}`;
+}
 
 const verifyTag = (v) => (v ? `v:${shortHead(v.head)}${v.exit === 0 ? "✓" : "✗"}` : null);
 const needsTag = (t) => t.needs.length && "needs:" + t.needs.map((k) => k + (k in t.needs_retired ? "⊘" + (t.needs_retired[k] ? "→" + t.needs_retired[k] : "") : t.needs_open.includes(k) ? "✗" : "✓")).join(",");
@@ -488,7 +498,7 @@ export function threadView(events, snapshots, thread, since = null) {
   return { thread: snapshots.find((t) => t.thread === thread), events: shown, cursor: own.at(-1).id };
 }
 const KEEP_KINDS = new Set(["intent", "dispatch", "decision"]);
-export function formatShow({ thread: t, events, cursor }, { since = null, now = Date.now(), full = false } = {}) {
+export function formatShow({ thread: t, events, cursor }, { since = null, now = Date.now(), full = false, workerThread = null } = {}) {
   const lines = [
     [t.thread, t.status, t.repo, t.parent_thread && "^" + t.parent_thread, needsTag(t), t.children.length && "children:" + t.children.join(","), verifyTag(t.verify), relTime(t.updated, now)].filter(Boolean).join(" "),
     "# " + (t.title ?? "(no intent)"),
@@ -510,6 +520,8 @@ export function formatShow({ thread: t, events, cursor }, { since = null, now = 
   });
   if (!events.length) lines.push(`(no events after ${since})`);
   if (cut) lines.push(`⋯ ${cut} of ${events.length} bodies cut, ${hiddenBytes}B hidden · all: feed show ${t.thread} --full · one: feed body <id>`);
+  const clock = workerThread === t.thread && workerClockLine(t, now);
+  if (clock) lines.push(clock);
   return [...lines, "cursor " + cursor].join("\n") + "\n";
 }
 
@@ -695,7 +707,7 @@ export async function run(argv, deps = {}) {
     if (!positionals[0]) usage("show needs <thread>");
     const { events, snapshots } = await load(), view = threadView(events, snapshots, positionals[0], v.since ?? null);
     if (v.full) view.events = await Promise.all(view.events.map(async (e) => (e.body_ref ? { ...e, body: await fullBody(file, e) } : e)));
-    return emit(view, formatShow(view, { since: v.since ?? null, now, full: Boolean(v.full) }));
+    return emit(view, formatShow(view, { since: v.since ?? null, now, full: Boolean(v.full), workerThread: env.FEED_THREAD ?? null }));
   }
   if (command === "brief") { const { events, snapshots } = await load(), view = briefView(events, snapshots, { repo: v.repo ?? null, now }); return emit(view, formatBrief(view, now)); }
   if (command === "orch") {
@@ -741,9 +753,11 @@ export async function run(argv, deps = {}) {
     if ((v.kind === "blocked") !== Boolean(v["blocked-kind"])) usage("--blocked-kind goes with --kind blocked, and only there");
     const role = pickRole("reply", v.role, "worker"), evidence = await evidenceFrom(v), options = optionsFrom(v), body = await textArg(positionals[1], stdin);
     if (!body) usage("reply needs a body (text or -)");
-    let target = null;
-    const written = await write((events) => { target = threadIn(events, positionals[0]); return { kind: v.kind, role, thread: target.thread, repo: target.repo, blocked_kind: v["blocked-kind"] ?? null, body, evidence, options }; });
+    let target = null, prevUpdated = null;
+    const written = await write((events) => { target = threadIn(events, positionals[0]); prevUpdated = target.updated; return { kind: v.kind, role, thread: target.thread, repo: target.repo, blocked_kind: v["blocked-kind"] ?? null, body, evidence, options }; });
     const done = signed(evidence, written);
+    const clock = !written.duplicate && target && env.FEED_THREAD === target.thread ? workerClockLine(target, now, prevUpdated) : null;
+    const tail = clock ? clock + "\n" : "";
     if (!written.duplicate && target && env.LOOM_NO_NOTIFY !== "1") {
       const [to, rtName, msg] = v.kind === "evidence" && target.dispatcher_terminal
         ? [target.dispatcher_terminal, null, `<loomr> ${target.thread} evidence ready (${clip(evidence?.summary || body, 80)}) · loomr show ${target.thread}`]
@@ -755,14 +769,14 @@ export async function run(argv, deps = {}) {
             // Interrupt-free: an orchestrator mid-turn gets the evidence later, merged, from serve's flush (cli/notify-queue.js).
             if (v.kind === "evidence" && live.get(to) === "working" && serveAlive(file)) {
               enqueueNotification(file, { to, runtime: rt.name, thread: target.thread, summary: clip(evidence?.summary || body, 80), msg });
-              return { code: 0, out: done.out + `queued ${to} (working)\n` };
+              return { code: 0, out: done.out + `queued ${to} (working)\n` + tail };
             }
-            if ((await rt.send(to, msg)).ok) return { code: 0, out: done.out + `notified ${to}\n` };
+            if ((await rt.send(to, msg)).ok) return { code: 0, out: done.out + `notified ${to}\n` + tail };
           }
         } catch {}
       }
     }
-    return done;
+    return tail ? { ...done, out: done.out + tail } : done;
   }
   if (command === "verify") {
     if (!v.repo || !v.head || (v.file === undefined && (!v.cmd || v.exit === undefined))) usage("verify needs --repo, --head, and --cmd with --exit or --file");
