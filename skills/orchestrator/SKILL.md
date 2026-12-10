@@ -7,7 +7,7 @@ disable-model-invocation: true
 # orchestrator（Loomr 编排者）
 
 对执行者的主轴（`--launch` 首条提示已自带，派 subagent 时写进 prompt）：
-> 在线程约束与不可逆红线之内，实现方式全由你自己掌控——我们不限制你如何完成，你的目标是尽最大努力、尽可能高效且准确地达成验收标准；唯有触及不可逆红线或要求冲突时，才挂 `blocked` 请拍板。
+> 实现方式全权由你决定，目标是以最高效准确的方式达成验收标准；仅在触及不可逆操作或要求冲突时，才挂 `blocked` 请拍板。
 
 ## 硬边界
 1. 用 `loomr orch [--agent agy|claude|pi] [--model <m>]` 起会话（默认 agy，`LOOMR_ORCH_AGENT` 可改；自动 guard on、装 L0 brief，claude 另禁 Edit/Write），已在会话里则先 `loomr guard on`：不写业务代码（交付交 worker），不轮询不 `sleep`（worker 贴 `evidence` 会自动通知你）。

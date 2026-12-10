@@ -28,7 +28,7 @@ export function relatedThreads(target, threads, limit = 3) {
 export const relatedLines = (related) => related.length ? ["相关线程（按需 loomr show <ID>）：", ...related.map((r) => "- [" + r.rel + "] " + r.thread + "：" + r.title)] : [];
 export const firstPrompt = (thread, accept, related = []) => [
   "你是线程 " + thread + " 的 worker。" + (accept && accept !== DEFAULT_ACCEPT ? "补充提示：" + accept : ""),
-  "在线程约束与不可逆红线之内，实现方式全由你自己掌控——我们不限制你如何完成，你的目标是尽最大努力、尽可能高效且准确地达成验收标准；唯有触及不可逆红线或要求冲突时，才挂 `blocked` 请拍板。",
+  "实现方式全权由你决定，目标是以最高效准确的方式达成验收标准；仅在触及不可逆操作或要求冲突时，才挂 `blocked` 请拍板。",
   "先跑 loomr show " + thread + " 读取唯一要求（intent 与最新 decision）。进展用 loomr reply " + thread + " --kind progress，证据用 loomr reply " + thread + " --kind evidence --cmd <命令> --exit <码> --head <commit>，请拍板用 loomr reply " + thread + " --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A>。非阻塞环境/工具异常跑 harness-friction --tool <名> \"<现象>\" 记账继续。",
   ...relatedLines(related),
 ].join("\n");

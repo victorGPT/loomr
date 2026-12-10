@@ -489,8 +489,9 @@ test("dispatch --launch builds a wt/<slug> worktree beside the repo, starts the 
   const argv = run.slice(run.indexOf("--") + 1);
   expect(argv.slice(0, 7)).toEqual(["env", "FEED_FILE=" + file, "FEED_THREAD=SHIP-IT", "FEED_AUTHOR=claude-ship-it", "claude", "--model", "opus"]);
   expect(argv[7]).toContain("loomr show SHIP-IT");
-  expect(argv[7]).toContain("在线程约束与不可逆红线之内，实现方式全由你自己掌控——我们不限制你如何完成，你的目标是尽最大努力、尽可能高效且准确地达成验收标准；唯有触及不可逆红线或要求冲突时，才挂 `blocked` 请拍板。");
-  expect(argv[7].match(/不可逆红线/g)).toHaveLength(2);
+  expect(argv[7]).toContain("实现方式全权由你决定，目标是以最高效准确的方式达成验收标准；仅在触及不可逆操作或要求冲突时，才挂 `blocked` 请拍板。");
+  expect(argv[7].match(/不可逆/g)).toHaveLength(1);
+  expect(argv[7]).not.toContain("红线");
   expect(argv[7]).toContain("tests green");
   const dispatch = (await readEvents(file)).at(-1);
   expect(dispatch.assignee).toEqual({ worker: "claude-ship-it", terminal: "tl1", runtime: "hc", worktree: tree });
