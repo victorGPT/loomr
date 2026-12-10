@@ -1,6 +1,7 @@
 // Interrupt-free delivery: an evidence notice for an orchestrator that is mid-turn (hc status "working") waits in a
 // queue beside the feed log; serve flushes it once that terminal goes idle (or the oldest item waited maxWaitMs),
-// merged into one line per terminal and deduplicated by thread. A terminal that is gone drops its queue.
+// merged into one line per terminal and deduplicated by thread. A terminal that is gone drops its queue, and so does a
+// notice whose thread has settled (verified, withdrawn or superseded) by flush time: it would only wake the orchestrator.
 import { appendFileSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { makeRuntime } from "./runtime.js";
@@ -33,13 +34,29 @@ export function formatMergedNotification(items) {
   return `<loomr> ${all.length} threads evidence ready: ${all.map(part).join(" · ")} · loomr show <T>`;
 }
 
+// Threads that are verified or retired in the feed log. feed.js imports this module, so feed.js is loaded lazily here
+// (no import cycle at module load). Fails open: a missing or unreadable log settles nothing.
+export async function settledThreads(file) {
+  try {
+    if (!existsSync(file)) return new Set();
+    const { readEvents, foldThreads } = await import("./feed.js");
+    return new Set(foldThreads(await readEvents(file)).filter((t) => t.verified || t.retired).map((t) => t.thread));
+  } catch { return new Set(); }
+}
+
 export async function flushNotifyQueue({ file, env = process.env, exec, now = Date.now(), maxWaitMs = 5 * 60 * 1000 } = {}) {
   const q = queuePath(file), claim = q + "." + process.pid + ".flushing";
   if (!existsSync(q)) return { sent: 0, dropped: 0, pending: 0 };
   try { renameSync(q, claim); } catch { return { sent: 0, dropped: 0, pending: 0 }; } // claim the batch; new appends start a fresh file
   const items = readLines(claim), groups = new Map(), lives = new Map(), keep = [];
   let sent = 0, dropped = 0;
-  for (const i of items) { const k = i.runtime + "\0" + i.to; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(i); }
+  const settled = items.length ? await settledThreads(file) : new Set();
+  for (const i of items) {
+    if (settled.has(i.thread)) { dropped++; continue; }
+    const k = i.runtime + "\0" + i.to;
+    if (!groups.has(k)) groups.set(k, []);
+    groups.get(k).push(i);
+  }
   for (const group of groups.values()) {
     const { to, runtime } = group[0];
     try {

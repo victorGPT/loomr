@@ -1,10 +1,10 @@
 import { test, expect, afterEach } from "bun:test";
-import { mkdtempSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
-import { enqueueNotification, flushNotifyQueue, formatMergedNotification, queuePath, pidPath, serveAlive } from "../cli/notify-queue.js";
+import { enqueueNotification, flushNotifyQueue, formatMergedNotification, queuePath, pidPath, serveAlive, settledThreads } from "../cli/notify-queue.js";
 
 // hc fake: 'ls' lists every terminal in `status` as live with that status; 'send' is recorded.
 function fakeHc(status = {}) {
@@ -124,6 +124,74 @@ test("a failed send keeps the items for the next flush", async () => {
   const failing = async (cmd) => (cmd[1] === "send" ? { code: 1, stdout: "", stderr: "boom" } : hc.exec(cmd));
   expect(await flushNotifyQueue({ file, exec: failing })).toEqual({ sent: 0, dropped: 0, pending: 1 });
   expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
+});
+
+// Settled threads: a queued notice whose thread got verified, withdrawn or superseded before the flush is dropped unsent.
+async function settledSetup(threads) {
+  const { file, hc, orch } = await setup(threads, { t1: "working", w1: "working" });
+  markServe(file);
+  const ev = (t, head) => run(["reply", t, "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", head, "--summary", t + " green", "done"],
+    { env: { FEED_FILE: file, FEED_AUTHOR: "w", FEED_TERMINAL: "w1" }, exec: hc.exec, stdin: () => "" });
+  for (const [i, t] of threads.entries()) expect((await ev(t, "head" + i + "aaaaaa")).out).toContain("queued t1 (working)");
+  const verify = (i) => orch(["verify", "--repo", "app", "--head", "head" + i + "aaaaaa", "--cmd", "bun test", "--exit", "0"]);
+  hc.calls.length = 0; hc.status.t1 = "idle";
+  return { file, hc, orch, verify };
+}
+
+for (const [name, settle] of [
+  ["verified", ({ verify }) => verify(0)],
+  ["withdrawn", ({ orch }) => orch(["withdraw", "A", "no longer needed"])],
+  ["superseded", ({ orch }) => orch(["supersede", "A", "--by", "Z", "handed over"])],
+]) {
+  test(`flushNotifyQueue drops a ${name} thread's notices before sending`, async () => {
+    const s = await settledSetup(["A", "Z"]);
+    expect((await settle(s)).code).toBe(0);
+    s.hc.calls.length = 0;
+    // Z's notice is still due; A's is not. Queue A twice to show every settled item counts.
+    enqueueNotification(s.file, { to: "t1", runtime: "hc", thread: "A", summary: "again", msg: "m" });
+    const r = await flushNotifyQueue({ file: s.file, exec: s.hc.exec });
+    expect(r).toEqual({ sent: 1, dropped: 2, pending: 0 });
+    expect(s.hc.sends()).toEqual([["send", "t1", "<loomr> Z evidence ready (Z green) · loomr show Z"]]);
+    expect(queued(s.file)).toEqual([]);
+  });
+}
+
+test("flushNotifyQueue: an all-settled batch sends nothing and never queries the runtime", async () => {
+  const s = await settledSetup(["A"]);
+  await s.verify(0);
+  s.hc.calls.length = 0;
+  expect(await flushNotifyQueue({ file: s.file, exec: s.hc.exec })).toEqual({ sent: 0, dropped: 1, pending: 0 });
+  expect(s.hc.calls).toEqual([]);
+  expect(queued(s.file)).toEqual([]);
+});
+
+test("flushNotifyQueue: mixed batch sends only the open thread; verified one dropped", async () => {
+  const s = await settledSetup(["A", "B"]);
+  await s.verify(0); // A verified, B still open
+  s.hc.calls.length = 0;
+  expect(await flushNotifyQueue({ file: s.file, exec: s.hc.exec })).toEqual({ sent: 1, dropped: 1, pending: 0 });
+  expect(s.hc.sends()).toEqual([["send", "t1", "<loomr> B evidence ready (B green) · loomr show B"]]);
+});
+
+test("flushNotifyQueue: settled threads still pending while the orchestrator works are dropped, open ones kept", async () => {
+  const s = await settledSetup(["A", "B"]);
+  await s.verify(0);
+  s.hc.status.t1 = "working"; s.hc.calls.length = 0;
+  expect(await flushNotifyQueue({ file: s.file, exec: s.hc.exec })).toEqual({ sent: 0, dropped: 1, pending: 1 });
+  expect(queued(s.file).map((i) => i.thread)).toEqual(["B"]);
+});
+
+test("flushNotifyQueue: a missing or unreadable feed log fails open and still delivers", async () => {
+  const file = tempFile(), hc = fakeHc({ t1: "idle" });
+  expect(existsSync(file)).toBe(false);
+  expect(await settledThreads(file)).toEqual(new Set());
+  enqueueNotification(file, { to: "t1", runtime: "hc", thread: "A", summary: "s", msg: "m" });
+  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
+  expect(hc.sends()).toEqual([["send", "t1", "<loomr> A evidence ready (s) · loomr show A"]]);
+  const dir = tempFile(); mkdirSync(dir); // a directory where the log should be: unreadable as a file
+  enqueueNotification(dir, { to: "t1", runtime: "hc", thread: "A", summary: "s", msg: "m" });
+  expect(await settledThreads(dir)).toEqual(new Set());
+  expect(await flushNotifyQueue({ file: dir, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
 });
 
 const servers = [];
