@@ -24,11 +24,28 @@ const norm = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 const userIds = (rows, text) => rows.filter((r) => r.k === "user" && norm(r.text) === text).map((r) => r.id);
 
 // An optimistic send: remembered with the ids of identical user rows already in the feed, so only a new one settles it.
-export const pendingOf = (rows, text, now = Date.now()) => ({ id: "local-" + now + "-" + Math.random().toString(36).slice(2, 7), text: norm(text), at: now, before: userIds(rows, norm(text)) });
-export const settled = (p, rows, now = Date.now()) => now - p.at > PENDING_TTL_MS || userIds(rows, p.text).some((id) => !p.before.includes(id));
+// With pictures (`files`: the uploads, {path, url}) the echo's text is the agent's (paths, "[Image #1]"), so any new user row settles it.
+const allUserIds = (rows) => rows.filter((r) => r.k === "user").map((r) => r.id);
+export const pendingOf = (rows, text, now = Date.now(), files = []) => ({ id: "local-" + now + "-" + Math.random().toString(36).slice(2, 7), text: norm(text), at: now,
+  ...(files.length ? { files: files.map((f) => ({ path: f.path, url: f.url })), before: allUserIds(rows) } : { before: userIds(rows, norm(text)) }) });
+export const settled = (p, rows, now = Date.now()) => now - p.at > PENDING_TTL_MS || (p.files?.length ? allUserIds(rows) : userIds(rows, p.text)).some((id) => !p.before.includes(id));
 export const prunePending = (pending, rows, now = Date.now()) => pending.filter((p) => !settled(p, rows, now));
 // Feed rows, then the sends the orchestrator has not echoed yet as soft user bubbles.
-export const withPending = (rows, pending) => [...rows, ...pending.map((p) => ({ id: p.id, k: "user", text: p.text, pending: true }))];
+export const withPending = (rows, pending) => [...rows, ...pending.map((p) => ({ id: p.id, k: "user", text: p.text, pending: true, ...(p.files?.length ? { pics: p.files.map((f) => ({ url: f.url, view: f.url, file: f.path, paste: true })) } : {}) }))];
+
+// ── Pictures ── (same limits as the server's /api/orch/upload)
+export const UPLOAD_MAX = 10 * 1024 * 1024, ATTACH_MAX = 10, PICS_SHOWN = 6;
+export const IMAGE_MIME = ["image/png", "image/jpeg", "image/webp", "image/gif"];
+// Why a file cannot be attached, or null.
+export const attachError = (f) => (!IMAGE_MIME.includes(f?.type) ? "Only PNG, JPEG, WebP or GIF" : !(f.size > 0) ? "Empty file" : f.size > UPLOAD_MAX ? "Over 10 MB" : null);
+// The pictures a row can draw: the ones the server gave a /api/orch/pic url (allowlisted).
+export const picsOf = (row) => (Array.isArray(row?.pics) ? row.pics : []).filter((p) => p && typeof p.url === "string" && p.url.startsWith("/api/orch/pic?"));
+// How many pictures the row has (modfeed's `images` count or its pics), for the "N images" label when none can be drawn.
+export const imageCount = (row) => Math.max(Number(row?.images) || 0, Array.isArray(row?.pics) ? row.pics.length : 0);
+export const imagesLabel = (n) => (n === 1 ? "1 image" : n + " images");
+// A user row's text without the uploaded pictures' paths it names (they show as thumbnails instead).
+const quoted = (p) => (/^[A-Za-z0-9_\/.,:@%+=~-]+$/.test(p) ? p : "'" + p.replace(/'/g, "'\\''") + "'");
+export const withoutPaths = (text, paths) => paths.reduce((t, p) => t.split(quoted(p)).join(" ").split(p).join(" "), String(text ?? "")).replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").trim();
 
 // A failed or timed-out poll never replaces a conversation already on screen: with rows shown it is only a quiet "Retrying"
 // status (the next poll retries by itself); with nothing shown yet the note says why the pane is empty.

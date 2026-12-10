@@ -1,10 +1,11 @@
 import { basename, dirname } from "node:path";
+import { statSync } from "node:fs";
 import { readEvents, feedStamp, foldThreads, withStatus, sortThreads, okrView, liveCandidates, liveTerminals, fullBody, relTime, run, DEFAULT_FILE } from "./feed.js";
 import { makeRuntime, spawnExec } from "./runtime.js";
 import { flushNotifyQueue, writeServePid, clearServePid } from "./notify-queue.js";
 import { chatHub, REPO_RE } from "./chat.js";
 import { guardedTerminals } from "./guard.js";
-import { listLiveOrchestrators, readOrchFeed, sendToOrch, modfeedBin, ORCH_TERMINAL_RE, FEED_LIMIT } from "./orch-bridge.js";
+import { listLiveOrchestrators, readOrchFeed, sendToOrch, modfeedBin, ORCH_TERMINAL_RE, FEED_LIMIT, PicRegistry, attachPics, helperCommands, readPicture, saveUpload, pasteFile, typeOfPath, IMAGE_TYPES, UPLOAD_MAX } from "./orch-bridge.js";
 import { firstLine } from "../mods/spec01-panel/panel.js";
 import PAGE from "../web/dist/index.html" with { type: "text" };
 
@@ -122,13 +123,31 @@ export const hostOk = (host) => {
 export const TERMINAL_RE = /^[a-zA-Z0-9_-]{1,32}$/;
 export const defaultChat = (file, env, exec) => chatHub({ dir: dirname(file) + "/chat", env, brief: async (repo) => (await run(["brief", "--repo", repo], { env, exec })).out });
 
+const crossOrigin = (req) => { const origin = req.headers.get("origin"); return Boolean(origin && origin !== "null" && new URL(origin).host !== req.headers.get("host")); };
 async function jsonPost(req) {
   if (req.method !== "POST") return { error: bad(405, "POST only") };
   if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return { error: bad(415, "content-type must be application/json") };
-  const origin = req.headers.get("origin");
-  if (origin && origin !== "null" && new URL(origin).host !== req.headers.get("host")) return { error: bad(403, "cross-origin request refused") };
+  if (crossOrigin(req)) return { error: bad(403, "cross-origin request refused") };
   return { input: await req.json().catch(() => null) };
 }
+// The request body, or null once it passes `max` bytes (read no further).
+async function readCapped(req, max) {
+  if (!req.body) return new Uint8Array(0);
+  const parts = [], reader = req.body.getReader();
+  let n = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    n += value.byteLength;
+    if (n > max) { reader.cancel().catch(() => {}); return null; }
+    parts.push(value);
+  }
+  const out = new Uint8Array(n);
+  let at = 0;
+  for (const p of parts) { out.set(p, at); at += p.byteLength; }
+  return out;
+}
+const PIC_HEADERS = { "cache-control": "private, max-age=300", "x-content-type-options": "nosniff" };
 const sse = (chat, repo) => {
   const enc = new TextEncoder(); let off = () => {};
   return new Response(new ReadableStream({
@@ -157,10 +176,34 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs } = {}
     }
     return run;
   };
+  // Row pictures: the feed asks modfeed for `pics` once the helper says it has `picture` (asked once; a helper that did not
+  // answer is asked again after a minute), and every picture a feed named goes on the allowlist /api/orch/pic serves.
+  const pics = new PicRegistry(), picFiles = new Map();
+  let caps = null;
+  const helperHas = async (name) => {
+    if (!caps || (!caps.ok && Date.now() - caps.at > 60_000)) {
+      const box = { at: Date.now(), ok: false };
+      box.p = helperCommands({ env, exec: runExec }).then((l) => { box.ok = l.length > 0; return new Set(l); });
+      caps = box;
+    }
+    return (await caps.p).has(name);
+  };
+  const picture = (t, size, entry) => {
+    const key = t + "|" + size, hit = picFiles.get(key);
+    if (hit?.flight) return hit.flight;
+    if (hit?.path && (() => { try { return statSync(hit.path).isFile(); } catch { return false; } })()) return Promise.resolve({ ok: true, path: hit.path });
+    const flight = readPicture({ ...entry, size, env, exec: runExec }).then((r) => {
+      if (r.ok) { if (picFiles.size >= 2000) picFiles.clear(); picFiles.set(key, { path: r.path }); } else picFiles.delete(key);
+      return r;
+    });
+    picFiles.set(key, { flight });
+    return flight;
+  };
   const orchFeed = (terminal, limit) => {
     const key = terminal + "|" + limit, hit = orchFeeds.get(key);
     if (hit && (hit.flight || Date.now() - hit.at < ORCH_FEED_TTL_MS)) return hit.flight ?? Promise.resolve(hit);
-    const flight = getHc().then((hc) => readOrchFeed({ terminal, limit, env, exec: feedExec, terminals: hc.list, timeoutMs: modfeedTimeoutMs })).then((view) => {
+    const flight = Promise.all([getHc(), helperHas("picture")]).then(([hc, pictures]) => readOrchFeed({ terminal, limit, env, exec: feedExec, terminals: hc.list, timeoutMs: modfeedTimeoutMs, pictures })).then(({ log, ...view }) => {
+      if (view.ok) view.rows = attachPics(view.rows, { log, registry: pics, env });
       const text = JSON.stringify(view), box = { at: Date.now(), text, ok: view.ok, etag: '"' + Bun.hash(text).toString(36) + '"' };
       if (orchFeeds.size >= 64) orchFeeds.clear();
       orchFeeds.set(key, box);
@@ -223,10 +266,38 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs } = {}
       }
       if (path === "/api/orch/send") {
         const { input, error } = await jsonPost(req); if (error) return error;
-        const r = await sendToOrch({ terminal: input?.terminal, text: input?.text, env, exec: runExec, terminals: (await getHc()).list });
+        const r = await sendToOrch({ terminal: input?.terminal, text: input?.text, files: input?.files, env, exec: runExec, terminals: (await getHc()).list });
         if (!r.ok) return json({ ok: false, terminal: r.terminal, error: r.error }, r.code ?? 502);
         for (const k of orchFeeds.keys()) if (k.startsWith(r.terminal + "|")) orchFeeds.delete(k);
         return json({ ok: true, terminal: r.terminal });
+      }
+      // A picture for the Chat tab, raw body (content-type image/png|jpeg|webp|gif), at most UPLOAD_MAX: saved into the paste folder.
+      if (path === "/api/orch/upload") {
+        if (req.method !== "POST") return bad(405, "POST only");
+        if (crossOrigin(req)) return bad(403, "cross-origin request refused");
+        const type = req.headers.get("content-type") ?? "";
+        if (!IMAGE_TYPES[type.split(";")[0].trim().toLowerCase()]) return bad(415, "content-type must be image/png, image/jpeg, image/webp or image/gif");
+        if (Number(req.headers.get("content-length")) > UPLOAD_MAX) return bad(413, "picture over " + UPLOAD_MAX / 1048576 + " MB");
+        const bytes = await readCapped(req, UPLOAD_MAX);
+        if (!bytes) return bad(413, "picture over " + UPLOAD_MAX / 1048576 + " MB");
+        const r = saveUpload({ bytes, type, env });
+        return r.ok ? json(r) : bad(r.code, r.error);
+      }
+      // Picture bytes, never an arbitrary file: ?path= an uploaded picture in the paste folder, or ?t= a picture a feed named.
+      if (req.method === "GET" && path === "/api/orch/pic") {
+        const p = url.searchParams.get("path"), t = url.searchParams.get("t");
+        let found = null;
+        if (p !== null) {
+          found = pasteFile(p, env);
+          if (!found) return bad(403, "not an uploaded picture");
+        } else if (t !== null) {
+          const entry = pics.get(t);
+          if (!entry) return bad(403, "unknown picture");
+          const r = await picture(t, url.searchParams.get("size") === "view" ? "view" : "thumb", entry);
+          if (!r.ok) return bad(r.code ?? 502, r.error);
+          found = r.path;
+        } else return bad(400, "pic needs ?path= or ?t=");
+        return new Response(Bun.file(found), { headers: { "content-type": typeOfPath(found), ...PIC_HEADERS } });
       }
       if (path.startsWith("/api/chat/")) {
         const action = path.slice(10);

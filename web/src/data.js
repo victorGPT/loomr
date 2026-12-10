@@ -12,6 +12,26 @@ export async function api(path, body) {
   return j;
 }
 
+// One picture into the paste folder (POST /api/orch/upload, raw body). XHR for upload progress: onProgress(0..1).
+// Resolves {path, name, url}; rejects with the server's error. `signal` aborts it.
+export function uploadImage(file, { onProgress, signal } = {}) {
+  return new Promise((resolve, reject) => {
+    const x = new XMLHttpRequest();
+    x.open("POST", "/api/orch/upload");
+    x.setRequestHeader("content-type", file.type);
+    x.setRequestHeader("x-filename", encodeURIComponent(file.name || "image"));
+    x.upload.onprogress = (e) => { if (e.lengthComputable) onProgress?.(e.loaded / e.total); };
+    x.onload = () => {
+      let j = null; try { j = JSON.parse(x.responseText); } catch {}
+      if (x.status === 200 && j?.ok) resolve(j); else reject(new Error(j?.error || "HTTP " + x.status));
+    };
+    x.onerror = () => reject(new Error("Upload failed"));
+    x.onabort = () => reject(Object.assign(new Error("Upload cancelled"), { aborted: true }));
+    signal?.addEventListener("abort", () => x.abort(), { once: true });
+    x.send(file);
+  });
+}
+
 export const useMedia = (query) => useSyncExternalStore(
   (cb) => { const m = matchMedia(query); m.addEventListener("change", cb); return () => m.removeEventListener("change", cb); },
   () => matchMedia(query).matches,
@@ -165,13 +185,14 @@ export function useOrch(repo) {
     return () => { clearInterval(t); document.removeEventListener("visibilitychange", vis); };
   }, [pull]);
 
-  const send = async (text) => {
+  // files: uploaded pictures ({path, url}); with them the text may be empty.
+  const send = async (text, files = []) => {
     const t = cur.current.terminal;
     if (!t) return false;
-    const p = pendingOf(rows.current, text);
+    const p = pendingOf(rows.current, text, Date.now(), files);
     patch((o) => ({ pending: [...o.pending, p], note: "" }));
     try {
-      await api("/api/orch/send", { terminal: t, text });
+      await api("/api/orch/send", { terminal: t, text, ...(files.length ? { files: files.map((f) => f.path) } : {}) });
       etag.current = null; pull(true); setTimeout(() => pull(true), 900);
       return true;
     } catch (err) {

@@ -7,8 +7,12 @@
 // Chat: alpha has two live Herdr orchestrators (t1 agy, guarded; t2 claude), so the Chat tab reads /api/orch/list, polls
 // /api/orch/feed (ETag 304s) for the faked flockbook-modfeed rows, folds quiet chips, sends via /api/orch/send (hc send) and
 // switches capsules; a second server whose hc lists no orchestrator proves the fallback to the local /api/chat/* session.
+// Pictures: the faked modfeed has `picture` (feed --pictures rows carry pics, `picture` writes real PNGs), so row thumbnails
+// load through the /api/orch/pic allowlist and open a lightbox; the composer uploads (picker, paste, drop) into a throwaway
+// HERDR_HOME paste folder and sends image-only and text+image messages as Herdr's withFiles text.
 // Uses Playwright's cached chrome-headless-shell (never the user's Chrome, so no keychain prompt); CHROME_PATH overrides.
 import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, existsSync } from "node:fs";
+import { deflateSync } from "node:zlib";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import { chromium, webkit } from "playwright-core";
@@ -24,7 +28,23 @@ const file = join(dir, "feed-v2.jsonl");
 const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", FEED_LIVE: "t6,t7,t9" };
 // The server reads liveness and runtime status from the hc fixture (no FEED_LIVE), so terminal_status reaches the page.
 const MODFEED = "/fake/flockbook-modfeed";
-const { FEED_LIVE: _seedOnly, ...seedless } = env, serveEnv = { ...seedless, FLOCKBOOK_MODFEED: MODFEED };
+const HERDR = join(dir, "herdr"), PASTE = join(HERDR, "flockbook", "paste");
+const { FEED_LIVE: _seedOnly, ...seedless } = env, serveEnv = { ...seedless, FLOCKBOOK_MODFEED: MODFEED, HERDR_HOME: HERDR };
+// A real PNG (soft two-tone gradient) so the browser decodes every thumbnail; no image library needed.
+const CRC = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+const crc32 = (b) => { let c = 0xffffffff; for (const x of b) c = CRC[(c ^ x) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+function makePng(w, h, [r1, g1, b1], [r2, g2, b2]) {
+  const raw = Buffer.alloc((w * 3 + 1) * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const t = (x / w + y / h) / 2, o = y * (w * 3 + 1) + 1 + x * 3;
+    raw[o] = r1 + (r2 - r1) * t; raw[o + 1] = g1 + (g2 - g1) * t; raw[o + 2] = b1 + (b2 - b1) * t;
+  }
+  const chunk = (type, data) => { const len = Buffer.alloc(4), body = Buffer.concat([Buffer.from(type), data]), crc = Buffer.alloc(4); len.writeUInt32BE(data.length); crc.writeUInt32BE(crc32(body)); return Buffer.concat([len, body, crc]); };
+  const ihdr = Buffer.alloc(13); ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4); ihdr[8] = 8; ihdr[9] = 2;
+  return Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), chunk("IHDR", ihdr), chunk("IDAT", deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+}
+const TONES = { a: [[238, 240, 255], [190, 198, 245]], b: [[255, 244, 230], [242, 200, 160]], c: [[232, 246, 238], [170, 215, 190]], d: [[245, 245, 245], [205, 205, 205]] };
+const PIC = (digest, width, height, extra = {}) => ({ format: "png", width, height, offset: 1000 + width, index: 0, digest, ...extra });
 const TERM = "$ bun test\nbun test v1.4.4\n\ntests/serve.test.js:\n✓ GET / serves the built web/dist page whole\n✓ POST /api/reply sends to the live terminal first\n\n 158 pass\n 0 fail\nRan 158 tests across 13 files. [5.31s]\n$ ";
 const HC = { terminals: [
   { address: "t1", agent: "antigravity", cwd: "/Users/me/alpha", state: "live", status: "idle", turn: 40, where: "alpha / 1" },
@@ -43,6 +63,10 @@ const HC = { terminals: [
 const O_WEB = "## O-WEB 进展\n\n- **WEB-UI** LIVE @t9：四格已接上，正在调暗色边框\n- **WEB-DIST** 待你拍板：产物是否入库（推荐提交 `web/dist/index.html`）\n- **WEB-API** ✓ 已验证\n- **WEB-PATH** 改在 `/Users/me/alpha-web-ui/web/src/components/OrchestratorCapsuleStrip.jsx`，见 https://example.com/loomr/very/long/path/that/never/breaks/anywhere\n\n```sh\nloomr okr --repo alpha\n```\n\n详见 [预览](https://example.com/loomr)。";
 const ORCH_ROWS = {
   t1: [
+    { id: "u0", k: "user", text: "看下这两张截图，暗色边框是不是不齐？", ts: 0, images: 2, pics: [PIC("aaaaaaaaaaaaaaaa", 1440, 900), PIC("bbbbbbbbbbbbbbbb", 390, 844)] },
+    { id: "tl0", k: "tools", ts: 0, chips: [{ text: "Screenshot", calls: [{ name: "Bash" }] }], pics: [PIC("cccccccccccccccc", 1280, 800)] },
+    { id: "a0", k: "assistant", text: "是的，右侧差 1px，已记到 **WEB-UI**。", ts: 0 },
+    { id: "u00", k: "user", text: "远端那台机器上的图", ts: 0, images: 1 },
     { id: "u1", k: "user", text: "O-WEB 现在进展怎么样？", ts: 1 },
     { id: "tl1", k: "tools", ts: 2, chips: [{ text: "Read 2 files", calls: [{ name: "Read" }, { name: "Read" }] }, { text: "Bash", calls: [{ name: "Bash" }] }] },
     { id: "n1", k: "user", from: "t9 worker", text: "<loomr> WEB-UI evidence ready (bun run build exit 0)", ts: 3 },
@@ -59,9 +83,23 @@ const ORCH_ROWS = {
 const sends = [];
 const jsonl = (xs) => xs.map((x) => JSON.stringify(x)).join("\n") + "\n";
 let feedDown = null; // set: every modfeed run fails with this message (a flaky or timed-out flockbook-modfeed)
+const pictureRuns = [];
+// flockbook-modfeed's `picture`: a real PNG of the pic's aspect in --dir, its path back (as the Rust helper answers).
+const modfeedPicture = (cmd) => {
+  pictureRuns.push(cmd);
+  const dir = cmd[cmd.indexOf("--dir") + 1], pic = JSON.parse(cmd[cmd.indexOf("--pic") + 1]), view = cmd.includes("--view");
+  const k = Math.min(1, (view ? 1600 : 640) / pic.width, (view ? 1600 : 640) / pic.height), w = Math.max(1, Math.round(pic.width * k)), h = Math.max(1, Math.round(pic.height * k));
+  mkdirSync(dir, { recursive: true });
+  const path = join(dir, (view ? "v-" : "") + pic.digest + "-" + w + "x" + h + ".png");
+  writeFileSync(path, makePng(w, h, ...TONES[pic.digest[0]] ?? TONES.d));
+  return { code: 0, stdout: jsonl([{ type: "header", cmd: "picture", protocol: 1 }, { type: "picture", ok: true, path, width: w, height: h }, { type: "end", ok: true }]), stderr: "" };
+};
+const modfeedCmd = (cmd) => cmd[1] === "version"
+  ? { code: 0, stdout: jsonl([{ type: "header", cmd: "version", protocol: 1 }, { type: "version", commands: ["version", "feed", "send", "picture"] }, { type: "end", ok: true }]), stderr: "" }
+  : cmd[1] === "picture" ? modfeedPicture(cmd) : modfeed(cmd[cmd.indexOf("--terminal") + 1]);
 const modfeed = (t) => feedDown ? { code: 1, stdout: jsonl([{ type: "error", code: "timeout", message: feedDown }]), stderr: "" }
   : ORCH_ROWS[t]
-  ? { code: 0, stdout: jsonl([{ type: "header", cmd: "feed", protocol: 1 }, ...ORCH_ROWS[t].map((r) => ({ type: "row", ...r })), { type: "end", ok: true }]), stderr: "" }
+  ? { code: 0, stdout: jsonl([{ type: "header", cmd: "feed", protocol: 1 }, { type: "log", agent: "claude", path: "/fake/" + t + "/session.jsonl" }, ...ORCH_ROWS[t].map((r) => ({ type: "row", ...r })), { type: "end", ok: true }]), stderr: "" }
   : { code: 1, stdout: jsonl([{ type: "error", code: "no-terminal", message: "no terminal " + t + " in herdr-core" }]), stderr: "" };
 const orchSend = (t, text) => {
   const rows = ORCH_ROWS[t], n = rows?.length;
@@ -71,7 +109,7 @@ const orchSend = (t, text) => {
   if (rows) rows.push({ id: "u" + n, k: "user", text, ts: n }, { id: "t" + n, k: "tools", ts: n, calls: [{ name: "Read" }] }, { id: "a" + n, k: "assistant", text: "收到：" + text, ts: n + 1 }, { id: "f" + n, k: "footer", text: "16:30 · Worked 3s · 1 tool" });
 };
 const hcExec = (hc) => async (cmd) => {
-  if (cmd[0] === MODFEED) return modfeed(cmd[cmd.indexOf("--terminal") + 1]);
+  if (cmd[0] === MODFEED) return modfeedCmd(cmd);
   if (cmd[0] === "hc" && cmd[1] === "send" && cmd.length === 4 && ORCH_ROWS[cmd[2]]) orchSend(cmd[2], cmd[3]);
   return cmd[1] === "read" ? { code: 0, stdout: TERM, stderr: "" } : cmd[1] === "ls" ? { code: 0, stdout: JSON.stringify(hc), stderr: "" } : { code: 0, stdout: "", stderr: "" };
 };
@@ -357,6 +395,98 @@ try {
     if (await chatPane.locator('[data-pending="true"]').count()) throw new Error("a pending bubble is left behind");
     await page.mouse.move(0, 0);
     await page.screenshot({ path: join(out, "desktop-light-herdr-chat.png") });
+  });
+  // Thumbnails decode (naturalWidth > 0) once loaded: the bytes came back through the allowlist as real PNGs.
+  const picsLoaded = async (loc) => {
+    const end = Date.now() + 6000;
+    for (;;) {
+      const st = await loc.evaluateAll((els) => els.map((i) => ({ ok: i.complete && i.naturalWidth > 0, src: i.getAttribute("src") })));
+      if (st.length && st.every((x) => x.ok)) return st;
+      if (Date.now() > end) throw new Error("pictures not loaded: " + JSON.stringify(st));
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  };
+  const pngFile = (name, w = 320, h = 200, tone = "a") => ({ name, mimeType: "image/png", buffer: makePng(w, h, ...TONES[tone]) });
+  await step("row pictures: user-row thumbnails via the /api/orch/pic allowlist, the quiet chip keeps its tool screenshot, '1 image' fallback", async () => {
+    const user = chatPane.locator('[data-row="user"] [data-pics="2"] img');
+    const st = await picsLoaded(user);
+    if (!st.every((x) => /^\/api\/orch\/pic\?t=[0-9a-f]{32}$/.test(x.src))) throw new Error("thumbnail srcs " + JSON.stringify(st));
+    await picsLoaded(chatPane.locator("[data-quiet] [data-pics] img"));
+    if ((await chatPane.locator("[data-images-label]").allInnerTexts()).map((t) => t.trim()).join("|") !== "1 image") throw new Error("missing the '1 image' fallback");
+    if (!pictureRuns.some((c) => c.includes("--box")) || pictureRuns.some((c) => c[3] !== "/fake/t1/session.jsonl")) throw new Error("picture runs " + JSON.stringify(pictureRuns.map((c) => c.slice(1, 4))));
+    const denied = (await Promise.all(["/api/orch/pic?path=%2Fetc%2Fpasswd", "/api/orch/pic?t=" + "0".repeat(32)].map((u) => fetch(base + u)))).map((r) => r.status);
+    if (denied.join() !== "403,403") throw new Error("pic allowlist answered " + denied);
+    await assertNoOverflow(page);
+  });
+  await step("lightbox: a thumbnail opens it full-screen (object-contain, viewer size), ← → walk, Esc / × / backdrop close", async () => {
+    const lb = page.locator("[data-lightbox]");
+    await chatPane.getByRole("button", { name: "Open image 1" }).first().click();
+    await lb.waitFor();
+    const [v] = await picsLoaded(lb.locator("img"));
+    if (!v.src.endsWith("&size=view")) throw new Error("lightbox src " + v.src);
+    if ((await lb.locator("img").evaluate((i) => getComputedStyle(i).objectFit)) !== "contain") throw new Error("lightbox image is not object-contain");
+    await lb.getByText("1 / 2").waitFor();
+    await page.keyboard.press("ArrowRight");
+    await lb.getByText("2 / 2").waitFor();
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(out, "desktop-lightbox.png") });
+    await page.keyboard.press("Escape");
+    await lb.waitFor({ state: "detached" });
+    await chatPane.getByRole("button", { name: "Open image 1" }).first().click();
+    await lb.getByRole("button", { name: "Close" }).click();
+    await lb.waitFor({ state: "detached" });
+    await chatPane.getByRole("button", { name: "Open image 2" }).first().click();
+    await lb.waitFor();
+    await page.mouse.click(720, 20); // the scrim above the picture
+    await lb.waitFor({ state: "detached" });
+  });
+  await step("attach by picker: uploads into the paste folder with a progress strip, image-only send → hc send <paste path>, shows as a picture bubble", async () => {
+    await chatPane.locator("[data-attach-input]").setInputFiles(pngFile("shot.png", 480, 300, "b"));
+    await chatPane.locator('[data-attachment="ok"]').waitFor();
+    const send = chatPane.getByRole("button", { name: "Send" });
+    if (await send.isDisabled()) throw new Error("image-only send is disabled");
+    await send.click();
+    await chatPane.locator("[data-attachments]").waitFor({ state: "detached" });
+    const sent = sends.at(-1);
+    if (sent[0] !== "t1" || !new RegExp("^" + PASTE + "/web-\\d{8}-\\d{6}-[0-9A-F]{6}\\.png$").test(sent[1])) throw new Error("hc send got " + JSON.stringify(sent));
+    if (!existsSync(sent[1])) throw new Error("upload not in the paste folder");
+    const bubble = chatPane.locator('[data-row="user"]:not([data-pending]) [data-pics="1"] img').last();
+    await bubble.waitFor();
+    await picsLoaded(bubble);
+    if (!(await bubble.getAttribute("src")).startsWith("/api/orch/pic?path=")) throw new Error("upload bubble src " + (await bubble.getAttribute("src")));
+    if ((await chatPane.locator('[data-row="user"]').last().innerText()).includes(PASTE)) throw new Error("the paste path shows as text");
+  });
+  await step("paste + drop + ×: a pasted and a dropped image join the strip, × removes one, an SVG is refused with a reason, text + image sends as withFiles", async () => {
+    const ta = page.getByLabel("Ask Orch");
+    const b64 = (f) => f.buffer.toString("base64");
+    const put = async (sel, type, f) => page.evaluate(([sel, type, b64, name]) => {
+      const bin = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0)), dt = new DataTransfer();
+      dt.items.add(new File([bin], name, { type: "image/png" }));
+      const el = document.querySelector(sel);
+      if (type === "paste") el.dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+      else { el.dispatchEvent(new DragEvent("dragover", { dataTransfer: dt, bubbles: true, cancelable: true })); el.dispatchEvent(new DragEvent("drop", { dataTransfer: dt, bubbles: true, cancelable: true })); }
+    }, [sel, type, b64(f), f.name]);
+    await put('section[aria-label="Orch chat"] textarea', "paste", pngFile("pasted.png", 200, 200, "c"));
+    await put('section[aria-label="Orch chat"] [data-row]', "drop", pngFile("dropped.png", 300, 160, "a"));
+    await chatPane.locator('[data-attachment="ok"]').nth(1).waitFor();
+    await chatPane.locator("[data-attach-input]").setInputFiles({ name: "x.svg", mimeType: "image/svg+xml", buffer: Buffer.from("<svg xmlns='http://www.w3.org/2000/svg'/>") });
+    await chatPane.locator('[data-attachment="err"]').waitFor();
+    await chatPane.getByRole("alert").getByText("Only PNG, JPEG, WebP or GIF").waitFor();
+    await chatPane.getByRole("button", { name: "Remove x.svg" }).click();
+    await chatPane.getByRole("button", { name: "Remove dropped.png" }).click();
+    if ((await chatPane.locator("[data-attachment]").count()) !== 1) throw new Error("× did not remove");
+    await ta.fill("两张图里留这张");
+    await page.keyboard.press("Enter");
+    await chatPane.locator("[data-attachments]").waitFor({ state: "detached" });
+    const sent = sends.at(-1);
+    if (!new RegExp("^两张图里留这张 " + PASTE + "/web-\\S+\\.png$").test(sent[1])) throw new Error("hc send got " + JSON.stringify(sent));
+    const row = chatPane.locator('[data-row="user"]:not([data-pending])', { hasText: "两张图里留这张" }).last();
+    await row.waitFor();
+    await picsLoaded(row.locator("img"));
+    if ((await row.innerText()).trim() !== "两张图里留这张") throw new Error("bubble text " + JSON.stringify(await row.innerText()));
+    await assertNoOverflow(page);
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(out, "desktop-chat-images.png") });
   });
   await step("a capsule switches to the other live orchestrator (t2 · claude), remembered per repo, and back", async () => {
     await chatPane.getByRole("radio", { name: "t2 · claude" }).click();
@@ -791,6 +921,34 @@ try {
     await phone.evaluate(() => document.activeElement?.blur());
     await settle(phone);
     await phone.screenshot({ path: join(out, "phone-herdr-chat.png") });
+  });
+
+  await step("phone pictures: thumbnails, attachment strip and lightbox with zero horizontal overflow at 390/375/360/320", async () => {
+    const pane = phone.locator('section[aria-label="Orch chat"]');
+    await pane.locator('[data-row="user"] [data-pics="2"] img').first().waitFor();
+    await pane.locator("[data-attach-input]").setInputFiles([1, 2, 3, 4, 5].map((i) => ({ name: "p" + i + ".png", mimeType: "image/png", buffer: makePng(160, 120, ...TONES["abcd"[i % 4]]) })));
+    await pane.locator('[data-attachment="ok"]').nth(4).waitFor();
+    for (const w of [390, 375, 360, 320]) {
+      await phone.setViewportSize({ width: w, height: 800 });
+      await settle(phone);
+      await assertNoOverflow(phone);
+      const m = await phone.evaluate(() => {
+        const r = (el) => el.getBoundingClientRect().right;
+        return { doc: document.documentElement.scrollWidth, pics: Math.max(...[...document.querySelectorAll("[data-pics]")].map(r)), strip: Math.max(...[...document.querySelectorAll("[data-attachments]")].map(r)), composer: Math.max(...[...document.querySelectorAll("form")].map(r)) };
+      });
+      if (m.doc > w || m.pics > w || m.strip > w || m.composer > w) throw new Error(w + "px overflow " + JSON.stringify(m));
+      if (w === 390) { await phone.evaluate(() => document.activeElement?.blur()); await phone.screenshot({ path: join(out, "phone-chat-images.png") }); }
+    }
+    await pane.getByRole("button", { name: "Open image 1" }).first().click();
+    const lb = phone.locator("[data-lightbox]");
+    await lb.waitFor();
+    const box = await lb.locator("img").boundingBox();
+    if (!box || box.x < 0 || box.x + box.width > 321) throw new Error("lightbox image off-screen " + JSON.stringify(box));
+    await phone.screenshot({ path: join(out, "phone-lightbox.png") });
+    await lb.getByRole("button", { name: "Close" }).click();
+    await lb.waitFor({ state: "detached" });
+    for (let i = 1; i <= 5; i++) await pane.getByRole("button", { name: "Remove p" + i + ".png" }).click();
+    await phone.setViewportSize({ width: 390, height: 844 });
   });
 
   await step("a failing modfeed poll keeps the conversation: no 'Herdr feed unavailable' under it, a quiet Retrying status, Live again after", async () => {

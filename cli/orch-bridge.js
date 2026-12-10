@@ -1,8 +1,10 @@
 // loomr orch bridge: lets `loomr serve` (:4200) talk to the orchestrator already live in Herdr instead of starting a second one.
 // list: hc ls --json → top-level non-shell agents (guarded first); feed: flockbook-modfeed's structured rows, folded like
 // the Flockbook Orch mode; send: hc send. Nothing here throws: every failure comes back as { ok: false, error }.
-import { basename } from "node:path";
+import { basename, isAbsolute } from "node:path";
 import { homedir } from "node:os";
+import { mkdirSync, writeFileSync, realpathSync, statSync, readdirSync, unlinkSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
 import { spawnExec, makeRuntime } from "./runtime.js";
 import { guardedTerminals } from "./guard.js";
 import { readEvents, foldThreads, DEFAULT_FILE } from "./feed.js";
@@ -50,9 +52,10 @@ export async function listLiveOrchestrators({ file = DEFAULT_FILE, env = process
   } catch { return []; }
 }
 
-// modfeed JSONL → its rows in order (a splice at N cuts the rows back to N before the next ones arrive).
+// modfeed JSONL → its rows in order (a splice at N cuts the rows back to N before the next ones arrive), and the log it read
+// (the `log` line's path: `picture --log` needs it to read a row picture back).
 export function parseModfeed(text) {
-  let rows = [], error = null;
+  let rows = [], error = null, log = null;
   for (const line of String(text ?? "").split("\n")) {
     if (!line.trim()) continue;
     let o;
@@ -60,8 +63,9 @@ export function parseModfeed(text) {
     if (o?.type === "splice" && Number.isInteger(o.at) && o.at < rows.length) rows = rows.slice(0, Math.max(0, o.at));
     else if (o?.type === "row" && o.k) { const { type, ...row } = o; rows.push(row); }
     else if (o?.type === "error") error = o.message || o.code || "modfeed error";
+    else if (o?.type === "log" && typeof o.path === "string") log = o.path;
   }
-  return { rows, error };
+  return { rows, error, log };
 }
 
 // Orch mode: loomr/hc collaboration notes and tool rows collapse into one quiet chip per run; blank assistant rows drop.
@@ -79,6 +83,10 @@ export function foldOrch(rows) {
     if (!run) return;
     const q = { id: "quiet-" + run[0].id, k: "quiet", count: run.length, notes: 0, tools: 0, ts: run.at(-1).ts ?? null, label: "" };
     for (const r of run) isNote(r) ? q.notes++ : (q.tools += calls(r));
+    // A folded row's pictures (a tool's screenshot, a note's image) are never folded away: the chip carries them.
+    const pics = run.flatMap((r) => (Array.isArray(r.pics) ? r.pics : [])), images = run.reduce((n, r) => n + Math.max(Number(r.images) || 0, Array.isArray(r.pics) ? r.pics.length : 0), 0);
+    if (pics.length) q.pics = pics;
+    if (images) q.images = images;
     q.label = quietLabel(q);
     out.push(q);
     run = null;
@@ -98,33 +106,181 @@ const withTimeout = (p, ms) => new Promise((res, rej) => {
 });
 
 // The orchestrator's structured conversation: modfeed rows, Orch-folded, newest `limit`. Degrades to { ok: false, rows: [] }.
-export async function readOrchFeed({ terminal, limit = FEED_LIMIT, env = process.env, exec = spawnExec, terminals = null, timeoutMs = MODFEED_TIMEOUT_MS } = {}) {
+export async function readOrchFeed({ terminal, limit = FEED_LIMIT, env = process.env, exec = spawnExec, terminals = null, timeoutMs = MODFEED_TIMEOUT_MS, pictures = false } = {}) {
   const id = bare(terminal);
   if (!ORCH_TERMINAL_RE.test(id)) return { ok: false, terminal: id, error: "terminal must match " + ORCH_TERMINAL_RE.source, rows: [] };
   const n = Math.min(FEED_MAX, Math.max(1, Number.parseInt(limit, 10) || FEED_LIMIT));
   try {
     const [r, list] = await Promise.all([
-      withTimeout(Promise.resolve().then(() => exec([modfeedBin(env), "feed", "--terminal", id, "--home", herdrHome(env)])), timeoutMs),
+      withTimeout(Promise.resolve().then(() => exec([modfeedBin(env), "feed", "--terminal", id, ...(pictures ? ["--pictures"] : []), "--home", herdrHome(env)])), timeoutMs),
       terminals ? Promise.resolve(terminals) : hcTerminals(exec),
     ]);
     const live = list.find((t) => t?.state === "live" && (bare(t.address) === id || t.name === id));
-    const { rows, error } = parseModfeed(r?.stdout);
+    const { rows, error, log } = parseModfeed(r?.stdout);
     if (error || (r?.code !== 0 && !rows.length)) return { ok: false, terminal: id, error: error || String(r?.stderr ?? "").trim().split("\n")[0] || "flockbook-modfeed exited " + r?.code, rows: [] };
     const shown = foldOrch(rows);
-    return { ok: true, terminal: id, status: live?.status ?? null, rows: shown.slice(-n), total: shown.length };
+    return { ok: true, terminal: id, status: live?.status ?? null, rows: shown.slice(-n), total: shown.length, log };
   } catch (e) { return { ok: false, terminal: id, error: errOf(e), rows: [] }; }
 }
 
-// hc send to a live orchestrator. code: 400 bad input, 404 not live, 502 hc send failed.
-export async function sendToOrch({ terminal, text, env = process.env, exec = spawnExec, terminals = null } = {}) {
+// hc send to a live orchestrator. code: 400 bad input, 404 not live, 502 hc send failed. `files`: pictures uploaded to the
+// paste folder (each must be one of them); the text then names them the way the Herdr composer does (withFiles), so
+// the orchestrator reads the same message whichever side sent it. With files the text may be empty.
+export async function sendToOrch({ terminal, text, files, env = process.env, exec = spawnExec, terminals = null } = {}) {
   const id = typeof terminal === "string" ? bare(terminal) : "";
   if (!ORCH_TERMINAL_RE.test(id)) return { ok: false, code: 400, terminal: id, error: "terminal must match " + ORCH_TERMINAL_RE.source };
-  const body = typeof text === "string" ? text.trim() : "";
-  if (!body) return { ok: false, code: 400, terminal: id, error: "send needs a non-empty text" };
+  if (files !== undefined && files !== null && !Array.isArray(files)) return { ok: false, code: 400, terminal: id, error: "files must be an array of paths" };
+  const list0 = files ?? [];
+  if (list0.length > SEND_FILES_MAX) return { ok: false, code: 400, terminal: id, error: "at most " + SEND_FILES_MAX + " files per message" };
+  const paths = [];
+  for (const f of list0) {
+    const p = pasteFile(f, env);
+    if (!p) return { ok: false, code: 400, terminal: id, error: "file is not an uploaded picture: " + String(f).slice(0, 200) };
+    if (!paths.includes(p)) paths.push(p);
+  }
+  const typed = typeof text === "string" ? text.trim() : "", body = withFiles(typed, paths);
+  if (!body) return { ok: false, code: 400, terminal: id, error: "send needs a non-empty text or files" };
   try {
     const list = terminals ?? (await hcTerminals(exec));
     if (!list.some((t) => t?.state === "live" && (bare(t.address) === id || t.name === id))) return { ok: false, code: 404, terminal: id, error: "terminal not live in hc: " + id };
     const r = await makeRuntime("hc", { env, exec }).send(id, body);
     return r.ok ? { ok: true, terminal: id } : { ok: false, code: 502, terminal: id, error: r.note };
   } catch (e) { return { ok: false, code: 502, terminal: id, error: errOf(e) }; }
+}
+
+// ── Pictures ────────────────────────────────────────────────────────────────────────────────────────────────────────
+// The web composer uploads into the same paste folder the Herdr composer's ⌘V fills (paste-image --dir), and a row's
+// pictures are read back by the same helper the Herdr chat asks (`picture`). Nothing outside those folders is served.
+export const UPLOAD_MAX = 10 * 1024 * 1024, SEND_FILES_MAX = 10, PIC_BOX = "640x640", PASTE_KEEP_MS = 24 * 3600 * 1000;
+export const IMAGE_TYPES = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
+export const EXT_TYPES = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
+export const pasteDir = (env = process.env) => herdrHome(env) + "/flockbook/paste";
+export const picturesDir = (env = process.env) => herdrHome(env) + "/flockbook/pictures";
+const extOf = (p) => (/\.([A-Za-z0-9]+)$/.exec(String(p)) ?? [])[1]?.toLowerCase() ?? "";
+export const typeOfPath = (p) => EXT_TYPES[extOf(p)] ?? null;
+
+// Herdr composer.js (quoted, withFiles), verbatim: a path in single quotes when it has a space or a shell character,
+// the typed text first, then each file's path.
+export function quoted(path) {
+  return /^[A-Za-z0-9_\/.,:@%+=~-]+$/.test(path) ? path : "'" + path.replace(/'/g, "'\\''") + "'";
+}
+export function withFiles(text, files) {
+  if (!files.length) return text;
+  const paths = files.map(quoted).join(" ");
+  return text ? `${text} ${paths}` : paths;
+}
+
+// The image kind its first bytes say (png, jpg, gif, webp), else null.
+export function sniffImage(bytes) {
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes ?? []);
+  const at = (i, s) => [...s].every((c, j) => b[i + j] === c.charCodeAt(0));
+  if (b.length >= 8 && b[0] === 0x89 && at(1, "PNG\r\n\x1a\n")) return "png";
+  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return "jpg";
+  if (b.length >= 6 && (at(0, "GIF87a") || at(0, "GIF89a"))) return "gif";
+  if (b.length >= 12 && at(0, "RIFF") && at(8, "WEBP")) return "webp";
+  return null;
+}
+
+const real = (p) => { try { return realpathSync(p); } catch { return null; } };
+// A path under `dir` (links resolved): when it is a regular image file directly inside it, that file named under `dir` as
+// given (not its real path: Herdr names pastes under its home as is, and rows are matched against that form), else null.
+function imageIn(path, dir) {
+  if (typeof path !== "string" || !path || path.length > 4096 || path.includes("\0") || !isAbsolute(path)) return null;
+  const root = real(dir), p = real(path);
+  if (!root || !p || !p.startsWith(root + "/") || p.slice(root.length + 1).includes("/") || !typeOfPath(p)) return null;
+  try { return statSync(p).isFile() ? dir.replace(/\/+$/, "") + "/" + basename(p) : null; } catch { return null; }
+}
+// One of the uploaded / pasted pictures (the paste folder), else null.
+export const pasteFile = (path, env = process.env) => imageIn(path, pasteDir(env));
+export const pasteUrl = (path) => "/api/orch/pic?path=" + encodeURIComponent(path);
+
+const stamp = (d) => [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, "0")).join("") + "-" + [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join("");
+// Saves one uploaded picture as <paste>/web-<ts>-<rand>.<ext> (folder 700, file 600). code: 400 empty, 413 too big,
+// 415 not png/jpeg/webp/gif (by its type and by its bytes). Our own web-* pastes older than a day go, like Herdr's.
+export function saveUpload({ bytes, type, env = process.env, now = Date.now(), rand = () => randomBytes(3).toString("hex").toUpperCase() } = {}) {
+  const mime = String(type ?? "").split(";")[0].trim().toLowerCase(), ext = IMAGE_TYPES[mime];
+  if (!ext) return { ok: false, code: 415, error: "only png, jpeg, webp or gif pictures" };
+  const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes ?? []);
+  if (!b.length) return { ok: false, code: 400, error: "empty upload" };
+  if (b.length > UPLOAD_MAX) return { ok: false, code: 413, error: "picture over " + UPLOAD_MAX / 1048576 + " MB" };
+  if (sniffImage(b) !== ext) return { ok: false, code: 415, error: "the bytes are not a " + ext + " picture" };
+  const dir = pasteDir(env);
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    try { for (const f of readdirSync(dir)) if (/^web-.*\.(png|jpg|webp|gif)$/.test(f)) { const p = dir + "/" + f; if (now - statSync(p).mtimeMs > PASTE_KEEP_MS) unlinkSync(p); } } catch {}
+    const name = "web-" + stamp(new Date(now)) + "-" + rand() + "." + ext, path = dir + "/" + name;
+    writeFileSync(path, b, { flag: "wx", mode: 0o600 });
+    return { ok: true, path, name, url: pasteUrl(path), bytes: b.length, type: mime };
+  } catch (e) { return { ok: false, code: 500, error: "the picture could not be saved: " + errOf(e) }; }
+}
+
+// The feed's row pictures, allowlisted: a picture can be read back only after a feed named it. Keyed by an opaque
+// token (a digest of the log and the picture's place), so the page never sends a path or a log to read.
+export class PicRegistry {
+  constructor(max = 5000) { this.max = max; this.map = new Map(); }
+  add(log, pic) {
+    const t = createHash("sha256").update([log, pic.digest ?? "", pic.offset ?? pic.file ?? "", pic.index ?? 0].join("\0")).digest("hex").slice(0, 32);
+    this.map.delete(t);
+    this.map.set(t, { log, pic });
+    if (this.map.size > this.max) this.map.delete(this.map.keys().next().value);
+    return t;
+  }
+  get(t) { return typeof t === "string" && /^[0-9a-f]{32}$/.test(t) ? this.map.get(t) ?? null : null; }
+}
+const drawableRaw = (p) => p && typeof p === "object" && Number(p.width) > 0 && Number(p.height) > 0;
+const PASTE_NAME = /^[A-Za-z0-9._-]+/;
+// Uploaded pictures a user row names by path (a web or Herdr send), in order, without repeats.
+export function pastePaths(text, env = process.env) {
+  const dir = pasteDir(env), s = String(text ?? ""), out = [];
+  for (let i = s.indexOf(dir + "/"); i >= 0; i = s.indexOf(dir + "/", i + 1)) {
+    const name = PASTE_NAME.exec(s.slice(i + dir.length + 1))?.[0];
+    const p = name && pasteFile(dir + "/" + name, env);
+    if (p && !out.includes(p)) out.push(p);
+  }
+  return out;
+}
+// Gives each row picture a url (and a viewer-size `view`) the page can load: modfeed pics through the allowlist, and,
+// for a user row without them, the uploaded pictures its text names. Rows are copied, never changed in place.
+export function attachPics(rows, { log = null, registry, env = process.env } = {}) {
+  return rows.map((r) => {
+    const raw = Array.isArray(r.pics) ? r.pics : [];
+    if (raw.some(drawableRaw) && log) {
+      return { ...r, pics: raw.map((p) => { if (!drawableRaw(p)) return p; const t = registry.add(log, p), u = "/api/orch/pic?t=" + t; return { ...p, url: u, view: u + "&size=view" }; }) };
+    }
+    if (r.k === "user" && !raw.length) {
+      const files = pastePaths(r.text, env);
+      if (files.length) return { ...r, pics: files.map((f) => ({ file: f, paste: true, url: pasteUrl(f), view: pasteUrl(f) })) };
+    }
+    return r;
+  });
+}
+
+// The helper's commands (`version`), or [] when it does not answer.
+export async function helperCommands({ env = process.env, exec = spawnExec, timeoutMs = 5000 } = {}) {
+  try {
+    const r = await withTimeout(Promise.resolve().then(() => exec([modfeedBin(env), "version", "--home", herdrHome(env)])), timeoutMs);
+    for (const line of String(r?.stdout ?? "").split("\n")) {
+      try { const o = JSON.parse(line); if (o?.type === "version" && Array.isArray(o.commands)) return o.commands.map(String); } catch {}
+    }
+  } catch {}
+  return [];
+}
+
+// One allowlisted row picture as a file in the pictures folder (the helper's `picture`): a thumbnail (PIC_BOX) or the
+// viewer's size. { ok, path, type } or { ok: false, code, error }. The answer's path must be an image in that folder.
+export async function readPicture({ log, pic, size = "thumb", env = process.env, exec = spawnExec, timeoutMs = MODFEED_TIMEOUT_MS } = {}) {
+  const dir = picturesDir(env);
+  try {
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const r = await withTimeout(Promise.resolve().then(() => exec([modfeedBin(env), "picture", "--log", log, "--pic", JSON.stringify(pic), "--dir", dir,
+      ...(size === "view" ? ["--view"] : ["--box", PIC_BOX]), "--home", herdrHome(env)])), timeoutMs);
+    let line = null, error = null;
+    for (const l of String(r?.stdout ?? "").split("\n")) {
+      try { const o = JSON.parse(l); if (o?.type === "picture") line = o; else if (o?.type === "error") error = o.message || o.code; } catch {}
+    }
+    if (!line) return { ok: false, code: 502, error: error || "the picture helper did not answer" };
+    if (line.ok !== true) return { ok: false, code: 404, error: line.why || "the picture is not available" };
+    const path = imageIn(line.path, dir);
+    return path ? { ok: true, path, type: typeOfPath(path) } : { ok: false, code: 502, error: "the picture helper answered a path outside its folder" };
+  } catch (e) { return { ok: false, code: 502, error: errOf(e) }; }
 }

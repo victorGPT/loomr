@@ -179,7 +179,7 @@ test("serve: modfeed is single-flight per process — overlapping polls (any lim
   const file = await feedFile(), base = fakeExec();
   let spawns = 0, finish = null;
   const exec = (cmd) => {
-    if (cmd[0] !== MODFEED) return base.exec(cmd);
+    if (cmd[0] !== MODFEED || cmd[1] === "version") return base.exec(cmd); // version: a helper without `picture`
     spawns++;
     return new Promise((res) => { finish = () => res({ code: 0, stdout: jsonl(ROWS), stderr: "" }); });
   };
