@@ -1,0 +1,110 @@
+<p align="right"><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
+
+# Loomr
+
+A boss-eye workbench for running AI coding agents: you talk to one orchestrator, it hands tickets to workers, and every ticket lives as an auditable thread.
+
+## 1. What is Loomr
+
+Loomr runs two loops: in the outer loop you steer a single **orchestrator** by chat, and in the inner loop the orchestrator splits work into **threads** and launches **workers** (Claude Code, AGY, Pi, Codex) in their own git worktrees. A thread is an append-only chain of facts (intent, dispatch, progress, evidence, blocked, verify) that is never edited. There is no "Done" button: a thread is only ever `VERIFIED` (a passing `verify` matched its evidence commit), `WITHDRAWN` or `SUPERSEDED`. **Chat is the walkie-talkie, the Thread is the ledger.**
+
+```
+  You ──── Chat ────▶ Orchestrator ── loomr post --launch ──▶ Worker (own worktree)
+   ▲                       ▲                                        │
+   │ Inbox                 │ evidence                               │ loomr reply
+   │ (blocked on you)      │                                        ▼
+   └───────────────────────┴──────────── Thread ◀── progress · evidence · blocked
+                                          (append-only ledger)
+                                               │
+                                     loomr verify ──▶ VERIFIED
+```
+
+## 2. Prerequisites & install
+
+| Need | Why |
+| --- | --- |
+| macOS or Linux | the installer is POSIX `sh` |
+| [Bun](https://bun.sh) | required: `install.sh` compiles `cli/feed.js` into `bin/loomr` |
+| Herdr + `hc` | the desktop app and its terminal CLI: live worker terminals, the `loomr` layout |
+| Claude Code (`claude`), AGY (`agy`), Pi (`pi`) | optional: whichever agents you want as orchestrator or workers |
+
+Clone into `~/loomr` (the ledger lives at `~/loomr/.state/feed-v2.jsonl`) and install:
+
+```sh
+cd ~ && git clone https://github.com/victorGPT/loomr.git && cd loomr && ./install.sh
+```
+
+`install.sh` builds `bin/loomr`, links it to `~/.local/bin/loomr` (plus the aliases `loom` and `feed`; make sure `~/.local/bin` is on your `PATH`), links Loomr's layouts, themes and mods into `~/.config/herdr-app`, installs the `loomr guard` hooks into `~/.claude/settings.json`, and links the `loomr` and `orchestrator` skills into `~/.claude/skills` / `~/.agents/skills` when those folders exist. It is safe to re-run.
+
+**Optional: the Herdr desktop mod.** The `loomr` Herdr layout needs the native mod from the sibling repo [victorGPT/loomr-flockbook](https://github.com/victorGPT/loomr-flockbook). Clone it next to Loomr, then re-run the installer:
+
+```sh
+git clone https://github.com/victorGPT/loomr-flockbook.git ~/loomr-flockbook
+cd ~/loomr && ./install.sh        # links ~/loomr-flockbook/herdr-app/mods/loomr (override with LOOMR_MOD_SRC)
+```
+
+Without it, `install.sh` prints `skip   loomr: no mod at …` and everything else still works.
+
+## 3. Three-minute quickstart
+
+**Start an orchestrator in your repo:**
+
+```sh
+cd ~/your-repo
+loomr orch                         # agy by default (or set LOOMR_ORCH_AGENT)
+loomr orch --agent claude --model opus
+```
+
+`loomr orch` takes `--agent agy|claude|pi` and `--model <m>`, warm-starts the agent with the repo's L0 brief, and arms the guard for its session (inside a Herdr `hc` terminal; with `--agent claude` anywhere), so the orchestrator splits and dispatches work instead of editing business code. With `claude` it also denies `Edit`, `Write` and `NotebookEdit`.
+
+**Pick your screen:**
+
+- **Desktop:** switch Herdr to the `loomr` layout (needs the optional mod above).
+- **Phone / tablet / another computer:** run `loomr serve` and open `http://127.0.0.1:4200`. Over Tailscale, use `loomr serve --host <tailnet IP>`, or keep `127.0.0.1` behind `tailscale serve`. There is no login: your tailnet is the access boundary. The page's **Chat** talks straight to the orchestrator already running in Herdr; you can attach images (PNG, JPEG, WebP, GIF) and tap any picture to open it in a lightbox.
+
+**How you work, three tabs:**
+
+| Tab | What it holds |
+| --- | --- |
+| **Chat** | your 1v1 line to the orchestrator: steer it, send screenshots |
+| **Inbox** | only the decisions blocked on you, with one-click answer buttons; `1d` / `3d` snooze hides one until it expires |
+| **Threads** | Active threads as full cards; every other group folded to one-line titles that open on click; one `Quote` action drops a thread into the Chat composer |
+
+## 4. Everyday commands
+
+| Command | What it does |
+| --- | --- |
+| `loomr orch` | start the repo's orchestrator here (`--agent agy\|claude\|pi`, `--model <m>`) |
+| `loomr ls` | list threads, blocked first; `--all` adds retired ones |
+| `loomr show <T>` | a thread's status and event chain; `--since <cursor>` for only what is new |
+| `loomr post --repo <r> --title "..." --launch` | post a thread and start a worker in its own worktree (`--launch` with the default `claude` worker needs `--model <m>`) |
+| `loomr reply <T> --kind evidence\|blocked` | a worker hands in evidence (`--cmd "..." --exit 0 --head <sha>`) or asks you (`--blocked-kind needs_input\|awaiting_approval --option A --option B`) |
+| `loomr verify --repo <r> --head <sha> --cmd "..." --exit 0 --retire` | record a verify of that commit; a pass marks matching threads `VERIFIED`, `--retire` then reclaims their worker terminal and worktree |
+| `loomr withdraw <T>` | drop a thread for good (a fact, not a deletion) |
+| `loomr serve` | the web / mobile page on `127.0.0.1:4200` (`--host`, `--port`) |
+
+Example round trip:
+
+```sh
+loomr post --repo your-repo --title "Fix login redirect" --body "Done when bun test passes" --launch --model opus
+loomr ls
+loomr show <T>
+loomr verify --repo your-repo --head <sha> --cmd "bun test" --exit 0 --retire
+```
+
+`loomr --help` prints every command and flag.
+
+## 5. Clean, zero-residue uninstall
+
+```sh
+./uninstall.sh --dry-run       # print every item it would remove or restore; change nothing
+./uninstall.sh                 # undo install.sh, item by item; keeps .state (your threads and history)
+./uninstall.sh --purge-state   # also delete .state, bin/ and Herdr's data for Loomr's mods
+```
+
+It removes only what `install.sh` added: symlinks that point into a Loomr checkout (or the linked `loomr` mod), the `loomr-flockbook` copy that carries Loomr's own mark, the three `loomr guard` hooks, the two `keys.json` entries, and the `com.local.loomr-serve` launchd service if present. **It never touches stock Herdr mods (Flockbook's own `mods/flockbook` included) or any of your other files**: anything it does not recognise is printed as `keep` and left alone.
+
+---
+
+Agent protocol, event fields and status rules: [AGENT.md](AGENT.md).
+License: [MIT](LICENSE), Copyright (c) 2026 victorGPT.
