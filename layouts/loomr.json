@@ -21,8 +21,6 @@
           "id": "screen", "type": "stack", "active": "chat",
           "children": [
             { "id": "chat", "type": "block", "content": { "mod": "loomr", "props": { "view": "chat" } } },
-            { "id": "needs", "type": "block", "content": { "mod": "loomr", "props": { "view": "needs" } } },
-            { "id": "overview", "type": "block", "content": { "mod": "loomr", "props": { "view": "overview" } } },
             {
               "id": "tab", "type": "column",
               "children": [

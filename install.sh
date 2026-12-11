@@ -48,8 +48,9 @@ else
   echo "skip   loomr-flockbook: no Flockbook in $dst/mods/flockbook"
 fi
 
-# loomr: the standalone native mod, linked in place (never copied). LOOMR_MOD_SRC overrides the default source.
-loomr_mod="${LOOMR_MOD_SRC:-$HOME/loomr-flockbook/herdr-app/mods/loomr}"
+# loomr: the native Herdr mod in this repo (mods/loomr, built on Flockbook, MIT), linked in place (never copied).
+# LOOMR_MOD_SRC overrides the source, e.g. to try a mod checkout elsewhere.
+loomr_mod="${LOOMR_MOD_SRC:-$src/mods/loomr}"
 if [ -f "$loomr_mod/main.js" ]; then
   link "$loomr_mod" "$dst/mods/loomr"
   bun -e '

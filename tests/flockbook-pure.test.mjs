@@ -155,7 +155,10 @@ test("layouts/loomr.json: left/middle on the standalone loomr mod · no top bar 
   const byId = Object.fromEntries(nodes(layout).map((n) => [n.id, n]));
   assert.deepEqual(layout.children.map((n) => n.id), ["sidebar", "work", "panel"]);
   assert.deepEqual(layout.theme, { light: "flockbook-light", dark: "flockbook" });
-  for (const [id, view] of [["side", "side"], ["chat", "chat"], ["needs", "needs"], ["overview", "overview"]]) assert.deepEqual(byId[id].content, { mod: "loomr", props: { view } });
+  for (const [id, view] of [["side", "side"], ["chat", "chat"]]) assert.deepEqual(byId[id].content, { mod: "loomr", props: { view } });
+  // mods/loomr has no needs or overview view: a block naming one would only render "unknown view".
+  assert.equal(byId.needs, undefined);
+  assert.equal(byId.overview, undefined);
   assert.equal(byId.top, undefined);
   assert.ok(nodes(layout).every((n) => n.content?.props?.view !== "top"), "a top view is left");
   assert.ok(nodes(layout).every((n) => !/flockbook/.test(n.content?.mod ?? "")), "names a flockbook mod");

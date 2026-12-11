@@ -36,14 +36,7 @@ cd ~ && git clone https://github.com/victorGPT/loomr.git && cd loomr && ./instal
 
 `install.sh` builds `bin/loomr`, links it to `~/.local/bin/loomr` (plus the aliases `loom` and `feed`; make sure `~/.local/bin` is on your `PATH`), links Loomr's layouts, themes and mods into `~/.config/herdr-app`, installs the `loomr guard` hooks into `~/.claude/settings.json`, and links the `loomr` and `orchestrator` skills into `~/.claude/skills` / `~/.agents/skills` when those folders exist. It is safe to re-run.
 
-**Optional: the Herdr desktop mod.** The `loomr` Herdr layout needs the native mod from the sibling repo [victorGPT/loomr-flockbook](https://github.com/victorGPT/loomr-flockbook). Clone it next to Loomr, then re-run the installer:
-
-```sh
-git clone https://github.com/victorGPT/loomr-flockbook.git ~/loomr-flockbook
-cd ~/loomr && ./install.sh        # links ~/loomr-flockbook/herdr-app/mods/loomr (override with LOOMR_MOD_SRC)
-```
-
-Without it, `install.sh` prints `skip   loomr: no mod at …` and everything else still works.
+**The Herdr desktop mod comes with it.** The native `loomr` mod that draws the `loomr` Herdr layout (sidebar, chat, Resources) lives in this repo at `mods/loomr`, so there is nothing else to clone: `install.sh` links it to `~/.config/herdr-app/mods/loomr` and links `layouts/loomr.json` beside it. `LOOMR_MOD_SRC=<dir> ./install.sh` points the link at another copy of the mod instead.
 
 ## 3. Three-minute quickstart
 
@@ -59,7 +52,7 @@ loomr orch --agent claude --model opus
 
 **Pick your screen:**
 
-- **Desktop:** switch Herdr to the `loomr` layout (needs the optional mod above).
+- **Desktop:** switch Herdr to the `loomr` layout.
 - **Phone / tablet / another computer:** run `loomr serve` and open `http://127.0.0.1:4200`. Over Tailscale, use `loomr serve --host <tailnet IP>`, or keep `127.0.0.1` behind `tailscale serve`. There is no login: your tailnet is the access boundary. The page's **Chat** talks straight to the orchestrator already running in Herdr; you can attach images (PNG, JPEG, WebP, GIF) and tap any picture to open it in a lightbox.
 
 **How you work, three tabs:**
@@ -108,3 +101,4 @@ It removes only what `install.sh` added: symlinks that point into a Loomr checko
 
 Agent protocol, event fields and status rules: [AGENT.md](AGENT.md).
 License: [MIT](LICENSE), Copyright (c) 2026 victorGPT.
+Credits: the `loomr` Herdr mod (`mods/loomr`) is built on [Flockbook](https://github.com/minchenlee/flockbook) by Minchen Lee (MIT, see [mods/loomr/LICENSE](mods/loomr/LICENSE)), and talks to agents through Flockbook's `flockbook-modfeed` helper.

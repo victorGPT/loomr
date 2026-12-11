@@ -36,14 +36,7 @@ cd ~ && git clone https://github.com/victorGPT/loomr.git && cd loomr && ./instal
 
 `install.sh` 会编译 `bin/loomr`，链接到 `~/.local/bin/loomr`（另有别名 `loom`、`feed`；请确认 `~/.local/bin` 在 `PATH` 里），把 Loomr 的 layout、theme、mod 链接进 `~/.config/herdr-app`，往 `~/.claude/settings.json` 装 `loomr guard` 钩子，并在 `~/.claude/skills` / `~/.agents/skills` 存在时链接 `loomr` 与 `orchestrator` 两个 skill。可重复运行。
 
-**可选：Herdr 桌面 mod。** Herdr 的 `loomr` 布局依赖兄弟仓库 [victorGPT/loomr-flockbook](https://github.com/victorGPT/loomr-flockbook) 里的原生 mod。把它克隆到 Loomr 旁边，再跑一次安装：
-
-```sh
-git clone https://github.com/victorGPT/loomr-flockbook.git ~/loomr-flockbook
-cd ~/loomr && ./install.sh        # 链接 ~/loomr-flockbook/herdr-app/mods/loomr（可用 LOOMR_MOD_SRC 改路径）
-```
-
-没有它时 `install.sh` 会打印 `skip   loomr: no mod at …`，其余功能照常。
+**Herdr 桌面 mod 已内置。** 绘制 Herdr `loomr` 布局（侧栏、对话、Resources）的原生 `loomr` mod 就在本仓库的 `mods/loomr`，无需再克隆别的仓库：`install.sh` 会把它链接到 `~/.config/herdr-app/mods/loomr`，并一并链接 `layouts/loomr.json`。想改用别处的 mod 副本，用 `LOOMR_MOD_SRC=<目录> ./install.sh`。
 
 ## 3. 三分钟上手
 
@@ -59,7 +52,7 @@ loomr orch --agent claude --model opus
 
 **选一块屏幕：**
 
-- **桌面：** 把 Herdr 切到 `loomr` 布局（需要上面的可选 mod）。
+- **桌面：** 把 Herdr 切到 `loomr` 布局。
 - **手机 / 平板 / 另一台电脑：** 运行 `loomr serve`，打开 `http://127.0.0.1:4200`。走 Tailscale 时用 `loomr serve --host <tailnet IP>`，或保持 `127.0.0.1` 再套一层 `tailscale serve`。没有登录：tailnet 就是访问边界。页面里的 **Chat** 直接连到 Herdr 里正在运行的编排者；可以发图片（PNG、JPEG、WebP、GIF），点任意图片在灯箱里查看。
 
 **日常怎么用，三个标签页：**
@@ -108,3 +101,4 @@ loomr verify --repo your-repo --head <sha> --cmd "bun test" --exit 0 --retire
 
 Agent 协议、事件字段与状态规则：[AGENT.md](AGENT.md)。
 许可证：[MIT](LICENSE)，Copyright (c) 2026 victorGPT。
+致谢：Herdr 的 `loomr` mod（`mods/loomr`）基于 Minchen Lee 的 [Flockbook](https://github.com/minchenlee/flockbook)（MIT，见 [mods/loomr/LICENSE](mods/loomr/LICENSE)），并通过 Flockbook 的 `flockbook-modfeed` 辅助程序与 agent 通信。

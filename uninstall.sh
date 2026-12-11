@@ -8,7 +8,7 @@
 set -eu
 src=$(cd "$(dirname "$0")" && pwd)
 dst="${HERDR_APP_HOME:-$HOME/.config/herdr-app}"
-loomr_mod="${LOOMR_MOD_SRC:-$HOME/loomr-flockbook/herdr-app/mods/loomr}"
+loomr_mod="${LOOMR_MOD_SRC:-$src/mods/loomr}"
 launchctl_bin="${LOOMR_LAUNCHCTL:-launchctl}"
 label=com.local.loomr-serve
 dry=0

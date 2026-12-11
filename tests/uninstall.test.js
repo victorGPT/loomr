@@ -28,14 +28,14 @@ function snapshot(home, roots = [".claude", ".agents", ".config", ".local", "Lib
 
 function sandbox() {
   const root = mkdtempSync(join(tmpdir(), "loomr-uninstall-"));
-  const src = join(root, "src"), home = join(root, "home"), herdr = join(home, ".config/herdr-app"), mod = join(root, "loomr-mod");
+  const src = join(root, "src"), home = join(root, "home"), herdr = join(home, ".config/herdr-app"), mod = join(src, "mods/loomr");
   for (const p of ["cli", "mods", "layouts", "themes", "skills", "web/dist", "install.sh", "uninstall.sh", "package.json"]) cpSync(join(REPO, p), join(src, p), { recursive: true });
   mkdirSync(join(src, "bin"), { recursive: true });
-  write(join(mod, "main.js"), "export default {};\n");
   const log = join(root, "launchctl.log"), stub = join(root, "launchctl");
   write(stub, "#!/bin/sh\necho \"$*\" >> " + JSON.stringify(log) + "\n");
   Bun.spawnSync(["chmod", "+x", stub]);
-  const env = { HOME: home, PATH: process.env.PATH, LOOMR_MOD_SRC: mod, LOOMR_LAUNCHCTL: stub };
+  // No LOOMR_MOD_SRC and no ~/loomr-flockbook: install.sh must find the mod in its own checkout (mods/loomr).
+  const env = { HOME: home, PATH: process.env.PATH, LOOMR_LAUNCHCTL: stub };
   const sh = (script, ...args) => { const r = Bun.spawnSync(["sh", join(src, script), ...args], { env, cwd: root }); return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() }; };
   return { root, src, home, herdr, mod, log, sh };
 }
@@ -90,6 +90,11 @@ test("install.sh in the sandbox put every artifact in place (the fixture uninsta
   expect([outs.install1.code, outs.install2.code]).toEqual([0, 0]);
   for (const l of LINKS) expect([l, installed[l]?.startsWith("L:")]).toEqual([l, true]);
   expect(installed[".config/herdr-app/mods/loomr"]).toBe("L:" + b.mod);
+  expect(b.mod).toBe(join(b.src, "mods/loomr"));
+  expect(existsSync(join(b.home, "loomr-flockbook"))).toBe(false);
+  expect(outs.install1.out).toContain("linked " + b.herdr + "/mods/loomr -> " + b.src + "/mods/loomr");
+  expect(outs.install1.out).not.toContain("skip   loomr");
+  expect(installed[".config/herdr-app/layouts/loomr.json"]).toBe("L:" + join(b.src, "layouts/loomr.json"));
   expect(loomrHooks(b.home).map((h) => h.command)).toEqual(["guard", "guard stop", "guard brief"].map((s) => b.home + "/.local/bin/loomr " + s));
   expect(Object.keys(JSON.parse(readFileSync(join(b.herdr, "keys.json"), "utf8")))).toEqual(["global", "layout:flockbook", "layout:loomr-flockbook", "layout:loomr"]);
   expect(existsSync(join(b.src, "bin/loomr"))).toBe(true);
