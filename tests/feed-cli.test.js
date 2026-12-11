@@ -1436,7 +1436,7 @@ test("skills: both SKILL.md stay short, share the launch prompt's axis verbatim,
   expect(orch.trimEnd().split("\n").length).toBeLessThanOrEqual(34);
   expect(worker.trimEnd().split("\n").length).toBeLessThanOrEqual(26);
   for (const s of [orch, worker]) expect(s).toContain("> " + axis);
-  for (const k of ["人类关心的交付物", "--parent", "IDLE", "withdraw", "journal/YYYY-MM.md"]) expect(orch).toContain(k);
+  for (const k of ["管边界，不管过程", "决策分级", "人类关心的交付物", "--parent", "IDLE", "withdraw", "journal/YYYY-MM.md"]) expect(orch).toContain(k);
   for (const k of ["--url", "人话结论", "PR"]) expect(worker).toContain(k);
 });
 
