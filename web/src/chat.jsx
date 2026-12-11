@@ -299,7 +299,7 @@ export function Chat({ chat, orch, repos, quote, onQuoted }) {
           {herdr ? (
             <>
               {!rows.length && (orch.fed || orch.error) && (
-                <Hello title={<>ORCH · <span className="font-mono">{orch.terminal} · {orchAgent(orch.live?.agent)}</span></>} hint="The orchestrator live in Herdr. Same conversation as on the desk; what you send goes straight to it." />
+                <Hello title={<>ORCH · <span className="font-mono">{orchAgent(orch.live?.agent)}</span></>} hint="The orchestrator live in Herdr. Same conversation as on the desk; what you send goes straight to it." />
               )}
               {!rows.length && !orch.fed && !orch.error && <div className="flex h-24 items-center justify-center text-xs text-dim">Reading {orch.terminal}…</div>}
               {rows.map((r) => <OrchRow key={r.id} r={r} onOpen={openPics} />)}
@@ -309,7 +309,7 @@ export function Chat({ chat, orch, repos, quote, onQuoted }) {
           ) : (
             <>
               {!chat.msgs.length && !chat.draft && !chat.waiting && (
-                <Hello title={chat.repo ? <>ORCH · 1v1 · <span className="font-mono">{chat.repo}</span></> : "Pick a project to start"} hint="Just you and Orch here. Worker evidence reaches Orch in the background." />
+                <Hello title={chat.repo ? <>ORCH · <span className="font-mono">{chat.repo}</span></> : "Pick a project to start"} hint="Just you and Orch here. Worker evidence reaches Orch in the background." />
               )}
               {chat.msgs.map((m, i) => m.role === "human"
                 ? <Human key={m.ts + i} text={m.text} />

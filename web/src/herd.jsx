@@ -4,26 +4,15 @@ import { plain, clip, statusLed, age, handleOf, ROLE_NAME } from "../../mods/spe
 import { Badge, Button, Card, ScrollArea, cn } from "./ui.jsx";
 import { Body, Count, DecisionOptions, Dot, Mono } from "./bits.jsx";
 import { Composer } from "./chat.jsx";
-import { chatMode, orchLabel } from "./orch.js";
+import { chatMode, orchAgent } from "./orch.js";
+import { agentOf, isShell, railOf, rowLabel } from "./rail.js";
 import { Evidence } from "./work.jsx";
 
-const SHELLS = new Set(["zsh", "bash", "sh", "fish", "nu", "pwsh", "tmux"]);
-const AGENT = { "claude-code": "claude", antigravity: "agy" };
 const TONE = { blocked: "destructive", working: "success", done: "info", idle: "secondary" };
 const ASK = { awaiting_approval: "Approval", needs_input: "Needs input" };
 export const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-export const isShell = (t) => !t.thread && SHELLS.has(t.agent);
-export const agentOf = (a) => AGENT[a] ?? a;
+export { agentOf, isShell };
 export const termLed = (t, byId) => (byId.get(t.thread)?.status?.startsWith("BLOCKED") || t.status === "blocked" ? "blocked" : t.status === "working" ? "busy" : t.status === "done" ? "ok" : "idle");
-
-export function treeOf(terms) {
-  const shown = new Map(terms.map((t) => [t.address, t])), kids = new Map(), out = [], seen = new Set();
-  for (const t of terms) if (shown.has(t.parent) && t.parent !== t.address) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t);
-  const walk = (t, depth) => { if (seen.has(t.address)) return; seen.add(t.address); out.push({ t, depth }); for (const k of kids.get(t.address) ?? []) walk(k, depth + 1); };
-  for (const t of terms) if (!shown.has(t.parent) || t.parent === t.address) walk(t, 0);
-  for (const t of terms) walk(t, 0);
-  return out;
-}
 
 const Section = ({ title, aside, children }) => (
   <section className="flex min-w-0 flex-col gap-0.5">
@@ -41,8 +30,10 @@ export function Sidebar({ data, repo, chat, orch, focus, setFocus, pickRepo }) {
   const blocked = new Map((data?.repos ?? []).map((r) => [r.repo, r.blocked]));
   const projects = [...new Set([...(data?.repos ?? []).map((r) => r.repo), ...terms.map((t) => t.repo)].filter(Boolean))].sort();
   const scoped = terms.filter((t) => !repo || t.repo === repo), hidden = scoped.filter(isShell).length;
-  const tree = treeOf(shells ? scoped : scoped.filter((t) => !isShell(t)));
   const herdr = orch && chatMode(orch) === "herdr", orchs = new Set(herdr ? orch.list.map((o) => o.terminal) : []);
+  // The active orchestrator is the ORCH row itself: never a second row below it; its workers nest under it.
+  const { under, rest } = railOf(shells ? scoped : scoped.filter((t) => !isShell(t)), herdr ? orch.terminal : null);
+  const rows = [...under, ...rest];
   const chatLed = herdr ? (orch.status === "working" ? "busy" : orch.status === "blocked" ? "blocked" : "ok")
     : chat.waiting ? "busy" : chat.link === "open" ? "ok" : chat.link === "error" ? "blocked" : "idle";
   const goTerm = (t) => { if (orchs.has(t)) { orch.select(t); setFocus(null); } else setFocus(t); };
@@ -73,29 +64,27 @@ export function Sidebar({ data, repo, chat, orch, focus, setFocus, pickRepo }) {
               Show shell{hidden ? " " + hidden : ""}
             </button>
           }>
-            <button type="button" data-orchestrator onClick={() => setFocus(null)} className={cn(rowCls(!focus), "h-8.5")}>
-              <Bot className="size-3.5 shrink-0 opacity-75" /><span className="min-w-0 flex-1 truncate">ORCH · 1v1</span>
-              <Mono className="shrink-0 text-[10.5px]">{herdr ? orchLabel(orch.live ?? { terminal: orch.terminal }) : chat.agent}</Mono><Dot led={chatLed} />
+            <button type="button" data-orchestrator data-orch-terminal={herdr ? orch.terminal : undefined} title={herdr ? "ORCH · " + orch.terminal : undefined}
+              onClick={() => setFocus(null)} className={cn(rowCls(!focus), "h-8.5")}>
+              <Bot className="size-3.5 shrink-0 opacity-75" /><span className="min-w-0 flex-1 truncate">ORCH</span>
+              <Mono className="shrink-0 text-[10.5px]">{herdr ? (orch.live ? orchAgent(orch.live.agent) : "") : chat.agent}</Mono><Dot led={chatLed} />
             </button>
             <div className="mt-1 flex min-w-0 flex-col gap-0.5">
-              {tree.map(({ t, depth }) => (
-                <button key={t.address} type="button" data-terminal={t.address} title={t.cwd ? `${t.name || t.address} · ${t.cwd}` : t.address}
-                  data-live-orch={orchs.has(t.address) ? "true" : undefined} onClick={() => goTerm(t.address)} className={cn(rowCls(focus === t.address), "py-1.5")} style={{ paddingLeft: 10 + Math.min(depth, 3) * 14 }}>
-                  {depth > 0 && <span aria-hidden className="-mr-0.5 shrink-0 text-[12px] leading-none text-dim">↳</span>}
-                  <Dot led={termLed(t, byId)} />
-                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="flex min-w-0 items-center gap-1.5">
-                      <span className={cn("min-w-0 flex-1 truncate leading-tight", focus === t.address ? "font-medium text-foreground" : "text-foreground/90")}>{t.name || t.address}</span>
-                      <span className="shrink-0 font-mono text-[10px] leading-none text-dim">{t.address}</span>
+              {rows.map(({ t, depth }) => {
+                const r = rowLabel(t, { threads: byId, orchs }), on = focus === t.address;
+                return (
+                  <button key={t.address} type="button" data-terminal={t.address} data-depth={depth} data-role={r.role} title={r.tip}
+                    data-live-orch={orchs.has(t.address) ? "true" : undefined} onClick={() => goTerm(t.address)} className={cn(rowCls(on), "py-1.5")} style={{ paddingLeft: 10 + Math.min(depth, 3) * 14 }}>
+                    {depth > 0 && <span aria-hidden className="-mr-0.5 shrink-0 text-[12px] leading-none text-dim">↳</span>}
+                    <Dot led={termLed(t, byId)} />
+                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span data-row-label className={cn("min-w-0 truncate leading-tight", on ? "font-medium text-foreground" : "text-foreground/90")}>{r.label}</span>
+                      <span data-row-meta className="min-w-0 truncate font-mono text-[10.5px] leading-tight text-dim">{r.meta}</span>
                     </span>
-                    <span className="flex min-w-0 items-center gap-1 font-mono text-[10.5px] leading-tight text-dim">
-                      <span className="shrink-0">{agentOf(t.agent) ?? "?"}</span>
-                      {t.thread && <span className="min-w-0 truncate">· {t.thread}</span>}
-                    </span>
-                  </span>
-                </button>
-              ))}
-              {!tree.length && <p className="px-2 py-2.5 text-xs leading-relaxed text-muted-foreground">{terms.length ? "No live terminals in this project" : "No live hc terminals (or hc is unavailable)"}</p>}
+                  </button>
+                );
+              })}
+              {!rows.length && <p className="px-2 py-2.5 text-xs leading-relaxed text-muted-foreground">{terms.length ? "No live terminals in this project" : "No live hc terminals (or hc is unavailable)"}</p>}
             </div>
           </Section>
         </div>

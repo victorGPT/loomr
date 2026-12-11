@@ -1,6 +1,6 @@
 // Headless smoke & geometric regression suite of the built page against a seeded throwaway feed:
 // renders the Inbox | Threads workbench (Chat | Inbox | Threads on a phone, no OKR tab), streams a chat turn, peeks a terminal,
-// answers blocked cards (including long-copy options), snoozes 1d/3d with auto-rebound, quotes a thread into the 1v1 composer,
+// answers blocked cards (including long-copy options), snoozes 1d/3d with auto-rebound, quotes a thread into the ORCH composer,
 // filters Threads by search,
 // asserts zero horizontal overflow / zero right-edge clipping / zero bounding-box overlap at 1440px, 1080px, 1040px and 390px,
 // opens light-first (Flockbook paper) even under a dark system, toggles light/dark themes, and fails on any console error or page error. Screenshots land in argv[2] (default /tmp/loomr-web-deliv-shots).
@@ -331,11 +331,11 @@ async function assertLongDecisionGeometry(page, threadId) {
 try {
   const page = await open({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
   await step("desktop 1440px renders chat history and both pending cards (including long-copy options)", async () => {
-    await page.getByText("确认构建产物入库方式").waitFor();
-    await page.getByText("向量模型要不要上常驻 GPU").waitFor();
+    await page.locator('[data-pending-card="WEB-DIST"]').getByText("确认构建产物入库方式").waitFor(); // the rail row reads the same title now
+    await page.locator('[data-pending-card="WEB-GPU"]').getByText("向量模型要不要上常驻 GPU").waitFor();
     await page.getByText("O-WEB 进展").waitFor();
   });
-  await step("desktop 1440px shows 3 columns: spaces + hc process tree, the 1v1 chat, the workbench", async () => {
+  await step("desktop 1440px shows 3 columns: spaces + hc process tree, the ORCH chat, the workbench", async () => {
     await page.locator('[data-cols="3"]').waitFor();
     for (const s of ['[data-space="*"]', '[data-space="alpha"]', '[data-space="beta"]', "[data-orchestrator]", '[data-terminal="t9"]', '[data-terminal="t8"]', '[data-terminal="t7"]']) await page.locator(s).waitFor();
     if (await page.locator('[data-terminal="t5"]').count()) throw new Error("zsh shell shown by default");
@@ -362,7 +362,29 @@ try {
     if (await chatPane.getByRole("radiogroup", { name: "Orch agent" }).count()) throw new Error("claude|agy switch still shown");
     if (await chatPane.getByRole("button", { name: "New" }).count()) throw new Error("New session button still shown");
     if ((await chatPane.locator("[data-chat-status]").innerText()).trim() !== "Live") throw new Error("status should read Live for an idle orchestrator");
-    await page.locator("[data-orchestrator]").getByText("t1 · agy").waitFor();
+  });
+  await step("left rail is human-only: ORCH (no 1v1) · agy, active t1 not repeated below it, its workers nest under it, no raw tXXX as visible text", async () => {
+    const rail = page.locator('aside[aria-label="Projects and live terminals"]'), orchRow = rail.locator("[data-orchestrator]");
+    const head = (await orchRow.innerText()).replace(/\s+/g, " ").trim();
+    if (head !== "ORCH agy") throw new Error("ORCH row reads " + JSON.stringify(head));
+    if ((await orchRow.getAttribute("data-orch-terminal")) !== "t1" || !(await orchRow.getAttribute("title"))?.includes("t1")) throw new Error("ORCH row lost its t1 tooltip");
+    if (await rail.locator('[data-terminal="t1"]').count()) throw new Error("the active ORCH t1 is rendered again as a tree row");
+    const roles = await rail.locator("[data-terminal]").evaluateAll((els) => els.map((e) => [e.dataset.terminal, e.dataset.depth, e.dataset.role]));
+    const want = [["t9", "1", "Worker"], ["t8", "2", "Session"], ["t6", "1", "Worker"], ["t7", "1", "Worker"], ["t2", "0", "ORCH"], ["t2qm", "0", "ORCH"], ["t4", "0", "Session"]];
+    if (JSON.stringify(roles) !== JSON.stringify(want)) throw new Error("rail rows " + JSON.stringify(roles));
+    const row = (t) => rail.locator(`[data-terminal="${t}"]`);
+    if ((await row("t9").locator("[data-row-label]").innerText()).trim() !== "React + Vite 重做工作台：统一顶栏与三栏节奏、消除重复项目选择器") throw new Error("t9 should read its thread title");
+    if ((await row("t9").locator("[data-row-meta]").innerText()).trim() !== "Worker · claude · WEB-UI") throw new Error("t9 meta " + (await row("t9").locator("[data-row-meta]").innerText()));
+    if ((await row("t8").locator("[data-row-label]").innerText()).trim() !== "vite-dev") throw new Error("t8 should keep its explicit name");
+    if ((await row("t7").locator("[data-row-label]").innerText()).trim() !== "确认构建产物入库方式") throw new Error("t7 should read its thread title");
+    for (const [t, eng] of [["t2", "claude"], ["t2qm", "agy"]]) if ((await row(t).innerText()).replace(/\s+/g, " ").trim() !== "ORCH " + eng) throw new Error(t + " should read ORCH " + eng);
+    const text = await rail.innerText();
+    if (/1v1/.test(text)) throw new Error("1v1 still in the left rail");
+    const raw = HC.terminals.map((t) => t.address).filter((a) => new RegExp("(^|[^A-Za-z0-9])" + a + "([^A-Za-z0-9]|$)").test(text));
+    if (raw.length) throw new Error("raw terminal ids printed in the rail: " + raw.join(","));
+    for (const [t] of roles) if (!(await row(t).getAttribute("title"))?.includes(t)) throw new Error(t + " lost its address tooltip");
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(out, "desktop-left-rail.png"), clip: { x: 0, y: 0, width: 320, height: 520 } });
   });
   await step("Herdr rows render as one conversation: user bubble, Markdown answer, quiet chip that expands, footer timestamp", async () => {
     await chatPane.locator('[data-row="user"]').getByText("O-WEB 现在进展怎么样？").waitFor();
@@ -584,6 +606,7 @@ try {
   await step("Show shell reveals the zsh; a space scopes the tree", async () => {
     await page.getByRole("button", { name: /Show shell/ }).click();
     await page.locator('[data-terminal="t5"]').waitFor();
+    if ((await page.locator('[data-terminal="t5"]').innerText()).replace(/\s+/g, " ").trim() !== "Shell zsh") throw new Error("shell row should read Shell zsh");
     await page.locator('[data-space="beta"]').click();
     await page.locator('[data-terminal="t4"]').waitFor();
     await page.locator('[data-terminal="t9"]').waitFor({ state: "detached" });
@@ -595,7 +618,7 @@ try {
     await page.getByText("O-WEB 进展").waitFor();
   });
   const composer = page.getByLabel("Ask Orch");
-  await step("Inbox Quote fills the 1v1 composer with the thread's context, closes a worker view, and focuses it", async () => {
+  await step("Inbox Quote fills the ORCH composer with the thread's context, closes a worker view, and focuses it", async () => {
     await page.locator('[data-terminal="t9"]').click();
     await page.locator('section[data-worker="t9"]').waitFor();
     await page.getByRole("tab", { name: /Inbox/ }).click();

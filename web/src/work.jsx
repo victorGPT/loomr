@@ -58,7 +58,7 @@ export function Pending({ threads, events, act, away }) {
         <DecisionOptions choices={choicesOf(t)} disabled={act.busy} onPick={(text) => act.send(t.thread, text)} />
         <div data-pending-reply className="min-w-0"><ReplyBox thread={t.thread} act={act} /></div>
         <div data-pending-actions className="-mx-2 -mt-1 flex min-w-0 items-center gap-1">
-          <Act icon={Quote} data-cite={t.thread} title="Quote into the ORCH · 1v1 composer" onClick={() => act.cite(t)}>Quote</Act>
+          <Act icon={Quote} data-cite={t.thread} title="Quote into the ORCH composer" onClick={() => act.cite(t)}>Quote</Act>
           <div className="ml-auto flex shrink-0 items-center gap-0.5">
             <Act icon={AlarmClock} data-snooze="1d" title="Snooze 1 day: hidden from Inbox, back when it expires" onClick={() => act.snooze(t, SNOOZE_1D_MS, "1d")}>1d</Act>
             <Act icon={AlarmClock} data-snooze="3d" title="Snooze 3 days: hidden from Inbox, back when it expires" onClick={() => act.snooze(t, SNOOZE_3D_MS, "3d")}>3d</Act>
@@ -279,7 +279,7 @@ function TaskCard({ c, group, events, showRepo, act }) {
         )}
         {showRepo && <Mono className="max-w-[35%] truncate px-1 text-[11px]">{t.repo}</Mono>}
         <div className="ml-auto flex shrink-0 items-center gap-0.5">
-          <Act icon={Quote} data-cite={t.thread} title="Quote into the ORCH · 1v1 composer" onClick={() => act.cite(t)}>Quote</Act>
+          <Act icon={Quote} data-cite={t.thread} title="Quote into the ORCH composer" onClick={() => act.cite(t)}>Quote</Act>
           {parked && <Act icon={RotateCcw} data-unsnooze={t.thread} title="Back to Inbox now" onClick={() => act.unsnooze(t)} className="text-foreground">Unsnooze</Act>}
         </div>
       </div>
