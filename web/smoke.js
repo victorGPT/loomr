@@ -1,7 +1,7 @@
 // Headless smoke & geometric regression suite of the built page against a seeded throwaway feed:
 // renders the Inbox | Threads workbench (Chat | Inbox | Threads on a phone, no OKR tab), streams a chat turn, peeks a terminal,
 // answers blocked cards (including long-copy options), snoozes 1d/3d with auto-rebound, quotes a thread into the ORCH composer,
-// filters Threads by search,
+// filters Threads by search, quotes a message inline (hover Quote / selection pill → "Re" chip → a minimal Re [HH:MM] "anchor" — text send),
 // asserts zero horizontal overflow / zero right-edge clipping / zero bounding-box overlap at 1440px, 1080px, 1040px and 390px,
 // opens light-first (Flockbook paper) even under a dark system, toggles light/dark themes, and fails on any console error or page error. Screenshots land in argv[2] (default /tmp/loomr-web-deliv-shots).
 // Chat: alpha has two live Herdr orchestrators (t1 agy, guarded; t2 claude), so the Chat tab reads /api/orch/list, polls
@@ -20,6 +20,7 @@ import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 import { chatHub, spawnAgent } from "../cli/chat.js";
 import { setRole } from "../cli/guard.js";
+import { hhmm } from "./src/quote.js";
 
 const out = process.argv[2] ?? "/tmp/loomr-web-deliv-shots";
 mkdirSync(out, { recursive: true });
@@ -61,17 +62,19 @@ const HC = { terminals: [
 // The live orchestrators' structured conversations, as flockbook-modfeed would stream them; hc send to one appends the turn
 // and its answer, like the real orchestrator replying in Herdr. t4 (beta) is live but unknown to modfeed: an error row.
 const O_WEB = "## O-WEB 进展\n\n- **WEB-UI** LIVE @t9：四格已接上，正在调暗色边框\n- **WEB-DIST** 待你拍板：产物是否入库（推荐提交 `web/dist/index.html`）\n- **WEB-API** ✓ 已验证\n- **WEB-PATH** 改在 `/Users/me/alpha-web-ui/web/src/components/OrchestratorCapsuleStrip.jsx`，见 https://example.com/loomr/very/long/path/that/never/breaks/anywhere\n\n```sh\nloomr okr --repo alpha\n```\n\n详见 [预览](https://example.com/loomr)。";
+// modfeed rows carry epoch-ms ts: a0's and a1's give the whole-message Quote its [HH:MM].
+const A0_TS = new Date(2026, 11, 11, 16, 21, 40).getTime(), A1_TS = new Date(2026, 11, 11, 16, 22, 5).getTime();
 const ORCH_ROWS = {
   t1: [
     { id: "u0", k: "user", text: "看下这两张截图，暗色边框是不是不齐？", ts: 0, images: 2, pics: [PIC("aaaaaaaaaaaaaaaa", 1440, 900), PIC("bbbbbbbbbbbbbbbb", 390, 844)] },
     { id: "tl0", k: "tools", ts: 0, chips: [{ text: "Screenshot", calls: [{ name: "Bash" }] }], pics: [PIC("cccccccccccccccc", 1280, 800)] },
-    { id: "a0", k: "assistant", text: "是的，右侧差 1px，已记到 **WEB-UI**。", ts: 0 },
+    { id: "a0", k: "assistant", text: "是的，右侧差 1px，已记到 **WEB-UI**。", ts: A0_TS },
     { id: "u00", k: "user", text: "远端那台机器上的图", ts: 0, images: 1 },
     { id: "u1", k: "user", text: "O-WEB 现在进展怎么样？", ts: 1 },
     { id: "tl1", k: "tools", ts: 2, chips: [{ text: "Read 2 files", calls: [{ name: "Read" }, { name: "Read" }] }, { text: "Bash", calls: [{ name: "Bash" }] }] },
     { id: "n1", k: "user", from: "t9 worker", text: "<loomr> WEB-UI evidence ready (bun run build exit 0)", ts: 3 },
     { id: "n2", k: "user", text: "<hc> t9 finished", ts: 4 },
-    { id: "a1", k: "assistant", text: O_WEB, ts: 5 },
+    { id: "a1", k: "assistant", text: O_WEB, ts: A1_TS },
     { id: "f-a1", k: "footer", text: "16:22 · Worked 50s · 5 tools" },
   ],
   t2: [
@@ -354,11 +357,18 @@ try {
     await assertLongDecisionGeometry(page, "WEB-GPU");
   });
   const chatPane = page.locator('section[aria-label="Orch chat"]');
-  await step("Chat connects to alpha's live Herdr orchestrators: guarded t1 first, t1 · agy / t2 · claude capsules, no claude|agy + New", async () => {
+  await step("Chat connects to alpha's live Herdr orchestrators: guarded t1 first, ORCH · agy #1 / ORCH · claude / ORCH · agy #2 capsules (raw tXXX only in tooltips and the placeholder free of it), no claude|agy + New", async () => {
     await page.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
     const caps = (await chatPane.getByRole("radiogroup", { name: "Live orchestrator" }).getByRole("radio").allInnerTexts()).map((t) => t.trim());
-    if (caps.join("|") !== "t1 · agy|t2 · claude|t2qm · agy") throw new Error("capsules are " + caps.join("|"));
-    if ((await chatPane.getByRole("radio", { name: "t1 · agy" }).getAttribute("aria-checked")) !== "true") throw new Error("t1 not picked");
+    if (caps.join("|") !== "ORCH · agy #1|ORCH · claude|ORCH · agy #2") throw new Error("capsules are " + caps.join("|"));
+    if ((await chatPane.getByRole("radio", { name: "ORCH · agy #1" }).getAttribute("aria-checked")) !== "true") throw new Error("t1 not picked");
+    const tips = await chatPane.getByRole("radiogroup", { name: "Live orchestrator" }).getByRole("radio").evaluateAll((els) => els.map((e) => e.dataset.orchPick + "=" + (e.getAttribute("title") ?? "")));
+    for (const tip of tips) { const [t, title] = tip.split("="); if (!title.startsWith(t + " ")) throw new Error("capsule " + t + " lost its address tooltip: " + title); }
+    const ph = await page.getByLabel("Ask Orch").getAttribute("placeholder");
+    if (ph !== "Message ORCH · agy #1…") throw new Error("placeholder reads " + JSON.stringify(ph));
+    const head = await chatPane.locator(":scope > div").first().innerText();
+    const raw = HC.terminals.map((t) => t.address).filter((a) => new RegExp("(^|[^A-Za-z0-9])" + a + "([^A-Za-z0-9]|$)").test(head + " " + ph));
+    if (raw.length) throw new Error("raw terminal ids in the chat header / placeholder: " + raw.join(","));
     if (await chatPane.getByRole("radiogroup", { name: "Orch agent" }).count()) throw new Error("claude|agy switch still shown");
     if (await chatPane.getByRole("button", { name: "New" }).count()) throw new Error("New session button still shown");
     if ((await chatPane.locator("[data-chat-status]").innerText()).trim() !== "Live") throw new Error("status should read Live for an idle orchestrator");
@@ -417,6 +427,83 @@ try {
     if (await chatPane.locator('[data-pending="true"]').count()) throw new Error("a pending bubble is left behind");
     await page.mouse.move(0, 0);
     await page.screenshot({ path: join(out, "desktop-light-herdr-chat.png") });
+  });
+  // Selects a phrase inside the first rendered message paragraph containing it (scrolled to the middle), like a drag would.
+  const selectPhrase = (p, phrase) => p.evaluate((phrase) => {
+    const walk = document.createTreeWalker(document.querySelector('section[aria-label="Orch chat"]'), NodeFilter.SHOW_TEXT);
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      const i = n.data.indexOf(phrase);
+      if (i < 0 || !n.parentElement.closest("[data-quotable]")) continue;
+      n.parentElement.scrollIntoView({ block: "center" });
+      const r = document.createRange(); r.setStart(n, i); r.setEnd(n, i + phrase.length);
+      const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+      return true;
+    }
+    throw new Error("phrase not in a quotable message: " + phrase);
+  }, phrase);
+  const chipText = async (chip) => (await chip.innerText()).replace(/\s+/g, " ").trim();
+  await step("message Quote: hover reveals one quiet Quote per message, chip shows Re HH:MM + anchor, × / Esc clear it, a send carries only Re [HH:MM] \"anchor\" — text", async () => {
+    const ta = page.getByLabel("Ask Orch"), chip = chatPane.locator("[data-quote-chip]"), btn = chatPane.locator('[data-quote-row="a0"]');
+    await page.mouse.move(0, 0);
+    if (Number(await btn.evaluate((el) => getComputedStyle(el).opacity)) !== 0) throw new Error("Quote visible without hover");
+    const n = await chatPane.locator('[data-row="assistant"]:has([data-quote-row="a0"]) [data-quote-row]').count();
+    if (n !== 1) throw new Error("the a0 message carries " + n + " Quote buttons, want 1");
+    if (await chatPane.locator('[data-quiet] [data-quote-row], [data-row="footer"] [data-quote-row]').count()) throw new Error("quiet chips / footers carry a Quote");
+    await chatPane.locator('[data-row="assistant"]:has([data-quote-row="a0"])').hover();
+    await page.waitForFunction(() => Number(getComputedStyle(document.querySelector('[data-quote-row="a0"]')).opacity) > 0.9);
+    await btn.click();
+    await chip.waitFor();
+    const time = hhmm(A0_TS);
+    if (!/^\d\d:\d\d$/.test(time)) throw new Error("fixture ts gave no time");
+    if ((await chipText(chip)) !== "Re " + time + " 是的，右侧差 1px，已记到 WEB-UI") throw new Error("chip reads " + JSON.stringify(await chipText(chip)));
+    await page.waitForFunction(() => document.activeElement?.getAttribute("aria-label") === "Ask Orch", null, { timeout: 2000 }).catch(() => { throw new Error("composer not focused after Quote"); });
+    if ((await ta.inputValue()) !== "") throw new Error("the quote leaked into the textarea");
+    await chip.getByRole("button", { name: "Clear quote" }).click();
+    await chip.waitFor({ state: "detached" });
+    await btn.click();
+    await chip.waitFor();
+    await ta.press("Escape");
+    await chip.waitFor({ state: "detached" });
+    await btn.click();
+    await chip.waitFor();
+    await assertNoOverflow(page);
+    await page.mouse.move(0, 0);
+    await page.screenshot({ path: join(out, "desktop-chat-quote-chip.png") });
+    await ta.fill("展开 WEB-DIST");
+    await page.keyboard.press("Enter");
+    const want = 'Re [' + time + '] "是的，右侧差 1px，已记到 WEB-UI" — 展开 WEB-DIST';
+    await chatPane.getByText("收到：" + want).waitFor();
+    const sent = sends.at(-1);
+    if (JSON.stringify(sent) !== JSON.stringify(["t1", want])) throw new Error("hc send got " + JSON.stringify(sent));
+    if (sent[1].length > 60 || /\*\*|。/.test(sent[1])) throw new Error("the send pasted the message back: " + sent[1]);
+    if (await chip.count()) throw new Error("chip left after the send");
+  });
+  await step("selection Quote: a phrase highlighted inside one message floats a paper Quote pill; it sets Re: \"phrase\" and sends Re: \"phrase\" — text; a two-message selection shows no pill", async () => {
+    const ta = page.getByLabel("Ask Orch"), chip = chatPane.locator("[data-quote-chip]"), pill = chatPane.locator("[data-quote-pill]");
+    await page.evaluate(() => {
+      const ms = [...document.querySelectorAll('section[aria-label="Orch chat"] [data-quotable]')], r = document.createRange();
+      r.setStart(ms[0], 0); r.setEnd(ms[1], ms[1].childNodes.length);
+      const s = getSelection(); s.removeAllRanges(); s.addRange(r);
+    });
+    await page.waitForTimeout(300);
+    if (await pill.count()) throw new Error("a selection across two messages showed the pill");
+    await selectPhrase(page, "右侧差 1px");
+    await pill.waitFor();
+    const [pb, sb, cb] = await Promise.all([pill.boundingBox(), chatPane.boundingBox(), page.evaluate(() => { const r = getSelection().getRangeAt(0).getBoundingClientRect(); return { x: r.x, y: r.y, bottom: r.bottom }; })]);
+    if (pb.x < sb.x || pb.x + pb.width > sb.x + sb.width) throw new Error("pill outside the chat pane " + JSON.stringify(pb));
+    if (pb.y + pb.height > cb.y || cb.y - (pb.y + pb.height) > 24) throw new Error("pill not just above the selection " + JSON.stringify({ pb, cb }));
+    await page.screenshot({ path: join(out, "desktop-chat-selection-pill.png") });
+    await pill.click();
+    await chip.waitFor();
+    if ((await chip.getAttribute("data-selected")) !== "true" || (await chipText(chip)) !== "Re 右侧差 1px") throw new Error("chip reads " + JSON.stringify(await chipText(chip)));
+    if (await pill.count()) throw new Error("pill left after quoting");
+    if (await page.evaluate(() => getSelection().toString())) throw new Error("selection kept after quoting");
+    await ta.fill("这个 1px 修了吗");
+    await page.keyboard.press("Enter");
+    const want = 'Re: "右侧差 1px" — 这个 1px 修了吗';
+    await chatPane.getByText("收到：" + want).waitFor();
+    if (JSON.stringify(sends.at(-1)) !== JSON.stringify(["t1", want])) throw new Error("hc send got " + JSON.stringify(sends.at(-1)));
+    await assertNoOverflow(page);
   });
   // Thumbnails decode (naturalWidth > 0) once loaded: the bytes came back through the allowlist as real PNGs.
   const picsLoaded = async (loc) => {
@@ -510,14 +597,15 @@ try {
     await page.mouse.move(0, 0);
     await page.screenshot({ path: join(out, "desktop-chat-images.png") });
   });
-  await step("a capsule switches to the other live orchestrator (t2 · claude), remembered per repo, and back", async () => {
-    await chatPane.getByRole("radio", { name: "t2 · claude" }).click();
+  await step("a capsule switches to the other live orchestrator (ORCH · claude = t2), remembered per repo, and back", async () => {
+    await chatPane.getByRole("radio", { name: "ORCH · claude" }).click();
     await page.locator('[data-chat-mode="herdr"][data-orch="t2"]').waitFor();
     await chatPane.getByText("t2 的独立会话").waitFor();
     if (await chatPane.getByText("O-WEB 现在进展怎么样？").count()) throw new Error("t1's rows still shown on t2");
     if ((await chatPane.locator("[data-chat-status]").innerText()).trim() !== "Working") throw new Error("t2 should read Working");
     if ((await page.evaluate(() => localStorage.getItem("loomr.orch.alpha"))) !== "t2") throw new Error("pick not remembered");
-    await chatPane.getByRole("radio", { name: "t1 · agy" }).click();
+    if ((await page.getByLabel("Ask Orch").getAttribute("placeholder")) !== "Message ORCH · claude…") throw new Error("t2 placeholder");
+    await chatPane.getByRole("radio", { name: "ORCH · agy #1" }).click();
     await page.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
     await chatPane.getByText("收到：截图前最后确认一下？").waitFor();
   });
@@ -948,8 +1036,8 @@ try {
   await step("phone 390px Chat: the same live t1 conversation as the desk (capsules, quiet chip, footer), sends into t1, zero overflow", async () => {
     const pane = phone.locator('section[aria-label="Orch chat"]');
     await phone.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
-    await pane.getByRole("radio", { name: "t1 · agy" }).waitFor();
-    await pane.getByRole("radio", { name: "t2 · claude" }).waitFor();
+    await pane.getByRole("radio", { name: "ORCH · agy #1" }).waitFor();
+    await pane.getByRole("radio", { name: "ORCH · claude" }).waitFor();
     await pane.getByText("收到：截图前最后确认一下？").waitFor();
     await pane.locator("[data-quiet]").first().waitFor();
     await phone.getByLabel("Ask Orch").fill("手机上接着问");
@@ -965,6 +1053,43 @@ try {
     await phone.evaluate(() => document.activeElement?.blur());
     await settle(phone);
     await phone.screenshot({ path: join(out, "phone-herdr-chat.png") });
+  });
+
+  await step("phone Quote at 390/375/360/320: a message Quote shows the Re chip with zero overflow, the selection pill stays on screen, the send carries only the anchor", async () => {
+    const pane = phone.locator('section[aria-label="Orch chat"]'), chip = pane.locator("[data-quote-chip]"), pill = pane.locator("[data-quote-pill]");
+    await pane.locator('[data-quote-row="a1"]').click();
+    await chip.waitFor();
+    if ((await chipText(chip)) !== "Re " + hhmm(A1_TS) + " O-WEB 进展") throw new Error("phone chip reads " + JSON.stringify(await chipText(chip)));
+    for (const w of [390, 375, 360, 320]) {
+      await phone.setViewportSize({ width: w, height: 800 });
+      await settle(phone);
+      await assertNoOverflow(phone);
+      const m = await phone.evaluate(() => ({ doc: document.documentElement.scrollWidth, chip: document.querySelector("[data-quote-chip]").getBoundingClientRect().right, composer: document.querySelector('section[aria-label="Orch chat"] form').getBoundingClientRect().right }));
+      if (m.doc > w || m.chip > w || m.composer > w) throw new Error(w + "px overflow " + JSON.stringify(m));
+      if (w === 390) { await phone.evaluate(() => document.activeElement?.blur()); await phone.screenshot({ path: join(out, "phone-chat-quote-chip.png") }); }
+    }
+    // A whole long answer (O_WEB: headings, lists, a code block, a long path) goes out as its 40-char anchor only.
+    await phone.getByLabel("Ask Orch").fill("手机上引用整条");
+    await pane.getByRole("button", { name: "Send" }).click();
+    const whole = 'Re [' + hhmm(A1_TS) + '] "O-WEB 进展" — 手机上引用整条';
+    await pane.getByText("收到：" + whole).waitFor();
+    if (JSON.stringify(sends.at(-1)) !== JSON.stringify(["t1", whole])) throw new Error("phone hc send got " + JSON.stringify(sends.at(-1)));
+    if (/WEB-PATH|loomr okr|example\.com/.test(sends.at(-1)[1])) throw new Error("the long answer was pasted back");
+    await chip.waitFor({ state: "detached" });
+    await selectPhrase(phone, "右侧差 1px");
+    await pill.waitFor();
+    const pb = await pill.boundingBox();
+    if (!pb || pb.x < 0 || pb.x + pb.width > 320) throw new Error("320px pill off-screen " + JSON.stringify(pb));
+    await phone.screenshot({ path: join(out, "phone-chat-selection-pill.png") });
+    await pill.click();
+    await chip.locator("[data-quote-anchor]", { hasText: "右侧差 1px" }).waitFor();
+    await phone.setViewportSize({ width: 390, height: 844 });
+    await phone.getByLabel("Ask Orch").fill("手机上引用");
+    await pane.getByRole("button", { name: "Send" }).click();
+    const want = 'Re: "右侧差 1px" — 手机上引用';
+    await pane.getByText("收到：" + want).waitFor();
+    if (JSON.stringify(sends.at(-1)) !== JSON.stringify(["t1", want])) throw new Error("phone hc send got " + JSON.stringify(sends.at(-1)));
+    if (await chip.count()) throw new Error("chip left after the phone send");
   });
 
   await step("phone pictures: thumbnails, attachment strip and lightbox with zero horizontal overflow at 390/375/360/320", async () => {

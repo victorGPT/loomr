@@ -3,6 +3,14 @@ export const ORCH_POLL_MS = 2000, ORCH_LIST_MS = 15000, ORCH_FEED_LIMIT = 80, PE
 const SHORT = { "claude-code": "claude", antigravity: "agy" };
 export const orchAgent = (a) => SHORT[a] ?? (a || "?");
 export const orchLabel = (o) => o.terminal + " · " + orchAgent(o.agent);
+// What a human reads for each live orchestrator (capsules, placeholder): "ORCH · <engine>", "#1"/"#2" (list order) only when
+// engines repeat. The raw terminal address stays in tooltips only.
+export const orchNames = (list = []) => {
+  const total = {}, seen = {}, out = {};
+  for (const o of list) { const e = orchAgent(o.agent); total[e] = (total[e] ?? 0) + 1; }
+  for (const o of list) { const e = orchAgent(o.agent); seen[e] = (seen[e] ?? 0) + 1; out[o.terminal] = "ORCH · " + e + (total[e] > 1 ? " #" + seen[e] : ""); }
+  return out;
+};
 export const orchKey = (repo) => "loomr.orch." + repo;
 
 // The list arrives guarded-first; keep the one in use (or the remembered one) while it stays live, else take the first.

@@ -1,23 +1,49 @@
 import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { Dialog as D } from "radix-ui";
-import { ArrowUp, Bot, ChevronLeft, ChevronRight, CircleAlert, FolderGit2, ImagePlus, MessagesSquare, SquarePen, X } from "lucide-react";
+import { ArrowUp, Bot, ChevronLeft, ChevronRight, CircleAlert, FolderGit2, ImagePlus, MessagesSquare, Quote, SquarePen, X } from "lucide-react";
 import { Button, Dialog, DialogClose, DialogContent, ScrollArea, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, cn } from "./ui.jsx";
 import { Markdown } from "./bits.jsx";
 import { mergeQuoteText } from "../../mods/loomr-flockbook/pure.js";
-import { ATTACH_MAX, PICS_SHOWN, attachError, chatMode, imageCount, imagesLabel, orchAgent, orchLabel, orchNote, orchStale, picsOf, quietDetail, quietText, withPending, withoutPaths } from "./orch.js";
+import { ATTACH_MAX, PICS_SHOWN, attachError, chatMode, imageCount, imagesLabel, orchAgent, orchNames, orchNote, orchStale, picsOf, quietDetail, quietText, withPending, withoutPaths } from "./orch.js";
 import { uploadImage } from "./data.js";
+import { formatQuotePayload, hhmm, messageQuote, selectionQuote } from "./quote.js";
 
 const AGENTS = ["claude", "agy"];
 const ORCH_LINK = { working: ["bg-sky-500 animate-pulse", "Working"], blocked: ["bg-rose-500", "Blocked"], done: ["bg-emerald-500", "Live"], idle: ["bg-emerald-500", "Live"] };
 const ORCH_STALE = ["bg-amber-500", "Retrying"];
 const LINK = { open: ["bg-emerald-500", "Connected"], connecting: ["bg-amber-500 animate-pulse", "Connecting"], error: ["bg-rose-500", "Reconnecting"], idle: ["bg-zinc-400", "Offline"] };
 
-const Assistant = ({ children }) => (
-  <div className="flex min-w-0 gap-3">
+// A message's Quote: one quiet icon in the gap under it, shown on hover (always on a touch screen), never moving the layout.
+const QuoteBtn = ({ id, onQuote }) => (
+  <button type="button" data-quote-row={id} aria-label="Quote this message" title="Quote · Re this message in the composer" onClick={onQuote}
+    className="absolute right-0 -bottom-5 z-10 flex size-5 cursor-pointer items-center justify-center rounded-full text-dim opacity-0 transition-opacity after:absolute after:-inset-2 hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/msg:opacity-100 [@media(hover:none)]:opacity-50">
+    <Quote className="size-3" />
+  </button>
+);
+
+const Assistant = ({ children, qid, onQuote }) => (
+  <div className="group/msg relative flex min-w-0 gap-3">
     <div className="mt-0.5 flex size-6.5 shrink-0 items-center justify-center rounded-full bg-muted"><Bot className="size-3.5 text-muted-foreground" /></div>
-    <div className="min-w-0 flex-1 pt-0.5 break-words [overflow-wrap:anywhere]">{children}</div>
+    <div data-quotable={onQuote ? "" : undefined} className="min-w-0 flex-1 pt-0.5 break-words [overflow-wrap:anywhere]">{children}</div>
+    {onQuote && <QuoteBtn id={qid} onQuote={onQuote} />}
   </div>
 );
+
+// The Quote above the textarea: a soft paper strip, muted "Re", the time of a whole-message quote, the anchor, × to drop it.
+function QuoteChip({ quote, onClear }) {
+  const time = quote.selected ? "" : hhmm(quote.ts);
+  return (
+    <div data-quote-chip data-selected={quote.selected ? "true" : undefined} className="flex min-w-0 px-2.5 pt-2.5">
+      <div className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-lg bg-muted/80 pr-0.5 pl-2.5 text-[12px] leading-none">
+        <span className="shrink-0 font-medium text-dim">Re</span>
+        {time && <span className="shrink-0 font-mono text-[11px] tabular-nums text-dim">{time}</span>}
+        <span data-quote-anchor title={quote.anchor} className="min-w-0 flex-1 truncate text-muted-foreground">{quote.anchor}</span>
+        <button type="button" aria-label="Clear quote" title="Clear quote · Esc" onClick={onClear}
+          className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-dim transition-colors hover:bg-hover hover:text-foreground"><X className="size-3" /></button>
+      </div>
+    </div>
+  );
+}
 
 // Pending pictures above the text: a soft square each, × to drop it; while it uploads a thin bar fills, a failed one says why.
 function Attachments({ items, onRemove }) {
@@ -41,7 +67,9 @@ const pickImages = (list) => [...(list ?? [])].filter((f) => f && f.kind !== "st
 
 // quote = {text, at}: merged into the draft once (never duplicated), then the caret lands at the end.
 // attach: pictures may go with the text (the ImagePlus button, paste, a drop through ref.addFiles); onSend(text, files).
-export const Composer = forwardRef(function Composer({ disabled, onSend, label = "Ask Orch", placeholder = "Ask Orch…", quote, onQuoted, attach = false }, ref) {
+// anchor = {anchor, ts, selected}: the inline Quote chip; a send goes out as formatQuotePayload(anchor, text) and drops it
+// (back on a failed send); × or Esc in an empty textarea drops it too (onAnchor(null)).
+export const Composer = forwardRef(function Composer({ disabled, onSend, label = "Ask Orch", placeholder = "Ask Orch…", quote, onQuoted, attach = false, anchor = null, onAnchor }, ref) {
   const [text, setText] = useState(""), [atts, setAtts] = useState([]), [note, setNote] = useState(""), ta = useRef(null), caret = useRef(false), pick = useRef(null), live = useRef([]);
   live.current = atts;
   useLayoutEffect(() => {
@@ -72,26 +100,27 @@ export const Composer = forwardRef(function Composer({ disabled, onSend, label =
     });
     setAtts((l) => [...l, ...added]);
   };
-  useImperativeHandle(ref, () => ({ addFiles }));
+  useImperativeHandle(ref, () => ({ addFiles, focus: () => ta.current?.focus() }));
   const remove = (id) => setAtts((l) => l.filter((a) => { if (a.id !== id) return true; a.ctl?.abort(); if (a.src) URL.revokeObjectURL(a.src); return false; }));
   const ready = atts.filter((a) => a.state === "ok"), busy = atts.some((a) => a.state === "up");
   const canSend = !disabled && !busy && Boolean(text.trim() || ready.length);
   const submit = async () => {
     const t = text.trim();
     if (!canSend) return;
-    const kept = atts, files = ready.map((a) => ({ path: a.path, url: a.url }));
-    setText(""); setAtts([]); setNote("");
-    if (!(await (attach ? onSend(t, files) : onSend(t)))) { setText(t); setAtts(kept); return; }
+    const kept = atts, files = ready.map((a) => ({ path: a.path, url: a.url })), cited = anchor, out = cited ? formatQuotePayload(cited, t) : t;
+    setText(""); setAtts([]); setNote(""); if (cited) onAnchor?.(null);
+    if (!(await (attach ? onSend(out, files) : onSend(out)))) { setText(t); setAtts(kept); if (cited) onAnchor?.(cited); return; }
     for (const a of kept) if (a.src) URL.revokeObjectURL(a.src);
   };
   return (
     <form className="mx-auto w-full max-w-3xl min-w-0" onSubmit={(e) => { e.preventDefault(); submit(); }}>
       <div className="min-w-0 rounded-2xl border border-border-strong/70 bg-card shadow-[0_2px_14px_rgba(0,0,0,0.05)] transition-[box-shadow,border-color] focus-within:border-border-strong focus-within:shadow-[0_4px_20px_rgba(0,0,0,0.08)] dark:shadow-[0_2px_14px_rgba(0,0,0,0.35)]">
         <Attachments items={atts} onRemove={remove} />
+        {anchor && <QuoteChip quote={anchor} onClear={() => { onAnchor?.(null); ta.current?.focus(); }} />}
         <textarea ref={ta} rows={1} value={text} name="text" enterKeyHint="send" aria-label={label} placeholder={disabled ? "Pick a project first" : placeholder} disabled={disabled}
           onChange={(e) => setText(e.target.value)}
           onPaste={(e) => { if (!attach) return; const imgs = pickImages(e.clipboardData?.files?.length ? e.clipboardData.files : e.clipboardData?.items); if (imgs.length) { e.preventDefault(); addFiles(imgs); } }}
-          onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); } }}
+          onKeyDown={(e) => { if (e.key === "Escape" && anchor && !text) { e.preventDefault(); onAnchor?.(null); return; } if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); } }}
           className="block max-h-[200px] w-full resize-none bg-transparent px-4 pt-3 pb-1 text-[14px] leading-relaxed outline-none placeholder:text-dim disabled:cursor-not-allowed max-lg:text-[15px]" />
         <div className={cn("flex min-w-0 items-center justify-between gap-2 pr-2 pb-2", attach ? "pl-2" : "pl-4")}>
           {attach && (
@@ -193,20 +222,22 @@ function Quiet({ q, onOpen }) {
 
 // The human's turn: its pictures right-aligned above the bubble (no bubble for a pictures-only send); the paths of
 // uploaded pictures it names are left out of the text, they show as the pictures.
-function Human({ text, pending, row, onOpen }) {
+function Human({ text, pending, row, onOpen, qid, onQuote }) {
   const pics = row ? picsOf(row) : [], shown = pics.some((p) => p.paste) ? withoutPaths(text, pics.filter((p) => p.paste).map((p) => p.file)) : text;
+  const quotable = Boolean(onQuote && !pending);
   return (
-    <div data-row="user" data-pending={pending ? "true" : undefined} className={cn("flex min-w-0 flex-col items-end gap-1.5", pending && "opacity-60")}>
+    <div data-row="user" data-pending={pending ? "true" : undefined} className={cn("group/msg relative flex min-w-0 flex-col items-end gap-1.5", pending && "opacity-60")}>
       {row && <RowPics row={row} onOpen={onOpen} align="end" className="flex max-w-[82%] min-w-0 justify-end" />}
-      {shown && <div className="max-w-[82%] min-w-0 rounded-[18px] rounded-br-md bg-muted px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{shown}</div>}
+      {shown && <div data-quotable={quotable ? "" : undefined} className="max-w-[82%] min-w-0 rounded-[18px] rounded-br-md bg-muted px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{shown}</div>}
+      {quotable && <QuoteBtn id={qid} onQuote={() => onQuote(shown)} />}
     </div>
   );
 }
 
 // One modfeed row of the live orchestrator, folded like the Flockbook Orch mode.
-function OrchRow({ r, onOpen }) {
-  if (r.k === "user") return <Human text={r.text} pending={r.pending} row={r} onOpen={onOpen} />;
-  if (r.k === "assistant") return <div data-row="assistant"><Assistant><Markdown text={r.text} /><RowPics row={r} onOpen={onOpen} className="mt-2.5 min-w-0" /></Assistant></div>;
+function OrchRow({ r, onOpen, onQuote }) {
+  if (r.k === "user") return <Human text={r.text} pending={r.pending} row={r} onOpen={onOpen} qid={r.id} onQuote={(shown) => onQuote(messageQuote(shown, r.ts, imageCount(r)))} />;
+  if (r.k === "assistant") return <div data-row="assistant"><Assistant qid={r.id} onQuote={() => onQuote(messageQuote(r.text, r.ts, imageCount(r)))}><Markdown text={r.text} /><RowPics row={r} onOpen={onOpen} className="mt-2.5 min-w-0" /></Assistant></div>;
   if (r.k === "quiet") return <Quiet q={r} onOpen={onOpen} />;
   if (r.k === "footer") return <div data-row="footer" className="-mt-4 pl-9.5 font-mono text-[11px] tabular-nums text-dim">{r.text}</div>;
   if (r.k === "tools" || r.k === "tool" || r.k === "tool_group") return <RowPics row={r} onOpen={onOpen} small className="min-w-0 pl-9.5" />;
@@ -221,9 +252,39 @@ const Hello = ({ title, hint }) => (
   </div>
 );
 
+// The selection Quote pill: a tiny paper button over (with a fine pointer) or under (touch, below the native callout) the
+// highlighted phrase, kept inside the chat column; null when nothing inside one message is selected.
+const PILL_W = 84, PILL_H = 28;
+function pillFor(section, viewport) {
+  const sel = document.getSelection(), text = sel?.toString() ?? "";
+  if (!section || !viewport || !sel || sel.isCollapsed || !sel.rangeCount || !text.trim()) return null;
+  const owner = (n) => (n?.nodeType === 1 ? n : n?.parentElement)?.closest?.("[data-quotable]");
+  const msg = owner(sel.anchorNode);
+  if (!msg || msg !== owner(sel.focusNode) || !section.contains(msg)) return null;
+  const r = sel.getRangeAt(0).getBoundingClientRect(), box = section.getBoundingClientRect(), vp = viewport.getBoundingClientRect();
+  if (r.bottom < vp.top || r.top > vp.bottom) return null;
+  const left = Math.max(8, Math.min(r.left + r.width / 2 - box.left - PILL_W / 2, box.width - PILL_W - 8));
+  const below = Math.min(r.bottom, vp.bottom - PILL_H - 8) - box.top + 8, above = r.top - box.top - PILL_H - 8;
+  const coarse = window.matchMedia?.("(pointer: coarse)").matches;
+  return { text, left, top: coarse || above < vp.top - box.top ? below : above };
+}
+
 export function Chat({ chat, orch, repos, quote, onQuoted }) {
   const [ask, setAsk] = useState(null), [box, setBox] = useState(null), [drag, setDrag] = useState(false), view = useRef(null), stick = useRef(true), composer = useRef(null);
-  const mode = chatMode(orch), herdr = mode === "herdr";
+  const [anchor, setAnchor] = useState(null), [pill, setPill] = useState(null), section = useRef(null);
+  const mode = chatMode(orch), herdr = mode === "herdr", orchName = orchNames(orch.list);
+  const cite = (q) => { if (!q) return; setAnchor(q); setPill(null); composer.current?.focus(); };
+  // A quote points at one conversation: switching orchestrator, project or mode drops it.
+  useEffect(() => { setAnchor(null); setPill(null); }, [mode, orch.terminal, chat.repo]);
+  useEffect(() => {
+    let raf = 0;
+    const measure = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => setPill(pillFor(section.current, view.current))); };
+    const v = view.current;
+    document.addEventListener("selectionchange", measure);
+    v?.addEventListener("scroll", measure, { passive: true });
+    window.addEventListener("resize", measure);
+    return () => { cancelAnimationFrame(raf); document.removeEventListener("selectionchange", measure); v?.removeEventListener("scroll", measure); window.removeEventListener("resize", measure); };
+  }, []);
   const names = [...new Set([...repos.map((r) => r.repo), chat.repo].filter(Boolean))];
   const rows = herdr ? withPending(orch.rows, orch.pending) : [];
   useEffect(() => {
@@ -249,7 +310,7 @@ export function Chat({ chat, orch, repos, quote, onQuoted }) {
   } : {};
 
   return (
-    <section aria-label="Orch chat" data-chat-mode={mode} data-orch={herdr ? orch.terminal : undefined} {...dropProps} className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
+    <section ref={section} aria-label="Orch chat" data-chat-mode={mode} data-orch={herdr ? orch.terminal : undefined} {...dropProps} className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
       {drag && <div data-dropzone className="pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-2xl bg-background/80 text-[13px] text-muted-foreground ring-1 ring-border-strong ring-inset backdrop-blur-[1px]"><ImagePlus className="mr-2 size-4" />Drop images to attach</div>}
       <div className="flex h-12 min-w-0 shrink-0 items-center gap-2 overflow-x-hidden px-3 lg:px-4">
         <Select value={chat.repo || undefined} onValueChange={chat.pick}>
@@ -268,7 +329,7 @@ export function Chat({ chat, orch, repos, quote, onQuoted }) {
                 <button key={o.terminal} type="button" role="radio" aria-checked={orch.terminal === o.terminal} data-orch-pick={o.terminal} title={(o.name || o.terminal) + (o.cwd ? " · " + o.cwd : "") + (o.guarded ? " · guarded" : "")}
                   onClick={() => orch.select(o.terminal)}
                   className={cn("h-full shrink-0 cursor-pointer whitespace-nowrap rounded-full px-2.5 font-mono text-[11px] font-medium transition-colors",
-                    orch.terminal === o.terminal ? "bg-background text-foreground shadow-[0_1px_3px_rgba(0,0,0,0.08)]" : "text-dim hover:text-foreground")}>{orchLabel(o)}</button>
+                    orch.terminal === o.terminal ? "bg-background text-foreground shadow-[0_1px_3px_rgba(0,0,0,0.08)]" : "text-dim hover:text-foreground")}>{orchName[o.terminal]}</button>
               ))}
             </div>
             </div>
@@ -301,8 +362,8 @@ export function Chat({ chat, orch, repos, quote, onQuoted }) {
               {!rows.length && (orch.fed || orch.error) && (
                 <Hello title={<>ORCH · <span className="font-mono">{orchAgent(orch.live?.agent)}</span></>} hint="The orchestrator live in Herdr. Same conversation as on the desk; what you send goes straight to it." />
               )}
-              {!rows.length && !orch.fed && !orch.error && <div className="flex h-24 items-center justify-center text-xs text-dim">Reading {orch.terminal}…</div>}
-              {rows.map((r) => <OrchRow key={r.id} r={r} onOpen={openPics} />)}
+              {!rows.length && !orch.fed && !orch.error && <div className="flex h-24 items-center justify-center text-xs text-dim">Reading ORCH…</div>}
+              {rows.map((r) => <OrchRow key={r.id} r={r} onOpen={openPics} onQuote={cite} />)}
             </>
           ) : mode === "loading" ? (
             <div className="flex h-24 items-center justify-center text-xs text-dim">Looking for a live orchestrator…</div>
@@ -312,8 +373,8 @@ export function Chat({ chat, orch, repos, quote, onQuoted }) {
                 <Hello title={chat.repo ? <>ORCH · <span className="font-mono">{chat.repo}</span></> : "Pick a project to start"} hint="Just you and Orch here. Worker evidence reaches Orch in the background." />
               )}
               {chat.msgs.map((m, i) => m.role === "human"
-                ? <Human key={m.ts + i} text={m.text} />
-                : <Assistant key={m.ts + i}><Markdown text={m.text} /></Assistant>)}
+                ? <Human key={m.ts + i} text={m.text} qid={"m" + i} onQuote={(shown) => cite(messageQuote(shown, m.ts))} />
+                : <div key={m.ts + i} data-row="assistant"><Assistant qid={"m" + i} onQuote={() => cite(messageQuote(m.text, m.ts))}><Markdown text={m.text} /></Assistant></div>)}
               {chat.draft ? <Assistant><Markdown text={chat.draft} className="md-stream" /></Assistant> : chat.waiting ? (
                 <Assistant>
                   <div className="flex h-6 items-center gap-2 text-[13px] text-muted-foreground">
@@ -329,9 +390,17 @@ export function Chat({ chat, orch, repos, quote, onQuoted }) {
       </ScrollArea>
 
       <div className="shrink-0 px-3 pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:px-6 lg:pb-5">
-        <Composer ref={composer} attach={canAttach} disabled={!chat.repo || mode === "loading"} onSend={herdr ? orch.send : chat.send} quote={quote} onQuoted={onQuoted}
-          placeholder={herdr ? `Message ${orchLabel(orch.live ?? { terminal: orch.terminal })}…` : "Ask Orch…"} />
+        <Composer ref={composer} attach={canAttach} disabled={!chat.repo || mode === "loading"} onSend={herdr ? orch.send : chat.send} quote={quote} onQuoted={onQuoted} anchor={anchor} onAnchor={setAnchor}
+          placeholder={herdr ? `Message ${orchName[orch.terminal] ?? "ORCH"}…` : "Ask Orch…"} />
       </div>
+
+      {pill && (
+        <button type="button" data-quote-pill aria-label="Quote selection" title="Quote the selected text" style={{ left: pill.left, top: pill.top }}
+          onMouseDown={(e) => e.preventDefault()} onClick={() => { const q = selectionQuote(pill.text); document.getSelection()?.removeAllRanges(); cite(q); }}
+          className="absolute z-30 inline-flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full bg-card px-2.5 text-[12px] font-medium text-foreground shadow-[0_4px_16px_rgba(0,0,0,0.10)] ring-1 ring-black/[0.06] transition-colors animate-in fade-in-0 zoom-in-95 hover:bg-muted dark:shadow-[0_4px_16px_rgba(0,0,0,0.45)] dark:ring-white/[0.08]">
+          <Quote className="size-3.5 shrink-0" />Quote
+        </button>
+      )}
 
       <Lightbox key={box?.at ?? "none"} box={box} onClose={() => setBox(null)} />
 
