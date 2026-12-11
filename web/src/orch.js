@@ -1,4 +1,4 @@
-// Pure helpers for the Chat tab's live-Herdr-orchestrator mode (/api/orch/*): no React, no DOM, so bun test imports them.
+// Pure helpers for the Chat tab's live-Herdr-orchestrator mode (/api/orch/*): no framework, no DOM, so bun test imports them.
 export const ORCH_POLL_MS = 2000, ORCH_LIST_MS = 15000, ORCH_FEED_LIMIT = 80, PENDING_TTL_MS = 120_000;
 const SHORT = { "claude-code": "claude", antigravity: "agy" };
 export const orchAgent = (a) => SHORT[a] ?? (a || "?");
@@ -37,9 +37,10 @@ const allUserIds = (rows) => rows.filter((r) => r.k === "user").map((r) => r.id)
 export const pendingOf = (rows, text, now = Date.now(), files = []) => ({ id: "local-" + now + "-" + Math.random().toString(36).slice(2, 7), text: norm(text), at: now,
   ...(files.length ? { files: files.map((f) => ({ path: f.path, url: f.url })), before: allUserIds(rows) } : { before: userIds(rows, norm(text)) }) });
 export const settled = (p, rows, now = Date.now()) => now - p.at > PENDING_TTL_MS || (p.files?.length ? allUserIds(rows) : userIds(rows, p.text)).some((id) => !p.before.includes(id));
-export const prunePending = (pending, rows, now = Date.now()) => pending.filter((p) => !settled(p, rows, now));
+// A failed send stays (its bubble carries Retry) until it is retried or dropped; the rest leave once the feed echoes them.
+export const prunePending = (pending, rows, now = Date.now()) => pending.filter((p) => p.failed || !settled(p, rows, now));
 // Feed rows, then the sends the orchestrator has not echoed yet as soft user bubbles.
-export const withPending = (rows, pending) => [...rows, ...pending.map((p) => ({ id: p.id, k: "user", text: p.text, pending: true, ...(p.files?.length ? { pics: p.files.map((f) => ({ url: f.url, view: f.url, file: f.path, paste: true })) } : {}) }))];
+export const withPending = (rows, pending) => [...rows, ...pending.map((p) => ({ id: p.id, k: "user", text: p.text, pending: true, ...(p.failed ? { failed: true, error: p.error ?? "" } : {}), ...(p.files?.length ? { pics: p.files.map((f) => ({ url: f.url, view: f.url, file: f.path, paste: true })) } : {}) }))];
 
 // ── Pictures ── (same limits as the server's /api/orch/upload)
 export const UPLOAD_MAX = 10 * 1024 * 1024, ATTACH_MAX = 10, PICS_SHOWN = 6;

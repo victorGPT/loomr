@@ -1,10 +1,10 @@
-// Compact shadcn/ReUI primitives over radix-ui.
-import { forwardRef } from "react";
+// Compact paper primitives (the former shadcn/ReUI set) on plain semantic HTML + ARIA: no UI runtime.
+import { Show, omit, onSettled } from "solid-js";
+import { Portal } from "@solidjs/web";
 import { clsx } from "clsx";
 import { twMerge } from "tailwind-merge";
 import { cva } from "class-variance-authority";
-import { Select as S, Tabs as T, Dialog as D, ScrollArea as SA } from "radix-ui";
-import { Check, ChevronDown, X } from "lucide-react";
+import { ChevronDown, X } from "./icons.jsx";
 
 export const cn = (...inputs) => twMerge(clsx(inputs));
 
@@ -27,7 +27,10 @@ export const buttonVariants = cva(
     defaultVariants: { variant: "default", size: "sm" },
   },
 );
-export const Button = forwardRef(({ className, variant, size, ...p }, ref) => <button ref={ref} className={cn(buttonVariants({ variant, size }), className)} {...p} />);
+export const Button = (props) => {
+  const rest = omit(props, "class", "variant", "size", "type");
+  return <button type={props.type ?? "button"} class={cn(buttonVariants({ variant: props.variant, size: props.size }), props.class)} {...rest} />;
+};
 
 // Borderless status pills: a soft tint carries the tone ("outline" is a white chip for use on a grey fill).
 const TONES = {
@@ -38,73 +41,117 @@ const TONES = {
   info: { light: "bg-sky-500/10 text-sky-700 dark:bg-sky-400/10 dark:text-sky-400", outline: "bg-background text-sky-700 dark:text-sky-400" },
   violet: { light: "bg-violet-500/10 text-violet-700 dark:bg-violet-400/10 dark:text-violet-400", outline: "bg-background text-violet-700 dark:text-violet-400" },
 };
-export const Badge = ({ variant = "secondary", appearance = "light", className, ...p }) => (
-  <span className={cn("inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-[11px] font-medium leading-none [&_svg]:size-3 [&_svg]:shrink-0", TONES[variant][appearance], className)} {...p} />
-);
+export const Badge = (props) => {
+  const rest = omit(props, "class", "variant", "appearance");
+  return <span class={cn("inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-[11px] font-medium leading-none [&_svg]:size-3 [&_svg]:shrink-0", TONES[props.variant ?? "secondary"][props.appearance ?? "light"], props.class)} {...rest} />;
+};
 // A soft paper sheet: no frame, a #fafafa fill lifts it off the white page.
-export const Card = ({ className, ...p }) => <div className={cn("min-w-0 rounded-xl bg-subtle text-foreground", className)} {...p} />;
-export const Skeleton = ({ className, ...p }) => <div className={cn("animate-pulse rounded-md bg-muted", className)} {...p} />;
-export const Input = forwardRef(({ className, ...p }, ref) => (
-  <input ref={ref} className={cn("h-8.5 w-full min-w-0 rounded-xl bg-muted px-3 text-[13px] transition-[color,background-color,box-shadow] outline-none placeholder:text-dim hover:bg-hover focus-visible:bg-muted focus-visible:ring-2 focus-visible:ring-foreground/[0.06] max-lg:h-10 max-lg:text-sm", className)} {...p} />
-));
+export const Card = (props) => {
+  const rest = omit(props, "class");
+  return <div class={cn("min-w-0 rounded-xl bg-subtle text-foreground", props.class)} {...rest} />;
+};
+export const Skeleton = (props) => <div class={cn("animate-pulse rounded-md bg-muted", props.class)} style={props.style} />;
+export const Input = (props) => {
+  const rest = omit(props, "class");
+  return <input class={cn("h-8.5 w-full min-w-0 rounded-xl bg-muted px-3 text-[13px] transition-[color,background-color,box-shadow] outline-none placeholder:text-dim hover:bg-hover focus-visible:bg-muted focus-visible:ring-2 focus-visible:ring-foreground/[0.06] max-lg:h-10 max-lg:text-sm", props.class)} {...rest} />;
+};
 
-export const ScrollArea = forwardRef(({ className, viewportClassName, children, ...p }, ref) => (
-  <SA.Root className={cn("relative min-w-0 overflow-hidden", className)} {...p}>
-    <SA.Viewport ref={ref} className={cn("size-full rounded-[inherit] outline-none [&>div]:!block [&>div]:!w-full [&>div]:max-w-full [&>div]:min-w-0", viewportClassName)}>{children}</SA.Viewport>
-    <SA.Scrollbar orientation="vertical" className="flex w-2 touch-none select-none p-px transition-colors">
-      <SA.Thumb className="relative flex-1 rounded-full bg-border-strong/70 hover:bg-border-strong" />
-    </SA.Scrollbar>
-    <SA.Corner />
-  </SA.Root>
-));
-
-export const Select = S.Root, SelectValue = S.Value;
-export const SelectTrigger = ({ className, children, ...p }) => (
-  <S.Trigger className={cn("flex h-8.5 w-fit min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-xl bg-muted px-3 text-[13px] whitespace-nowrap outline-none transition-[color,background-color,box-shadow] hover:bg-hover focus-visible:ring-2 focus-visible:ring-foreground/[0.08] data-[placeholder]:text-muted-foreground max-lg:h-10 max-lg:text-sm [&_svg]:size-3.5 [&_svg]:shrink-0 *:data-[slot=select-value]:line-clamp-1 *:data-[slot=select-value]:flex *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:items-center *:data-[slot=select-value]:gap-1.5", className)} {...p}>
-    {children}<S.Icon asChild><ChevronDown className="opacity-55" /></S.Icon>
-  </S.Trigger>
-);
-export const SelectContent = ({ className, children, ...p }) => (
-  <S.Portal>
-    <S.Content position="popper" sideOffset={4} className={cn("relative z-50 max-h-(--radix-select-content-available-height) min-w-[max(9rem,var(--radix-select-trigger-width))] overflow-x-hidden overflow-y-auto rounded-xl bg-card text-foreground shadow-[0_8px_28px_rgba(0,0,0,0.10)] ring-1 ring-black/[0.04] dark:ring-white/[0.06] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[side=bottom]:slide-in-from-top-1", className)} {...p}>
-      <S.Viewport className="p-1">{children}</S.Viewport>
-    </S.Content>
-  </S.Portal>
-);
-export const SelectItem = ({ className, children, ...p }) => (
-  <S.Item className={cn("relative flex w-full cursor-pointer items-center gap-2 rounded-lg py-1.5 pr-8 pl-2 text-[13px] outline-none select-none focus:bg-muted data-[disabled]:pointer-events-none data-[disabled]:opacity-50 max-lg:py-2 [&_svg]:size-3.5", className)} {...p}>
-    <span className="absolute right-2 flex size-3.5 items-center justify-center text-foreground"><S.ItemIndicator><Check /></S.ItemIndicator></span>
-    <S.ItemText>{children}</S.ItemText>
-  </S.Item>
+// A plain overflow container (thin paper scrollbar from the base layer); data-scroll-viewport marks it for the smoke geometry.
+export const ScrollArea = (props) => (
+  <div ref={props.ref} data-scroll-viewport class={cn("relative min-h-0 min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain outline-none", props.class)}>{props.children}</div>
 );
 
-export const Tabs = T.Root;
-// Herdr's clean tabs: soft pills, the active one a #f4f4f4 fill in semibold; no underline, no frame.
-export const TabsList = ({ className, ...p }) => <T.List className={cn("flex h-12 w-full items-center gap-1 px-3 text-muted-foreground", className)} {...p} />;
-export const TabsTrigger = ({ className, ...p }) => (
-  <T.Trigger className={cn("inline-flex h-8 min-w-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-[13px] outline-none transition-[color] hover:bg-muted hover:text-foreground focus-visible:bg-muted focus-visible:text-foreground data-[state=active]:bg-muted data-[state=active]:font-semibold data-[state=active]:text-foreground", className)} {...p} />
+// A paper trigger (icon, value, chevron) with a transparent native <select> laid over it: the platform picker on every
+// device (the iOS wheel on a phone), full keyboard and screen-reader support, nothing to position or portal.
+// options: [{value, label, hint?}]; value "" shows the placeholder.
+export function Select(props) {
+  const current = () => props.options.find((o) => o.value === props.value);
+  return (
+    <div class={cn("relative flex h-8.5 w-fit min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-xl bg-muted px-3 text-[13px] whitespace-nowrap transition-[color,background-color,box-shadow] hover:bg-hover has-[select:focus-visible]:ring-2 has-[select:focus-visible]:ring-foreground/[0.08] max-lg:h-10 max-lg:text-sm [&_svg]:size-3.5 [&_svg]:shrink-0", props.class)}>
+      {props.icon}
+      <span data-slot="select-value" class={cn("flex min-w-0 items-center gap-1.5 truncate", !current() && "text-muted-foreground")}>
+        <span class={cn("min-w-0 truncate", props.mono && "font-mono")}>{current()?.label ?? props.placeholder ?? ""}</span>
+        <Show when={current()?.hint}>{(h) => <span class="inline-flex h-4 shrink-0 items-center rounded-full bg-rose-500/10 px-1 font-mono text-[11px] leading-none tabular-nums text-rose-600 dark:bg-rose-400/12 dark:text-rose-400">{h()}</span>}</Show>
+      </span>
+      <ChevronDown class="opacity-55" />
+      <select aria-label={props.label} disabled={props.disabled}
+        onChange={(e) => props.onChange(e.currentTarget.value)}
+        class="absolute inset-0 size-full cursor-pointer appearance-none rounded-[inherit] opacity-0 outline-none disabled:cursor-not-allowed">
+        <Show when={!current() && props.placeholder}><option value="" disabled selected>{props.placeholder}</option></Show>
+        {props.options.map((o) => <option value={o.value} selected={o.value === props.value}>{o.label + (o.hint ? " · " + o.hint + " pending" : "")}</option>)}
+      </select>
+    </div>
+  );
+}
+
+// Herdr's clean tabs: soft pills, the active one a #f4f4f4 fill in semibold; no underline, no frame. ARIA tabs pattern:
+// role=tablist/tab, aria-selected, roving tabindex, ← → Home End move between them.
+const moveTab = (e) => {
+  const tabs = [...e.currentTarget.querySelectorAll('[role="tab"]')], i = tabs.indexOf(document.activeElement);
+  if (i < 0) return;
+  const j = e.key === "ArrowRight" ? (i + 1) % tabs.length : e.key === "ArrowLeft" ? (i - 1 + tabs.length) % tabs.length : e.key === "Home" ? 0 : e.key === "End" ? tabs.length - 1 : -1;
+  if (j < 0) return;
+  e.preventDefault(); tabs[j].focus(); tabs[j].click();
+};
+export const TabsList = (props) => <div role="tablist" aria-orientation="horizontal" onKeyDown={moveTab} class={cn("flex h-12 w-full items-center gap-1 px-3 text-muted-foreground", props.class)}>{props.children}</div>;
+export const TabsTrigger = (props) => (
+  <button type="button" role="tab" aria-selected={props.active ? "true" : "false"} tabindex={props.active ? 0 : -1} data-state={props.active ? "active" : "inactive"} data-tab={props.value}
+    onClick={() => props.onSelect(props.value)}
+    class={cn("inline-flex h-8 min-w-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-[13px] outline-none transition-[color] hover:bg-muted hover:text-foreground focus-visible:bg-muted focus-visible:text-foreground data-[state=active]:bg-muted data-[state=active]:font-semibold data-[state=active]:text-foreground", props.class)}>
+    {props.children}
+  </button>
 );
 
-const OVERLAY = "fixed inset-0 z-50 bg-black/30 data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0";
-export const Sheet = D.Root, SheetClose = D.Close, Dialog = D.Root, DialogClose = D.Close;
-export const SheetContent = ({ className, children, title, ...p }) => (
-  <D.Portal>
-    <D.Overlay className={cn(OVERLAY, "backdrop-blur-[2px]")} />
-    <D.Content aria-describedby={undefined} className={cn("fixed z-50 flex flex-col gap-0 bg-card shadow-2xl transition ease-out data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:duration-150 data-[state=open]:duration-200 max-lg:inset-x-0 max-lg:bottom-0 max-lg:h-[85dvh] max-lg:overflow-hidden max-lg:rounded-t-2xl max-lg:data-[state=closed]:slide-out-to-bottom max-lg:data-[state=open]:slide-in-from-bottom lg:inset-y-0 lg:right-0 lg:w-[min(760px,90vw)] lg:data-[state=closed]:slide-out-to-right lg:data-[state=open]:slide-in-from-right", className)} {...p}>
-      <D.Title className="sr-only">{title}</D.Title>{children}
-    </D.Content>
-  </D.Portal>
+// One modal layer: portalled to <body>, role=dialog + aria-modal, focus moves in (first control) and back out on close,
+// Tab stays inside, Esc closes. onKey sees every other key while it is open (the lightbox's ← →).
+const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])';
+function Layer(props) {
+  let box;
+  onSettled(() => {
+    const back = document.activeElement;
+    (box.querySelector(FOCUSABLE) ?? box).focus({ preventScroll: true });
+    const key = (e) => {
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); props.onClose(); return; }
+      if (e.key === "Tab") {
+        const f = [...box.querySelectorAll(FOCUSABLE)].filter((el) => el.offsetParent !== null);
+        if (!f.length) { e.preventDefault(); return; }
+        const first = f[0], last = f.at(-1);
+        if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+        return;
+      }
+      props.onKey?.(e);
+    };
+    document.addEventListener("keydown", key, true);
+    return () => { document.removeEventListener("keydown", key, true); if (back?.isConnected) back.focus?.({ preventScroll: true }); };
+  });
+  return (
+    <>
+      <div aria-hidden="true" class={cn("fixed inset-0 z-50 animate-in fade-in-0", props.overlay)} onClick={() => props.onClose()} />
+      <div ref={(el) => (box = el)} role="dialog" aria-modal="true" aria-label={props.label} tabindex={-1} data-lightbox={props.lightbox ? "" : undefined}
+        onClick={(e) => { if (props.scrimClose && e.target === e.currentTarget) props.onClose(); }}
+        class={cn("fixed z-50 outline-none", props.class)}>{props.children}</div>
+    </>
+  );
+}
+export const Modal = (props) => <Show when={props.open}><Portal><Layer {...props} /></Portal></Show>;
+
+// The right-hand drawer on a desk, a bottom sheet on a phone.
+export const Sheet = (props) => (
+  <Modal open={props.open} onClose={props.onClose} label={props.title} overlay="bg-black/30 backdrop-blur-[2px]"
+    class="flex flex-col gap-0 bg-card shadow-2xl animate-in duration-200 ease-out max-lg:inset-x-0 max-lg:bottom-0 max-lg:h-[85dvh] max-lg:overflow-hidden max-lg:rounded-t-2xl max-lg:slide-in-from-bottom lg:inset-y-0 lg:right-0 lg:w-[min(760px,90vw)] lg:slide-in-from-right">
+    {props.children}
+  </Modal>
 );
-export const DialogContent = ({ title, description, children, className }) => (
-  <D.Portal>
-    <D.Overlay className={OVERLAY} />
-    <D.Content className={cn("fixed top-1/2 left-1/2 z-50 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-2xl bg-card p-5 shadow-[0_16px_48px_rgba(0,0,0,0.14)] data-[state=open]:animate-in data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95", className)}>
-      <div className="flex flex-col gap-1 pr-6">
-        <D.Title className="text-[15px] font-semibold tracking-tight">{title}</D.Title>
-        <D.Description className="text-[13px] leading-relaxed text-muted-foreground">{description}</D.Description>
-      </div>
-      {children}
-      <D.Close className="absolute top-4 right-4 cursor-pointer rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"><X className="size-4" /><span className="sr-only">Close</span></D.Close>
-    </D.Content>
-  </D.Portal>
+// A small centred confirm: title, description, the actions, × in the corner.
+export const Dialog = (props) => (
+  <Modal open={props.open} onClose={props.onClose} label={props.title} overlay="bg-black/30"
+    class="top-1/2 left-1/2 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-2xl bg-card p-5 shadow-[0_16px_48px_rgba(0,0,0,0.14)] animate-in fade-in-0 zoom-in-95">
+    <div class="flex flex-col gap-1 pr-6">
+      <h2 class="text-[15px] font-semibold tracking-tight">{props.title}</h2>
+      <p class="text-[13px] leading-relaxed text-muted-foreground">{props.description}</p>
+    </div>
+    {props.children}
+    <button type="button" onClick={() => props.onClose()} class="absolute top-4 right-4 cursor-pointer rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"><X class="size-4" /><span class="sr-only">Close</span></button>
+  </Modal>
 );

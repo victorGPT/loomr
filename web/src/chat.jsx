@@ -1,94 +1,113 @@
-import { forwardRef, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
-import { Dialog as D } from "radix-ui";
-import { ArrowUp, Bot, ChevronLeft, ChevronRight, CircleAlert, FolderGit2, ImagePlus, MessagesSquare, Quote, SquarePen, X } from "lucide-react";
-import { Button, Dialog, DialogClose, DialogContent, ScrollArea, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, cn } from "./ui.jsx";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
+import { ArrowDown, ArrowUp, Bot, ChevronLeft, ChevronRight, CircleAlert, FolderGit2, ImagePlus, MessagesSquare, Quote, RotateCw, SquarePen, X } from "./icons.jsx";
+import { Button, Dialog, Modal, ScrollArea, Select, cn } from "./ui.jsx";
 import { Markdown } from "./bits.jsx";
 import { mergeQuoteText } from "../../mods/loomr-flockbook/pure.js";
 import { ATTACH_MAX, PICS_SHOWN, attachError, chatMode, imageCount, imagesLabel, orchAgent, orchNames, orchNote, orchStale, picsOf, quietDetail, quietText, withPending, withoutPaths } from "./orch.js";
 import { uploadImage } from "./data.js";
+import { createScroller } from "./scroll.js";
 import { formatQuotePayload, hhmm, messageQuote, selectionQuote } from "./quote.js";
 
 const AGENTS = ["claude", "agy"];
 const ORCH_LINK = { working: ["bg-sky-500 animate-pulse", "Working"], blocked: ["bg-rose-500", "Blocked"], done: ["bg-emerald-500", "Live"], idle: ["bg-emerald-500", "Live"] };
 const ORCH_STALE = ["bg-amber-500", "Retrying"];
 const LINK = { open: ["bg-emerald-500", "Connected"], connecting: ["bg-amber-500 animate-pulse", "Connecting"], error: ["bg-rose-500", "Reconnecting"], idle: ["bg-zinc-400", "Offline"] };
+// The composer grows with its text up to about five lines, then scrolls inside (keep in step with max-h on the textarea).
+const COMPOSER_MAX_PX = 132;
 
 // A message's Quote: one quiet icon in the gap under it, shown on hover (always on a touch screen), never moving the layout.
-const QuoteBtn = ({ id, onQuote }) => (
-  <button type="button" data-quote-row={id} aria-label="Quote this message" title="Quote · Re this message in the composer" onClick={onQuote}
-    className="absolute right-0 -bottom-5 z-10 flex size-5 cursor-pointer items-center justify-center rounded-full text-dim opacity-0 transition-opacity after:absolute after:-inset-2 hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/msg:opacity-100 [@media(hover:none)]:opacity-50">
-    <Quote className="size-3" />
+const QuoteBtn = (props) => (
+  <button type="button" data-quote-row={props.id} aria-label="Quote this message" title="Quote · Re this message in the composer" onClick={() => props.onQuote()}
+    class="absolute right-0 -bottom-5 z-10 flex size-5 cursor-pointer items-center justify-center rounded-full text-dim opacity-0 transition-opacity after:absolute after:-inset-2 hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/msg:opacity-100 [@media(hover:none)]:opacity-50">
+    <Quote class="size-3" />
   </button>
 );
 
-const Assistant = ({ children, qid, onQuote }) => (
-  <div className="group/msg relative flex min-w-0 gap-3">
-    <div className="mt-0.5 flex size-6.5 shrink-0 items-center justify-center rounded-full bg-muted"><Bot className="size-3.5 text-muted-foreground" /></div>
-    <div data-quotable={onQuote ? "" : undefined} className="min-w-0 flex-1 pt-0.5 break-words [overflow-wrap:anywhere]">{children}</div>
-    {onQuote && <QuoteBtn id={qid} onQuote={onQuote} />}
+const Assistant = (props) => (
+  <div class="group/msg relative flex min-w-0 gap-3">
+    <div class="mt-0.5 flex size-6.5 shrink-0 items-center justify-center rounded-full bg-muted"><Bot class="size-3.5 text-muted-foreground" /></div>
+    <div data-quotable={props.onQuote ? "" : undefined} class="min-w-0 flex-1 pt-0.5 break-words [overflow-wrap:anywhere]">{props.children}</div>
+    <Show when={props.onQuote}><QuoteBtn id={props.qid} onQuote={props.onQuote} /></Show>
   </div>
 );
 
 // The Quote above the textarea: a soft paper strip, muted "Re", the time of a whole-message quote, the anchor, × to drop it.
-function QuoteChip({ quote, onClear }) {
-  const time = quote.selected ? "" : hhmm(quote.ts);
+function QuoteChip(props) {
+  const time = () => (props.quote.selected ? "" : hhmm(props.quote.ts));
   return (
-    <div data-quote-chip data-selected={quote.selected ? "true" : undefined} className="flex min-w-0 px-2.5 pt-2.5">
-      <div className="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-lg bg-muted/80 pr-0.5 pl-2.5 text-[12px] leading-none">
-        <span className="shrink-0 font-medium text-dim">Re</span>
-        {time && <span className="shrink-0 font-mono text-[11px] tabular-nums text-dim">{time}</span>}
-        <span data-quote-anchor title={quote.anchor} className="min-w-0 flex-1 truncate text-muted-foreground">{quote.anchor}</span>
-        <button type="button" aria-label="Clear quote" title="Clear quote · Esc" onClick={onClear}
-          className="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-dim transition-colors hover:bg-hover hover:text-foreground"><X className="size-3" /></button>
+    <div data-quote-chip data-selected={props.quote.selected ? "true" : undefined} class="flex min-w-0 px-2.5 pt-2.5 animate-in fade-in-0 duration-150">
+      <div class="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-lg bg-muted/80 pr-0.5 pl-2.5 text-[12px] leading-none">
+        <span class="shrink-0 font-medium text-dim">Re</span>
+        <Show when={time()}><span class="shrink-0 font-mono text-[11px] tabular-nums text-dim">{time()}</span></Show>
+        <span data-quote-anchor title={props.quote.anchor} class="min-w-0 flex-1 truncate text-muted-foreground">{props.quote.anchor}</span>
+        <button type="button" aria-label="Clear quote" title="Clear quote · Esc" onClick={() => props.onClear()}
+          class="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-dim transition-colors hover:bg-hover hover:text-foreground"><X class="size-3" /></button>
       </div>
     </div>
   );
 }
 
 // Pending pictures above the text: a soft square each, × to drop it; while it uploads a thin bar fills, a failed one says why.
-function Attachments({ items, onRemove }) {
-  if (!items.length) return null;
+function Attachments(props) {
   return (
-    <div data-attachments className="no-scrollbar flex min-w-0 gap-2 overflow-x-auto px-3 pt-3">
-      {items.map((a) => (
-        <div key={a.id} data-attachment={a.state} title={a.error || a.file.name} className="relative size-14 shrink-0 overflow-hidden rounded-xl bg-muted">
-          {a.src && <img src={a.src} alt={a.file.name} className={cn("size-full object-cover", a.state !== "ok" && "opacity-55")} />}
-          {a.state === "up" && <div className="absolute inset-x-1.5 bottom-1.5 h-1 overflow-hidden rounded-full bg-background/70"><div className="h-full rounded-full bg-foreground/70 transition-[width]" style={{ width: Math.round(a.pct * 100) + "%" }} /></div>}
-          {a.state === "err" && <div className="absolute inset-0 flex items-center justify-center bg-rose-500/12 text-rose-600 dark:text-rose-400"><CircleAlert className="size-4" /></div>}
-          <button type="button" aria-label={"Remove " + a.file.name} onClick={() => onRemove(a.id)}
-            className="absolute top-1 right-1 flex size-5 cursor-pointer items-center justify-center rounded-full bg-foreground/65 text-background transition-colors hover:bg-foreground/85"><X className="size-3" /></button>
-        </div>
-      ))}
-    </div>
+    <Show when={props.items.length}>
+      <div data-attachments class="no-scrollbar flex min-w-0 gap-2 overflow-x-auto px-3 pt-3">
+        <For each={props.items} keyed={(a) => a.id}>{(a) => (
+          <div data-attachment={a().state} title={a().error || a().file.name} class="relative size-14 shrink-0 overflow-hidden rounded-xl bg-muted">
+            <Show when={a().src}><img src={a().src} alt={a().file.name} class={cn("size-full object-cover", a().state !== "ok" && "opacity-55")} /></Show>
+            <Show when={a().state === "up"}><div class="absolute inset-x-1.5 bottom-1.5 h-1 overflow-hidden rounded-full bg-background/70"><div class="h-full rounded-full bg-foreground/70 transition-[width]" style={{ width: Math.round(a().pct * 100) + "%" }} /></div></Show>
+            <Show when={a().state === "err"}><div class="absolute inset-0 flex items-center justify-center bg-rose-500/12 text-rose-600 dark:text-rose-400"><CircleAlert class="size-4" /></div></Show>
+            <button type="button" aria-label={"Remove " + a().file.name} onClick={() => props.onRemove(a().id)}
+              class="absolute top-1 right-1 flex size-5 cursor-pointer items-center justify-center rounded-full bg-foreground/65 text-background transition-colors hover:bg-foreground/85"><X class="size-3" /></button>
+          </div>
+        )}</For>
+      </div>
+    </Show>
   );
 }
 
 const pickImages = (list) => [...(list ?? [])].filter((f) => f && f.kind !== "string").map((f) => (typeof f.getAsFile === "function" ? f.getAsFile() : f)).filter((f) => f && /^image\//.test(f.type));
 
+// Grow (or shrink) a textarea to its text, smoothly, up to max; past it the text scrolls inside.
+function fitHeight(el, max) {
+  const from = el.offsetHeight;
+  el.style.transition = "none";
+  el.style.height = "auto";
+  const to = Math.min(el.scrollHeight, max);
+  el.style.overflowY = el.scrollHeight > max ? "auto" : "hidden";
+  if (!from || from === to) { el.style.height = to + "px"; return; }
+  el.style.height = from + "px";
+  void el.offsetHeight;
+  el.style.transition = "";
+  el.style.height = to + "px";
+}
+
 // quote = {text, at}: merged into the draft once (never duplicated), then the caret lands at the end.
-// attach: pictures may go with the text (the ImagePlus button, paste, a drop through ref.addFiles); onSend(text, files).
+// attach: pictures may go with the text (the ImagePlus button, paste, a drop through bind().addFiles); onSend(text, files).
 // anchor = {anchor, ts, selected}: the inline Quote chip; a send goes out as formatQuotePayload(anchor, text) and drops it
-// (back on a failed send); × or Esc in an empty textarea drops it too (onAnchor(null)).
-export const Composer = forwardRef(function Composer({ disabled, onSend, label = "Ask Orch", placeholder = "Ask Orch…", quote, onQuoted, attach = false, anchor = null, onAnchor }, ref) {
-  const [text, setText] = useState(""), [atts, setAtts] = useState([]), [note, setNote] = useState(""), ta = useRef(null), caret = useRef(false), pick = useRef(null), live = useRef([]);
-  live.current = atts;
-  useLayoutEffect(() => {
-    const el = ta.current; el.style.height = "auto"; el.style.height = Math.min(el.scrollHeight, 200) + "px";
-    if (caret.current) { caret.current = false; el.setSelectionRange(el.value.length, el.value.length); }
-  }, [text]);
-  useEffect(() => {
-    if (!quote?.text || disabled) return;
-    const next = mergeQuoteText(text, quote.text), el = ta.current;
-    if (next !== text) { caret.current = true; setText(next); }
-    el?.focus();
-    if (next === text) el?.setSelectionRange(next.length, next.length);
-    onQuoted?.();
-  }, [quote?.at, disabled]);
-  useEffect(() => () => { for (const a of live.current) { a.ctl?.abort(); if (a.src) URL.revokeObjectURL(a.src); } }, []);
+// (back on a failed send); × or Esc in an empty textarea drops it too (onAnchor(null)). onSent fires as a send leaves.
+export function Composer(props) {
+  const label = () => props.label ?? "Ask Orch", placeholder = () => props.placeholder ?? "Ask Orch…";
+  const [text, setText] = createSignal(""), [atts, setAtts] = createSignal([]), [note, setNote] = createSignal("");
+  let ta, pick, caret = false;
+  createEffect(text, () => {
+    if (!ta) return;
+    fitHeight(ta, COMPOSER_MAX_PX);
+    if (caret) { caret = false; ta.setSelectionRange(ta.value.length, ta.value.length); }
+  });
+  createEffect(() => [props.quote, props.disabled], ([q, dis]) => {
+    if (!q?.at || !q.text || dis) return;
+    const cur = untrack(text), next = mergeQuoteText(cur, q.text);
+    if (next !== cur) { caret = true; setText(next); }
+    ta?.focus();
+    if (next === cur) ta?.setSelectionRange(next.length, next.length);
+    props.onQuoted?.();
+  });
+  onSettled(() => () => { for (const a of atts()) { a.ctl?.abort(); if (a.src) URL.revokeObjectURL(a.src); } });
   const upd = (id, p) => setAtts((l) => l.map((a) => (a.id === id ? { ...a, ...p } : a)));
   const addFiles = (files) => {
-    if (!attach || disabled) return;
-    const list = pickImages(files), room = ATTACH_MAX - live.current.length;
+    if (!props.attach || props.disabled) return;
+    const list = pickImages(files), room = ATTACH_MAX - atts().length;
     if (!list.length) return;
     setNote(list.length > room ? "Up to " + ATTACH_MAX + " images per message" : "");
     const added = list.slice(0, Math.max(0, room)).map((file) => {
@@ -100,155 +119,176 @@ export const Composer = forwardRef(function Composer({ disabled, onSend, label =
     });
     setAtts((l) => [...l, ...added]);
   };
-  useImperativeHandle(ref, () => ({ addFiles, focus: () => ta.current?.focus() }));
+  props.bind?.({ addFiles, focus: () => ta?.focus() });
   const remove = (id) => setAtts((l) => l.filter((a) => { if (a.id !== id) return true; a.ctl?.abort(); if (a.src) URL.revokeObjectURL(a.src); return false; }));
-  const ready = atts.filter((a) => a.state === "ok"), busy = atts.some((a) => a.state === "up");
-  const canSend = !disabled && !busy && Boolean(text.trim() || ready.length);
+  const ready = () => atts().filter((a) => a.state === "ok"), uploading = () => atts().some((a) => a.state === "up");
+  const canSend = () => !props.disabled && !uploading() && Boolean(text().trim() || ready().length);
+  const failedAtt = () => atts().find((a) => a.state === "err");
   const submit = async () => {
-    const t = text.trim();
-    if (!canSend) return;
-    const kept = atts, files = ready.map((a) => ({ path: a.path, url: a.url })), cited = anchor, out = cited ? formatQuotePayload(cited, t) : t;
-    setText(""); setAtts([]); setNote(""); if (cited) onAnchor?.(null);
-    if (!(await (attach ? onSend(out, files) : onSend(out)))) { setText(t); setAtts(kept); if (cited) onAnchor?.(cited); return; }
+    const t = text().trim();
+    if (!canSend()) return;
+    const kept = atts(), files = ready().map((a) => ({ path: a.path, url: a.url })), cited = props.anchor, out = cited ? formatQuotePayload(cited, t) : t;
+    setText(""); setAtts([]); setNote(""); if (cited) props.onAnchor?.(null);
+    props.onSent?.();
+    if (!(await (props.attach ? props.onSend(out, files) : props.onSend(out)))) { setText(t); setAtts(kept); if (cited) props.onAnchor?.(cited); return; }
     for (const a of kept) if (a.src) URL.revokeObjectURL(a.src);
   };
   return (
-    <form className="mx-auto w-full max-w-3xl min-w-0" onSubmit={(e) => { e.preventDefault(); submit(); }}>
-      <div className="min-w-0 rounded-2xl border border-border-strong/70 bg-card shadow-[0_2px_14px_rgba(0,0,0,0.05)] transition-[box-shadow,border-color] focus-within:border-border-strong focus-within:shadow-[0_4px_20px_rgba(0,0,0,0.08)] dark:shadow-[0_2px_14px_rgba(0,0,0,0.35)]">
-        <Attachments items={atts} onRemove={remove} />
-        {anchor && <QuoteChip quote={anchor} onClear={() => { onAnchor?.(null); ta.current?.focus(); }} />}
-        <textarea ref={ta} rows={1} value={text} name="text" enterKeyHint="send" aria-label={label} placeholder={disabled ? "Pick a project first" : placeholder} disabled={disabled}
-          onChange={(e) => setText(e.target.value)}
-          onPaste={(e) => { if (!attach) return; const imgs = pickImages(e.clipboardData?.files?.length ? e.clipboardData.files : e.clipboardData?.items); if (imgs.length) { e.preventDefault(); addFiles(imgs); } }}
-          onKeyDown={(e) => { if (e.key === "Escape" && anchor && !text) { e.preventDefault(); onAnchor?.(null); return; } if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit(); } }}
-          className="block max-h-[200px] w-full resize-none bg-transparent px-4 pt-3 pb-1 text-[14px] leading-relaxed outline-none placeholder:text-dim disabled:cursor-not-allowed max-lg:text-[15px]" />
-        <div className={cn("flex min-w-0 items-center justify-between gap-2 pr-2 pb-2", attach ? "pl-2" : "pl-4")}>
-          {attach && (
-            <>
-              <input ref={pick} type="file" accept="image/*" multiple hidden data-attach-input onChange={(e) => { addFiles(e.target.files); e.target.value = ""; }} />
-              <Button type="button" variant="ghost" size="icon-xs" disabled={disabled} aria-label="Attach images" title="Attach images · or paste / drop them"
-                onClick={() => pick.current?.click()} className="size-8 shrink-0 rounded-full"><ImagePlus className="size-4" /></Button>
-            </>
-          )}
-          {note || atts.some((a) => a.state === "err")
-            ? <span role="alert" className="mr-auto min-w-0 truncate text-[11px] text-rose-600 dark:text-rose-400">{note || atts.find((a) => a.state === "err").error}</span>
-            : <span className="mr-auto min-w-0 truncate text-[11px] text-dim max-sm:invisible"><kbd className="font-mono">Enter</kbd> to send · <kbd className="font-mono">Shift+Enter</kbd> for newline</span>}
-          <Button type="submit" size="icon-xs" className="size-8 shrink-0 rounded-full disabled:bg-muted disabled:text-dim disabled:opacity-100" disabled={!canSend} aria-label="Send"><ArrowUp className="size-4" /></Button>
+    <form class="mx-auto w-full max-w-3xl min-w-0" onSubmit={(e) => { e.preventDefault(); submit(); }}>
+      <div class="min-w-0 rounded-2xl border border-border-strong/70 bg-card shadow-[0_2px_14px_rgba(0,0,0,0.05)] transition-[box-shadow,border-color] focus-within:border-border-strong focus-within:shadow-[0_4px_20px_rgba(0,0,0,0.08)] dark:shadow-[0_2px_14px_rgba(0,0,0,0.35)]">
+        <Attachments items={atts()} onRemove={remove} />
+        <Show when={props.anchor}>{(q) => <QuoteChip quote={q()} onClear={() => { props.onAnchor?.(null); ta?.focus(); }} />}</Show>
+        <textarea ref={(el) => (ta = el)} rows={1} value={text()} name="text" enterkeyhint="send" aria-label={label()} placeholder={props.disabled ? "Pick a project first" : placeholder()} disabled={props.disabled}
+          data-composer
+          onInput={(e) => setText(e.currentTarget.value)}
+          onPaste={(e) => { if (!props.attach) return; const imgs = pickImages(e.clipboardData?.files?.length ? e.clipboardData.files : e.clipboardData?.items); if (imgs.length) { e.preventDefault(); addFiles(imgs); } }}
+          onKeyDown={(e) => { if (e.key === "Escape" && props.anchor && !text()) { e.preventDefault(); props.onAnchor?.(null); return; } if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } }}
+          class="block max-h-[8.25rem] min-h-[2.75rem] w-full resize-none overflow-y-hidden bg-transparent px-4 pt-3 pb-1 text-[14px] leading-relaxed outline-none transition-[height] duration-150 ease-out placeholder:text-dim disabled:cursor-not-allowed max-lg:text-[15px] motion-reduce:transition-none" />
+        <div class={cn("flex min-w-0 items-center justify-between gap-2 pr-2 pb-2", props.attach ? "pl-2" : "pl-4")}>
+          <Show when={props.attach}>
+            <input ref={(el) => (pick = el)} type="file" accept="image/*" multiple hidden data-attach-input onChange={(e) => { addFiles(e.currentTarget.files); e.currentTarget.value = ""; }} />
+            <Button variant="ghost" size="icon-xs" disabled={props.disabled} aria-label="Attach images" title="Attach images · or paste / drop them"
+              onClick={() => pick?.click()} class="size-8 shrink-0 rounded-full"><ImagePlus class="size-4" /></Button>
+          </Show>
+          <Show when={note() || failedAtt()} fallback={<span class="mr-auto min-w-0 truncate text-[11px] text-dim max-sm:invisible"><kbd class="font-mono">Enter</kbd> to send · <kbd class="font-mono">Shift+Enter</kbd> for newline</span>}>
+            <span role="alert" class="mr-auto min-w-0 truncate text-[11px] text-rose-600 dark:text-rose-400">{note() || failedAtt()?.error}</span>
+          </Show>
+          <Button type="submit" size="icon-xs" class="size-8 shrink-0 rounded-full disabled:bg-muted disabled:text-dim disabled:opacity-100" disabled={!canSend()} aria-label="Send"><ArrowUp class="size-4" /></Button>
         </div>
       </div>
     </form>
   );
-});
+}
 
 // A row's pictures: a soft rounded strip (wraps, never wider than its column); the "+N" tile opens the rest.
-function Pics({ pics, onOpen, small = false, align = "start" }) {
-  const shown = pics.slice(0, PICS_SHOWN), more = pics.length - shown.length;
-  const h = small ? "h-16 max-sm:h-14" : "h-36 max-sm:h-28";
+function Pics(props) {
+  const shown = () => props.pics.slice(0, PICS_SHOWN), more = () => props.pics.length - shown().length;
+  const h = () => (props.small ? "h-16 max-sm:h-14" : "h-36 max-sm:h-28");
   return (
-    <div data-pics={pics.length} className={cn("flex max-w-full min-w-0 flex-wrap gap-1.5", align === "end" && "justify-end")}>
-      {shown.map((p, i) => (
-        <button key={p.url} type="button" aria-label={"Open image " + (i + 1)} onClick={() => onOpen(pics, i)}
-          className={cn("block max-w-full min-w-0 shrink cursor-zoom-in overflow-hidden rounded-xl bg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring/40", h)}>
-          <img src={p.url} alt="" loading="lazy" decoding="async" draggable={false} className="block h-full w-auto max-w-full object-cover"
-            style={p.width > 0 && p.height > 0 ? { aspectRatio: p.width + " / " + p.height } : undefined} />
+    <div data-pics={props.pics.length} class={cn("flex max-w-full min-w-0 flex-wrap gap-1.5", props.align === "end" && "justify-end")}>
+      <For each={shown()}>{(p, i) => (
+        <button type="button" aria-label={"Open image " + (i() + 1)} onClick={() => props.onOpen(props.pics, i())}
+          class={cn("block max-w-full min-w-0 shrink cursor-zoom-in overflow-hidden rounded-xl bg-muted outline-none focus-visible:ring-2 focus-visible:ring-ring/40", h())}>
+          <img src={p.url} alt="" loading="lazy" decoding="async" draggable={false} class="block h-full w-auto max-w-full object-cover"
+            style={p.width > 0 && p.height > 0 ? { "aspect-ratio": p.width + " / " + p.height } : undefined} />
         </button>
-      ))}
-      {more > 0 && (
-        <button type="button" aria-label={"Open " + more + " more images"} onClick={() => onOpen(pics, PICS_SHOWN)}
-          className={cn("flex aspect-square shrink-0 cursor-zoom-in items-center justify-center rounded-xl bg-muted text-[13px] text-muted-foreground hover:bg-hover", h)}>+{more}</button>
-      )}
+      )}</For>
+      <Show when={more() > 0}>
+        <button type="button" aria-label={"Open " + more() + " more images"} onClick={() => props.onOpen(props.pics, PICS_SHOWN)}
+          class={cn("flex aspect-square shrink-0 cursor-zoom-in items-center justify-center rounded-xl bg-muted text-[13px] text-muted-foreground hover:bg-hover", h())}>+{more()}</button>
+      </Show>
     </div>
   );
 }
-const ImagesNote = ({ n, className }) => (n > 0 ? <div data-images-label className={cn("text-xs text-dim", className)}>{imagesLabel(n)}</div> : null);
 // The row's drawable pictures, else its "N images" count (a picture the helper cannot read back, a remote terminal).
-function RowPics({ row, onOpen, small, align, className }) {
-  const pics = picsOf(row);
-  if (pics.length) return <div className={className}><Pics pics={pics} onOpen={onOpen} small={small} align={align} /></div>;
-  return <ImagesNote n={imageCount(row)} className={className} />;
+function RowPics(props) {
+  const pics = createMemo(() => picsOf(props.row)), n = () => imageCount(props.row);
+  return (
+    <Show when={pics().length} fallback={<Show when={n() > 0}><div data-images-label class={cn("text-xs text-dim", props.class)}>{imagesLabel(n())}</div></Show>}>
+      <div class={props.class}><Pics pics={pics()} onOpen={props.onOpen} small={props.small} align={props.align} /></div>
+    </Show>
+  );
 }
 
 // The full-screen picture: object-contain on a dark scrim; × / Esc / a click beside it closes, ← → walk the row's pictures.
-function Lightbox({ box, onClose }) {
-  const [i, setI] = useState(() => box?.i ?? 0);
-  const pics = box?.pics ?? [], n = pics.length, p = pics[i];
-  const go = (d) => setI((x) => Math.max(0, Math.min(n - 1, x + d)));
+function Lightbox(props) {
+  const [i, setI] = createSignal(props.box.i ?? 0);
+  const n = () => props.box.pics.length, p = () => props.box.pics[i()];
+  const go = (d) => setI((x) => Math.max(0, Math.min(n() - 1, x + d)));
+  const NAV = "absolute top-1/2 flex size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-white/10 text-white/85 transition-colors hover:bg-white/20 disabled:pointer-events-none disabled:opacity-0 max-sm:hidden";
   return (
-    <D.Root open={Boolean(box)} onOpenChange={(o) => !o && onClose()}>
-      <D.Portal>
-        <D.Overlay className="fixed inset-0 z-50 bg-black/85" />
-        <D.Content aria-describedby={undefined} data-lightbox onKeyDown={(e) => { if (e.key === "ArrowLeft") go(-1); else if (e.key === "ArrowRight") go(1); }}
-          onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}
-          className="fixed inset-0 z-50 flex items-center justify-center p-4 pt-14 pb-12 outline-none">
-          <D.Title className="sr-only">{n > 1 ? "Image " + (i + 1) + " of " + n : "Image"}</D.Title>
-          {p && <img key={p.view || p.url} src={p.view || p.url} alt="" className="max-h-full max-w-full rounded-lg object-contain shadow-[0_8px_40px_rgba(0,0,0,0.45)]" onClick={(e) => e.stopPropagation()} />}
-          <D.Close aria-label="Close" className="absolute top-3 right-3 flex size-9 cursor-pointer items-center justify-center rounded-full bg-white/10 text-white/85 transition-colors hover:bg-white/20 hover:text-white"><X className="size-4.5" /></D.Close>
-          {n > 1 && (
-            <>
-              <button type="button" aria-label="Previous image" disabled={i === 0} onClick={() => go(-1)} className="absolute top-1/2 left-3 flex size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-white/10 text-white/85 transition-colors hover:bg-white/20 disabled:pointer-events-none disabled:opacity-0 max-sm:hidden"><ChevronLeft className="size-4.5" /></button>
-              <button type="button" aria-label="Next image" disabled={i === n - 1} onClick={() => go(1)} className="absolute top-1/2 right-3 flex size-9 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full bg-white/10 text-white/85 transition-colors hover:bg-white/20 disabled:pointer-events-none disabled:opacity-0 max-sm:hidden"><ChevronRight className="size-4.5" /></button>
-              <div className="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-3 font-mono text-xs tabular-nums text-white/70">
-                <button type="button" aria-label="Previous image" disabled={i === 0} onClick={() => go(-1)} className="cursor-pointer px-2 disabled:opacity-30 sm:hidden"><ChevronLeft className="size-4" /></button>
-                {i + 1} / {n}
-                <button type="button" aria-label="Next image" disabled={i === n - 1} onClick={() => go(1)} className="cursor-pointer px-2 disabled:opacity-30 sm:hidden"><ChevronRight className="size-4" /></button>
-              </div>
-            </>
-          )}
-        </D.Content>
-      </D.Portal>
-    </D.Root>
+    <Modal open lightbox scrimClose label={n() > 1 ? "Image " + (i() + 1) + " of " + n() : "Image"} onClose={() => props.onClose()} overlay="bg-black/85"
+      onKey={(e) => { if (e.key === "ArrowLeft") { e.preventDefault(); go(-1); } else if (e.key === "ArrowRight") { e.preventDefault(); go(1); } }}
+      class="inset-0 flex items-center justify-center p-4 pt-14 pb-12 animate-in fade-in-0 duration-150">
+      <Show when={p()}>
+        <img src={p().view || p().url} alt="" class="max-h-full max-w-full rounded-lg object-contain shadow-[0_8px_40px_rgba(0,0,0,0.45)]" onClick={(e) => e.stopPropagation()} />
+      </Show>
+      <button type="button" aria-label="Close" onClick={() => props.onClose()} class="absolute top-3 right-3 flex size-9 cursor-pointer items-center justify-center rounded-full bg-white/10 text-white/85 transition-colors hover:bg-white/20 hover:text-white"><X class="size-4.5" /></button>
+      <Show when={n() > 1}>
+        <button type="button" aria-label="Previous image" disabled={i() === 0} onClick={() => go(-1)} class={cn(NAV, "left-3")}><ChevronLeft class="size-4.5" /></button>
+        <button type="button" aria-label="Next image" disabled={i() === n() - 1} onClick={() => go(1)} class={cn(NAV, "right-3")}><ChevronRight class="size-4.5" /></button>
+        <div class="absolute bottom-4 left-1/2 flex -translate-x-1/2 items-center gap-3 font-mono text-xs tabular-nums text-white/70">
+          <button type="button" aria-label="Previous image" disabled={i() === 0} onClick={() => go(-1)} class="cursor-pointer px-2 disabled:opacity-30 sm:hidden"><ChevronLeft class="size-4" /></button>
+          {i() + 1} / {n()}
+          <button type="button" aria-label="Next image" disabled={i() === n() - 1} onClick={() => go(1)} class="cursor-pointer px-2 disabled:opacity-30 sm:hidden"><ChevronRight class="size-4" /></button>
+        </div>
+      </Show>
+    </Modal>
   );
 }
 
 // Herdr's quiet chip: a run of <loomr>/<hc> notes and tool calls the orchestrator handled without a reply; click for the breakdown.
-function Quiet({ q, onOpen }) {
-  const [open, setOpen] = useState(false);
+function Quiet(props) {
+  const [open, setOpen] = createSignal(false);
   return (
-    <div data-quiet={q.id} className="-my-2.5 flex min-w-0 flex-col items-start gap-1.5 pl-9.5">
-      <button type="button" aria-expanded={open} onClick={() => setOpen(!open)}
-        className="inline-flex h-6 max-w-full min-w-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full bg-muted/70 px-2.5 text-[11.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
-        <ChevronRight className={cn("size-3 shrink-0 opacity-70 transition-transform", open && "rotate-90")} /><span className="min-w-0 truncate">{quietText(q)}</span>
+    <div data-quiet={props.q.id} class="-my-2.5 flex min-w-0 flex-col items-start gap-1.5 pl-9.5">
+      <button type="button" aria-expanded={open() ? "true" : "false"} onClick={() => setOpen(!open())}
+        class="inline-flex h-6 max-w-full min-w-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-full bg-muted/70 px-2.5 text-[11.5px] text-muted-foreground transition-colors hover:bg-muted hover:text-foreground">
+        <ChevronRight class={cn("size-3 shrink-0 opacity-70 transition-transform", open() && "rotate-90")} /><span class="min-w-0 truncate">{quietText(props.q)}</span>
       </button>
-      {open && (
-        <ul data-quiet-detail className="flex min-w-0 flex-col gap-0.5 pl-3 text-xs leading-relaxed text-muted-foreground">
-          {quietDetail(q).map((l) => <li key={l} className="min-w-0 break-words">{l}</li>)}
-          {q.label && <li className="min-w-0 break-words text-dim">{q.label}</li>}
+      <Show when={open()}>
+        <ul data-quiet-detail class="flex min-w-0 flex-col gap-0.5 pl-3 text-xs leading-relaxed text-muted-foreground">
+          <For each={quietDetail(props.q)}>{(l) => <li class="min-w-0 break-words">{l}</li>}</For>
+          <Show when={props.q.label}><li class="min-w-0 break-words text-dim">{props.q.label}</li></Show>
         </ul>
-      )}
-      <RowPics row={q} onOpen={onOpen} small className="max-w-full min-w-0" />
+      </Show>
+      <RowPics row={props.q} onOpen={props.onOpen} small class="max-w-full min-w-0" />
     </div>
   );
 }
 
 // The human's turn: its pictures right-aligned above the bubble (no bubble for a pictures-only send); the paths of
-// uploaded pictures it names are left out of the text, they show as the pictures.
-function Human({ text, pending, row, onOpen, qid, onQuote }) {
-  const pics = row ? picsOf(row) : [], shown = pics.some((p) => p.paste) ? withoutPaths(text, pics.filter((p) => p.paste).map((p) => p.file)) : text;
-  const quotable = Boolean(onQuote && !pending);
+// uploaded pictures it names are left out of the text, they show as the pictures. A send still on its way shows at once,
+// faded; one that failed stays, with Retry and ×.
+function Human(props) {
+  const shown = createMemo(() => {
+    const pics = props.row ? picsOf(props.row) : [];
+    return pics.some((p) => p.paste) ? withoutPaths(props.text, pics.filter((p) => p.paste).map((p) => p.file)) : props.text;
+  });
+  const quotable = () => Boolean(props.onQuote && !props.pending);
   return (
-    <div data-row="user" data-pending={pending ? "true" : undefined} className={cn("group/msg relative flex min-w-0 flex-col items-end gap-1.5", pending && "opacity-60")}>
-      {row && <RowPics row={row} onOpen={onOpen} align="end" className="flex max-w-[82%] min-w-0 justify-end" />}
-      {shown && <div data-quotable={quotable ? "" : undefined} className="max-w-[82%] min-w-0 rounded-[18px] rounded-br-md bg-muted px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]">{shown}</div>}
-      {quotable && <QuoteBtn id={qid} onQuote={() => onQuote(shown)} />}
+    <div data-row="user" data-pending={props.pending ? "true" : undefined} data-failed={props.failed ? "true" : undefined}
+      class={cn("group/msg relative flex min-w-0 flex-col items-end gap-1.5 transition-opacity duration-300", props.pending && !props.failed && "opacity-70", props.pending && "animate-in fade-in-0 slide-in-from-bottom-1 duration-200")}>
+      <Show when={props.row}><RowPics row={props.row} onOpen={props.onOpen} align="end" class="flex max-w-[82%] min-w-0 justify-end" /></Show>
+      <Show when={shown()}>
+        <div data-quotable={quotable() ? "" : undefined} class={cn("max-w-[82%] min-w-0 rounded-[18px] rounded-br-md bg-muted px-4 py-2.5 text-[14px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]", props.failed && "ring-1 ring-rose-500/40")}>{shown()}</div>
+      </Show>
+      <Show when={props.failed}>
+        <div data-send-failed role="alert" class="flex max-w-[82%] min-w-0 items-center gap-1.5 text-[11.5px] text-rose-600 dark:text-rose-400">
+          <CircleAlert class="size-3.5 shrink-0" /><span class="min-w-0 truncate" title={props.error}>Not delivered{props.error ? " · " + props.error : ""}</span>
+          <button type="button" data-retry onClick={() => props.onRetry?.()} class="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-full bg-rose-500/10 px-2 font-medium transition-colors hover:bg-rose-500/18 max-lg:h-8"><RotateCw class="size-3" />Retry</button>
+          <button type="button" aria-label="Discard message" onClick={() => props.onDiscard?.()} class="flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-dim transition-colors hover:bg-muted hover:text-foreground max-lg:size-8"><X class="size-3" /></button>
+        </div>
+      </Show>
+      <Show when={quotable()}><QuoteBtn id={props.qid} onQuote={() => props.onQuote(shown())} /></Show>
     </div>
   );
 }
 
 // One modfeed row of the live orchestrator, folded like the Flockbook Orch mode.
-function OrchRow({ r, onOpen, onQuote }) {
-  if (r.k === "user") return <Human text={r.text} pending={r.pending} row={r} onOpen={onOpen} qid={r.id} onQuote={(shown) => onQuote(messageQuote(shown, r.ts, imageCount(r)))} />;
-  if (r.k === "assistant") return <div data-row="assistant"><Assistant qid={r.id} onQuote={() => onQuote(messageQuote(r.text, r.ts, imageCount(r)))}><Markdown text={r.text} /><RowPics row={r} onOpen={onOpen} className="mt-2.5 min-w-0" /></Assistant></div>;
-  if (r.k === "quiet") return <Quiet q={r} onOpen={onOpen} />;
-  if (r.k === "footer") return <div data-row="footer" className="-mt-4 pl-9.5 font-mono text-[11px] tabular-nums text-dim">{r.text}</div>;
-  if (r.k === "tools" || r.k === "tool" || r.k === "tool_group") return <RowPics row={r} onOpen={onOpen} small className="min-w-0 pl-9.5" />;
-  return r.text ? <div data-row={r.k} className="pl-9.5 text-xs text-muted-foreground break-words">{r.text}</div> : null;
+function OrchRow(props) {
+  const r = () => props.r;
+  return (
+    <Switch fallback={<Show when={r().text}><div data-row={r().k} class="pl-9.5 text-xs text-muted-foreground break-words">{r().text}</div></Show>}>
+      <Match when={r().k === "user"}>
+        <Human text={r().text} pending={r().pending} failed={r().failed} error={r().error} row={r()} onOpen={props.onOpen} qid={r().id}
+          onQuote={(shown) => props.onQuote(messageQuote(shown, r().ts, imageCount(r())))} onRetry={() => props.onRetry(r().id)} onDiscard={() => props.onDiscard(r().id)} />
+      </Match>
+      <Match when={r().k === "assistant"}>
+        <div data-row="assistant"><Assistant qid={r().id} onQuote={() => props.onQuote(messageQuote(r().text, r().ts, imageCount(r())))}><Markdown text={r().text} /><RowPics row={r()} onOpen={props.onOpen} class="mt-2.5 min-w-0" /></Assistant></div>
+      </Match>
+      <Match when={r().k === "quiet"}><Quiet q={r()} onOpen={props.onOpen} /></Match>
+      <Match when={r().k === "footer"}><div data-row="footer" class="-mt-4 pl-9.5 font-mono text-[11px] tabular-nums text-dim">{r().text}</div></Match>
+      <Match when={r().k === "tools" || r().k === "tool" || r().k === "tool_group"}><RowPics row={r()} onOpen={props.onOpen} small class="min-w-0 pl-9.5" /></Match>
+    </Switch>
+  );
 }
 
-const Hello = ({ title, hint }) => (
-  <div className="flex flex-col items-center gap-2.5 py-20 text-center">
-    <div className="flex size-10 items-center justify-center rounded-full bg-muted"><MessagesSquare className="size-4.5 text-dim" /></div>
-    <div className="text-[13.5px] font-medium">{title}</div>
-    <p className="max-w-xs text-xs leading-relaxed text-muted-foreground">{hint}</p>
+const Hello = (props) => (
+  <div class="flex flex-col items-center gap-2.5 py-20 text-center">
+    <div class="flex size-10 items-center justify-center rounded-full bg-muted"><MessagesSquare class="size-4.5 text-dim" /></div>
+    <div class="text-[13.5px] font-medium">{props.title}</div>
+    <p class="max-w-xs text-xs leading-relaxed text-muted-foreground">{props.hint}</p>
   </div>
 );
 
@@ -269,150 +309,152 @@ function pillFor(section, viewport) {
   return { text, left, top: coarse || above < vp.top - box.top ? below : above };
 }
 
-export function Chat({ chat, orch, repos, quote, onQuoted }) {
-  const [ask, setAsk] = useState(null), [box, setBox] = useState(null), [drag, setDrag] = useState(false), view = useRef(null), stick = useRef(true), composer = useRef(null);
-  const [anchor, setAnchor] = useState(null), [pill, setPill] = useState(null), section = useRef(null);
-  const mode = chatMode(orch), herdr = mode === "herdr", orchName = orchNames(orch.list);
-  const cite = (q) => { if (!q) return; setAnchor(q); setPill(null); composer.current?.focus(); };
+export function Chat(props) {
+  const chat = props.chat, orch = props.orch;
+  const [ask, setAsk] = createSignal(null), [box, setBox] = createSignal(null), [drag, setDrag] = createSignal(false);
+  const [anchor, setAnchor] = createSignal(null), [pill, setPill] = createSignal(null);
+  let section, viewEl, composer;
+  const mode = createMemo(() => chatMode(orch)), herdr = () => mode() === "herdr";
+  const orchName = createMemo(() => orchNames(orch.list));
+  // Each conversation (project × live orchestrator, or the local session) keeps its own reading position.
+  const scroller = createScroller(() => "chat:" + (chat.repo || "") + ":" + (herdr() ? orch.terminal : mode()), { bottom: true });
+  const cite = (q) => { if (!q) return; setAnchor(q); setPill(null); composer?.focus(); };
   // A quote points at one conversation: switching orchestrator, project or mode drops it.
-  useEffect(() => { setAnchor(null); setPill(null); }, [mode, orch.terminal, chat.repo]);
-  useEffect(() => {
+  createEffect(() => [mode(), orch.terminal, chat.repo], () => { setAnchor(null); setPill(null); }, { defer: true });
+  onSettled(() => {
     let raf = 0;
-    const measure = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => setPill(pillFor(section.current, view.current))); };
-    const v = view.current;
+    const measure = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => setPill(pillFor(section, viewEl))); };
     document.addEventListener("selectionchange", measure);
-    v?.addEventListener("scroll", measure, { passive: true });
+    viewEl?.addEventListener("scroll", measure, { passive: true });
     window.addEventListener("resize", measure);
-    return () => { cancelAnimationFrame(raf); document.removeEventListener("selectionchange", measure); v?.removeEventListener("scroll", measure); window.removeEventListener("resize", measure); };
-  }, []);
-  const names = [...new Set([...repos.map((r) => r.repo), chat.repo].filter(Boolean))];
-  const rows = herdr ? withPending(orch.rows, orch.pending) : [];
-  useEffect(() => {
-    const v = view.current; if (!v) return;
-    const on = () => { stick.current = v.scrollHeight - v.scrollTop - v.clientHeight < 96; };
-    v.addEventListener("scroll", on, { passive: true });
-    return () => v.removeEventListener("scroll", on);
-  }, []);
-  useEffect(() => { stick.current = true; }, [mode, orch.terminal, chat.repo, orch.pending.length]);
-  useEffect(() => { const v = view.current; if (v && stick.current) v.scrollTop = v.scrollHeight; },
-    [mode, orch.terminal, orch.rows, orch.pending.length, orch.note, orch.error, chat.msgs, chat.draft, chat.waiting, chat.note]);
-  const stale = herdr && orchStale(orch, rows.length);
-  const [dot, label] = stale ? ORCH_STALE : herdr ? ORCH_LINK[orch.status] ?? ORCH_LINK.idle : mode === "loading" ? LINK.connecting : chat.waiting ? ["bg-sky-500 animate-pulse", "Thinking"] : LINK[chat.link] ?? LINK.idle;
-  const note = herdr ? orchNote(orch, rows.length) : mode === "local" ? chat.note : "";
-  const canAttach = herdr && Boolean(chat.repo);
+    return () => { cancelAnimationFrame(raf); document.removeEventListener("selectionchange", measure); viewEl?.removeEventListener("scroll", measure); window.removeEventListener("resize", measure); };
+  });
+  const names = createMemo(() => [...new Set([...props.repos.map((r) => r.repo), chat.repo].filter(Boolean))]);
+  const rows = createMemo(() => (herdr() ? withPending(orch.rows, orch.pending) : []));
+  const stale = () => herdr() && orchStale(orch, rows().length);
+  const link = createMemo(() => (stale() ? ORCH_STALE : herdr() ? ORCH_LINK[orch.status] ?? ORCH_LINK.idle : mode() === "loading" ? LINK.connecting : chat.waiting ? ["bg-sky-500 animate-pulse", "Thinking"] : LINK[chat.link] ?? LINK.idle));
+  const note = () => (herdr() ? orchNote(orch, rows().length) : mode() === "local" ? chat.note : "");
+  const canAttach = () => herdr() && Boolean(chat.repo);
   const openPics = (pics, i) => setBox({ pics, i, at: Date.now() });
   const hasFiles = (e) => [...(e.dataTransfer?.types ?? [])].includes("Files");
   // Desktop: pictures dropped anywhere on the chat go into the composer (live Herdr orchestrator only).
-  const dropProps = canAttach ? {
-    onDragOver: (e) => { if (!hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; if (!drag) setDrag(true); },
-    onDragLeave: (e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDrag(false); },
-    onDrop: (e) => { if (!hasFiles(e)) return; e.preventDefault(); setDrag(false); composer.current?.addFiles(e.dataTransfer.files); },
-  } : {};
+  const onDragOver = (e) => { if (!canAttach() || !hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; if (!drag()) setDrag(true); };
+  const onDragLeave = (e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDrag(false); };
+  const onDrop = (e) => { if (!canAttach() || !hasFiles(e)) return; e.preventDefault(); setDrag(false); composer?.addFiles(e.dataTransfer.files); };
+  const capsule = (on) => cn("h-full shrink-0 cursor-pointer whitespace-nowrap rounded-full px-2.5 font-mono text-[11px] font-medium transition-colors", on ? "bg-background text-foreground shadow-[0_1px_3px_rgba(0,0,0,0.08)]" : "text-dim hover:text-foreground");
 
   return (
-    <section ref={section} aria-label="Orch chat" data-chat-mode={mode} data-orch={herdr ? orch.terminal : undefined} {...dropProps} className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
-      {drag && <div data-dropzone className="pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-2xl bg-background/80 text-[13px] text-muted-foreground ring-1 ring-border-strong ring-inset backdrop-blur-[1px]"><ImagePlus className="mr-2 size-4" />Drop images to attach</div>}
-      <div className="flex h-12 min-w-0 shrink-0 items-center gap-2 overflow-x-hidden px-3 lg:px-4">
-        <Select value={chat.repo || undefined} onValueChange={chat.pick}>
-          <SelectTrigger aria-label="Project" className="h-8 max-w-[44%] min-w-0 bg-transparent px-2.5 font-mono text-[13px] font-medium hover:bg-muted">
-            <FolderGit2 className="size-3.5 shrink-0 text-muted-foreground" /><SelectValue placeholder="Pick a project" />
-          </SelectTrigger>
-          <SelectContent>{names.map((n) => <SelectItem key={n} value={n}><span className="font-mono text-[12.5px]">{n}</span></SelectItem>)}</SelectContent>
-        </Select>
-        <div className="ml-auto flex min-w-0 flex-1 items-center justify-end gap-2">
-          {herdr ? (
-            // Live Herdr orchestrators of this repo, guarded first: one soft capsule each, the picked one raised. 3+ of them on a
-            // phone scroll sideways inside this lane (ml-auto keeps a short row right-aligned and a long one scrollable from its start).
-            <div data-orch-lane className="no-scrollbar flex min-w-0 flex-1 overflow-x-auto overscroll-x-contain">
-            <div role="radiogroup" aria-label="Live orchestrator" className="ml-auto inline-flex h-7.5 shrink-0 items-center whitespace-nowrap rounded-full bg-muted p-0.5 max-lg:h-8">
-              {orch.list.map((o) => (
-                <button key={o.terminal} type="button" role="radio" aria-checked={orch.terminal === o.terminal} data-orch-pick={o.terminal} title={(o.name || o.terminal) + (o.cwd ? " · " + o.cwd : "") + (o.guarded ? " · guarded" : "")}
-                  onClick={() => orch.select(o.terminal)}
-                  className={cn("h-full shrink-0 cursor-pointer whitespace-nowrap rounded-full px-2.5 font-mono text-[11px] font-medium transition-colors",
-                    orch.terminal === o.terminal ? "bg-background text-foreground shadow-[0_1px_3px_rgba(0,0,0,0.08)]" : "text-dim hover:text-foreground")}>{orchName[o.terminal]}</button>
-              ))}
-            </div>
-            </div>
-          ) : mode === "local" ? (
-            <div role="radiogroup" aria-label="Orch agent" className="inline-flex h-7.5 shrink-0 items-center rounded-full bg-muted p-0.5 max-lg:h-8">
-              {AGENTS.map((a) => (
-                <button key={a} type="button" role="radio" aria-checked={chat.agent === a} disabled={!chat.repo}
-                  onClick={() => a !== chat.agent && setAsk({ title: `Switch to ${a}?`, description: `Clears the current ${chat.repo} chat and starts a new ${a} session.`, run: () => chat.reset(a) })}
-                  className={cn("h-full cursor-pointer whitespace-nowrap rounded-full px-2.5 font-mono text-[11px] font-medium transition-colors disabled:cursor-not-allowed",
-                    chat.agent === a ? "bg-background text-foreground shadow-[0_1px_3px_rgba(0,0,0,0.08)]" : "text-dim hover:text-foreground")}>{a}</button>
-              ))}
-            </div>
-          ) : null}
-          <span data-chat-status className="hidden shrink-0 items-center gap-1.5 whitespace-nowrap text-[11px] text-muted-foreground sm:inline-flex" title={stale ? "Herdr " + orch.terminal + " · retrying · " + orch.error : herdr ? "Herdr " + orch.terminal + " · " + (orch.status ?? "live") : chat.link}>
-            <span className={cn("size-1.5 shrink-0 rounded-full", dot)} /><span>{label}</span>
+    <section ref={(el) => (section = el)} aria-label="Orch chat" data-chat-mode={mode()} data-orch={herdr() ? orch.terminal : undefined}
+      onDragOver={onDragOver} onDragLeave={onDragLeave} onDrop={onDrop} class="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden bg-background">
+      <Show when={drag()}><div data-dropzone class="pointer-events-none absolute inset-2 z-20 flex items-center justify-center rounded-2xl bg-background/80 text-[13px] text-muted-foreground ring-1 ring-border-strong ring-inset backdrop-blur-[1px]"><ImagePlus class="mr-2 size-4" />Drop images to attach</div></Show>
+      <div class="flex h-12 min-w-0 shrink-0 items-center gap-2 overflow-x-hidden px-3 lg:px-4">
+        <Select label="Project" value={chat.repo} onChange={(v) => chat.pick(v)} placeholder="Pick a project" mono options={names().map((n) => ({ value: n, label: n }))}
+          icon={<FolderGit2 class="size-3.5 shrink-0 text-muted-foreground" />} class="h-8 max-w-[44%] min-w-0 bg-transparent px-2.5 font-mono text-[13px] font-medium hover:bg-muted max-lg:h-8" />
+        <div class="ml-auto flex min-w-0 flex-1 items-center justify-end gap-2">
+          <Switch>
+            <Match when={herdr()}>
+              {/* Live Herdr orchestrators of this repo, guarded first: one soft capsule each, the picked one raised. 3+ of them on a
+                  phone scroll sideways inside this lane (ml-auto keeps a short row right-aligned and a long one scrollable from its start). */}
+              <div data-orch-lane class="no-scrollbar flex min-w-0 flex-1 overflow-x-auto overscroll-x-contain">
+                <div role="radiogroup" aria-label="Live orchestrator" class="ml-auto inline-flex h-7.5 shrink-0 items-center whitespace-nowrap rounded-full bg-muted p-0.5 max-lg:h-8">
+                  <For each={orch.list} keyed={(o) => o.terminal}>{(o) => (
+                    <button type="button" role="radio" aria-checked={orch.terminal === o().terminal ? "true" : "false"} data-orch-pick={o().terminal}
+                      title={(o().name || o().terminal) + (o().cwd ? " · " + o().cwd : "") + (o().guarded ? " · guarded" : "")}
+                      onClick={() => orch.select(o().terminal)} class={capsule(orch.terminal === o().terminal)}>{orchName()[o().terminal]}</button>
+                  )}</For>
+                </div>
+              </div>
+            </Match>
+            <Match when={mode() === "local"}>
+              <div role="radiogroup" aria-label="Orch agent" class="inline-flex h-7.5 shrink-0 items-center rounded-full bg-muted p-0.5 max-lg:h-8">
+                <For each={AGENTS}>{(a) => (
+                  <button type="button" role="radio" aria-checked={chat.agent === a ? "true" : "false"} disabled={!chat.repo}
+                    onClick={() => a !== chat.agent && setAsk({ title: "Switch to " + a + "?", description: "Clears the current " + chat.repo + " chat and starts a new " + a + " session.", run: () => chat.reset(a) })}
+                    class={cn(capsule(chat.agent === a), "disabled:cursor-not-allowed")}>{a}</button>
+                )}</For>
+              </div>
+            </Match>
+          </Switch>
+          <span data-chat-status class="hidden shrink-0 items-center gap-1.5 whitespace-nowrap text-[11px] text-muted-foreground sm:inline-flex"
+            title={stale() ? "Herdr " + orch.terminal + " · retrying · " + orch.error : herdr() ? "Herdr " + orch.terminal + " · " + (orch.status ?? "live") : chat.link}>
+            <span class={cn("size-1.5 shrink-0 rounded-full", link()[0])} /><span>{link()[1]}</span>
           </span>
-          {mode === "local" && (
-            <Button variant="ghost" size="xs" disabled={!chat.repo} className="h-7.5 shrink-0 rounded-full px-2.5 whitespace-nowrap text-muted-foreground hover:text-foreground max-lg:h-8"
-              onClick={() => setAsk({ title: "New session?", description: `Clears the ${chat.repo} chat and starts a new session.`, run: () => chat.reset() })}>
-              <SquarePen className="size-3.5" /><span className="max-sm:sr-only">New</span>
+          <Show when={mode() === "local"}>
+            <Button variant="ghost" size="xs" disabled={!chat.repo} class="h-7.5 shrink-0 rounded-full px-2.5 whitespace-nowrap text-muted-foreground hover:text-foreground max-lg:h-8"
+              onClick={() => setAsk({ title: "New session?", description: "Clears the " + chat.repo + " chat and starts a new session.", run: () => chat.reset() })}>
+              <SquarePen class="size-3.5" /><span class="max-sm:sr-only">New</span>
             </Button>
-          )}
+          </Show>
         </div>
       </div>
 
-      <ScrollArea ref={view} className="min-h-0 min-w-0 flex-1" viewportClassName="overflow-x-hidden">
-        <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-6 overflow-x-hidden px-4 py-5 lg:px-6">
-          {herdr ? (
-            <>
-              {!rows.length && (orch.fed || orch.error) && (
-                <Hello title={<>ORCH · <span className="font-mono">{orchAgent(orch.live?.agent)}</span></>} hint="The orchestrator live in Herdr. Same conversation as on the desk; what you send goes straight to it." />
-              )}
-              {!rows.length && !orch.fed && !orch.error && <div className="flex h-24 items-center justify-center text-xs text-dim">Reading ORCH…</div>}
-              {rows.map((r) => <OrchRow key={r.id} r={r} onOpen={openPics} onQuote={cite} />)}
-            </>
-          ) : mode === "loading" ? (
-            <div className="flex h-24 items-center justify-center text-xs text-dim">Looking for a live orchestrator…</div>
-          ) : (
-            <>
-              {!chat.msgs.length && !chat.draft && !chat.waiting && (
-                <Hello title={chat.repo ? <>ORCH · <span className="font-mono">{chat.repo}</span></> : "Pick a project to start"} hint="Just you and Orch here. Worker evidence reaches Orch in the background." />
-              )}
-              {chat.msgs.map((m, i) => m.role === "human"
-                ? <Human key={m.ts + i} text={m.text} qid={"m" + i} onQuote={(shown) => cite(messageQuote(shown, m.ts))} />
-                : <div key={m.ts + i} data-row="assistant"><Assistant qid={"m" + i} onQuote={() => cite(messageQuote(m.text, m.ts))}><Markdown text={m.text} /></Assistant></div>)}
-              {chat.draft ? <Assistant><Markdown text={chat.draft} className="md-stream" /></Assistant> : chat.waiting ? (
-                <Assistant>
-                  <div className="flex h-6 items-center gap-2 text-[13px] text-muted-foreground">
-                    <span className="font-mono text-xs">{chat.agent}</span> thinking
-                    <span className="inline-flex gap-1">{[0, 1, 2].map((i) => <span key={i} className="size-1 animate-bounce rounded-full bg-muted-foreground" style={{ animationDelay: i * 150 + "ms" }} />)}</span>
-                  </div>
-                </Assistant>
-              ) : null}
-            </>
-          )}
-          {note && <div className="mx-auto max-w-full rounded-full bg-muted px-3 py-1 text-xs break-words text-muted-foreground">{note}</div>}
-        </div>
-      </ScrollArea>
-
-      <div className="shrink-0 px-3 pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:px-6 lg:pb-5">
-        <Composer ref={composer} attach={canAttach} disabled={!chat.repo || mode === "loading"} onSend={herdr ? orch.send : chat.send} quote={quote} onQuoted={onQuoted} anchor={anchor} onAnchor={setAnchor}
-          placeholder={herdr ? `Message ${orchName[orch.terminal] ?? "ORCH"}…` : "Ask Orch…"} />
+      <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
+        <ScrollArea ref={(el) => { viewEl = el; scroller.viewport(el); }} class="min-h-0 min-w-0 flex-1">
+          <div ref={(el) => scroller.content(el)} class="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-6 overflow-x-hidden px-4 py-5 lg:px-6">
+            <Switch fallback={
+              <>
+                <Show when={!chat.msgs.length && !chat.draft && !chat.waiting}>
+                  <Hello title={chat.repo ? <>ORCH · <span class="font-mono">{chat.repo}</span></> : "Pick a project to start"} hint="Just you and Orch here. Worker evidence reaches Orch in the background." />
+                </Show>
+                <For each={chat.msgs}>{(m, i) => (
+                  <Show when={m.role === "human"} fallback={<div data-row="assistant"><Assistant qid={"m" + i()} onQuote={() => cite(messageQuote(m.text, m.ts))}><Markdown text={m.text} /></Assistant></div>}>
+                    <Human text={m.text} qid={"m" + i()} onQuote={(shown) => cite(messageQuote(shown, m.ts))} />
+                  </Show>
+                )}</For>
+                <Show when={chat.draft} fallback={
+                  <Show when={chat.waiting}>
+                    <Assistant>
+                      <div class="flex h-6 items-center gap-2 text-[13px] text-muted-foreground">
+                        <span class="font-mono text-xs">{chat.agent}</span> thinking
+                        <span class="inline-flex gap-1"><For each={[0, 1, 2]}>{(d) => <span class="size-1 animate-bounce rounded-full bg-muted-foreground" style={{ "animation-delay": d * 150 + "ms" }} />}</For></span>
+                      </div>
+                    </Assistant>
+                  </Show>
+                }><Assistant><Markdown text={chat.draft} class="md-stream" /></Assistant></Show>
+              </>
+            }>
+              <Match when={herdr()}>
+                <Show when={!rows().length && (orch.fed || orch.error)}>
+                  <Hello title={<>ORCH · <span class="font-mono">{orchAgent(orch.live?.agent)}</span></>} hint="The orchestrator live in Herdr. Same conversation as on the desk; what you send goes straight to it." />
+                </Show>
+                <Show when={!rows().length && !orch.fed && !orch.error}><div class="flex h-24 items-center justify-center text-xs text-dim">Reading ORCH…</div></Show>
+                <For each={rows()} keyed={(r) => r.id}>{(r) => <OrchRow r={r()} onOpen={openPics} onQuote={cite} onRetry={(id) => { scroller.toBottom(); orch.retry(id); }} onDiscard={(id) => orch.discard(id)} />}</For>
+              </Match>
+              <Match when={mode() === "loading"}><div class="flex h-24 items-center justify-center text-xs text-dim">Looking for a live orchestrator…</div></Match>
+            </Switch>
+            <Show when={note()}><div class="mx-auto max-w-full rounded-full bg-muted px-3 py-1 text-xs break-words text-muted-foreground">{note()}</div></Show>
+          </div>
+        </ScrollArea>
+        {/* Reading back up: the feed never pulls you down; this takes you to the latest. */}
+        <Show when={scroller.away()}>
+          <button type="button" data-jump-bottom aria-label="Jump to latest" title="Jump to latest" onClick={() => scroller.toBottom(true)}
+            class="absolute right-4 bottom-3 z-20 flex size-9 cursor-pointer items-center justify-center rounded-full bg-card text-foreground shadow-[0_4px_16px_rgba(0,0,0,0.12)] ring-1 ring-black/[0.06] transition-colors animate-in fade-in-0 zoom-in-90 duration-150 hover:bg-muted dark:shadow-[0_4px_16px_rgba(0,0,0,0.45)] dark:ring-white/[0.08] lg:right-6">
+            <ArrowDown class="size-4" />
+          </button>
+        </Show>
       </div>
 
-      {pill && (
-        <button type="button" data-quote-pill aria-label="Quote selection" title="Quote the selected text" style={{ left: pill.left, top: pill.top }}
-          onMouseDown={(e) => e.preventDefault()} onClick={() => { const q = selectionQuote(pill.text); document.getSelection()?.removeAllRanges(); cite(q); }}
-          className="absolute z-30 inline-flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full bg-card px-2.5 text-[12px] font-medium text-foreground shadow-[0_4px_16px_rgba(0,0,0,0.10)] ring-1 ring-black/[0.06] transition-colors animate-in fade-in-0 zoom-in-95 hover:bg-muted dark:shadow-[0_4px_16px_rgba(0,0,0,0.45)] dark:ring-white/[0.08]">
-          <Quote className="size-3.5 shrink-0" />Quote
+      <div class="shrink-0 px-3 pt-1 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:px-6 lg:pb-5">
+        <Composer bind={(h) => (composer = h)} attach={canAttach()} disabled={!chat.repo || mode() === "loading"} onSend={(...a) => (herdr() ? orch.send(...a) : chat.send(...a))}
+          onSent={() => scroller.toBottom()} quote={props.quote} onQuoted={props.onQuoted} anchor={anchor()} onAnchor={setAnchor}
+          placeholder={herdr() ? "Message " + (orchName()[orch.terminal] ?? "ORCH") + "…" : "Ask Orch…"} />
+      </div>
+
+      <Show when={pill()}>{(p) => (
+        <button type="button" data-quote-pill aria-label="Quote selection" title="Quote the selected text" style={{ left: p().left + "px", top: p().top + "px" }}
+          onMouseDown={(e) => e.preventDefault()} onClick={() => { const q = selectionQuote(p().text); document.getSelection()?.removeAllRanges(); cite(q); }}
+          class="absolute z-30 inline-flex h-7 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-full bg-card px-2.5 text-[12px] font-medium text-foreground shadow-[0_4px_16px_rgba(0,0,0,0.10)] ring-1 ring-black/[0.06] transition-colors animate-in fade-in-0 zoom-in-95 hover:bg-muted dark:shadow-[0_4px_16px_rgba(0,0,0,0.45)] dark:ring-white/[0.08]">
+          <Quote class="size-3.5 shrink-0" />Quote
         </button>
-      )}
+      )}</Show>
 
-      <Lightbox key={box?.at ?? "none"} box={box} onClose={() => setBox(null)} />
+      <For each={box() ? [box()] : []}>{(b) => <Lightbox box={b} onClose={() => setBox(null)} />}</For>
 
-      <Dialog open={Boolean(ask)} onOpenChange={(o) => !o && setAsk(null)}>
-        {ask && (
-          <DialogContent title={ask.title} description={ask.description}>
-            <div className="flex justify-end gap-2">
-              <DialogClose asChild><Button variant="outline" size="sm">Cancel</Button></DialogClose>
-              <Button size="sm" onClick={() => { ask.run(); setAsk(null); }}>Confirm</Button>
-            </div>
-          </DialogContent>
-        )}
+      <Dialog open={Boolean(ask())} onClose={() => setAsk(null)} title={ask()?.title} description={ask()?.description}>
+        <div class="flex justify-end gap-2">
+          <Button variant="outline" size="sm" onClick={() => setAsk(null)}>Cancel</Button>
+          <Button size="sm" onClick={() => { ask()?.run(); setAsk(null); }}>Confirm</Button>
+        </div>
       </Dialog>
     </section>
   );

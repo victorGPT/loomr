@@ -1,5 +1,5 @@
 // Pure helpers for Chat's inline Quote: a minimal anchor that points at a message (never the message pasted back).
-// No React, no DOM, so bun test imports them.
+// No framework, no DOM, so bun test imports them.
 export const ANCHOR_MAX = 40, SELECTED_MAX = 60;
 const WORD = /[A-Za-z0-9_]/;
 

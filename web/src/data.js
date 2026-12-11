@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
 import { nextSnoozeExpiry } from "../../mods/spec01-panel/panel.js";
 import { SNOOZE_KEY, snoozeStore } from "./snooze.js";
 import { ORCH_FEED_LIMIT, ORCH_LIST_MS, ORCH_POLL_MS, orchKey, pendingOf, pickOrch, prunePending } from "./orch.js";
@@ -32,89 +32,99 @@ export function uploadImage(file, { onProgress, signal } = {}) {
   });
 }
 
-export const useMedia = (query) => useSyncExternalStore(
-  (cb) => { const m = matchMedia(query); m.addEventListener("change", cb); return () => m.removeEventListener("change", cb); },
-  () => matchMedia(query).matches,
-);
+// A polling loop that runs while the page is visible (and once at once on becoming visible); returns its stop.
+const every = (ms, run) => {
+  const t = setInterval(() => { if (!document.hidden) run(false); }, ms), vis = () => { if (!document.hidden) run(true); };
+  document.addEventListener("visibilitychange", vis);
+  return () => { clearInterval(t); document.removeEventListener("visibilitychange", vis); };
+};
+
+export function createMedia(query) {
+  const m = matchMedia(query), [on, setOn] = createSignal(m.matches);
+  onSettled(() => {
+    const cb = () => setOn(m.matches);
+    m.addEventListener("change", cb);
+    return () => m.removeEventListener("change", cb);
+  });
+  return on;
+}
 
 // Light-first (Flockbook paper): the system scheme never forces dark; only the header toggle does.
-export function useTheme() {
-  const [mode, setMode] = useState(() => localStorage.getItem("loomr.theme") || "light");
-  const dark = mode === "dark";
-  useEffect(() => {
-    document.documentElement.classList.toggle("dark", dark);
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#161616" : "#ffffff");
-  }, [dark]);
-  return { dark, toggle: () => { const next = dark ? "light" : "dark"; localStorage.setItem("loomr.theme", next); setMode(next); } };
+export function createTheme() {
+  const [mode, setMode] = createSignal(localStorage.getItem("loomr.theme") || "light");
+  const dark = createMemo(() => mode() === "dark");
+  createEffect(dark, (d) => {
+    document.documentElement.classList.toggle("dark", d);
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", d ? "#161616" : "#ffffff");
+  });
+  return { dark, toggle: () => { const next = dark() ? "light" : "dark"; localStorage.setItem("loomr.theme", next); setMode(next); } };
 }
 
-export function useSnooze() {
-  const store = useRef(null);
-  store.current ??= snoozeStore(localStorage);
-  const [map, setMap] = useState(() => store.current.prune());
-  useEffect(() => {
-    const at = nextSnoozeExpiry(map);
+export function createSnooze() {
+  const store = snoozeStore(localStorage), [map, setMap] = createSignal(store.prune());
+  // The next expiry rebounds its card to Inbox by itself.
+  createEffect(map, (m) => {
+    const at = nextSnoozeExpiry(m);
     if (at == null) return;
-    const t = setTimeout(() => setMap(store.current.prune()), Math.min(Math.max(0, at - Date.now()) + 50, 2 ** 31 - 1));
+    const t = setTimeout(() => setMap(store.prune()), Math.min(Math.max(0, at - Date.now()) + 50, 2 ** 31 - 1));
     return () => clearTimeout(t);
-  }, [map]);
-  useEffect(() => {
-    const sync = (e) => { if (e.key === SNOOZE_KEY) setMap(store.current.read()); };
+  });
+  onSettled(() => {
+    const sync = (e) => { if (e.key === SNOOZE_KEY) setMap(store.read()); };
     addEventListener("storage", sync);
     return () => removeEventListener("storage", sync);
-  }, []);
-  return {
-    map,
-    snooze: (thread, ms) => setMap(store.current.snooze(thread, ms)),
-    unsnooze: (thread) => setMap(store.current.unsnooze(thread)),
-  };
+  });
+  return { map, snooze: (thread, ms) => setMap(store.snooze(thread, ms)), unsnooze: (thread) => setMap(store.unsnooze(thread)) };
 }
 
-export function useFeed() {
-  const [repo, setRepoState] = useState(() => localStorage.getItem("loomr.repo") || "");
-  const [data, setData] = useState(null);
-  const [error, setError] = useState(null);
-  const etag = useRef(null);
-  const load = useCallback(async (force = false) => {
+export function createFeed() {
+  const [repo, setRepoState] = createSignal(localStorage.getItem("loomr.repo") || "");
+  const [data, setData] = createSignal(null), [error, setError] = createSignal(null);
+  let etag = null;
+  const load = async (force = false) => {
     if (!force && document.hidden) return;
+    const r0 = untrack(repo);
     try {
-      const r = await fetch("/api/state" + (repo ? "?repo=" + encodeURIComponent(repo) : ""), { headers: etag.current && !force ? { "if-none-match": etag.current } : {} });
-      if (r.status === 404 && repo) { localStorage.setItem("loomr.repo", ""); return setRepoState(""); }
+      const r = await fetch("/api/state" + (r0 ? "?repo=" + encodeURIComponent(r0) : ""), { headers: etag && !force ? { "if-none-match": etag } : {} });
+      if (r0 !== untrack(repo)) return;
+      if (r.status === 404 && r0) { localStorage.setItem("loomr.repo", ""); return setRepoState(""); }
       if (r.status === 304) return;
       const body = await r.json();
       if (!r.ok) throw new Error(body.error || "HTTP " + r.status);
-      etag.current = r.headers.get("etag");
+      if (r0 !== untrack(repo)) return;
+      etag = r.headers.get("etag");
       setData(body); setError(null);
     } catch (err) { setError(err.message); }
-  }, [repo]);
-  useEffect(() => {
-    etag.current = null; load(true);
-    const t = setInterval(load, POLL_MS), vis = () => { if (!document.hidden) load(true); };
-    document.addEventListener("visibilitychange", vis);
-    return () => { clearInterval(t); document.removeEventListener("visibilitychange", vis); };
-  }, [load]);
-  return { data, error, repo, setRepo: (r) => { localStorage.setItem("loomr.repo", r); setRepoState(r); }, reload: () => load(true) };
+  };
+  createEffect(repo, () => { etag = null; load(true); return every(POLL_MS, load); });
+  return {
+    data, error, repo,
+    setRepo: (r) => { localStorage.setItem("loomr.repo", r); setRepoState(r); },
+    reload: () => load(true),
+  };
 }
 
-export function useChat() {
-  const [s, setS] = useState({ repo: localStorage.getItem("loomr.chat.repo") || "", agent: "claude", msgs: [], draft: "", waiting: false, note: "", link: "idle" });
-  const es = useRef(null), cur = useRef(s.repo);
+// The local /api/chat/* Orch session (the fallback when no Herdr orchestrator is live): SSE stream + history.
+export function createChat() {
+  const first = localStorage.getItem("loomr.chat.repo") || "";
+  const [s, setS] = createSignal({ repo: first, agent: "claude", msgs: [], draft: "", waiting: false, note: "", link: "idle" });
+  let es = null, cur = first;
   const patch = (p) => setS((o) => ({ ...o, ...(typeof p === "function" ? p(o) : p) }));
   const sync = async (repo) => {
     try {
       const j = await api("/api/chat/history?repo=" + encodeURIComponent(repo));
-      if (repo !== cur.current) return;
+      if (repo !== cur) return;
       const last = j.messages.at(-1)?.ts ?? "";
       patch((o) => ({ msgs: [...j.messages, ...o.msgs.filter((m) => m.ts > last)], agent: j.agent, waiting: j.busy, draft: j.draft || "" }));
     } catch (err) { patch({ note: "Read failed · " + err.message }); }
   };
-  const open = useCallback((repo) => {
-    es.current?.close(); cur.current = repo;
+  const open = (repo) => {
+    es?.close(); cur = repo;
     setS((o) => ({ ...o, repo, msgs: [], draft: "", waiting: false, note: "", link: "connecting" }));
     if (!repo) return;
-    const src = (es.current = new EventSource("/api/chat/stream?repo=" + encodeURIComponent(repo)));
+    const src = (es = new EventSource("/api/chat/stream?repo=" + encodeURIComponent(repo)));
     src.onopen = () => { patch({ link: "open" }); sync(repo); };
-    src.onerror = () => { patch({ link: "error" }); if (src.readyState === EventSource.CLOSED) setTimeout(() => { if (es.current === src) open(repo); }, 3000); };
+    src.onerror = () => { patch({ link: "error" }); if (src.readyState === EventSource.CLOSED) setTimeout(() => { if (es === src) open(repo); }, 3000); };
     src.onmessage = (ev) => {
       const m = JSON.parse(ev.data);
       if (m.type === "delta") patch((o) => ({ draft: o.draft + m.text }));
@@ -123,106 +133,124 @@ export function useChat() {
       else if (m.type === "error") patch({ draft: "", waiting: false, note: "Orch error · " + m.text });
       else if (m.type === "reset") patch({ msgs: [], draft: "", waiting: false, note: "New session started" });
     };
-  }, []);
-  useEffect(() => () => es.current?.close(), []);
+  };
+  onSettled(() => () => es?.close());
   const post = async (action, body) => {
-    try { return await api("/api/chat/" + action, { repo: cur.current, ...body }); }
+    try { return await api("/api/chat/" + action, { repo: cur, ...body }); }
     catch (err) { patch({ note: action + " failed · " + err.message }); return null; }
   };
-  return { ...s, open, pick: (r) => { localStorage.setItem("loomr.chat.repo", r); open(r); }, send: (text) => post("send", { text }), reset: async (agent) => { const j = await post("reset", agent ? { agent } : {}); if (j) patch({ agent: j.agent }); } };
+  return {
+    get repo() { return s().repo; }, get agent() { return s().agent; }, get msgs() { return s().msgs; }, get draft() { return s().draft; },
+    get waiting() { return s().waiting; }, get note() { return s().note; }, get link() { return s().link; },
+    open, pick: (r) => { localStorage.setItem("loomr.chat.repo", r); open(r); },
+    send: (text) => post("send", { text }),
+    reset: async (agent) => { const j = await post("reset", agent ? { agent } : {}); if (j) patch({ agent: j.agent }); },
+  };
 }
 
 // The Chat tab's live Herdr orchestrator for a repo: /api/orch/list picks it (guarded first), /api/orch/feed is polled
 // every ORCH_POLL_MS with an ETag while the page is visible, /api/orch/send types into it. No live one: list stays [].
+// A send is optimistic: its bubble shows at once, settles into the echoed feed row, and on a failed send stays with Retry.
 const ORCH_BLANK = { loaded: false, list: [], terminal: null, rows: [], status: null, error: null, fed: false, pending: [], note: "" };
-export function useOrch(repo) {
-  const [s, setS] = useState(() => ({ ...ORCH_BLANK, repo }));
-  const cur = useRef({ repo, terminal: null }), rows = useRef([]), etag = useRef(null);
-  cur.current.repo = repo; cur.current.terminal = s.repo === repo ? s.terminal : null; rows.current = s.rows;
+export function createOrch(repo) {
+  const [s, setS] = createSignal({ ...ORCH_BLANK, repo: null });
   const patch = (p) => setS((o) => ({ ...o, ...(typeof p === "function" ? p(o) : p) }));
+  const view = createMemo(() => (s().repo === repo() ? s() : { ...ORCH_BLANK, repo: repo() }));
+  const terminal = createMemo(() => view().terminal);
+  let etag = null;
 
-  useEffect(() => {
-    setS({ ...ORCH_BLANK, repo });
-    if (!repo) return;
+  createEffect(repo, (r) => {
+    setS({ ...ORCH_BLANK, repo: r });
+    if (!r) return;
     let dead = false;
-    const load = async (force = false) => {
-      if (!force && document.hidden) return;
+    const load = async () => {
       try {
-        const j = await api("/api/orch/list?repo=" + encodeURIComponent(repo));
+        const j = await api("/api/orch/list?repo=" + encodeURIComponent(r));
         if (dead) return;
         const list = Array.isArray(j.orchestrators) ? j.orchestrators : [];
         setS((o) => {
-          const terminal = pickOrch(list, o.terminal, localStorage.getItem(orchKey(repo)));
-          return terminal === o.terminal ? { ...o, loaded: true, list } : { ...o, ...ORCH_BLANK, repo, loaded: true, list, terminal };
+          if (o.repo !== r) return o;
+          const t = pickOrch(list, o.terminal, localStorage.getItem(orchKey(r)));
+          return t === o.terminal ? { ...o, loaded: true, list } : { ...o, ...ORCH_BLANK, repo: r, loaded: true, list, terminal: t };
         });
-      } catch { if (!dead) patch((o) => (o.loaded ? {} : { loaded: true })); }
+      } catch { if (!dead) patch((o) => (o.loaded || o.repo !== r ? {} : { loaded: true })); }
     };
-    load(true);
-    const t = setInterval(load, ORCH_LIST_MS), vis = () => { if (!document.hidden) load(true); };
-    document.addEventListener("visibilitychange", vis);
-    return () => { dead = true; clearInterval(t); document.removeEventListener("visibilitychange", vis); };
-  }, [repo]);
+    load();
+    const stop = every(ORCH_LIST_MS, load);
+    return () => { dead = true; stop(); };
+  });
 
-  const terminal = s.repo === repo ? s.terminal : null;
-  const pull = useCallback(async (force = false) => {
-    if (!terminal || (!force && document.hidden)) return;
+  const pull = async (t, force = false) => {
+    if (!t || (!force && document.hidden)) return;
     try {
-      const r = await fetch("/api/orch/feed?terminal=" + encodeURIComponent(terminal) + "&limit=" + ORCH_FEED_LIMIT, { headers: etag.current && !force ? { "if-none-match": etag.current } : {} });
-      if (cur.current.terminal !== terminal || r.status === 304) return;
+      const r = await fetch("/api/orch/feed?terminal=" + encodeURIComponent(t) + "&limit=" + ORCH_FEED_LIMIT, { headers: etag && !force ? { "if-none-match": etag } : {} });
+      if (terminal() !== t || r.status === 304) return;
       const j = await r.json().catch(() => ({ ok: false, error: "HTTP " + r.status }));
-      if (cur.current.terminal !== terminal) return;
-      etag.current = r.headers.get("etag");
+      if (terminal() !== t) return;
+      etag = r.headers.get("etag");
       if (!j.ok) return patch({ error: j.error || "HTTP " + r.status, fed: true });
       patch((o) => ({ rows: j.rows ?? [], status: j.status ?? o.status, error: null, fed: true, pending: prunePending(o.pending, j.rows ?? []) }));
-    } catch (err) { if (cur.current.terminal === terminal) patch({ error: err.message }); }
-  }, [terminal]);
-  useEffect(() => {
-    etag.current = null;
-    if (!terminal) return;
-    pull(true);
-    const t = setInterval(pull, ORCH_POLL_MS), vis = () => { if (!document.hidden) pull(true); };
-    document.addEventListener("visibilitychange", vis);
-    return () => { clearInterval(t); document.removeEventListener("visibilitychange", vis); };
-  }, [pull]);
-
-  // files: uploaded pictures ({path, url}); with them the text may be empty.
-  const send = async (text, files = []) => {
-    const t = cur.current.terminal;
-    if (!t) return false;
-    const p = pendingOf(rows.current, text, Date.now(), files);
-    patch((o) => ({ pending: [...o.pending, p], note: "" }));
-    try {
-      await api("/api/orch/send", { terminal: t, text, ...(files.length ? { files: files.map((f) => f.path) } : {}) });
-      etag.current = null; pull(true); setTimeout(() => pull(true), 900);
-      return true;
-    } catch (err) {
-      patch((o) => ({ pending: o.pending.filter((x) => x.id !== p.id), note: "Send failed → " + t + " · " + err.message }));
-      return false;
-    }
+    } catch (err) { if (terminal() === t) patch({ error: err.message }); }
   };
+  createEffect(terminal, (t) => {
+    etag = null;
+    if (!t) return;
+    pull(t, true);
+    return every(ORCH_POLL_MS, (force) => pull(t, force));
+  });
+
+  const mark = (id, p) => patch((o) => ({ pending: o.pending.map((x) => (x.id === id ? { ...x, ...p } : x)) }));
+  const fire = async (p) => {
+    try {
+      await api("/api/orch/send", { terminal: p.terminal, text: p.raw, ...(p.files?.length ? { files: p.files.map((f) => f.path) } : {}) });
+      etag = null; pull(p.terminal, true); setTimeout(() => pull(p.terminal, true), 900);
+    } catch (err) { if (terminal() === p.terminal) mark(p.id, { failed: true, error: err.message }); }
+  };
+  // files: uploaded pictures ({path, url}); with them the text may be empty. Resolves true at once (optimistic).
+  const send = async (text, files = []) => {
+    const t = terminal();
+    if (!t) return false;
+    const p = { ...pendingOf(s().rows, text, Date.now(), files), raw: text, terminal: t };
+    patch((o) => ({ pending: [...o.pending, p], note: "" }));
+    fire(p);
+    return true;
+  };
+  const retry = (id) => {
+    const p = s().pending.find((x) => x.id === id);
+    if (!p || !p.failed) return;
+    const q = { ...p, failed: false, error: null, at: Date.now() };
+    mark(id, { failed: false, error: null, at: q.at });
+    fire(q);
+  };
+  const discard = (id) => patch((o) => ({ pending: o.pending.filter((x) => x.id !== id) }));
   const select = (t) => {
-    if (!t || t === cur.current.terminal || !s.list.some((o) => o.terminal === t)) return;
-    localStorage.setItem(orchKey(repo), t);
+    if (!t || t === terminal() || !view().list.some((o) => o.terminal === t)) return;
+    localStorage.setItem(orchKey(repo()), t);
     patch((o) => ({ ...ORCH_BLANK, repo: o.repo, loaded: true, list: o.list, terminal: t }));
   };
-  const view = s.repo === repo ? s : { ...ORCH_BLANK, repo }, live = view.list.find((o) => o.terminal === terminal) ?? null;
-  return { ...view, repo, terminal, live, status: view.status ?? live?.status ?? null, send, select, reload: () => pull(true) };
+  const live = createMemo(() => view().list.find((o) => o.terminal === terminal()) ?? null);
+  return {
+    get repo() { return repo(); }, get terminal() { return terminal(); }, get live() { return live(); },
+    get loaded() { return view().loaded; }, get list() { return view().list; }, get rows() { return view().rows; },
+    get status() { return view().status ?? live()?.status ?? null; }, get error() { return view().error; }, get fed() { return view().fed; },
+    get pending() { return view().pending; }, get note() { return view().note; },
+    send, retry, discard, select, reload: () => pull(terminal(), true),
+  };
 }
 
-export function useTerminal(id, auto = false) {
-  const [s, setS] = useState({ text: "", error: null, loading: false, first: true });
-  const cur = useRef(id); cur.current = id;
-  const read = useCallback(async () => {
-    if (!id) return;
+export function createTerminal(id) {
+  const [s, setS] = createSignal({ text: "", error: null, loading: false });
+  const read = async () => {
+    const t = untrack(id);
+    if (!t) return;
     setS((o) => ({ ...o, loading: true }));
     try {
-      const j = await api("/api/terminal?id=" + encodeURIComponent(id));
-      if (cur.current === id) setS((o) => ({ text: j.text || "(empty screen)", error: null, loading: false, first: !o.text }));
-    } catch (err) { if (cur.current === id) setS((o) => ({ ...o, error: err.message, loading: false })); }
-  }, [id]);
-  useEffect(() => { setS({ text: "", error: null, loading: Boolean(id), first: true }); read(); }, [read]);
-  useEffect(() => { if (!auto || !id) return; const t = setInterval(() => { if (!document.hidden) read(); }, POLL_MS); return () => clearInterval(t); }, [auto, read]);
-  return { ...s, read };
+      const j = await api("/api/terminal?id=" + encodeURIComponent(t));
+      if (untrack(id) === t) setS({ text: j.text || "(empty screen)", error: null, loading: false });
+    } catch (err) { if (untrack(id) === t) setS((o) => ({ ...o, error: err.message, loading: false })); }
+  };
+  createEffect(id, (t) => { setS({ text: "", error: null, loading: Boolean(t) }); read(); });
+  return { get text() { return s().text; }, get error() { return s().error; }, get loading() { return s().loading; }, read };
 }
 
 export function copyText(text) {

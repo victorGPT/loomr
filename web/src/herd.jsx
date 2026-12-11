@@ -1,5 +1,5 @@
-import { useEffect, useRef, useState } from "react";
-import { Activity, ArrowLeft, Bot, CheckCircle2, CircleAlert, FolderGit2, Gavel, Layers, Send, SquareTerminal, Target } from "lucide-react";
+import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
+import { Activity, ArrowLeft, Bot, CheckCircle2, CircleAlert, FolderGit2, Gavel, Layers, Send, SquareTerminal, Target } from "./icons.jsx";
 import { plain, clip, statusLed, age, handleOf, ROLE_NAME } from "../../mods/spec01-panel/panel.js";
 import { Badge, Button, Card, ScrollArea, cn } from "./ui.jsx";
 import { Body, Count, DecisionOptions, Dot, Mono } from "./bits.jsx";
@@ -14,77 +14,82 @@ export const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export { agentOf, isShell };
 export const termLed = (t, byId) => (byId.get(t.thread)?.status?.startsWith("BLOCKED") || t.status === "blocked" ? "blocked" : t.status === "working" ? "busy" : t.status === "done" ? "ok" : "idle");
 
-const Section = ({ title, aside, children }) => (
-  <section className="flex min-w-0 flex-col gap-0.5">
-    <div className="flex h-7 items-center justify-between gap-2 px-2.5 text-[11.5px] text-dim">{title}{aside}</div>
-    {children}
+const Section = (props) => (
+  <section class="flex min-w-0 flex-col gap-0.5">
+    <div class="flex h-7 items-center justify-between gap-2 px-2.5 text-[11.5px] text-dim">{props.title}{props.aside}</div>
+    {props.children}
   </section>
 );
 // Herdr side rows: no frame; the picked one is a soft #ececec pill, the rest only tint on hover.
 const rowCls = (on) => cn("flex w-full min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2.5 text-left text-[12.5px] transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40",
   on ? "bg-hover font-medium text-foreground" : "text-muted-foreground hover:bg-foreground/[0.035] hover:text-foreground");
 
-export function Sidebar({ data, repo, chat, orch, focus, setFocus, pickRepo }) {
-  const [shells, setShells] = useState(false);
-  const terms = data?.terminals ?? [], byId = new Map((data?.threads ?? []).map((t) => [t.thread, t]));
-  const blocked = new Map((data?.repos ?? []).map((r) => [r.repo, r.blocked]));
-  const projects = [...new Set([...(data?.repos ?? []).map((r) => r.repo), ...terms.map((t) => t.repo)].filter(Boolean))].sort();
-  const scoped = terms.filter((t) => !repo || t.repo === repo), hidden = scoped.filter(isShell).length;
-  const herdr = orch && chatMode(orch) === "herdr", orchs = new Set(herdr ? orch.list.map((o) => o.terminal) : []);
+export function Sidebar(props) {
+  const [shells, setShells] = createSignal(false);
+  const terms = () => props.data?.terminals ?? [];
+  const byId = createMemo(() => new Map((props.data?.threads ?? []).map((t) => [t.thread, t])));
+  const blocked = createMemo(() => new Map((props.data?.repos ?? []).map((r) => [r.repo, r.blocked])));
+  const projects = createMemo(() => [...new Set([...(props.data?.repos ?? []).map((r) => r.repo), ...terms().map((t) => t.repo)].filter(Boolean))].sort());
+  const scoped = createMemo(() => terms().filter((t) => !props.repo || t.repo === props.repo));
+  const hidden = () => scoped().filter(isShell).length;
+  const herdr = () => Boolean(props.orch) && chatMode(props.orch) === "herdr";
+  const orchs = createMemo(() => new Set(herdr() ? props.orch.list.map((o) => o.terminal) : []));
   // The active orchestrator is the ORCH row itself: never a second row below it; its workers nest under it.
-  const { under, rest } = railOf(shells ? scoped : scoped.filter((t) => !isShell(t)), herdr ? orch.terminal : null);
-  const rows = [...under, ...rest];
-  const chatLed = herdr ? (orch.status === "working" ? "busy" : orch.status === "blocked" ? "blocked" : "ok")
-    : chat.waiting ? "busy" : chat.link === "open" ? "ok" : chat.link === "error" ? "blocked" : "idle";
-  const goTerm = (t) => { if (orchs.has(t)) { orch.select(t); setFocus(null); } else setFocus(t); };
-  const allBlocked = [...blocked.values()].reduce((a, b) => a + b, 0);
+  const rows = createMemo(() => {
+    const { under, rest } = railOf(shells() ? scoped() : scoped().filter((t) => !isShell(t)), herdr() ? props.orch.terminal : null);
+    return [...under, ...rest];
+  });
+  const chatLed = () => (herdr() ? (props.orch.status === "working" ? "busy" : props.orch.status === "blocked" ? "blocked" : "ok")
+    : props.chat.waiting ? "busy" : props.chat.link === "open" ? "ok" : props.chat.link === "error" ? "blocked" : "idle");
+  const goTerm = (t) => { if (orchs().has(t)) { props.orch.select(t); props.setFocus(null); } else props.setFocus(t); };
+  const allBlocked = () => [...blocked().values()].reduce((a, b) => a + b, 0);
 
-  const project = (r, label) => {
-    const n = terms.filter((t) => (!r || t.repo === r) && !isShell(t)).length;
+  const Project = (p) => {
+    const n = () => terms().filter((t) => (!p.r || t.repo === p.r) && !isShell(t)).length;
     return (
-      <button key={r || "*"} type="button" data-space={r || "*"} onClick={() => pickRepo(r)} className={cn(rowCls(repo === r), "h-7.5")}>
-        {r ? <FolderGit2 className="size-3.5 shrink-0 opacity-70" /> : <Layers className="size-3.5 shrink-0 opacity-70" />}
-        <span className={cn("min-w-0 flex-1 truncate", r && "font-mono text-[12px]")}>{label}</span>
-        <Count n={r ? blocked.get(r) : allBlocked} alert />
-        {n > 0 && <span className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-mono text-[10.5px] tabular-nums text-muted-foreground/85"><span className="size-1.5 rounded-full bg-sky-500" />{n}</span>}
+      <button type="button" data-space={p.r || "*"} onClick={() => props.pickRepo(p.r)} class={cn(rowCls(props.repo === p.r), "h-7.5")}>
+        <Show when={p.r} fallback={<Layers class="size-3.5 shrink-0 opacity-70" />}><FolderGit2 class="size-3.5 shrink-0 opacity-70" /></Show>
+        <span class={cn("min-w-0 flex-1 truncate", p.r && "font-mono text-[12px]")}>{p.label}</span>
+        <Count n={p.r ? blocked().get(p.r) : allBlocked()} alert />
+        <Show when={n() > 0}><span class="inline-flex shrink-0 items-center gap-1 whitespace-nowrap font-mono text-[10.5px] tabular-nums text-muted-foreground/85"><span class="size-1.5 rounded-full bg-sky-500" />{n()}</span></Show>
       </button>
     );
   };
 
   return (
-    <aside aria-label="Projects and live terminals" className="flex min-h-0 min-w-0 flex-col overflow-hidden bg-subtle">
-      <ScrollArea className="min-h-0 flex-1">
-        <div className="flex min-w-0 flex-col gap-5 px-2.5 pt-1 pb-3">
-          <Section title="Projects">{project("", "All")}{projects.map((r) => project(r, r))}</Section>
+    <aside aria-label="Projects and live terminals" class="flex min-h-0 min-w-0 flex-col overflow-hidden bg-subtle">
+      <ScrollArea class="min-h-0 flex-1">
+        <div class="flex min-w-0 flex-col gap-5 px-2.5 pt-1 pb-3">
+          <Section title="Projects"><Project r="" label="All" /><For each={projects()}>{(r) => <Project r={r} label={r} />}</For></Section>
           <Section title="Live" aside={
-            <button type="button" aria-pressed={shells} onClick={() => setShells(!shells)} className="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded px-1 py-0.5 text-[11px] font-normal text-muted-foreground transition-colors hover:text-foreground">
-              <span className={cn("relative h-3 w-5 shrink-0 rounded-full transition-colors", shells ? "bg-foreground/75" : "bg-foreground/12")}>
-                <span className={cn("absolute top-0.5 size-2 rounded-full bg-background transition-all", shells ? "left-2.5" : "left-0.5")} />
+            <button type="button" aria-pressed={shells() ? "true" : "false"} onClick={() => setShells(!shells())} class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded px-1 py-0.5 text-[11px] font-normal text-muted-foreground transition-colors hover:text-foreground">
+              <span class={cn("relative h-3 w-5 shrink-0 rounded-full transition-colors", shells() ? "bg-foreground/75" : "bg-foreground/12")}>
+                <span class={cn("absolute top-0.5 size-2 rounded-full bg-background transition-all", shells() ? "left-2.5" : "left-0.5")} />
               </span>
-              Show shell{hidden ? " " + hidden : ""}
+              Show shell{hidden() ? " " + hidden() : ""}
             </button>
           }>
-            <button type="button" data-orchestrator data-orch-terminal={herdr ? orch.terminal : undefined} title={herdr ? "ORCH · " + orch.terminal : undefined}
-              onClick={() => setFocus(null)} className={cn(rowCls(!focus), "h-8.5")}>
-              <Bot className="size-3.5 shrink-0 opacity-75" /><span className="min-w-0 flex-1 truncate">ORCH</span>
-              <Mono className="shrink-0 text-[10.5px]">{herdr ? (orch.live ? orchAgent(orch.live.agent) : "") : chat.agent}</Mono><Dot led={chatLed} />
+            <button type="button" data-orchestrator data-orch-terminal={herdr() ? props.orch.terminal : undefined} title={herdr() ? "ORCH · " + props.orch.terminal : undefined}
+              onClick={() => props.setFocus(null)} class={cn(rowCls(!props.focus), "h-8.5")}>
+              <Bot class="size-3.5 shrink-0 opacity-75" /><span class="min-w-0 flex-1 truncate">ORCH</span>
+              <Mono class="shrink-0 text-[10.5px]">{herdr() ? (props.orch.live ? orchAgent(props.orch.live.agent) : "") : props.chat.agent}</Mono><Dot led={chatLed()} />
             </button>
-            <div className="mt-1 flex min-w-0 flex-col gap-0.5">
-              {rows.map(({ t, depth }) => {
-                const r = rowLabel(t, { threads: byId, orchs }), on = focus === t.address;
+            <div class="mt-1 flex min-w-0 flex-col gap-0.5">
+              <For each={rows()} keyed={(x) => x.t.address}>{(x) => {
+                const r = () => rowLabel(x().t, { threads: byId(), orchs: orchs() }), on = () => props.focus === x().t.address;
                 return (
-                  <button key={t.address} type="button" data-terminal={t.address} data-depth={depth} data-role={r.role} title={r.tip}
-                    data-live-orch={orchs.has(t.address) ? "true" : undefined} onClick={() => goTerm(t.address)} className={cn(rowCls(on), "py-1.5")} style={{ paddingLeft: 10 + Math.min(depth, 3) * 14 }}>
-                    {depth > 0 && <span aria-hidden className="-mr-0.5 shrink-0 text-[12px] leading-none text-dim">↳</span>}
-                    <Dot led={termLed(t, byId)} />
-                    <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                      <span data-row-label className={cn("min-w-0 truncate leading-tight", on ? "font-medium text-foreground" : "text-foreground/90")}>{r.label}</span>
-                      <span data-row-meta className="min-w-0 truncate font-mono text-[10.5px] leading-tight text-dim">{r.meta}</span>
+                  <button type="button" data-terminal={x().t.address} data-depth={x().depth} data-role={r().role} title={r().tip}
+                    data-live-orch={orchs().has(x().t.address) ? "true" : undefined} onClick={() => goTerm(x().t.address)} class={cn(rowCls(on()), "py-1.5")} style={{ "padding-left": 10 + Math.min(x().depth, 3) * 14 + "px" }}>
+                    <Show when={x().depth > 0}><span aria-hidden="true" class="-mr-0.5 shrink-0 text-[12px] leading-none text-dim">↳</span></Show>
+                    <Dot led={termLed(x().t, byId())} />
+                    <span class="flex min-w-0 flex-1 flex-col gap-0.5">
+                      <span data-row-label class={cn("min-w-0 truncate leading-tight", on() ? "font-medium text-foreground" : "text-foreground/90")}>{r().label}</span>
+                      <span data-row-meta class="min-w-0 truncate font-mono text-[10.5px] leading-tight text-dim">{r().meta}</span>
                     </span>
                   </button>
                 );
-              })}
-              {!rows.length && <p className="px-2 py-2.5 text-xs leading-relaxed text-muted-foreground">{terms.length ? "No live terminals in this project" : "No live hc terminals (or hc is unavailable)"}</p>}
+              }}</For>
+              <Show when={!rows().length}><p class="px-2 py-2.5 text-xs leading-relaxed text-muted-foreground">{terms().length ? "No live terminals in this project" : "No live hc terminals (or hc is unavailable)"}</p></Show>
             </div>
           </Section>
         </div>
@@ -93,127 +98,132 @@ export function Sidebar({ data, repo, chat, orch, focus, setFocus, pickRepo }) {
   );
 }
 
-const Meta = ({ e, act, children }) => (
-  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
-    {children}
-    <span className="min-w-0 truncate font-medium text-foreground/85">{handleOf(e)}</span>
-    <span className="shrink-0 whitespace-nowrap text-[11px] text-dim">{ROLE_NAME[e.role] ?? e.role}</span>
-    <Mono className="ml-auto shrink-0 whitespace-nowrap">{age(e.ts, act.now)}</Mono>
+const Meta = (props) => (
+  <div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs">
+    {props.children}
+    <span class="min-w-0 truncate font-medium text-foreground/85">{handleOf(props.e)}</span>
+    <span class="shrink-0 whitespace-nowrap text-[11px] text-dim">{ROLE_NAME[props.e.role] ?? props.e.role}</span>
+    <Mono class="ml-auto shrink-0 whitespace-nowrap">{age(props.e.ts, props.act.now)}</Mono>
   </div>
 );
 
 const STEP_STYLE = {
   // No frames: each kind is a soft sheet, its tone only in the pill.
-  evidence: { cls: "gap-2.5 bg-emerald-500/[0.045] dark:bg-emerald-400/[0.06]", badge: (e) => <Badge variant="success"><CheckCircle2 />Evidence</Badge> },
+  evidence: { cls: "gap-2.5 bg-emerald-500/[0.045] dark:bg-emerald-400/[0.06]", badge: () => <Badge variant="success"><CheckCircle2 />Evidence</Badge> },
   decision: { cls: "gap-2 bg-violet-500/[0.04] dark:bg-violet-400/[0.06]", badge: (e) => <Badge variant="violet"><Gavel />{e.role === "orchestrator" ? "Orch decision" : "Decision"}</Badge> },
   reply: { cls: "gap-2 bg-violet-500/[0.04] dark:bg-violet-400/[0.06]", badge: () => <Badge variant="violet"><Gavel />Reply</Badge> },
   progress: { cls: "gap-2 bg-subtle", badge: () => <Badge variant="info"><Activity />Progress</Badge> },
 };
 
-function Step({ e, th, open, act }) {
-  if (e.kind === "dispatch") return (
-    <li data-kind="dispatch" className="flex min-w-0 items-center gap-2 rounded-xl px-3 py-1.5 text-xs text-muted-foreground">
-      <Send className="size-3.5 shrink-0 opacity-70" /><span className="shrink-0 whitespace-nowrap font-medium text-foreground/80">Dispatched</span>
-      <Mono className="shrink-0 whitespace-nowrap">→ {e.assignee?.worker ?? "?"}{e.assignee?.terminal ? " @" + e.assignee.terminal : ""}</Mono>
-      {e.body && <span className="min-w-0 flex-1 truncate" title={plain(e.body)}>· accept {clip(plain(e.body), 120)}</span>}
-      <Mono className="ml-auto shrink-0 whitespace-nowrap">{age(e.ts, act.now)}</Mono>
-    </li>
-  );
-  if (e.kind === "reply" && e.role === "human") return (
-    <li data-kind="reply" className="flex min-w-0 flex-col items-end gap-1">
-      <Mono>You · {age(e.ts, act.now)}</Mono>
-      <div className="max-w-[84%] min-w-0 rounded-[18px] rounded-br-md bg-muted px-4 py-2.5 text-[13.5px] leading-relaxed break-words"><Body e={e} shown={e.body ?? ""} act={act} /></div>
-    </li>
-  );
-  if (e.kind === "blocked") return (
-    <li data-kind="blocked" className={cn("flex min-w-0 flex-col gap-3 rounded-xl p-4", open ? "bg-rose-500/[0.045] dark:bg-rose-400/[0.07]" : "bg-subtle opacity-80")}>
-      <Meta e={e} act={act}><Badge variant={open ? "destructive" : "secondary"}><CircleAlert />{open ? "Inbox · " + (ASK[e.blocked_kind] ?? "Needs input") : "Answered"}</Badge></Meta>
-      <Body e={e} shown={e.body ?? ""} act={act} />
-      <DecisionOptions choices={e.options ?? []} disabled={!open || act.busy} onPick={(label) => act.send(th.thread, label)} />
-    </li>
-  );
-  const st = STEP_STYLE[e.kind];
-  if (st) return (
-    <li data-kind={e.kind} className={cn("flex min-w-0 flex-col rounded-xl p-4", st.cls)}>
-      <Meta e={e} act={act}>{st.badge(e)}</Meta>
-      {(e.kind !== "evidence" || e.body) && <Body e={e} shown={e.body ?? ""} act={act} />}
-      {e.kind === "evidence" && e.evidence && <Evidence ev={e.evidence} act={act} />}
-    </li>
-  );
+function Step(props) {
+  const e = () => props.e, st = () => STEP_STYLE[e().kind];
   return (
-    <li data-kind={e.kind} className="flex min-w-0 items-center gap-2 px-1 text-xs text-muted-foreground">
-      <Mono className="shrink-0 uppercase">{e.kind}</Mono>
-      <span className="min-w-0 flex-1 truncate">{clip(plain([e.title, e.successor, e.body].filter(Boolean).join(" · ")), 160)}</span>
-      <Mono className="ml-auto shrink-0 whitespace-nowrap">{age(e.ts, act.now)}</Mono>
-    </li>
+    <Switch fallback={
+      <li data-kind={e().kind} class="flex min-w-0 items-center gap-2 px-1 text-xs text-muted-foreground">
+        <Mono class="shrink-0 uppercase">{e().kind}</Mono>
+        <span class="min-w-0 flex-1 truncate">{clip(plain([e().title, e().successor, e().body].filter(Boolean).join(" · ")), 160)}</span>
+        <Mono class="ml-auto shrink-0 whitespace-nowrap">{age(e().ts, props.act.now)}</Mono>
+      </li>
+    }>
+      <Match when={e().kind === "dispatch"}>
+        <li data-kind="dispatch" class="flex min-w-0 items-center gap-2 rounded-xl px-3 py-1.5 text-xs text-muted-foreground">
+          <Send class="size-3.5 shrink-0 opacity-70" /><span class="shrink-0 whitespace-nowrap font-medium text-foreground/80">Dispatched</span>
+          <Mono class="shrink-0 whitespace-nowrap">→ {e().assignee?.worker ?? "?"}{e().assignee?.terminal ? " @" + e().assignee.terminal : ""}</Mono>
+          <Show when={e().body}><span class="min-w-0 flex-1 truncate" title={plain(e().body)}>· accept {clip(plain(e().body), 120)}</span></Show>
+          <Mono class="ml-auto shrink-0 whitespace-nowrap">{age(e().ts, props.act.now)}</Mono>
+        </li>
+      </Match>
+      <Match when={e().kind === "reply" && e().role === "human"}>
+        <li data-kind="reply" class="flex min-w-0 flex-col items-end gap-1">
+          <Mono>You · {age(e().ts, props.act.now)}</Mono>
+          <div class="max-w-[84%] min-w-0 rounded-[18px] rounded-br-md bg-muted px-4 py-2.5 text-[13.5px] leading-relaxed break-words"><Body e={e()} shown={e().body ?? ""} act={props.act} /></div>
+        </li>
+      </Match>
+      <Match when={e().kind === "blocked"}>
+        <li data-kind="blocked" class={cn("flex min-w-0 flex-col gap-3 rounded-xl p-4", props.open ? "bg-rose-500/[0.045] dark:bg-rose-400/[0.07]" : "bg-subtle opacity-80")}>
+          <Meta e={e()} act={props.act}><Badge variant={props.open ? "destructive" : "secondary"}><CircleAlert />{props.open ? "Inbox · " + (ASK[e().blocked_kind] ?? "Needs input") : "Answered"}</Badge></Meta>
+          <Body e={e()} shown={e().body ?? ""} act={props.act} />
+          <DecisionOptions choices={e().options ?? []} disabled={!props.open || props.act.busy} onPick={(label) => props.act.send(props.th.thread, label)} />
+        </li>
+      </Match>
+      <Match when={st()}>
+        <li data-kind={e().kind} class={cn("flex min-w-0 flex-col rounded-xl p-4", st().cls)}>
+          <Meta e={e()} act={props.act}>{st().badge(e())}</Meta>
+          <Show when={e().kind !== "evidence" || e().body}><Body e={e()} shown={e().body ?? ""} act={props.act} /></Show>
+          <Show when={e().kind === "evidence" && e().evidence}><Evidence ev={e().evidence} act={props.act} /></Show>
+        </li>
+      </Match>
+    </Switch>
   );
 }
 
-export function WorkerView({ id, data, onBack, act }) {
-  const view = useRef(null), threads = data?.threads ?? [];
-  const term = (data?.terminals ?? []).find((t) => t.address === id) ?? { address: id };
-  const th = threads.find((t) => t.thread === term.thread) ?? threads.find((t) => t.terminal === id);
-  const events = th ? data.events[th.thread] ?? [] : [], intent = events.find((e) => e.kind === "intent");
-  const open = th?.status.startsWith("BLOCKED") ? events.findLast((e) => e.kind === "blocked") : null;
-  const led = termLed({ ...term, thread: th?.thread }, new Map(threads.map((t) => [t.thread, t])));
-  const seen = useRef({ id, n: events.length });
-  useEffect(() => {
-    const v = view.current;
-    if (v && seen.current.id !== id) v.scrollTop = 0;
-    else if (v && events.length > seen.current.n) v.scrollTo({ top: v.scrollHeight, behavior: "smooth" });
-    seen.current = { id, n: events.length };
-  }, [id, events.length]);
-  const procRows = [["address", term.address], ["agent", agentOf(term.agent)], ["status", term.status], ["cwd", term.cwd], ["turn", term.turn], ["where", term.where]].filter(([, v]) => v != null && v !== "");
+export function WorkerView(props) {
+  let view;
+  const threads = () => props.data?.threads ?? [];
+  const term = createMemo(() => (props.data?.terminals ?? []).find((t) => t.address === props.id) ?? { address: props.id });
+  const th = createMemo(() => threads().find((t) => t.thread === term().thread) ?? threads().find((t) => t.terminal === props.id));
+  const events = createMemo(() => (th() ? props.data.events[th().thread] ?? [] : []));
+  const intent = createMemo(() => events().find((e) => e.kind === "intent"));
+  const open = createMemo(() => (th()?.status.startsWith("BLOCKED") ? events().findLast((e) => e.kind === "blocked") : null));
+  const led = () => termLed({ ...term(), thread: th()?.thread }, new Map(threads().map((t) => [t.thread, t])));
+  let seen = { id: null, n: 0 };
+  // Another worker opens at its goal; a new event on this one glides down to it.
+  createEffect(() => [props.id, events().length], ([id, n]) => {
+    if (view && seen.id !== id) view.scrollTop = 0;
+    else if (view && n > seen.n) view.scrollTo({ top: view.scrollHeight, behavior: "smooth" });
+    seen = { id, n };
+  });
+  const procRows = () => [["address", term().address], ["agent", agentOf(term().agent)], ["status", term().status], ["cwd", term().cwd], ["turn", term().turn], ["where", term().where]].filter(([, v]) => v != null && v !== "");
+  const name = () => term().name || props.id;
 
   return (
-    <section aria-label="Worker view" data-worker={id} className="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
-      <div className="flex h-12 shrink-0 items-center gap-2 px-3 lg:px-4">
-        <Button variant="ghost" size="xs" onClick={onBack} aria-label="Back to Orch" className="-ml-1 shrink-0 rounded-full px-2.5 whitespace-nowrap"><ArrowLeft />ORCH</Button>
-        <span className="h-3.5 w-px shrink-0 bg-border" /><Dot led={led} />
-        <div className="flex min-w-0 flex-1 items-center gap-2" title={term.cwd ? `${term.name || id} · ${term.cwd}` : term.name || id}>
-          <span className="min-w-0 truncate text-[13px] font-semibold tracking-tight">{term.name || id}</span>
-          <Mono className="shrink-0">{id}</Mono>
-          {term.agent && <Badge variant="secondary" className="hidden font-mono text-[10.5px] sm:inline-flex">{agentOf(term.agent)}</Badge>}
+    <section aria-label="Worker view" data-worker={props.id} class="flex min-h-0 min-w-0 flex-1 flex-col bg-background">
+      <div class="flex h-12 shrink-0 items-center gap-2 px-3 lg:px-4">
+        <Button variant="ghost" size="xs" onClick={() => props.onBack()} aria-label="Back to Orch" class="-ml-1 shrink-0 rounded-full px-2.5 whitespace-nowrap"><ArrowLeft />ORCH</Button>
+        <span class="h-3.5 w-px shrink-0 bg-border" /><Dot led={led()} />
+        <div class="flex min-w-0 flex-1 items-center gap-2" title={term().cwd ? name() + " · " + term().cwd : name()}>
+          <span class="min-w-0 truncate text-[13px] font-semibold tracking-tight">{name()}</span>
+          <Mono class="shrink-0">{props.id}</Mono>
+          <Show when={term().agent}><Badge variant="secondary" class="hidden font-mono text-[10.5px] sm:inline-flex">{agentOf(term().agent)}</Badge></Show>
         </div>
-        <Button variant="ghost" size="xs" onClick={() => act.term(id)} className="shrink-0 rounded-full px-2.5 whitespace-nowrap text-muted-foreground hover:text-foreground"><SquareTerminal />Terminal</Button>
+        <Button variant="ghost" size="xs" onClick={() => props.act.term(props.id)} class="shrink-0 rounded-full px-2.5 whitespace-nowrap text-muted-foreground hover:text-foreground"><SquareTerminal />Terminal</Button>
       </div>
 
-      <ScrollArea ref={view} className="min-h-0 flex-1">
-        <div className="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-3.5 px-4 py-5 lg:px-6">
-          {th ? (
-            <>
-              <Card data-goal className="flex min-w-0 flex-col gap-3 p-5">
-                <div className="flex min-w-0 flex-wrap items-center gap-2">
-                  <span className="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium text-dim"><Target className="size-3.5" />Goal</span>
-                  <Badge variant={TONE[statusLed(th.status)]} className="font-mono">{th.status}</Badge>
-                  <Mono className="min-w-0 truncate text-foreground/80">{th.thread}</Mono>
-                  <Mono className="ml-auto shrink-0 whitespace-nowrap">#{th.repo} · updated {age(th.updated, act.now)}</Mono>
-                </div>
-                <h2 className="text-[15.5px] leading-snug font-semibold tracking-tight break-words [overflow-wrap:anywhere]">{th.title ?? th.thread}</h2>
-                {intent?.body && <div className="min-w-0 text-muted-foreground"><Body e={intent} shown={intent.body} act={act} /></div>}
-              </Card>
-              <ol aria-label="Timeline" className="flex min-w-0 flex-col gap-3">
-                {events.filter((e) => e !== intent).map((e) => <Step key={e.id} e={e} th={th} open={e === open} act={act} />)}
-              </ol>
-            </>
-          ) : (
-            <Card data-process className="flex min-w-0 flex-col gap-3.5 p-4">
-              <div className="flex min-w-0 items-center gap-2">
-                <Dot led={termLed(term, new Map())} /><span className="min-w-0 truncate text-[15px] font-semibold tracking-tight">{term.name || term.address}</span>
-                <Badge className="font-mono">{term.state ?? "live"}</Badge>
+      <ScrollArea ref={(el) => (view = el)} class="min-h-0 flex-1">
+        <div class="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-3.5 px-4 py-5 lg:px-6">
+          <Show when={th()} fallback={
+            <Card data-process class="flex min-w-0 flex-col gap-3.5 p-4">
+              <div class="flex min-w-0 items-center gap-2">
+                <Dot led={termLed(term(), new Map())} /><span class="min-w-0 truncate text-[15px] font-semibold tracking-tight">{term().name || term().address}</span>
+                <Badge class="font-mono">{term().state ?? "live"}</Badge>
               </div>
-              <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[13px]">
-                {procRows.map(([k, v]) => [<dt key={k} className="font-mono text-xs leading-5 text-dim">{k}</dt>, <dd key={k + "v"} className="min-w-0 truncate font-mono text-xs leading-5" title={String(v)}>{String(v)}</dd>])}
+              <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1.5 text-[13px]">
+                <For each={procRows()}>{([k, v]) => <><dt class="font-mono text-xs leading-5 text-dim">{k}</dt><dd class="min-w-0 truncate font-mono text-xs leading-5" title={String(v)}>{String(v)}</dd></>}</For>
               </dl>
-              <p className="text-xs leading-relaxed text-muted-foreground">Runs on its own in Herdr Core, not bound to a Loomr thread. The box below types straight into its terminal; open Terminal for the raw screen.</p>
-              <Button variant="outline" size="sm" className="w-fit rounded-xl bg-background hover:bg-hover" onClick={() => act.term(term.address)}><SquareTerminal className="size-3.5" />Terminal</Button>
+              <p class="text-xs leading-relaxed text-muted-foreground">Runs on its own in Herdr Core, not bound to a Loomr thread. The box below types straight into its terminal; open Terminal for the raw screen.</p>
+              <Button variant="outline" size="sm" class="w-fit rounded-xl bg-background hover:bg-hover" onClick={() => props.act.term(term().address)}><SquareTerminal class="size-3.5" />Terminal</Button>
             </Card>
-          )}
+          }>
+            <Card data-goal class="flex min-w-0 flex-col gap-3 p-5">
+              <div class="flex min-w-0 flex-wrap items-center gap-2">
+                <span class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-xs font-medium text-dim"><Target class="size-3.5" />Goal</span>
+                <Badge variant={TONE[statusLed(th().status)]} class="font-mono">{th().status}</Badge>
+                <Mono class="min-w-0 truncate text-foreground/80">{th().thread}</Mono>
+                <Mono class="ml-auto shrink-0 whitespace-nowrap">#{th().repo} · updated {age(th().updated, props.act.now)}</Mono>
+              </div>
+              <h2 class="text-[15.5px] leading-snug font-semibold tracking-tight break-words [overflow-wrap:anywhere]">{th().title ?? th().thread}</h2>
+              <Show when={intent()?.body}><div class="min-w-0 text-muted-foreground"><Body e={intent()} shown={intent().body} act={props.act} /></div></Show>
+            </Card>
+            <ol aria-label="Timeline" class="flex min-w-0 flex-col gap-3">
+              <For each={events().filter((e) => e !== intent())} keyed={(e) => e.id}>{(e) => <Step e={e()} th={th()} open={e() === open()} act={props.act} />}</For>
+            </ol>
+          </Show>
         </div>
       </ScrollArea>
 
-      <div className="shrink-0 px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:px-6 lg:pb-4">
-        <Composer label={`Message ${term.name || id}`} placeholder={th ? `Reply to ${th.thread} · sent to the terminal and logged` : `Send to terminal ${id}`} onSend={(text) => (th ? act.send(th.thread, text) : act.sendTerm(id, text))} />
+      <div class="shrink-0 px-3 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:px-6 lg:pb-4">
+        <Composer label={"Message " + name()} placeholder={th() ? "Reply to " + th().thread + " · sent to the terminal and logged" : "Send to terminal " + props.id}
+          onSend={(text) => (th() ? props.act.send(th().thread, text) : props.act.sendTerm(props.id, text))} />
       </div>
     </section>
   );

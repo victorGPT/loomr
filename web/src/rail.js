@@ -1,4 +1,4 @@
-// Pure helpers for the left rail's Live tree: no React, no DOM, so bun test imports them.
+// Pure helpers for the left rail's Live tree: no framework, no DOM, so bun test imports them.
 // Every row reads as a human label (ORCH, a thread title, Session, Shell) plus its engine; the raw hc address
 // (t237, t2rb) only ever goes into the row's title tooltip.
 export const SHELLS = new Set(["zsh", "bash", "sh", "fish", "nu", "pwsh", "tmux"]);

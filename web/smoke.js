@@ -3,6 +3,8 @@
 // answers blocked cards (including long-copy options), snoozes 1d/3d with auto-rebound, quotes a thread into the ORCH composer,
 // filters Threads by search, quotes a message inline (hover Quote / selection pill → "Re" chip → a minimal Re [HH:MM] "anchor" — text send),
 // asserts zero horizontal overflow / zero right-edge clipping / zero bounding-box overlap at 1440px, 1080px, 1040px and 390px,
+// sticks the chat to the bottom only while the reader is there (a ↓ pill otherwise; each capsule and tab keeps its scroll),
+// grows the composer to ~5 lines then scrolls inside, shows a send at once (a failed one keeps an inline Retry),
 // opens light-first (Flockbook paper) even under a dark system, toggles light/dark themes, and fails on any console error or page error. Screenshots land in argv[2] (default /tmp/loomr-web-deliv-shots).
 // Chat: alpha has two live Herdr orchestrators (t1 agy, guarded; t2 claude), so the Chat tab reads /api/orch/list, polls
 // /api/orch/feed (ETag 304s) for the faked flockbook-modfeed rows, folds quiet chips, sends via /api/orch/send (hc send) and
@@ -111,8 +113,10 @@ const orchSend = (t, text) => {
   sends.push([t, text]);
   if (rows) rows.push({ id: "u" + n, k: "user", text, ts: n }, { id: "t" + n, k: "tools", ts: n, calls: [{ name: "Read" }] }, { id: "a" + n, k: "assistant", text: "收到：" + text, ts: n + 1 }, { id: "f" + n, k: "footer", text: "16:30 · Worked 3s · 1 tool" });
 };
+let failNextSend = false, expect502 = false; // set: the next hc send to an orchestrator fails once (an offline Herdr), so the inline Retry shows
 const hcExec = (hc) => async (cmd) => {
   if (cmd[0] === MODFEED) return modfeedCmd(cmd);
+  if (failNextSend && cmd[0] === "hc" && cmd[1] === "send" && ORCH_ROWS[cmd[2]]) { failNextSend = false; return { code: 1, stdout: "", stderr: "herdr-core is not running" }; }
   if (cmd[0] === "hc" && cmd[1] === "send" && cmd.length === 4 && ORCH_ROWS[cmd[2]]) orchSend(cmd[2], cmd[3]);
   return cmd[1] === "read" ? { code: 0, stdout: TERM, stderr: "" } : cmd[1] === "ls" ? { code: 0, stdout: JSON.stringify(hc), stderr: "" } : { code: 0, stdout: "", stderr: "" };
 };
@@ -194,13 +198,14 @@ const open = async ({ theme, url = base, ...opts }) => {
   const ctx = await browser.newContext({ deviceScaleFactor: 2, ...opts });
   if (theme) await ctx.addInitScript((m) => localStorage.setItem("loomr.theme", m), theme);
   const page = await ctx.newPage();
-  page.on("console", (m) => { if (m.type() === "error") errors.push("console: " + m.text()); });
+  // The one 502 the smoke provokes on purpose (a send while Herdr is down, then Retry) is the only expected error.
+  page.on("console", (m) => { if (m.type() === "error" && !(expect502 && /status of 502/.test(m.text()))) errors.push("console: " + m.text()); else if (m.type() === "error") expect502 = false; });
   page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
   page.on("response", (r) => { if (r.url().includes("/api/orch/feed")) feedStatus.push(r.status()); });
   await page.goto(url);
   return page;
 };
-// Polls a textarea's value: the quote lands one React commit after the click.
+// Polls a textarea's value: the quote lands one render after the click.
 const valueOf = async (loc, want) => {
   const end = Date.now() + 3000;
   let v = await loc.inputValue();
@@ -239,7 +244,7 @@ async function assertNoOverflow(page) {
     const doc = document.documentElement;
     if (doc.scrollWidth > doc.clientWidth + 1) issues.push(`document overflow ${doc.scrollWidth} > ${doc.clientWidth}`);
     const vw = window.innerWidth;
-    for (const vp of document.querySelectorAll("[data-radix-scroll-area-viewport]")) {
+    for (const vp of document.querySelectorAll("[data-scroll-viewport]")) {
       const r = vp.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) continue;
       if (vp.scrollWidth > vp.clientWidth + 1) issues.push(`scroll viewport overflow ${vp.scrollWidth} > ${vp.clientWidth}`);
@@ -249,7 +254,7 @@ async function assertNoOverflow(page) {
       if (r.width <= 0 || r.height <= 0) continue;
       if (el.scrollWidth > el.clientWidth + 1) issues.push(`${el.tagName} overflow ${el.scrollWidth} > ${el.clientWidth}`);
       if (r.right > vw + 1) issues.push(`${el.tagName} clipped past viewport right ${Math.round(r.right)} > ${vw}`);
-      const vp = el.closest("[data-radix-scroll-area-viewport]");
+      const vp = el.closest("[data-scroll-viewport]");
       if (vp) {
         const vr = vp.getBoundingClientRect();
         if (r.right > vr.right + 1) issues.push(`${el.tagName} clipped past column right ${Math.round(r.right)} > ${Math.round(vr.right)}`);
@@ -609,6 +614,115 @@ try {
     await page.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
     await chatPane.getByText("收到：截图前最后确认一下？").waitFor();
   });
+  // The chat viewport's scroll geometry: gap is the distance from the bottom edge.
+  const chatGeo = (p) => p.locator('section[aria-label="Orch chat"] [data-scroll-viewport]').evaluate((v) => ({ top: v.scrollTop, gap: v.scrollHeight - v.scrollTop - v.clientHeight, h: v.clientHeight }));
+  await step("sticky bottom + jump pill: new rows follow only at the bottom; reading back up is never pulled down, a ↓ pill jumps to the latest; each capsule keeps its scroll", async () => {
+    const vp = chatPane.locator("[data-scroll-viewport]");
+    const n0 = ORCH_ROWS.t1.length;
+    // Earlier steps scrolled messages into view (Quote, pictures): start from the latest.
+    await page.waitForFunction(() => { const v = document.querySelector('section[aria-label="Orch chat"] [data-scroll-viewport]'); return document.querySelector("[data-jump-bottom]") || v.scrollHeight - v.scrollTop - v.clientHeight < 4; });
+    if (await chatPane.locator("[data-jump-bottom]").count()) await chatPane.locator("[data-jump-bottom]").click();
+    await page.waitForFunction(() => { const v = document.querySelector('section[aria-label="Orch chat"] [data-scroll-viewport]'); return v.scrollHeight - v.scrollTop - v.clientHeight < 4; });
+    for (let i = 0; i < 14; i++) ORCH_ROWS.t1.push({ id: "fill" + i, k: "assistant", text: "滚动填充第 " + i + " 段：" + "这一段只为让对话足够长，好检验吸底与跳底。".repeat(4), ts: 100 + i });
+    await chatPane.getByText("滚动填充第 13 段").waitFor();
+    await page.waitForTimeout(300);
+    let g = await chatGeo(page);
+    if (g.gap > 4) throw new Error("new rows at the bottom did not follow: gap " + g.gap);
+    if (await chatPane.locator("[data-jump-bottom]").count()) throw new Error("jump pill shown while at the bottom");
+    await vp.hover();
+    await page.mouse.wheel(0, -2400);
+    await chatPane.locator("[data-jump-bottom]").waitFor();
+    await page.waitForTimeout(200);
+    const up = await chatGeo(page);
+    if (up.gap < 400) throw new Error("wheel up did not leave the bottom: gap " + up.gap);
+    ORCH_ROWS.t1.push({ id: "fill-late", k: "assistant", text: "上翻时到达的新消息：不应把人拽回底部", ts: 200 });
+    await chatPane.getByText("上翻时到达的新消息").waitFor();
+    await page.waitForTimeout(500);
+    g = await chatGeo(page);
+    if (Math.abs(g.top - up.top) > 2) throw new Error("a new row pulled the reader down: " + up.top + " → " + g.top);
+    await chatPane.locator("[data-jump-bottom]").waitFor();
+    const pill = await chatPane.locator("[data-jump-bottom]").boundingBox(), box = await vp.boundingBox();
+    if (pill.x + pill.width > box.x + box.width || pill.y + pill.height > box.y + box.height || pill.x < box.x + box.width / 2) throw new Error("jump pill not at the viewport's bottom right");
+    if ((await chatPane.locator("[data-jump-bottom]").getAttribute("aria-label")) !== "Jump to latest") throw new Error("jump pill unlabeled");
+    await chatPane.locator("[data-jump-bottom]").click();
+    await chatPane.locator("[data-jump-bottom]").waitFor({ state: "detached" });
+    await page.waitForFunction(() => { const v = document.querySelector('section[aria-label="Orch chat"] [data-scroll-viewport]'); return v.scrollHeight - v.scrollTop - v.clientHeight < 4; });
+    // Scroll memory: read t1 halfway up, visit t2 (its own position: the bottom), come back to the same place.
+    await vp.hover();
+    await page.mouse.wheel(0, -900);
+    await chatPane.locator("[data-jump-bottom]").waitFor();
+    await page.waitForTimeout(250);
+    const kept = await chatGeo(page);
+    await chatPane.locator('[data-orch-pick="t2"]').click();
+    await chatPane.getByText("t2 的独立会话").waitFor();
+    await page.waitForTimeout(300);
+    if ((await chatGeo(page)).gap > 4) throw new Error("t2 did not open at its latest message");
+    await chatPane.locator('[data-orch-pick="t1"]').click();
+    await chatPane.getByText("上翻时到达的新消息").waitFor();
+    await page.waitForFunction((top) => Math.abs(document.querySelector('section[aria-label="Orch chat"] [data-scroll-viewport]').scrollTop - top) <= 2, kept.top, { timeout: 5000 })
+      .catch(async () => { throw new Error("t1 scroll not restored: " + kept.top + " → " + (await chatGeo(page)).top); });
+    await chatPane.locator("[data-jump-bottom]").waitFor();
+    await chatPane.locator("[data-jump-bottom]").click();
+    await chatPane.locator("[data-jump-bottom]").waitFor({ state: "detached" });
+    // The Inbox | Threads column keeps its own position per tab.
+    const board = page.locator('[role="tabpanel"]').locator("xpath=..");
+    await page.getByRole("tab", { name: /Threads/ }).click();
+    await page.locator('[data-deliverable-group="inProgress"]').waitFor();
+    const room = await board.evaluate((v) => v.scrollHeight - v.clientHeight);
+    if (room > 40) {
+      await board.evaluate((v) => v.scrollTo({ top: 40 }));
+      await page.waitForTimeout(150);
+      await page.getByRole("tab", { name: /Inbox/ }).click();
+      await page.locator("[data-pending-card]").first().waitFor();
+      await page.getByRole("tab", { name: /Threads/ }).click();
+      await page.waitForFunction(() => Math.abs(document.querySelector('[role="tabpanel"]').parentElement.scrollTop - 40) <= 2, null, { timeout: 5000 });
+    }
+    await page.getByRole("tab", { name: /Inbox/ }).click();
+    ORCH_ROWS.t1.splice(n0);
+    await chatPane.getByText("滚动填充第 0 段").waitFor({ state: "detached" });
+  });
+  await step("optimistic send: the bubble shows at once; a failed send stays with an inline Retry that delivers it", async () => {
+    failNextSend = true; expect502 = true;
+    const text = "这条第一次会发送失败";
+    await page.getByLabel("Ask Orch").fill(text);
+    await page.keyboard.press("Enter");
+    const bubble = chatPane.locator('[data-row="user"][data-pending="true"]').filter({ hasText: text });
+    await bubble.waitFor({ timeout: 1000 });
+    await bubble.locator("[data-send-failed]").waitFor();
+    await bubble.getByText("Not delivered").waitFor();
+    if ((await page.getByLabel("Ask Orch").inputValue()) !== "") throw new Error("composer kept the text of an optimistic send");
+    await bubble.locator("[data-retry]").click();
+    await chatPane.getByText("收到：" + text).waitFor();
+    await chatPane.locator("[data-send-failed]").waitFor({ state: "detached" });
+    if (await chatPane.locator('[data-pending="true"]').count()) throw new Error("a pending bubble is left behind after Retry");
+    if (JSON.stringify(sends.at(-1)) !== JSON.stringify(["t1", text])) throw new Error("Retry sent " + JSON.stringify(sends.at(-1)));
+  });
+  await step("auto-grow composer: grows smoothly with each line up to ~5 lines, then scrolls inside; a send resets it and lands at the bottom", async () => {
+    const ta = page.getByLabel("Ask Orch");
+    const geo = () => ta.evaluate((el) => ({ h: el.offsetHeight, sh: el.scrollHeight, ch: el.clientHeight, oy: getComputedStyle(el).overflowY }));
+    await ta.fill("");
+    await page.waitForTimeout(250);
+    const h0 = (await geo()).h;
+    await ta.fill("第一行\n第二行\n第三行");
+    await page.waitForTimeout(350);
+    const h3 = (await geo()).h;
+    if (h3 < h0 + 30) throw new Error("composer did not grow for 3 lines: " + h0 + " → " + h3);
+    if ((await geo()).oy !== "hidden") throw new Error("3 lines should not scroll inside");
+    await ta.fill(Array.from({ length: 12 }, (_, i) => "第 " + (i + 1) + " 行").join("\n"));
+    await page.waitForTimeout(350);
+    const big = await geo();
+    if (big.h > 140 || big.h < h3 + 20) throw new Error("composer cap is ~5 lines (≤140px), got " + big.h);
+    if (big.sh <= big.ch + 20 || big.oy !== "auto") throw new Error("past the cap the text should scroll inside: " + JSON.stringify(big));
+    await assertNoOverflow(page);
+    await page.keyboard.press("Enter");
+    await chatPane.getByText("收到：第 1 行").waitFor();
+    await page.waitForTimeout(350);
+
+    const after = (await geo()).h;
+    if (Math.abs(after - h0) > 2) throw new Error("composer did not reset after send: " + h0 + " → " + after);
+    if ((await chatGeo(page)).gap > 96) throw new Error("own send did not land at the bottom");
+    if (JSON.stringify(sends.at(-1)) !== JSON.stringify(["t1", Array.from({ length: 12 }, (_, i) => "第 " + (i + 1) + " 行").join("\n")])) throw new Error("multi-line send got " + JSON.stringify(sends.at(-1)));
+  });
   await step("light-first: a dark system still opens Flockbook paper, the header toggle switches to dark", async () => {
     const isDark = () => page.evaluate(() => document.documentElement.classList.contains("dark"));
     if (await isDark()) throw new Error("opened .dark under a dark system");
@@ -798,7 +912,7 @@ try {
     const [pr, pg, pb] = (permColor.match(/[\d.]+/g) ?? []).map(Number);
     if (!(pr > 150 && pr > pg * 1.5 && pr > pb * 1.2) && !/oklch\(0\.(6|7)\d* 0\.[12]\d* (1[0-9]|[0-9])\./.test(permColor)) throw new Error("terminal-blocked badge is not red/amber: " + permColor);
     if ((await active.locator('[data-stream-card="WEB-UI"] [data-task-status]').innerText()).trim() !== "Live") throw new Error("a working terminal should stay Live");
-    await page.locator('[data-deliverable-group="inProgress"]').evaluate((el) => el.closest("[data-radix-scroll-area-viewport]").scrollTo(0, 0));
+    await page.locator('[data-deliverable-group="inProgress"]').evaluate((el) => el.closest("[data-scroll-viewport]").scrollTo(0, 0));
     await page.mouse.move(0, 0);
     await page.screenshot({ path: join(out, "desktop-compact-threads.png") });
     // Clicking a row opens the full card in place; clicking its head again folds it back.
@@ -835,7 +949,7 @@ try {
     await histCard.locator("[data-stream-latest]").getByText("前十明星候选页做完了").waitFor();
     await assertNoOverflow(page);
     await page.getByPlaceholder("Search threads…").scrollIntoViewIfNeeded();
-    await page.locator('[data-deliverable-group="inProgress"]').evaluate((el) => el.closest("[data-radix-scroll-area-viewport]").scrollTo(0, 0));
+    await page.locator('[data-deliverable-group="inProgress"]').evaluate((el) => el.closest("[data-scroll-viewport]").scrollTo(0, 0));
     await page.mouse.move(0, 0);
     await page.waitForTimeout(4200);
     await page.screenshot({ path: join(out, "desktop-deliverables.png") });

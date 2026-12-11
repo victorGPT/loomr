@@ -1,4 +1,4 @@
-// Pure (no React) so tests/serve.test.js can drive it with a fake Storage.
+// Pure (no framework) so tests/serve.test.js can drive it with a fake Storage.
 import { pruneSnooze, setSnoozeEntry } from "../../mods/spec01-panel/panel.js";
 
 // Snooze lives in localStorage under one key, the same {thread: untilMs} map Herdr keeps in snooze.json.
