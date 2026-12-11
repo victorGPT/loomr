@@ -1429,14 +1429,15 @@ test("journal: verify, withdraw, supersede and prune append one deterministic li
   expect((await feed(blocked, ["withdraw", "T", "x"])).code).toBe(0);
 });
 
-test("skills: both SKILL.md stay short, share the launch prompt's axis verbatim, and carry the deliverable, IDLE and --url rules", async () => {
+test("skills: both SKILL.md stay short, share the launch prompt's axis verbatim, carry the deliverable, exception, WIP, low-water and --url rules, and name no model ID", async () => {
   const { firstPrompt } = await import("../cli/launch.js");
   const read = (n) => readFileSync(join(import.meta.dir, "../skills", n, "SKILL.md"), "utf8");
   const orch = read("orchestrator"), worker = read("loomr"), axis = firstPrompt("T", "").split("\n")[1];
-  expect(orch.trimEnd().split("\n").length).toBeLessThanOrEqual(34);
+  expect(orch.trimEnd().split("\n").length).toBeLessThanOrEqual(32);
   expect(worker.trimEnd().split("\n").length).toBeLessThanOrEqual(26);
   for (const s of [orch, worker]) expect(s).toContain("> " + axis);
-  for (const k of ["管边界，不管过程", "决策分级", "人类关心的交付物", "--parent", "IDLE", "withdraw", "journal/YYYY-MM.md"]) expect(orch).toContain(k);
+  for (const k of ["管边界，不管过程", "Mission Command", "决策分级", "Management by Exception", "实验", "审美偏好", "人类关心的交付物", "--parent", "WIP Limit", "IDLE", "withdraw", "用户指定永远优先", "/compact", "低水位", "journal/YYYY-MM.md"]) expect(orch).toContain(k);
+  expect(orch).not.toMatch(/gemini|opus|sonnet|gpt-|neon/i);
   for (const k of ["--url", "人话结论", "PR"]) expect(worker).toContain(k);
 });
 
