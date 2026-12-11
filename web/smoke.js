@@ -2,10 +2,11 @@
 // renders the Inbox | Threads workbench (Chat | Inbox | Threads on a phone, no OKR tab), streams a chat turn, peeks a terminal,
 // answers blocked cards (including long-copy options), snoozes 1d/3d with auto-rebound, quotes a thread into the ORCH composer,
 // filters Threads by search, quotes a message inline (hover Quote / selection pill → "Re" chip → a minimal Re [HH:MM] "anchor" — text send),
-// asserts zero horizontal overflow / zero right-edge clipping / zero bounding-box overlap at 1440px, 1080px, 1040px and 390px,
+// asserts zero horizontal overflow / zero right-edge clipping / zero bounding-box overlap at 1440px, 1280px, 1080px, 1040px, 390px, 375px, 360px and 320px,
+// card footers whole inside their cards, and paper-and-ink only (no blue anywhere; a tiny red / green status dot is the one hue),
 // sticks the chat to the bottom only while the reader is there (a ↓ pill otherwise; each capsule and tab keeps its scroll),
 // grows the composer to ~5 lines then scrolls inside, shows a send at once (a failed one keeps an inline Retry),
-// opens light-first (Flockbook paper) even under a dark system, toggles light/dark themes, and fails on any console error or page error. Screenshots land in argv[2] (default /tmp/loomr-web-deliv-shots).
+// opens light-first (neutral paper canvas, white sheet) even under a dark system, toggles light/dark themes, and fails on any console error or page error. Screenshots land in argv[2] (default /tmp/loomr-web-deliv-shots).
 // Chat: alpha has two live Herdr orchestrators (t1 agy, guarded; t2 claude), so the Chat tab reads /api/orch/list, polls
 // /api/orch/feed (ETag 304s) for the faked flockbook-modfeed rows, folds quiet chips, sends via /api/orch/send (hc send) and
 // switches capsules; a second server whose hc lists no orchestrator proves the fallback to the local /api/chat/* session.
@@ -321,7 +322,12 @@ async function assertLongDecisionGeometry(page, threadId) {
       if (o.scrollHeight > o.clientHeight + 2) issues.push(`option ${i} text overflows height (${o.scrollHeight} > ${o.clientHeight})`);
       if (o.scrollWidth > o.clientWidth + 2) issues.push(`option ${i} text overflows width (${o.scrollWidth} > ${o.clientWidth})`);
       if (r.height < 40) issues.push(`long option ${i} looks cramped/clipped (${Math.round(r.height)}px)`);
-      const badge = o.querySelector("span:last-child");
+      const badge = o.querySelector(".opt-tag");
+      if (o.dataset.recommended === "true" && (!badge || badge.textContent.trim() !== "Recommended")) issues.push(`recommended option ${i} lost its Recommended label`);
+      if (o.dataset.recommended === "true" && badge) {
+        const lbl = o.querySelector(".opt-lbl").getBoundingClientRect(), b = badge.getBoundingClientRect(), room = o.querySelector(".opt-text").getBoundingClientRect().width;
+        if (lbl.height < 24 && lbl.width + b.width + 12 <= room && b.top > lbl.top + 4) issues.push(`short recommended option ${i} pushed Recommended to its own line though it fits`);
+      }
       if (o.dataset.recommended === "true" && badge && badge.getBoundingClientRect().height > 24) {
         issues.push(`recommended badge wrapped (${Math.round(badge.getBoundingClientRect().height)}px)`);
       }
@@ -335,6 +341,72 @@ async function assertLongDecisionGeometry(page, threadId) {
   });
   if (bad.length) throw new Error(bad.join("; "));
 }
+
+// Ink only: every rendered colour is a grey step (paper, ink, hairlines); the one hue allowed is a tiny red / green status dot.
+// Each computed colour is normalised through a 1×1 canvas (so oklch / color-mix / rgba all compare the same way).
+async function assertInkOnly(page, where = "") {
+  const bad = await page.evaluate(() => {
+    const cv = document.createElement("canvas"); cv.width = cv.height = 1;
+    const cx = cv.getContext("2d", { willReadFrequently: true });
+    const rgba = (c) => { cx.clearRect(0, 0, 1, 1); cx.fillStyle = "#000"; cx.fillStyle = c; cx.fillRect(0, 0, 1, 1); return [...cx.getImageData(0, 0, 1, 1).data]; };
+    const COLOR = /(rgba?\([^)]*\)|oklch\([^)]*\)|oklab\([^)]*\)|color\([^)]*\)|#[0-9a-f]{3,8}\b)/gi;
+    const hueOf = ([r, g, b]) => { const mx = Math.max(r, g, b), mn = Math.min(r, g, b), d = mx - mn; if (!d) return 0; const h = mx === r ? ((g - b) / d) % 6 : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; return (h * 60 + 360) % 360; };
+    const issues = new Set();
+    const DOT = ".dot, .tl-dot";
+    for (const el of document.querySelectorAll("body *")) {
+      if (el.closest("img, picture, video, canvas, [data-pics] button, [data-attachment]")) continue;
+      const cs = getComputedStyle(el);
+      if (cs.display === "none" || cs.visibility === "hidden") continue;
+      const props = [["color", cs.color], ["background", cs.backgroundColor], ["shadow", cs.boxShadow]];
+      for (const side of ["Top", "Right", "Bottom", "Left"]) if (parseFloat(cs["border" + side + "Width"]) > 0) props.push(["border", cs["border" + side + "Color"]]);
+      if (cs.outlineStyle !== "none" && parseFloat(cs.outlineWidth) > 0) props.push(["outline", cs.outlineColor]);
+      if (cs.textDecorationLine !== "none") props.push(["decoration", cs.textDecorationColor]);
+      if (el instanceof SVGElement) props.push(["fill", cs.fill], ["stroke", cs.stroke]);
+      for (const [prop, value] of props) {
+        for (const c of String(value ?? "").match(COLOR) ?? []) {
+          const [r, g, b, a] = rgba(c), spread = Math.max(r, g, b) - Math.min(r, g, b);
+          if (a < 26 || spread <= 24) continue;
+          const hue = hueOf([r, g, b]), blue = hue >= 170 && hue <= 290;
+          const dot = prop === "background" && el.matches(DOT) && !blue && el.getBoundingClientRect().width <= 10;
+          if (dot) continue;
+          const name = el.tagName.toLowerCase() + (el.className && typeof el.className === "string" ? "." + el.className.trim().split(/\s+/).slice(0, 3).join(".") : "");
+          issues.add((blue ? "BLUE " : "hue ") + prop + " " + c + " on " + name);
+        }
+      }
+    }
+    return [...issues].slice(0, 12);
+  });
+  if (bad.length) throw new Error("colour beyond paper/ink" + (where ? " (" + where + ")" : "") + ": " + bad.join("; "));
+}
+
+// Card footers (@term, Quote, Snooze, N events) sit whole inside their card: no clipping past its edges, no overlap, one line each.
+async function assertCardFoot(page) {
+  const bad = await page.evaluate(() => {
+    const issues = [];
+    for (const foot of document.querySelectorAll("[data-pending-actions], [data-card-foot]")) {
+      const card = foot.closest("[data-pending-card], [data-stream-card]");
+      const fr = foot.getBoundingClientRect();
+      if (!card || fr.width <= 0) continue;
+      const cr = card.getBoundingClientRect();
+      if (fr.left < cr.left - 1 || fr.right > cr.right + 1 || fr.bottom > cr.bottom + 1) issues.push("footer escapes its card " + (card.dataset.pendingCard || card.dataset.streamCard));
+      const kids = [...foot.querySelectorAll(":scope button, :scope a, :scope [data-verified-mark]")].filter((k) => !k.closest('[role="menu"]')).map((k) => [k, k.getBoundingClientRect()]).filter(([, r]) => r.width > 0);
+      kids.forEach(([k, r], i) => {
+        if (r.left < cr.left - 1 || r.right > cr.right + 1) issues.push("footer control clipped: " + k.textContent.trim());
+        if (r.height > 42) issues.push("footer control wrapped: " + k.textContent.trim() + " " + Math.round(r.height) + "px");
+        if (k.scrollWidth > k.clientWidth + 1) issues.push("footer control text cut: " + k.textContent.trim());
+        for (const [k2, b] of kids.slice(i + 1)) if (!k.contains(k2) && !k2.contains(k) && r.left < b.right - 1 && r.right > b.left + 1 && r.top < b.bottom - 1 && r.bottom > b.top + 1) issues.push("footer controls overlap: " + k.textContent.trim() + " / " + k2.textContent.trim());
+      });
+      for (const menu of foot.querySelectorAll('[role="menu"]')) {
+        const mr = menu.getBoundingClientRect();
+        if (mr.right > window.innerWidth + 1 || mr.left < -1) issues.push("snooze menu leaves the viewport");
+      }
+    }
+    return issues;
+  });
+  if (bad.length) throw new Error(bad.join("; "));
+}
+
+const chroma = (c) => { const [r, g, b] = (String(c).match(/[\d.]+/g) ?? []).map(Number); return (Math.max(r, g, b) - Math.min(r, g, b)) / 255; };
 
 try {
   const page = await open({ viewport: { width: 1440, height: 900 }, colorScheme: "dark" });
@@ -360,12 +432,18 @@ try {
     await assertNoOverflow(page);
     await assertSingleLineChrome(page);
     await assertLongDecisionGeometry(page, "WEB-GPU");
+    await assertCardFoot(page);
+    await assertInkOnly(page, "1440 dark inbox");
   });
   const chatPane = page.locator('section[aria-label="Orch chat"]');
   await step("Chat connects to alpha's live Herdr orchestrators: guarded t1 first, ORCH · agy #1 / ORCH · claude / ORCH · agy #2 capsules (raw tXXX only in tooltips and the placeholder free of it), no claude|agy + New", async () => {
     await page.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
-    const caps = (await chatPane.getByRole("radiogroup", { name: "Live orchestrator" }).getByRole("radio").allInnerTexts()).map((t) => t.trim());
+    const radios = chatPane.getByRole("radiogroup", { name: "Live orchestrator" }).getByRole("radio");
+    const caps = await radios.evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
     if (caps.join("|") !== "ORCH · agy #1|ORCH · claude|ORCH · agy #2") throw new Error("capsules are " + caps.join("|"));
+    const engines = (await radios.allInnerTexts()).map((t) => t.trim());
+    if (engines.join("|") !== "agy #1|claude|agy #2") throw new Error("capsule faces read " + engines.join("|") + " (the header already says / ORCH)");
+    if ((await chatPane.locator(":scope > div").first().innerText()).replace(/\s+/g, " ").indexOf("/ ORCH") < 0) throw new Error("chat crumb lost its / ORCH");
     if ((await chatPane.getByRole("radio", { name: "ORCH · agy #1" }).getAttribute("aria-checked")) !== "true") throw new Error("t1 not picked");
     const tips = await chatPane.getByRole("radiogroup", { name: "Live orchestrator" }).getByRole("radio").evaluateAll((els) => els.map((e) => e.dataset.orchPick + "=" + (e.getAttribute("title") ?? "")));
     for (const tip of tips) { const [t, title] = tip.split("="); if (!title.startsWith(t + " ")) throw new Error("capsule " + t + " lost its address tooltip: " + title); }
@@ -726,8 +804,9 @@ try {
   await step("light-first: a dark system still opens Flockbook paper, the header toggle switches to dark", async () => {
     const isDark = () => page.evaluate(() => document.documentElement.classList.contains("dark"));
     if (await isDark()) throw new Error("opened .dark under a dark system");
-    const bg = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
-    if (bg !== "rgb(255, 255, 255)") throw new Error("paper background is " + bg);
+    const [bg, sheet] = await page.evaluate(() => [getComputedStyle(document.body).backgroundColor, getComputedStyle(document.querySelector("main")).backgroundColor]);
+    if (bg !== "rgb(244, 244, 244)") throw new Error("paper canvas is " + bg);
+    if (sheet !== "rgb(255, 255, 255)") throw new Error("the chat sheet is " + sheet);
     await page.getByLabel("Dark mode").click();
     if (!(await isDark())) throw new Error("no .dark after the toggle");
   });
@@ -840,12 +919,16 @@ try {
   await step("Inbox 1d / 3d persist to localStorage, hide the card, and Threads Snoozed can Unsnooze them", async () => {
     const before = await badge();
     const t0 = Date.now();
+    await page.locator('[data-pending-card="WEB-DIST"] [data-snooze-menu]').click();
+    await page.locator('[data-pending-card="WEB-DIST"] [role="menu"]').waitFor();
+    await assertCardFoot(page);
     await page.locator('[data-pending-card="WEB-DIST"] [data-snooze="1d"]').click();
     await page.locator('[data-pending-card="WEB-DIST"]').waitFor({ state: "detached" });
     await page.getByText(/Snoozed 1d → /).waitFor();
     const s1 = await snoozeOf();
     if (Math.abs(s1["WEB-DIST"] - (t0 + 86400000)) > 10000) throw new Error("1d stored " + s1["WEB-DIST"]);
     if ((await badge()) === before) throw new Error("Inbox count did not drop: " + before);
+    await page.locator('[data-pending-card="WEB-GPU"] [data-snooze-menu]').click();
     await page.locator('[data-pending-card="WEB-GPU"] [data-snooze="3d"]').click();
     await page.locator('[data-pending-card="WEB-GPU"]').waitFor({ state: "detached" });
     const s3 = await snoozeOf();
@@ -901,16 +984,18 @@ try {
     if ((await recent.locator('[data-compact="row"]').count()) !== 5) throw new Error("Recent rows should all be compact by default");
     if (await recent.locator("[data-cite], [data-pin], [data-stream-latest], [data-history-toggle], [data-unsnooze]").count()) throw new Error("compact rows leak body/links/actions");
     for (const h of await recent.locator('[data-compact="row"]').evaluateAll((els) => els.map((e) => e.getBoundingClientRect().height))) if (h > 48) throw new Error("compact row is not one line: " + h + "px");
-    const titleClip = await recent.locator('[data-compact-row="WEB-HIST"] span').first().evaluate((el) => ({ ws: getComputedStyle(el).whiteSpace, of: getComputedStyle(el).textOverflow }));
+    const titleClip = await recent.locator('[data-compact-row="WEB-HIST"] [data-row-title]').evaluate((el) => ({ ws: getComputedStyle(el).whiteSpace, of: getComputedStyle(el).textOverflow }));
     if (titleClip.ws !== "nowrap" || titleClip.of !== "ellipsis") throw new Error("compact title should truncate on one line: " + JSON.stringify(titleClip));
     // Active keeps full cards; a worker whose terminal hc reports blocked badges a loud Blocked instead of Live.
     const active = page.locator('[data-deliverable-group="inProgress"]');
     if (await active.locator('[data-compact="row"]').count()) throw new Error("Active must not fold to rows");
     const perm = active.locator('[data-stream-card="WEB-PERM"] [data-terminal-blocked="t6"]');
     if ((await perm.innerText()).trim() !== "Blocked") throw new Error("terminal-blocked badge reads " + (await perm.innerText()));
-    const permColor = await perm.evaluate((el) => getComputedStyle(el).color);
-    const [pr, pg, pb] = (permColor.match(/[\d.]+/g) ?? []).map(Number);
-    if (!(pr > 150 && pr > pg * 1.5 && pr > pb * 1.2) && !/oklch\(0\.(6|7)\d* 0\.[12]\d* (1[0-9]|[0-9])\./.test(permColor)) throw new Error("terminal-blocked badge is not red/amber: " + permColor);
+    const permDot = await perm.evaluate((el) => { const d = el.parentElement.querySelector(".dot"); return d ? getComputedStyle(d).backgroundColor : ""; });
+    const [pr, pg, pb] = (permDot.match(/[\d.]+/g) ?? []).map(Number);
+    if (!(pr > 150 && pr > pg * 1.5 && pr > pb * 1.2)) throw new Error("terminal-blocked status dot is not red: " + permDot);
+    const permInk = await perm.evaluate((el) => [getComputedStyle(el).color, getComputedStyle(el).fontWeight]);
+    if (chroma(permInk[0]) > 0.06 || Number(permInk[1]) < 500) throw new Error("terminal-blocked label should be weighted ink, not colour: " + permInk.join(" "));
     if ((await active.locator('[data-stream-card="WEB-UI"] [data-task-status]').innerText()).trim() !== "Live") throw new Error("a working terminal should stay Live");
     await page.locator('[data-deliverable-group="inProgress"]').evaluate((el) => el.closest("[data-scroll-viewport]").scrollTo(0, 0));
     await page.mouse.move(0, 0);
@@ -1002,6 +1087,8 @@ try {
   });
   await step("Threads tab light: zero clipping", async () => {
     await assertNoOverflow(page);
+    await assertCardFoot(page);
+    await assertInkOnly(page, "1440 light threads");
     await page.mouse.move(0, 0);
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(out, "desktop-light-deliverables.png") });
@@ -1009,13 +1096,18 @@ try {
   await step("Pending tab light: long options zero overlap", async () => {
     await page.getByRole("tab", { name: /Inbox/ }).click();
     await assertLongDecisionGeometry(page, "WEB-GPU");
+    await assertLongDecisionGeometry(page, "WEB-DIST");
     await assertNoOverflow(page);
+    await assertCardFoot(page);
+    await page.waitForTimeout(300);
+    await assertInkOnly(page, "1440 light inbox");
     await page.screenshot({ path: join(out, "desktop-light-pending.png") });
   });
   await step("light WorkerView renders the same GUI timeline", async () => {
     await page.locator('[data-terminal="t9"]').click();
     await page.locator('section[data-worker="t9"] [data-kind="evidence"]').waitFor();
     await assertNoOverflow(page);
+    await assertInkOnly(page, "1440 light worker");
     await page.mouse.move(0, 0);
     await page.waitForTimeout(300);
     await page.screenshot({ path: join(out, "desktop-light-worker-gui.png") });
@@ -1046,6 +1138,7 @@ try {
     await assertNoOverflow(lapDark);
     await assertSingleLineChrome(lapDark);
     await assertLongDecisionGeometry(lapDark, "WEB-GPU");
+    await assertLongDecisionGeometry(lapDark, "WEB-DIST");
     await lapDark.mouse.move(0, 0);
     await lapDark.screenshot({ path: join(out, "laptop-1080-dark-pending.png") });
   });
@@ -1070,6 +1163,7 @@ try {
     await lapDark.locator('[data-terminal="t9"]').click();
     await lapDark.locator('section[data-worker="t9"] [data-kind="evidence"]').waitFor();
     await assertNoOverflow(lapDark);
+    await assertInkOnly(lapDark, "1080 dark worker");
     await lapDark.screenshot({ path: join(out, "laptop-1080-dark-worker.png") });
   });
 
@@ -1102,6 +1196,42 @@ try {
     await assertSingleLineChrome(mid);
   });
 
+  for (const w of [375, 360, 320]) {
+    await step(`phone ${w}px Inbox, Threads and the workspace drawer: zero overflow, long options whole (Recommended kept), footers inside their cards, paper and ink only`, async () => {
+      const p = await open({ viewport: { width: w, height: 760 }, colorScheme: "light", isMobile: true, hasTouch: true });
+      const names = (await p.getByRole("tab").allInnerTexts()).map((t) => t.replace(/\d+/g, "").trim());
+      if (names.join("|") !== "Chat|Inbox|Threads") throw new Error(w + "px tabs are " + names.join("|"));
+      await p.getByRole("tab", { name: /Inbox/ }).click();
+      await p.locator('[data-pending-card="WEB-GPU"]').waitFor();
+      await settle(p);
+      await assertNoOverflow(p);
+      await assertSingleLineChrome(p);
+      await assertLongDecisionGeometry(p, "WEB-GPU");
+      if ((await p.locator('[data-pending-card="WEB-GPU"] [data-recommended="true"]').innerText()).indexOf("Recommended") < 0) throw new Error(w + "px dropped the Recommended label");
+      await assertCardFoot(p);
+      await assertInkOnly(p, w + " inbox");
+      await p.locator('[data-pending-card="WEB-DIST"] [data-snooze-menu]').click();
+      await assertCardFoot(p);
+      await p.keyboard.press("Escape");
+      if (w === 320) await p.screenshot({ path: join(out, "phone-320-inbox.png") });
+      await p.getByRole("tab", { name: /Threads/ }).click();
+      await p.locator('[data-deliverable-group="inProgress"]').waitFor();
+      await settle(p);
+      await assertNoOverflow(p);
+      await assertCardFoot(p);
+      await assertInkOnly(p, w + " threads");
+      if (w === 320) await p.screenshot({ path: join(out, "phone-320-threads.png") });
+      await p.getByLabel("Open workspaces").click();
+      await p.locator('[role="dialog"] [data-orchestrator]').waitFor();
+      await assertNoOverflow(p);
+      await assertInkOnly(p, w + " drawer");
+      await p.waitForTimeout(400);
+      if (w === 320) await p.screenshot({ path: join(out, "phone-320-drawer.png") });
+      await p.keyboard.press("Escape");
+      await p.locator('[role="dialog"]').waitFor({ state: "detached" });
+      await p.close();
+    });
+  }
   const phone = await open({ viewport: { width: 390, height: 844 }, colorScheme: "light", isMobile: true, hasTouch: true });
   await step("phone 390px: 3 tabs (Chat | Inbox | Threads), Quote jumps back to Chat, zero overflow, long options geometry, drawer, and answers blocked cards", async () => {
     const names = (await phone.getByRole("tab").allInnerTexts()).map((t) => t.replace(/\d+/g, "").trim());
@@ -1119,6 +1249,8 @@ try {
     await phone.locator('[data-pending-card="WEB-GPU"]').getByText("向量模型要不要上常驻 GPU").waitFor();
     await assertNoOverflow(phone);
     await assertLongDecisionGeometry(phone, "WEB-GPU");
+    await assertCardFoot(phone);
+    await assertInkOnly(phone, "390 inbox");
     await phone.evaluate(() => document.activeElement?.blur());
     await settle(phone);
     await phone.screenshot({ path: join(out, "phone-light.png") });

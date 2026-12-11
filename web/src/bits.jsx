@@ -2,7 +2,7 @@ import { For, Show, createSignal, omit, untrack } from "solid-js";
 import { micromark } from "micromark";
 import { gfm, gfmHtml } from "micromark-extension-gfm";
 import { ChevronDown, ChevronUp, CornerDownLeft, SquareTerminal } from "./icons.jsx";
-import { Button, Input, cn } from "./ui.jsx";
+import { cn } from "./ui.jsx";
 
 const TERM_RE = /^[a-zA-Z0-9_-]{1,32}$/;
 const displayLen = (s) => [...String(s ?? "")].reduce((n, ch) => n + (ch.charCodeAt(0) > 0x2ff ? 2 : 1), 0);
@@ -27,36 +27,32 @@ export const Mono = (props) => {
 };
 export const Count = (props) => (
   <Show when={props.n}>
-    <span class={cn("inline-flex h-4 min-w-4 shrink-0 items-center justify-center rounded-full px-1 font-mono text-[10px] leading-none font-medium tabular-nums",
-      props.alert ? "bg-rose-500/12 text-rose-600 dark:text-rose-400" : "bg-foreground/[0.06] text-muted-foreground")}>{props.n}</span>
+    <span class={cn("inline-flex shrink-0 items-center gap-1.5 text-[12px] leading-none tabular-nums", props.alert ? "font-semibold text-ink" : "font-medium text-ink-3")}>
+      <Show when={props.alert}><span class="dot red" /></Show>{props.n}
+    </span>
   </Show>
 );
 
 // Herdr's dim @terminal text: no frame, a soft fill only on hover.
-const TERM_CLS = "inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg px-1.5 font-mono text-[11px] leading-none text-dim";
+const TERM_CLS = "term-link";
 export const TermBadge = (props) => (
   <Show when={TERM_RE.test(props.id ?? "")} fallback={<span class={TERM_CLS}>{props.prefix ?? ""}{props.id}</span>}>
-    <button type="button" title="Peek terminal" onClick={() => props.onPeek(props.id)} class={cn(TERM_CLS, "cursor-pointer transition-colors hover:bg-muted hover:text-foreground max-lg:h-8")}>
-      <SquareTerminal class="size-3 shrink-0" />{props.prefix ?? ""}{props.id}
+    <button type="button" title="Peek terminal" onClick={() => props.onPeek(props.id)} class={cn(TERM_CLS, props.class)}>
+      <SquareTerminal />{props.prefix ?? ""}{props.id}
     </button>
   </Show>
 );
 
+// A radio per option, the label always whole: "Recommended" sits at the line end when the label is short and wraps under it when long.
 export function DecisionOptions(props) {
-  const twoCol = () => props.choices?.length === 2 && props.choices.every((c) => displayLen(c.label) <= 16);
   return (
     <Show when={props.choices?.length}>
-      <div data-decision-options class={cn("grid min-w-0 gap-2", twoCol() ? "grid-cols-2" : "grid-cols-1")}>
+      <div data-decision-options class={cn("opts", props.class)}>
         <For each={props.choices}>{(c) => (
           <button type="button" data-decision-option data-recommended={c.recommended ? "true" : undefined} disabled={props.disabled} onClick={() => props.onPick(c.label)}
-            class={cn(
-              "group flex h-auto min-h-10 w-full min-w-0 cursor-pointer items-start justify-between gap-2.5 rounded-xl px-3.5 py-2.5 text-left text-[13px] leading-snug font-medium whitespace-normal transition-colors outline-none focus-visible:ring-2 focus-visible:ring-ring/40 disabled:pointer-events-none disabled:opacity-50",
-              c.recommended
-                ? "bg-accent/[0.07] text-foreground hover:bg-accent/[0.12] dark:bg-accent/[0.12] dark:hover:bg-accent/[0.18]"
-                : "bg-muted text-foreground/90 hover:bg-hover",
-            )}>
-            <span class="min-w-0 flex-1 break-words [overflow-wrap:anywhere]">{c.label}</span>
-            {c.recommended && <span class="mt-px inline-flex h-[18px] shrink-0 items-center whitespace-nowrap rounded-full bg-background px-2 text-[10.5px] leading-none font-medium text-accent">Recommended</span>}
+            class={cn("opt", c.recommended && "rec")}>
+            <span class="radio" aria-hidden="true" />
+            <span class="opt-text"><span class="opt-lbl">{c.label}</span>{c.recommended && <span class="opt-tag">Recommended</span>}</span>
           </button>
         )}</For>
       </div>
@@ -66,8 +62,8 @@ export function DecisionOptions(props) {
 
 // Show more / Show less for a folded body (one shape everywhere).
 export const ExpandToggle = (props) => (
-  <button type="button" onClick={() => props.onToggle()} class="inline-flex w-fit shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap text-xs font-medium text-muted-foreground transition-colors hover:text-foreground max-lg:min-h-9">
-    <Show when={props.open} fallback={<><ChevronDown class="size-3.5 shrink-0" />Show more{props.bytes ? " · " + props.bytes + "B" : ""}</>}><ChevronUp class="size-3.5 shrink-0" />Show less</Show>
+  <button type="button" onClick={() => props.onToggle()} class="more-link w-fit gap-1 max-lg:min-h-9">
+    <Show when={props.open} fallback={<>{props.label ?? "Show more"}{props.bytes ? " · " + props.bytes + "B" : ""}<ChevronDown class="size-3.5 shrink-0" /></>}>Show less<ChevronUp class="size-3.5 shrink-0" /></Show>
   </button>
 );
 
@@ -76,10 +72,10 @@ export function Body(props) {
   const folded = () => Boolean(props.e.body_ref) || /…$/.test(props.shown ?? "");
   const text = () => full() ?? props.shown;
   return (
-    <div class="flex min-w-0 flex-col gap-1.5">
+    <div class="flex min-w-0 flex-col items-start gap-1">
       <Show when={text()}>
-        <Show when={props.markdown !== false || full() != null} fallback={<p class="min-w-0 text-[13.5px] leading-relaxed break-words whitespace-pre-wrap">{text()}</p>}>
-          <Markdown text={text()} />
+        <Show when={props.markdown !== false || full() != null} fallback={<p class="min-w-0 break-words whitespace-pre-wrap">{text()}</p>}>
+          <Markdown text={text()} class={cn("w-full", props.mdClass)} />
         </Show>
       </Show>
       <Show when={folded() || full() != null}>
@@ -106,25 +102,20 @@ export function ReplyBox(props) {
     else setText(t);
   };
   return (
-    // Herdr's reply capsule: one borderless grey pill, the input and Send inside it.
-    <form class="flex min-h-10 min-w-0 items-center gap-1.5 rounded-2xl bg-muted py-1 pr-1 pl-1 transition-colors focus-within:bg-hover/70 max-lg:min-h-11" onSubmit={submit}>
-      <Input name="text" value={text()} onInput={(ev) => change(ev.currentTarget.value)} placeholder={props.placeholder ?? "Custom reply · Enter to send"} enterkeyhint="send" aria-label={"Reply to " + props.thread} class="h-8 min-w-0 flex-1 bg-transparent px-2.5 hover:bg-transparent focus-visible:bg-transparent focus-visible:ring-0 max-lg:h-9" />
-      <Button type="submit" size="sm" disabled={props.act.busy || !text().trim()} class="h-8 shrink-0 rounded-xl px-3 text-xs whitespace-nowrap disabled:bg-background disabled:text-dim disabled:opacity-100 max-lg:h-9"><CornerDownLeft class="size-3.5" />Send</Button>
+    <form class={cn("reply", props.class)} onSubmit={submit}>
+      <input name="text" value={text()} onInput={(ev) => change(ev.currentTarget.value)} placeholder={props.placeholder ?? "Custom reply · Enter to send"} enterkeyhint="send" aria-label={"Reply to " + props.thread} autofocus={props.autofocus} />
+      <button type="submit" disabled={props.act.busy || !text().trim()}><CornerDownLeft class="size-3.5" />Send</button>
     </form>
   );
 }
 
 export const Empty = (props) => (
   <div class="flex min-w-0 flex-col items-center gap-2 px-5 py-14 text-center">
-    <Show when={props.icon}>{(Icon) => <div class="mb-1 flex size-10 items-center justify-center rounded-full bg-muted">{Icon()({ class: "size-4 text-dim" })}</div>}</Show>
-    <div class="text-[13.5px] font-medium">{props.title}</div>
-    <Show when={props.hint}><p class="max-w-xs text-xs leading-relaxed text-muted-foreground">{props.hint}</p></Show>
+    <Show when={props.icon}>{(Icon) => <div class="mb-1 flex size-10 items-center justify-center rounded-full bg-fill">{Icon()({ class: "size-4 text-ink-3" })}</div>}</Show>
+    <div class="text-[13.5px] font-[560] text-ink">{props.title}</div>
+    <Show when={props.hint}><p class="max-w-xs text-[12.5px] leading-relaxed text-ink-3">{props.hint}</p></Show>
   </div>
 );
 
-const STATUS = { blocked: "bg-rose-500", working: "bg-emerald-500", done: "bg-sky-500", busy: "bg-sky-500", ok: "bg-emerald-500", idle: "bg-neutral-300 dark:bg-neutral-600" };
-export const Dot = (props) => (
-  <span class={cn("relative inline-flex size-2 shrink-0 rounded-full", STATUS[props.led], props.class)}>
-    <Show when={props.led === "working" || props.led === "busy"}><span class={cn("absolute inset-0 animate-ping rounded-full opacity-55", STATUS[props.led])} /></Show>
-  </span>
-);
+const STATUS = { blocked: "red", working: "green", ok: "green", busy: "green", done: "", idle: "hollow" };
+export const Dot = (props) => <span data-led={props.led} class={cn("dot", STATUS[props.led] ?? "", props.class)} />;

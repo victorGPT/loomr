@@ -13,9 +13,9 @@ export const buttonVariants = cva(
   {
     variants: {
       variant: {
-        default: "bg-primary text-primary-foreground shadow-2xs hover:bg-primary/90",
-        outline: "bg-muted text-foreground hover:bg-hover",
-        ghost: "text-muted-foreground hover:bg-muted hover:text-foreground",
+        default: "bg-soft text-foreground hover:bg-soft-2",
+        outline: "bg-fill text-foreground hover:bg-hover",
+        ghost: "text-muted-foreground hover:bg-soft hover:text-foreground",
       },
       size: {
         sm: "h-8 px-2.5 text-[13px] max-lg:h-9",
@@ -32,15 +32,9 @@ export const Button = (props) => {
   return <button type={props.type ?? "button"} class={cn(buttonVariants({ variant: props.variant, size: props.size }), props.class)} {...rest} />;
 };
 
-// Borderless status pills: a soft tint carries the tone ("outline" is a white chip for use on a grey fill).
-const TONES = {
-  secondary: { light: "bg-muted text-muted-foreground", outline: "bg-background text-muted-foreground" },
-  success: { light: "bg-emerald-500/10 text-emerald-700 dark:bg-emerald-400/10 dark:text-emerald-400", outline: "bg-background text-emerald-700 dark:text-emerald-400" },
-  warning: { light: "bg-amber-500/12 text-amber-700 dark:bg-amber-400/10 dark:text-amber-400", outline: "bg-background text-amber-700 dark:text-amber-400" },
-  destructive: { light: "bg-rose-500/10 text-rose-600 dark:bg-rose-400/12 dark:text-rose-400", outline: "bg-background text-rose-600 dark:text-rose-400" },
-  info: { light: "bg-sky-500/10 text-sky-700 dark:bg-sky-400/10 dark:text-sky-400", outline: "bg-background text-sky-700 dark:text-sky-400" },
-  violet: { light: "bg-violet-500/10 text-violet-700 dark:bg-violet-400/10 dark:text-violet-400", outline: "bg-background text-violet-700 dark:text-violet-400" },
-};
+// Borderless ink pills: no hue anywhere, the tone is a weight and a grey step ("outline" sits on a grey fill).
+const NEUTRAL = { light: "bg-fill text-ink-2", outline: "bg-sheet text-ink-2" }, STRONG = { light: "bg-fill text-ink", outline: "bg-sheet text-ink" };
+const TONES = { secondary: NEUTRAL, success: NEUTRAL, warning: STRONG, destructive: STRONG, info: NEUTRAL, violet: NEUTRAL };
 export const Badge = (props) => {
   const rest = omit(props, "class", "variant", "appearance");
   return <span class={cn("inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-[11px] font-medium leading-none [&_svg]:size-3 [&_svg]:shrink-0", TONES[props.variant ?? "secondary"][props.appearance ?? "light"], props.class)} {...rest} />;
@@ -67,11 +61,11 @@ export const ScrollArea = (props) => (
 export function Select(props) {
   const current = () => props.options.find((o) => o.value === props.value);
   return (
-    <div class={cn("relative flex h-8.5 w-fit min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-xl bg-muted px-3 text-[13px] whitespace-nowrap transition-[color,background-color,box-shadow] hover:bg-hover has-[select:focus-visible]:ring-2 has-[select:focus-visible]:ring-foreground/[0.08] max-lg:h-10 max-lg:text-sm [&_svg]:size-3.5 [&_svg]:shrink-0", props.class)}>
+    <div class={cn("relative flex h-8.5 w-fit min-w-0 cursor-pointer items-center justify-between gap-1.5 rounded-xl bg-fill px-3 text-[13px] whitespace-nowrap transition-[color,background-color,box-shadow] hover:bg-hover has-[select:focus-visible]:ring-2 has-[select:focus-visible]:ring-foreground/[0.08] max-lg:h-10 max-lg:text-sm [&_svg]:size-3.5 [&_svg]:shrink-0", props.class)}>
       {props.icon}
       <span data-slot="select-value" class={cn("flex min-w-0 items-center gap-1.5 truncate", !current() && "text-muted-foreground")}>
         <span class={cn("min-w-0 truncate", props.mono && "font-mono")}>{current()?.label ?? props.placeholder ?? ""}</span>
-        <Show when={current()?.hint}>{(h) => <span class="inline-flex h-4 shrink-0 items-center rounded-full bg-rose-500/10 px-1 font-mono text-[11px] leading-none tabular-nums text-rose-600 dark:bg-rose-400/12 dark:text-rose-400">{h()}</span>}</Show>
+        <Show when={current()?.hint}>{(h) => <span class="inline-flex shrink-0 items-center gap-1 text-[11.5px] font-semibold tabular-nums text-ink"><span class="dot red" />{h()}</span>}</Show>
       </span>
       <ChevronDown class="opacity-55" />
       <select aria-label={props.label} disabled={props.disabled}
@@ -84,7 +78,7 @@ export function Select(props) {
   );
 }
 
-// Herdr's clean tabs: soft pills, the active one a #f4f4f4 fill in semibold; no underline, no frame. ARIA tabs pattern:
+// Segmented capsules (Inbox | Threads, Chat | Inbox | Threads): the picked one a raised paper chip. ARIA tabs pattern:
 // role=tablist/tab, aria-selected, roving tabindex, ← → Home End move between them.
 const moveTab = (e) => {
   const tabs = [...e.currentTarget.querySelectorAll('[role="tab"]')], i = tabs.indexOf(document.activeElement);
@@ -93,11 +87,10 @@ const moveTab = (e) => {
   if (j < 0) return;
   e.preventDefault(); tabs[j].focus(); tabs[j].click();
 };
-export const TabsList = (props) => <div role="tablist" aria-orientation="horizontal" onKeyDown={moveTab} class={cn("flex h-12 w-full items-center gap-1 px-3 text-muted-foreground", props.class)}>{props.children}</div>;
+export const TabsList = (props) => <div role="tablist" aria-orientation="horizontal" aria-label={props.label} onKeyDown={moveTab} class={cn("seg", props.class)}>{props.children}</div>;
 export const TabsTrigger = (props) => (
   <button type="button" role="tab" aria-selected={props.active ? "true" : "false"} tabindex={props.active ? 0 : -1} data-state={props.active ? "active" : "inactive"} data-tab={props.value}
-    onClick={() => props.onSelect(props.value)}
-    class={cn("inline-flex h-8 min-w-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-full px-3.5 text-[13px] outline-none transition-[color] hover:bg-muted hover:text-foreground focus-visible:bg-muted focus-visible:text-foreground data-[state=active]:bg-muted data-[state=active]:font-semibold data-[state=active]:text-foreground", props.class)}>
+    onClick={() => props.onSelect(props.value)} class={cn("seg-btn", props.class)}>
     {props.children}
   </button>
 );
@@ -138,20 +131,28 @@ export const Modal = (props) => <Show when={props.open}><Portal><Layer {...props
 
 // The right-hand drawer on a desk, a bottom sheet on a phone.
 export const Sheet = (props) => (
-  <Modal open={props.open} onClose={props.onClose} label={props.title} overlay="bg-black/30 backdrop-blur-[2px]"
-    class="flex flex-col gap-0 bg-card shadow-2xl animate-in duration-200 ease-out max-lg:inset-x-0 max-lg:bottom-0 max-lg:h-[85dvh] max-lg:overflow-hidden max-lg:rounded-t-2xl max-lg:slide-in-from-bottom lg:inset-y-0 lg:right-0 lg:w-[min(760px,90vw)] lg:slide-in-from-right">
+  <Modal open={props.open} onClose={props.onClose} label={props.title} overlay="bg-black/25 backdrop-blur-[1px]"
+    class="flex flex-col gap-0 bg-card shadow-[var(--shadow-pop)] animate-in duration-200 ease-out max-lg:inset-x-0 max-lg:bottom-0 max-lg:h-[85dvh] max-lg:overflow-hidden max-lg:rounded-t-[18px] max-lg:slide-in-from-bottom lg:inset-y-2 lg:right-2 lg:w-[min(760px,90vw)] lg:rounded-[14px] lg:overflow-hidden lg:slide-in-from-right">
     {props.children}
   </Modal>
 );
 // A small centred confirm: title, description, the actions, × in the corner.
 export const Dialog = (props) => (
   <Modal open={props.open} onClose={props.onClose} label={props.title} overlay="bg-black/30"
-    class="top-1/2 left-1/2 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-2xl bg-card p-5 shadow-[0_16px_48px_rgba(0,0,0,0.14)] animate-in fade-in-0 zoom-in-95">
+    class="top-1/2 left-1/2 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-2xl bg-card p-5 shadow-[var(--shadow-pop)] animate-in fade-in-0 zoom-in-95">
     <div class="flex flex-col gap-1 pr-6">
       <h2 class="text-[15px] font-semibold tracking-tight">{props.title}</h2>
       <p class="text-[13px] leading-relaxed text-muted-foreground">{props.description}</p>
     </div>
     {props.children}
     <button type="button" onClick={() => props.onClose()} class="absolute top-4 right-4 cursor-pointer rounded-md p-1 text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"><X class="size-4" /><span class="sr-only">Close</span></button>
+  </Modal>
+);
+
+// The phone's sidebar: a left drawer over a soft scrim.
+export const Drawer = (props) => (
+  <Modal open={props.open} onClose={props.onClose} label={props.title} overlay="bg-black/25"
+    class="inset-y-0 left-0 flex w-[min(300px,86vw)] flex-col bg-canvas shadow-[var(--shadow-pop)] animate-in slide-in-from-left duration-200 ease-out">
+    {props.children}
   </Modal>
 );
