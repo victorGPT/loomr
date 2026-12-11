@@ -10,7 +10,7 @@ import { agentName, icon, SPIN_MS } from "./state.js";
 import * as sidecar from "./sidecar.js";
 import { setting, textScale } from "./config.js";
 import { watchComposerQuote, skillList } from "./loomr.js";
-import { fuzzyCommands, mergeSkills, RECEIPT_STATE, receiptStuck, reconcileReceipts, userRowIds, filesLabel, receiptPreview } from "./pure.js";
+import { fuzzyCommands, mergeSkills, RECEIPT_STATE, receiptStuck, reconcileReceipts, userRowIds, filesLabel, receiptPreview, formatChatQuote, clipAnchor } from "./pure.js";
 import { BUBBLE_PAD_X, BUBBLE_PAD_Y, BUBBLE_GAP, IMAGES_FS, bubbleWidth } from "./metrics.js";
 
 export const STATUS_MS = 5000;
@@ -229,6 +229,7 @@ export class Composer {
     this.wheel = 0;             // wheel pixels not yet a whole row
     this.slashClosed = null;    // the text Esc closed the list at
     this.drafts = new Map();   // address → { text, files } of agents not shown
+    this.quotes = new Map();   // address → { anchor, ts, selected }: the chat message the next send replies to
     this.address = null;
     // address → { agent, path } the chat showed last (set by the chat); send is bound to it.
     this.seen = null;
@@ -246,6 +247,21 @@ export class Composer {
     this.receiptSeq = 0;
     this.lanes = new Map();     // address → the last send's promise: one agent's sends go out one after another
     watchComposerQuote(this, _cx);
+  }
+
+  // Quote (chat.js rowMenu): the next message to `address` starts with a short pointer to that chat message.
+  // One per agent, so another agent's chat never gets it. The box takes the keys when it is the shown agent's.
+  setQuote(address, q, cx) {
+    if (!address || !q?.anchor) return;
+    this.quotes.set(address, { anchor: String(q.anchor), ts: q.ts ?? null, selected: Boolean(q.selected) });
+    if (address === this.address) this.input.focus?.();
+    cx?.notify?.();
+  }
+
+  quoteOf(address) { return (address && this.quotes.get(address)) || null; }
+
+  clearQuote(address, cx) {
+    if (this.quotes.delete(address)) cx?.notify?.();
   }
 
   // Sets the box's text from here (no change report counts on it).
@@ -471,8 +487,11 @@ export class Composer {
     const s = text !== this.slashClosed ? this.slashFor(text) : null;
     if (s && !s.items.some((c) => c.name === s.query)) return this.complete(s, s.items[s.pick], cx);
     const files = b.files;
+    // A quote goes first, as a pointer; a "/" command goes bare and the quote waits for the next message.
+    const q = /^\//.test(text.trim()) ? null : this.quoteOf(a);
+    if (q) this.quotes.delete(a);
     b.setText(""); b.files = []; this.empty = true; this.note = null;
-    return this.sendReceipt(a, this.addReceipt(a, text, files), cx);
+    return this.sendReceipt(a, this.addReceipt(a, q ? formatChatQuote(q, text) : text, files), cx);
   }
 
   // The receipts of `address` as bubbles at the bottom of its chat, right like the user's own rows: the text (and
@@ -526,6 +545,7 @@ export class Composer {
         .child(`${s.top + 1}–${s.top + shown.length} of ${s.items.length}`)
       : null;
     const empty = !b.input.value().trim() && !b.files.length;
+    const quote = this.quoteOf(this.address);
     const tag = (x) => h_flex().h(22).px(8).gap(4).items_center().rounded(11).flex_none().text_size(11.5)
       .bg(x.warn ? t.blocked : t.chrome).text_color(x.warn ? t.background : t.muted).border(1).border_color(x.warn ? t.blocked : t.border)
       .when(x.kind === "branch", (el) => el.child(svg(icon("branch")).size(11)))
@@ -542,6 +562,12 @@ export class Composer {
       .when(Boolean(s), (el) => el.child(v_flex().id("slash").w_full().max_w(800).p(4).gap(0).rounded(12).bg(t.raised)
         .border(1).border_color(t.border).shadow_sm().on_scroll_wheel((e, cx) => this.slashWheel(e, cx))
         .children(shown.map(row)).when(Boolean(more), (l) => l.child(more))))
+      .when(Boolean(quote), (el) => el.child(h_flex().id("quote").w_full().max_w(800).px(12).gap(6).items_center().text_size(12)
+        .child(div().flex_none().text_color(t.dim).child("Re"))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(`"${clipAnchor(quote.anchor, quote.selected ? 60 : 40)}"`))
+        .child(div().id("quote-x").size(18).flex_none().flex().items_center().justify_center().rounded(4).text_color(t.dim)
+          .tooltip("Remove quote").hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => this.clearQuote(this.address, cx)).child("×"))))
       .child(v_flex().id("box").w_full().max_w(800).rounded(16).bg(t.raised).border(1).border_color(t.border).shadow_sm().px(12).pt(10).pb(8).gap(6)
         .when(this.files.length > 0, (el) => el.child(h_flex().gap(6).flex_wrap().children(this.files.map(fileChip))))
         .child(div().id("slash-keys").w_full()

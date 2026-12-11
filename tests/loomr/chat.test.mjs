@@ -399,7 +399,7 @@ test("right-click on a code box opens a menu with Copy code (that box as written
   press("a1", 8 + yOf("echo two"));
   const o = log.overlays.at(-1);
   assert.equal(log.overlays.length, n0 + 1);
-  assert.deepEqual(o.props.items.map((i) => i.label), ["Copy code", "Copy message"]);
+  assert.deepEqual(o.props.items.map((i) => i.label), ["Copy code", "Copy message", "Quote"]);
   fake.props = { view: "menu", items: o.props.items, overlay: "o1" };
   let copied = null;
   const m = new MenuView(fakeCx()).render(fakeCx());
@@ -407,11 +407,11 @@ test("right-click on a code box opens a menu with Copy code (that box as written
   assert.equal(copied, "echo two");
   press("a1", 8 + yOf("  tailscale serve 8787"));
   assert.equal(log.overlays.at(-1).props.items[0].args.text, "  tailscale serve 8787");
-  // On the prose, or on a user bubble without code: only Copy message. On an unknown row: no menu.
+  // On the prose, or on a user bubble without code: only Copy message and Quote. On an unknown row: no menu.
   press("a1", 8 + 4);
-  assert.deepEqual(log.overlays.at(-1).props.items.map((i) => i.label), ["Copy message"]);
+  assert.deepEqual(log.overlays.at(-1).props.items.map((i) => i.label), ["Copy message", "Quote"]);
   press("u1", BAR_H + 20);
-  assert.deepEqual(log.overlays.at(-1).props.items.map((i) => i.label), ["Copy message"]);
+  assert.deepEqual(log.overlays.at(-1).props.items.map((i) => i.label), ["Copy message", "Quote"]);
   const n1 = log.overlays.length;
   press("gone", 10);
   assert.equal(log.overlays.length, n1);
@@ -457,7 +457,7 @@ test("links in a reply: drawn as Markdown links; the row's height, Copy message 
   const plain = rowHeight({ ...asst("a1", text) }, v.colWidth());
   assert.equal(v.height(v.feed().rows.find((r) => r.id === "a1")), plain, "the height is guessed from the text as written");
   lastList._h.on_item_secondary_click("a1", { button: "right", position: { x: 0, y: 10 }, local_position: { x: 50, y: 10 } }, cx);
-  assert.equal(log.overlays.at(-1).props.items.at(-1).args.text, text, "Copy message copies the text as written");
+  assert.equal(log.overlays.at(-1).props.items.find((i) => i.label === "Copy message").args.text, text, "Copy message copies the text as written");
 });
 
 

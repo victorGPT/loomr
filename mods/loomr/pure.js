@@ -281,6 +281,53 @@ export function receiptPreview(text, lines = 6, max = 400) {
   return cut ? s.trimEnd() + "…" : s;
 }
 
+// Chat Quote: a short pointer to one message (its first words, or the words the user picked), never the message
+// itself. The agent already has the message; the pointer only says which one the reply is about.
+const MD_LEAD = /^(?:\s*(?:#{1,6}(?=\s)|>|[-*+](?=\s)|\d+[.)](?=\s)|`+|\|))+\s*/;
+const SENTENCE = /^(.+?[.!?\u3002\uFF01\uFF1F])(?=\s|$)/;
+// `text` on one line, at most `max` characters with "…" when longer; cut at a word when one ends close to the end.
+export function clipAnchor(text, max = 40) {
+  const s = String(text ?? "").replace(/\s+/g, " ").trim().replace(/"/g, "'");
+  if (s.length <= max) return s;
+  const cut = s.slice(0, Math.max(1, max - 1));
+  const sp = cut.lastIndexOf(" ");
+  return (sp >= Math.floor(max * 0.6) ? cut.slice(0, sp) : cut).replace(/[\s,;:.!?-]+$/, "") + "\u2026";
+}
+// The first words of a message that say which one it is: the first line with words (no markdown marks, no code
+// fence), its first sentence, at most `max` characters.
+export function extractAnchor(text, max = 40) {
+  for (const raw of String(text ?? "").split("\n")) {
+    if (/^\s*(```|~~~)/.test(raw)) continue;
+    const line = raw.replace(MD_LEAD, "")
+      .replace(/!?\[([^\]]*)\]\([^)]*\)/g, "$1")
+      .replace(/(\*\*|__|`)/g, "")
+      .replace(/\s*\|\s*/g, " ")
+      .replace(/\s+/g, " ").trim();
+    if (!/[\p{L}\p{N}]/u.test(line)) continue;
+    const m = SENTENCE.exec(line);
+    return clipAnchor(m ? m[1] : line, max);
+  }
+  return "";
+}
+// A row's time as HH:MM, local; "" for none. `ts` in ms (seconds are taken too).
+export function hhmm(ts) {
+  const n = Number(ts);
+  if (!Number.isFinite(n) || n < 1e9) return "";
+  const d = new Date(n < 1e12 ? n * 1000 : n), two = (x) => String(x).padStart(2, "0");
+  return `${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+// The quote of a chat row: its anchor and time (no selection: list rows report none).
+export function rowQuote(row) {
+  return { anchor: extractAnchor(row?.text ?? ""), ts: typeof row?.ts === "number" ? row.ts : null, selected: false };
+}
+// The text that goes out: the pointer, then what the user typed.
+export function formatChatQuote({ anchor, ts, selected } = {}, userText = "") {
+  const said = String(userText ?? "").trim() ? ` \u2014 ${userText}` : "";
+  if (selected) return `Re: "${clipAnchor(anchor, 60)}"${said}`;
+  const at = hhmm(ts);
+  return `Re${at ? ` [${at}]` : ""} "${clipAnchor(anchor, 40)}"${said}`;
+}
+
 export function mergeQuoteText(existing, quote) {
   const q = String(quote ?? "").trim();
   if (!q) return String(existing ?? "");

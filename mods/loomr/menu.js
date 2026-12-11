@@ -37,6 +37,8 @@ export function act(item) {
     case "copy": return null;   // handled in the view: the clipboard needs cx
     // A chat picture at full size (chat.js rowMenu): the chat view opens it (takeOpenPicture).
     case "open-picture": setShared(KEY_OPEN_PIC, { log: a.log, pic: a.pic, at: Date.now() }); return null;
+    // Quote a chat message (chat.js rowMenu): the chat view puts it on its composer (takeChatQuote).
+    case "quote": setShared(KEY_CHAT_QUOTE, { address: a.address, anchor: a.anchor, ts: a.ts ?? null, selected: Boolean(a.selected), at: Date.now() }); return null;
   }
   return null;
 }
@@ -54,6 +56,17 @@ export function takeOpenPicture(seen, open = openPicture) {
     Promise.resolve(open(o.log, o.pic)).then((r) => { if (r?.why) notify({ title: "Could not open the picture", body: r.why, level: "info", timeout: 4000 }); });
   }
   return o.at;
+}
+
+// "Quote" asks the chat view the same way: this popup ends when it closes, and the composer is the chat's.
+export const KEY_CHAT_QUOTE = "loomr.chat.quote";
+// Called by the chat view on each tick: the new ask once ({ address, anchor, ts, selected, at }), else null.
+// An old ask (kept over a restart) is dropped.
+export function takeChatQuote() {
+  const q = shared(KEY_CHAT_QUOTE);
+  if (!q?.at) return null;
+  setShared(KEY_CHAT_QUOTE, null);
+  return Date.now() - q.at < 10000 && q.address && q.anchor ? q : null;
 }
 
 // The items for a tab pill or an Overview card.

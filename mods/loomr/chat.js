@@ -17,13 +17,13 @@ import { ROW_PAD_Y, BUBBLE_PAD_X, BUBBLE_PAD_Y, BUBBLE_GAP, IMAGES_FS, bubbleWid
 import { Composer } from "./composer.js";
 import { markdownView, codeBlockAt } from "./mdblocks.js";
 import { textScale } from "./config.js";
-import { openMenu, takeOpenPicture } from "./menu.js";
+import { openMenu, takeOpenPicture, takeChatQuote } from "./menu.js";
 import { Cards, wanted } from "./cards.js";
 import { startTop, BAR_H } from "./top.js";
 import { HelperUI, isRemoteProblem } from "./helpercard.js";
 import { KEY_JUMP, KEY_INPUT_H, term } from "./resources.js";
 import { openViewer } from "./viewer.js";
-import { visibleRows, isFoldId, foldLabel, shownIndexOf } from "./pure.js";
+import { visibleRows, isFoldId, foldLabel, shownIndexOf, rowQuote } from "./pure.js";
 import { pureOn, sideHidden, sideButton } from "./loomr.js";
 // The key of a split row's second list item (ChatView.reveal): the row's id and this.
 const PART2 = "~part2";
@@ -237,6 +237,8 @@ export class ChatView {
     this.showJump(cx);
     // "Open picture" in a chat menu (menu.js): opened here, where the work can finish.
     const op = takeOpenPicture(this.openedPic); if (op) this.openedPic = op;
+    // "Quote" in a chat menu: a pointer to that message on the composer of its agent.
+    const cq = takeChatQuote(); if (cq) this.composer.setQuote(cq.address, cq, cx);
     cx.spawn((cx) => this.composer.pollStatus(cx));
     const agent = currentAgent();
     const due = this.cardsDue; this.cardsDue = false;
@@ -512,7 +514,7 @@ export class ChatView {
   }
 
   // Right-click on a message (the user's, the agent's, a note from another agent): "Copy message", its markdown
-  // as written; on a code box "Copy code" for that box first. Other rows: no menu. The list gives the press
+  // as written, then "Quote"; on a code box "Copy code" for that box first. Other rows: no menu. The list gives the press
   // against the row's box; the row's padding (and the first row's bar) is taken off to get the text's y.
   // Copy message works whatever the selection: a drag across two text views, or a redraw while the agent
   // writes, can leave ⌘C with nothing to copy.
@@ -537,6 +539,9 @@ export class ChatView {
     const code = at ? codeBlockAt(row.text || "", at.w, at.y, textScale(), appZoom()) : null;
     if (code !== null) items.push({ label: "Copy code", act: "copy", args: { text: code } });
     items.push({ label: "Copy message", act: "copy", args: { text: row.text || "" } });
+    // Quote: a short pointer to this message (its first words and time) on the composer, never the message itself.
+    const q = rowQuote(row);
+    if (q.anchor && this.address) items.push({ label: "Quote", act: "quote", args: { address: this.address, ...q } });
     return openMenu(items);
   }
 
