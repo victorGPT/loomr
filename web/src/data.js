@@ -77,29 +77,31 @@ export function createSnooze() {
   return { map, snooze: (thread, ms) => setMap(store.snooze(thread, ms)), unsnooze: (thread) => setMap(store.unsnooze(thread)) };
 }
 
+// An orchestrator's repo as /api/orch/list reads it: the first segment of where, whatever thread its terminal owns.
+const repoOfWhere = (t) => String(t.where ?? "").split(" / ")[0].trim();
 export function createFeed() {
   const [repo, setRepoState] = createSignal(localStorage.getItem("loomr.repo") || "");
-  const [data, setData] = createSignal(null), [error, setError] = createSignal(null);
+  const [all, setAll] = createSignal(null), [error, setError] = createSignal(null);
+  const setRepo = (r) => { localStorage.setItem("loomr.repo", r); setRepoState(r); };
+  // The scope only narrows the threads: the rail and a WorkerView always read `all`.
+  const data = createMemo(() => { const d = all(), r = repo(); return d && r ? { ...d, repo: r, threads: d.threads.filter((t) => t.repo === r) } : d; });
   let etag = null;
   const load = async (force = false) => {
     if (!force && document.hidden) return;
-    const r0 = untrack(repo);
     try {
-      const r = await fetch("/api/state" + (r0 ? "?repo=" + encodeURIComponent(r0) : ""), { headers: etag && !force ? { "if-none-match": etag } : {} });
-      if (r0 !== untrack(repo)) return;
-      if (r.status === 404 && r0) { localStorage.setItem("loomr.repo", ""); return setRepoState(""); }
-      if (r.status === 304) return;
+      const r = await fetch("/api/state", { headers: etag && !force ? { "if-none-match": etag } : {} });
+      if (r.status === 304) return setError(null);
       const body = await r.json();
       if (!r.ok) throw new Error(body.error || "HTTP " + r.status);
-      if (r0 !== untrack(repo)) return;
       etag = r.headers.get("etag");
-      setData(body); setError(null);
+      const scope = untrack(repo);
+      if (scope && !body.repos.some((x) => x.repo === scope) && !body.terminals.some((t) => t.repo === scope || repoOfWhere(t) === scope)) setRepo("");
+      setAll(body); setError(null);
     } catch (err) { setError(err.message); }
   };
-  createEffect(repo, () => { etag = null; load(true); return every(POLL_MS, load); });
+  onSettled(() => { load(true); return every(POLL_MS, load); });
   return {
-    data, error, repo,
-    setRepo: (r) => { localStorage.setItem("loomr.repo", r); setRepoState(r); },
+    all, data, error, repo, setRepo,
     reload: () => load(true),
   };
 }
@@ -142,10 +144,21 @@ export function createChat() {
   return {
     get repo() { return s().repo; }, get agent() { return s().agent; }, get msgs() { return s().msgs; }, get draft() { return s().draft; },
     get waiting() { return s().waiting; }, get note() { return s().note; }, get link() { return s().link; },
-    open, pick: (r) => { localStorage.setItem("loomr.chat.repo", r); open(r); },
+    open, pick: (r) => { localStorage.setItem("loomr.chat.repo", r); if (r !== cur) open(r); },
     send: (text) => post("send", { text }),
     reset: async (agent) => { const j = await post("reset", agent ? { agent } : {}); if (j) patch({ agent: j.agent }); },
   };
+}
+
+// Every live Herdr orchestrator, whatever its repo: the rail's directory needs them all, not only the Chat project's.
+export function createOrchs() {
+  const [list, setList] = createSignal([]);
+  onSettled(() => {
+    const load = () => api("/api/orch/list").then((j) => setList(Array.isArray(j.orchestrators) ? j.orchestrators : []), () => {});
+    load();
+    return every(ORCH_LIST_MS, load);
+  });
+  return list;
 }
 
 // The Chat tab's live Herdr orchestrator for a repo: /api/orch/list picks it (guarded first), /api/orch/feed is polled

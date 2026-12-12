@@ -61,6 +61,7 @@ const HC = { terminals: [
   { address: "t5", agent: "zsh", cwd: "/Users/me/alpha", state: "live", turn: 0, where: "alpha / 3" },
   { address: "t4", name: "beta-docs", agent: "claude-code", cwd: "/Users/me/beta", state: "live", status: "done", turn: 2, where: "beta / 1" },
   { address: "t3", agent: "claude-code", cwd: "/Users/me/alpha", state: "exited", where: "alpha / 4" },
+  { address: "t11", name: "release-notes", agent: "claude-code", parent: "t3", cwd: "/Users/me/alpha", state: "live", status: "idle", turn: 1, where: "alpha / 8" }, // its parent is gone: an independent session
 ] };
 // The live orchestrators' structured conversations, as flockbook-modfeed would stream them; hc send to one appends the turn
 // and its answer, like the real orchestrator replying in Herdr. t4 (beta) is live but unknown to modfeed: an error row.
@@ -456,14 +457,14 @@ try {
     if (await chatPane.getByRole("button", { name: "New" }).count()) throw new Error("New session button still shown");
     if ((await chatPane.locator("[data-chat-status]").innerText()).trim() !== "Live") throw new Error("status should read Live for an idle orchestrator");
   });
-  await step("left rail is human-only: ORCH (no 1v1) · agy, active t1 not repeated below it, its workers nest under it, no raw tXXX as visible text", async () => {
+  await step("left rail is human-only: ORCH (no 1v1) · agy, active t1 not repeated, its workers nest under it, sessions apart, no raw tXXX as visible text", async () => {
     const rail = page.locator('aside[aria-label="Projects and live terminals"]'), orchRow = rail.locator("[data-orchestrator]");
     const head = (await orchRow.innerText()).replace(/\s+/g, " ").trim();
     if (head !== "ORCH agy") throw new Error("ORCH row reads " + JSON.stringify(head));
     if ((await orchRow.getAttribute("data-orch-terminal")) !== "t1" || !(await orchRow.getAttribute("title"))?.includes("t1")) throw new Error("ORCH row lost its t1 tooltip");
     if (await rail.locator('[data-terminal="t1"]').count()) throw new Error("the active ORCH t1 is rendered again as a tree row");
     const roles = await rail.locator("[data-terminal]").evaluateAll((els) => els.map((e) => [e.dataset.terminal, e.dataset.depth, e.dataset.role]));
-    const want = [["t9", "1", "Worker"], ["t8", "2", "Session"], ["t6", "1", "Worker"], ["t7", "1", "Worker"], ["t2", "0", "ORCH"], ["t2qm", "0", "ORCH"], ["t4", "0", "Session"]];
+    const want = [["t9", "1", "Worker"], ["t8", "2", "Session"], ["t6", "1", "Worker"], ["t7", "1", "Worker"], ["t2", "0", "ORCH"], ["t2qm", "0", "ORCH"], ["t11", "0", "Session"]];
     if (JSON.stringify(roles) !== JSON.stringify(want)) throw new Error("rail rows " + JSON.stringify(roles));
     const row = (t) => rail.locator(`[data-terminal="${t}"]`);
     if ((await row("t9").locator("[data-row-label]").innerText()).trim() !== "React + Vite 重做工作台：统一顶栏与三栏节奏、消除重复项目选择器") throw new Error("t9 should read its thread title");
@@ -884,20 +885,144 @@ try {
     await page.getByLabel("Back to Orch").click();
     await page.getByLabel("Ask Orch").waitFor();
   });
-  await step("Show shell reveals the zsh; a space scopes the tree", async () => {
+  await step("Show shell reveals the zsh among the sessions; a workspace opens beside the others and scopes the Chat, All keeps the tree", async () => {
     await page.getByRole("button", { name: /Show shell/ }).click();
     await page.locator('[data-terminal="t5"]').waitFor();
     if ((await page.locator('[data-terminal="t5"]').innerText()).replace(/\s+/g, " ").trim() !== "Shell zsh") throw new Error("shell row should read Shell zsh");
     await page.locator('[data-space="beta"]').click();
-    await page.locator('[data-terminal="t4"]').waitFor();
-    await page.locator('[data-terminal="t9"]').waitFor({ state: "detached" });
-    await page.locator('[data-space="alpha"]').click();
+    await page.locator('[data-orchestrator][data-orch-terminal="t4"]').waitFor();
+    await page.locator('[data-terminal="t9"]').waitFor();
+    await page.locator('[data-space="beta"]').click();
+    await page.locator('[data-folder="beta"]').waitFor({ state: "detached" });
+    await page.locator('[data-terminal="t2"]').click();
+    await page.locator('[data-chat-mode="herdr"][data-orch="t2"]').waitFor();
+    await page.locator('[data-terminal="t1"]').click();
+    await page.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
     await page.locator('[data-space="*"]').click();
     await page.locator('[data-terminal="t9"]').waitFor();
     await page.getByRole("button", { name: /Show shell/ }).click();
     await page.locator('[data-terminal="t5"]').waitFor({ state: "detached" });
     await page.getByText("O-WEB 进展").waitFor();
   });
+  // The left rail as a Workspace directory, on its own fresh page (nothing remembered, scope All Workspaces).
+  const RAIL = 'aside[aria-label="Projects and live terminals"]';
+  // Every rail row painted with a background (the pointer parked away): the one grey row, read from pixels, not classes.
+  const greys = async (p, park = true) => {
+    if (park) await p.mouse.move(700, 5);
+    await p.waitForTimeout(220); // the .14s background transition
+    return p.locator(RAIL + " .srow").evaluateAll((els) => els.filter((e) => !/^(transparent|rgba\(0, 0, 0, 0\))$/.test(getComputedStyle(e).backgroundColor))
+      .map((e) => e.dataset.space ?? e.dataset.terminal ?? e.dataset.orchRow ?? e.textContent.trim()));
+  };
+  const greyIs = async (p, want, when, park) => {
+    const got = await greys(p, park), cur = await p.locator(RAIL + ' [aria-current="true"]').count();
+    if (JSON.stringify(got) !== JSON.stringify(want ? [want] : [])) throw new Error(when + ": grey rows " + JSON.stringify(got) + ", want " + want);
+    if (cur !== got.length) throw new Error(when + ": " + cur + " aria-current rows for " + got.length + " grey");
+  };
+  const tree = await open({ viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+  const rail = tree.locator(RAIL), gone = (s) => rail.locator(s).waitFor({ state: "detached" });
+  await step("rail: first page under All Workspaces opens the Chat's workspace by itself; nothing ever hangs below All", async () => {
+    await rail.locator('[data-folder="alpha"] [data-orchestrator][data-orch-terminal="t1"]').waitFor();
+    const at = () => rail.evaluate((el) => ({
+      rows: [...el.querySelectorAll("[data-space]")].map((b) => b.dataset.space + ":" + (b.getAttribute("aria-expanded") ?? "-")).join(" "),
+      stray: [...el.querySelectorAll("[data-terminal], [data-orchestrator], [data-fold]")].filter((b) => !b.closest("[data-folder]")).length,
+      below: el.querySelector('[data-space="*"]').nextElementSibling.textContent.trim(),
+    }));
+    let m = await at();
+    if (m.rows !== "*:- alpha:true beta:false" || m.stray || !m.below.startsWith("Workspaces")) throw new Error("first page " + JSON.stringify(m));
+    await greyIs(tree, "*", "first page");
+    if (Number(await rail.locator('[data-space="alpha"]').evaluate((e) => getComputedStyle(e).fontWeight)) < 600) throw new Error("an open workspace title is not bold");
+    await tree.screenshot({ path: join(out, "rail-all-light.png"), clip: { x: 0, y: 0, width: 320, height: 520 } });
+    await rail.locator('[data-space="*"]').click();
+    m = await at();
+    if (m.stray || !m.below.startsWith("Workspaces")) throw new Error("All was unfolded by a click " + JSON.stringify(m));
+  });
+  await step("rail: a single grey row follows what is on screen (ORCH, worker, session, another ORCH, All), never the open workspace", async () => {
+    await rail.locator("[data-orchestrator]").click();
+    await greyIs(tree, "t1", "ORCH picked");
+    await rail.locator('[data-terminal="t9"]').click();
+    await tree.locator('section[data-worker="t9"]').waitFor();
+    await greyIs(tree, "t9", "worker");
+    await rail.locator('[data-terminal="t11"]').click();
+    await tree.locator('section[data-worker="t11"]').waitFor();
+    await greyIs(tree, "t11", "session");
+    await rail.locator('[data-terminal="t2"]').click();
+    await tree.locator('[data-chat-mode="herdr"][data-orch="t2"]').waitFor();
+    await greyIs(tree, "t2", "the other ORCH");
+    if (await tree.evaluate(() => localStorage.getItem("loomr.repo"))) throw new Error("picking an agent left All Workspaces");
+    await rail.locator('[data-space="*"]').click();
+    await greyIs(tree, "*", "All");
+    await rail.locator('[data-terminal="t1"]').click();
+    await tree.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
+    await greyIs(tree, "t1", "back on t1");
+  });
+  await step("rail: ORCH folds its 4 workers alone; folded over a blocked one the red dot moves onto the fold button", async () => {
+    const fold = rail.locator('[data-fold="orch:t1"]'), alarm = fold.locator("[data-alarm]");
+    if ((await fold.innerText()).trim() !== "4") throw new Error("count reads " + (await fold.innerText()));
+    if (await alarm.count()) throw new Error("alarm shown while the blocked rows are visible");
+    await fold.click();
+    for (const t of ["t9", "t8", "t6", "t7"]) await gone(`[data-terminal="${t}"]`);
+    await alarm.waitFor();
+    const red = await alarm.evaluate((e) => getComputedStyle(e).backgroundColor), want = await tree.evaluate(() => { const d = document.body.appendChild(document.createElement("i")); d.style.color = "var(--red)"; const c = getComputedStyle(d).color; d.remove(); return c; });
+    if (red !== want) throw new Error("alarm is " + red + ", want " + want);
+    if ((await fold.getAttribute("aria-expanded")) !== "false") throw new Error("aria-expanded");
+    await tree.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
+    await rail.locator('[data-terminal="t2"]').waitFor();
+    await rail.locator('[data-terminal="t11"]').waitFor();
+    await greyIs(tree, "t1", "folded ORCH");
+    await assertInkOnly(tree, "rail folded");
+    await assertNoOverflow(tree);
+    await tree.screenshot({ path: join(out, "rail-folded-light.png"), clip: { x: 0, y: 0, width: 320, height: 520 } });
+    await tree.locator('[data-pending-card="WEB-DIST"]').getByTitle("Peek terminal").click(); // focusing a hidden worker opens the way to it
+    await rail.locator('[data-terminal="t7"]').waitFor();
+    await greyIs(tree, "t7", "revealed worker");
+    if (await alarm.count()) throw new Error("alarm stayed after unfolding");
+  });
+  await step("rail: Sessions (1) is open by default beside the ORCHs and folds", async () => {
+    const head = rail.locator('[data-folder="alpha"] [data-sessions]');
+    if ((await head.innerText()).trim() !== "Sessions (1)") throw new Error("heading reads " + (await head.innerText()));
+    await head.click();
+    await gone('[data-terminal="t11"]');
+    await rail.locator('[data-terminal="t9"]').waitFor();
+    await head.click();
+    await rail.locator('[data-terminal="t11"]').waitFor();
+  });
+  await step("rail: workspaces fold independently; folding changes neither the scope nor the view, opening one scopes to it", async () => {
+    await rail.locator('[data-space="alpha"]').click();
+    await gone('[data-folder="alpha"]');
+    await tree.locator('section[data-worker="t7"]').waitFor();
+    if (await tree.evaluate(() => localStorage.getItem("loomr.repo"))) throw new Error("folding changed the scope");
+    await greyIs(tree, null, "the viewed worker is folded away");
+    await rail.locator('[data-space="alpha"]').click();
+    await rail.locator('[data-folder="alpha"]').waitFor();
+    if ((await tree.evaluate(() => localStorage.getItem("loomr.repo"))) !== "alpha") throw new Error("opening alpha did not scope to it");
+    await greyIs(tree, "t1", "alpha opened");
+    await rail.locator('[data-space="beta"]').click();
+    await rail.locator('[data-folder="beta"] [data-orch-terminal="t4"]').waitFor();
+    await rail.locator('[data-folder="alpha"] [data-terminal="t9"]').waitFor();
+    await greyIs(tree, "t4", "beta opened beside alpha");
+    if (!(await rail.locator('[data-terminal="t9"] [data-row-label]').innerText()).startsWith("React + Vite")) throw new Error("alpha's titles were lost under beta's scope");
+    await rail.locator('[data-terminal="t9"]').click();
+    await tree.locator('section[data-worker="t9"] [data-goal]').waitFor();
+    await greyIs(tree, "t9", "a worker of the other workspace");
+    if ((await tree.evaluate(() => localStorage.getItem("loomr.repo"))) !== "alpha") throw new Error("the scope did not follow the worker");
+  });
+  await step("rail: the folded left column survives a reload, and so does the unfolded one", async () => {
+    await tree.getByLabel("Collapse sidebar").click();
+    await tree.locator('[data-cols="2"]').waitFor();
+    await tree.reload();
+    await tree.getByLabel("Expand sidebar").waitFor();
+    if ((await tree.locator("[data-cols]").getAttribute("data-cols")) !== "2") throw new Error("the fold was lost on reload");
+    await tree.getByLabel("Expand sidebar").click();
+    await tree.locator('[data-cols="3"]').waitFor();
+    await tree.setViewportSize({ width: 1040, height: 800 }); // folded by default at this width: the choice wins
+    await tree.reload();
+    await tree.locator('[data-cols="3"]').waitFor();
+    await rail.locator('[data-folder="alpha"] [data-orchestrator]').waitFor();
+    for (const w of [1040, 1080, 1280, 1440]) { await tree.setViewportSize({ width: w, height: 800 }); await assertNoOverflow(tree); }
+    await assertInkOnly(tree, "rail after reload");
+    await tree.context().close();
+  });
+
   const composer = page.getByLabel("Ask Orch");
   await step("Inbox Quote fills the ORCH composer with the thread's context, closes a worker view, and focuses it", async () => {
     await page.locator('[data-terminal="t9"]').click();
@@ -1225,10 +1350,24 @@ try {
       await p.locator('[role="dialog"] [data-orchestrator]').waitFor();
       await assertNoOverflow(p);
       await assertInkOnly(p, w + " drawer");
+      const dlg = p.locator('[role="dialog"]');
+      await dlg.locator('[data-fold="orch:t1"]').click();
+      await dlg.locator('[data-terminal="t9"]').waitFor({ state: "detached" });
+      await assertNoOverflow(p);
+      await assertInkOnly(p, w + " drawer folded");
+      await greyIs(p, "*", w + "px drawer after a tap on the fold", false); // no hover left behind by the tap
       await p.waitForTimeout(400);
       if (w === 320) await p.screenshot({ path: join(out, "phone-320-drawer.png") });
       await p.keyboard.press("Escape");
       await p.locator('[role="dialog"]').waitFor({ state: "detached" });
+      await p.getByLabel("Open workspaces").click(); // the fold outlives the drawer; a worker closes it into its WorkerView
+      await dlg.locator("[data-orchestrator]").waitFor();
+      if (await dlg.locator('[data-terminal="t9"]').count()) throw new Error("the drawer forgot its fold");
+      await dlg.locator('[data-fold="orch:t1"]').click();
+      await dlg.locator('[data-terminal="t9"]').click();
+      await dlg.waitFor({ state: "detached" });
+      await p.locator('section[data-worker="t9"]').waitFor();
+      await assertNoOverflow(p);
       await p.close();
     });
   }

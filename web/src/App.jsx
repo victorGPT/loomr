@@ -5,7 +5,9 @@ import { Drawer, ScrollArea, Select, Skeleton, TabsList, TabsTrigger, cn } from 
 import { Chat } from "./chat.jsx";
 import { Deliverables, Pending, TerminalSheet, livePending } from "./work.jsx";
 import { REPO_RE, Sidebar, WorkerView } from "./herd.jsx";
-import { api, copyText, createChat, createFeed, createMedia, createOrch, createSnooze, createTheme } from "./data.js";
+import { api, copyText, createChat, createFeed, createMedia, createOrch, createOrchs, createSnooze, createTheme } from "./data.js";
+import { readSide, writeSide } from "./rail.js";
+import { createTree } from "./tree.js";
 import { createScroller } from "./scroll.js";
 
 // Same mental model as Herdr's right column: Inbox | Threads on a desk, Chat joins them as a third tab on a phone.
@@ -28,9 +30,11 @@ export default function App() {
   const theme = createTheme(), feed = createFeed(), chat = createChat(), snz = createSnooze();
   const orch = createOrch(() => chat.repo);
   const wide = createMedia("(min-width: 1024px)"), tri = createMedia("(min-width: 1080px)");
-  const [side, setSide] = createSignal(null);
+  const [side, setSideState] = createSignal(readSide(localStorage));
+  const setSide = (on) => { writeSide(localStorage, on); setSideState(on); };
   const sideOpen = () => wide() && (side() ?? tri());
   const [focus, setFocus] = createSignal(null);
+  const tree = createTree({ feed, chat, orch, orchs: createOrchs(), focus, setFocus, valid: (r) => REPO_RE.test(r) });
   const [tab, setTabState] = createSignal(TABS.find((t) => location.hash === "#" + t || localStorage.getItem("loomr.tab") === t) ?? "pending");
   const setTab = (t) => { localStorage.setItem("loomr.tab", t); setTabState(t); };
   const [q, setQ] = createSignal(""), [peek, setPeek] = createSignal(null), [bodies, setBodies] = createSignal({});
@@ -139,7 +143,6 @@ export default function App() {
   const pending = createMemo(() => livePending(threads(), snz.map(), Date.now(), answered()).length);
   const away = () => (d()?.repos ?? []).filter((r) => r.repo !== feed.repo()).reduce((n, r) => n + r.blocked, 0);
   const wtab = () => (wide() && tab() === "chat" ? "pending" : tab());
-  const pickRepo = (r) => { feed.setRepo(r); if (REPO_RE.test(r)) chat.pick(r); setFocus(null); };
   // Inbox and Threads each keep their own reading position per project (a tab switch, a trip to Chat and back).
   const board = createScroller(() => wtab() + ":" + (feed.repo() || ""));
   const Trigger = (p) => (
@@ -154,13 +157,13 @@ export default function App() {
     </Show>
   );
   const chatView = () => <Chat chat={chat} orch={orch} repos={d()?.repos ?? []} quote={quote()} onQuoted={() => setQuote(null)} lead={expandBtn()} />;
-  const center = () => <Show when={focus()} keyed fallback={chatView()}>{(id) => <WorkerView id={id} data={d()} onBack={() => setFocus(null)} act={act} lead={expandBtn()} />}</Show>;
+  const center = () => <Show when={focus()} keyed fallback={chatView()}>{(id) => <WorkerView id={id} data={feed.all()} onBack={() => setFocus(null)} act={act} lead={expandBtn()} />}</Show>;
   const themeBtn = () => (
     <button type="button" class="icon-btn max-lg:size-10" onClick={() => theme.toggle()} aria-label={theme.dark() ? "Light mode" : "Dark mode"} title={theme.dark() ? "Light mode" : "Dark mode"}>
       <Show when={theme.dark()} fallback={<Moon />}><Sun /></Show>
     </button>
   );
-  const sidebar = (extra) => <Sidebar data={d()} error={feed.error()} repo={feed.repo()} chat={chat} orch={orch} focus={focus()} setFocus={setFocus} pickRepo={pickRepo} {...extra} />;
+  const sidebar = (extra) => <Sidebar data={feed.all()} scoped={d()} error={feed.error()} repo={feed.repo()} chat={chat} orch={orch} tree={tree} {...extra} />;
 
   const Board = () => (
     <>
@@ -214,7 +217,7 @@ export default function App() {
           <div class="flex min-h-0 min-w-0 flex-col overflow-hidden pr-0.5 pl-3">
             <div class="mb-1.5 flex h-11 min-w-0 shrink-0 items-center gap-2 px-1">
               <TabsList class="shrink-0">{TABS.slice(1).map((t) => <Trigger t={t} desk />)}</TabsList>
-              <Show when={!sideOpen()}><ScopeSelect feed={feed} onPick={pickRepo} class="max-w-40 min-w-0" /></Show>
+              <Show when={!sideOpen()}><ScopeSelect feed={feed} onPick={tree.scope} class="max-w-40 min-w-0" /></Show>
               <div class="ml-auto flex shrink-0 items-center">{themeBtn()}</div>
             </div>
             <Board />

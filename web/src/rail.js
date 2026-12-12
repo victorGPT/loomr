@@ -1,4 +1,4 @@
-// Pure helpers for the left rail's Live tree: no framework, no DOM, so bun test imports them.
+// Pure helpers for the left rail's Workspace tree: no framework, no DOM, so bun test imports them.
 // Every row reads as a human label (ORCH, a thread title, Session, Shell) plus its engine; the raw hc address
 // (t237, t2rb) only ever goes into the row's title tooltip.
 export const SHELLS = new Set(["zsh", "bash", "sh", "fish", "nu", "pwsh", "tmux"]);
@@ -15,16 +15,50 @@ export function treeOf(terms) {
   return out;
 }
 
-// The tree split around the rail's ORCH row: the active orchestrator IS that row, so it never renders again below it;
-// its own subtree (its workers) moves up under it (depth 1+), and every other row keeps its place in `rest`.
-export function railOf(terms, active) {
-  const tree = treeOf(terms), i = active ? tree.findIndex((r) => r.t.address === active) : -1;
-  if (i < 0) return { under: [], rest: tree };
-  const d = tree[i].depth;
-  let j = i + 1;
-  while (j < tree.length && tree[j].depth > d) j++;
-  return { under: tree.slice(i + 1, j).map((r) => ({ t: r.t, depth: r.depth - d })), rest: [...tree.slice(0, i), ...tree.slice(j)] };
+// The rail's directory: Map(repo → { repo, orchs, sessions, away }). `orchs` is /api/orch/list's answer (the Chat capsules'
+// list and order); each carries its whole subtree as `workers`. A worker stays under the ORCH that runs it even when its
+// thread belongs to another repo: that repo only counts it in `away` ([{ t, repo: where it sits }]). Every other root, with
+// its own subtree, is a session of its repo.
+export function spacesOf(terms, orchs = []) {
+  const out = new Map(), at = (repo) => out.get(repo) ?? out.set(repo, { repo, orchs: [], sessions: [], away: [] }).get(repo);
+  const leads = new Map();
+  for (const o of orchs) {
+    if (leads.has(o.terminal)) continue;
+    const lead = { id: o.terminal, repo: o.repo, t: { address: o.terminal, agent: o.agent, status: o.status, cwd: o.cwd }, workers: [] };
+    leads.set(o.terminal, lead); at(o.repo).orchs.push(lead);
+  }
+  let home = null;
+  for (const { t, depth } of treeOf(terms.map((t) => (leads.has(t.address) ? { ...t, parent: null } : t)))) {
+    const lead = depth ? null : leads.get(t.address);
+    if (lead) { lead.t = t; home = { repo: lead.repo, rows: lead.workers }; continue; }
+    if (!depth) home = { repo: t.repo, rows: at(t.repo).sessions };
+    home.rows.push({ t, depth });
+    if (t.repo !== home.repo) at(t.repo).away.push({ t, repo: home.repo });
+  }
+  return out;
 }
+
+// Where a terminal sits in that directory: { repo, group } with group the fold it hides under (foldKey), or null.
+export const foldKey = { orch: (id) => "orch:" + id, sessions: (repo) => "sessions:" + repo };
+export function placeOf(spaces, address) {
+  for (const s of spaces.values()) {
+    for (const o of s.orchs) {
+      if (o.id === address) return { repo: s.repo, group: null };
+      if (o.workers.some((r) => r.t.address === address)) return { repo: s.repo, group: foldKey.orch(o.id) };
+    }
+    if (s.sessions.some((r) => r.t.address === address)) return { repo: s.repo, group: foldKey.sessions(s.repo) };
+  }
+  return null;
+}
+
+// The one grey row of the whole rail: the focused agent, else All Workspaces while it is the scope and no ORCH was picked
+// from the rail, else the ORCH the Chat shows.
+export const currentRow = ({ focus, repo, orchPicked, orchRow }) => focus || (!repo && !orchPicked ? "*" : orchRow);
+
+// The desk's left column, remembered: "open" | "closed", or null (the width decides) until the reader folds it once.
+export const SIDE_KEY = "loomr.side";
+export const readSide = (store) => ({ open: true, closed: false })[store.getItem(SIDE_KEY)] ?? null;
+export const writeSide = (store, open) => store.setItem(SIDE_KEY, open ? "open" : "closed");
 
 // A row's human label and its quiet meta line. Orchestrators: ORCH + engine. Bound workers: the thread's title,
 // "Worker · engine · THREAD". Shells: Shell + zsh. Anything else: its explicit name (never one that is just its

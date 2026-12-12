@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { railOf, rowLabel, treeOf } from "../web/src/rail.js";
+import { currentRow, placeOf, readSide, rowLabel, spacesOf, writeSide } from "../web/src/rail.js";
 
 const T = [
   { address: "t237", agent: "antigravity" },
@@ -11,16 +11,57 @@ const T = [
   { address: "t4", name: "t4", agent: "claude-code" },
 ];
 
-test("railOf: the active orchestrator is never a row below ORCH; its subtree nests under it, the rest keeps its order", () => {
-  const { under, rest } = railOf(T, "t237");
-  expect(under.map((r) => [r.t.address, r.depth])).toEqual([["t9", 1], ["t8", 2], ["t6", 1]]);
-  expect(rest.map((r) => [r.t.address, r.depth])).toEqual([["t2", 0], ["t5", 0], ["t4", 0]]);
-  expect([...under, ...rest].some((r) => r.t.address === "t237")).toBe(false);
+const R = T.map((t) => ({ repo: "alpha", ...t }));
+const ids = (rows) => rows.map((r) => [r.t.address, r.depth]);
+
+test("spacesOf: each workspace holds its ORCHs (the list's order) with their subtrees; every other root is a session", () => {
+  const s = spacesOf([...R, { address: "t50", agent: "claude-code", repo: "beta", thread: "DOCS" }], [{ terminal: "t2", repo: "alpha" }, { terminal: "t237", repo: "alpha" }]);
+  const a = s.get("alpha");
+  expect(a.orchs.map((o) => o.id)).toEqual(["t2", "t237"]);
+  expect(ids(a.orchs[0].workers)).toEqual([]);
+  expect(ids(a.orchs[1].workers)).toEqual([["t9", 1], ["t8", 2], ["t6", 1]]);
+  expect(ids(a.sessions)).toEqual([["t5", 0], ["t4", 0]]);
+  expect(s.get("beta")).toMatchObject({ orchs: [], away: [] });
+  expect(ids(s.get("beta").sessions)).toEqual([["t50", 0]]);
 });
 
-test("railOf: no active orchestrator (local chat) or one not in scope leaves the tree whole", () => {
-  expect(railOf(T, null)).toEqual({ under: [], rest: treeOf(T) });
-  expect(railOf(T, "t999")).toEqual({ under: [], rest: treeOf(T) });
+test("spacesOf: a worker on another repo's thread stays under its ORCH; its own repo only points there", () => {
+  const s = spacesOf([{ address: "o", agent: "antigravity", repo: "hq" }, { address: "w", agent: "claude-code", parent: "o", repo: "lib", thread: "X" }], [{ terminal: "o", repo: "hq" }]);
+  expect(ids(s.get("hq").orchs[0].workers)).toEqual([["w", 1]]);
+  expect(s.get("lib")).toMatchObject({ orchs: [], sessions: [] });
+  expect(s.get("lib").away.map((x) => [x.t.address, x.repo])).toEqual([["w", "hq"]]);
+});
+
+test("spacesOf: no terminal is ever lost or shown twice, whatever the parents (exited, self, a cycle)", () => {
+  const odd = [...R, { address: "a", parent: "b", repo: "alpha" }, { address: "b", parent: "a", repo: "alpha" }, { address: "c", parent: "c", repo: "alpha" }, { address: "d", parent: "gone", repo: "alpha" }];
+  const s = spacesOf(odd, [{ terminal: "t237", repo: "alpha" }, { terminal: "late", repo: "alpha", agent: "codex" }]).get("alpha");
+  const seen = [...s.orchs.flatMap((o) => [o.id, ...o.workers.map((r) => r.t.address)]), ...s.sessions.map((r) => r.t.address)];
+  expect(seen.sort()).toEqual([...odd.map((t) => t.address), "late"].sort());
+});
+
+test("placeOf: the workspace and the fold a terminal hides under", () => {
+  const s = spacesOf(R, [{ terminal: "t237", repo: "alpha" }]);
+  expect(placeOf(s, "t237")).toEqual({ repo: "alpha", group: null });
+  expect(placeOf(s, "t8")).toEqual({ repo: "alpha", group: "orch:t237" });
+  expect(placeOf(s, "t4")).toEqual({ repo: "alpha", group: "sessions:alpha" });
+  expect(placeOf(s, "t999")).toBeNull();
+});
+
+test("currentRow: one grey row — the focused agent, else All while it is the scope, else the Chat's ORCH", () => {
+  const at = (o) => currentRow({ focus: null, repo: "", orchPicked: false, orchRow: "t237", ...o });
+  expect(at({})).toBe("*");
+  expect(at({ orchPicked: true })).toBe("t237");
+  expect(at({ repo: "alpha" })).toBe("t237");
+  expect(at({ focus: "t9" })).toBe("t9");
+  expect(at({ repo: "alpha", focus: "t9" })).toBe("t9");
+});
+
+test("readSide / writeSide: the left column's fold survives a reload; unset or junk leaves it to the width", () => {
+  const m = new Map(), store = { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v) };
+  expect(readSide(store)).toBeNull();
+  writeSide(store, false); expect(readSide(store)).toBe(false);
+  writeSide(store, true); expect(readSide(store)).toBe(true);
+  store.setItem("loomr.side", "junk"); expect(readSide(store)).toBeNull();
 });
 
 test("rowLabel: human labels + engine; the raw address only in the tooltip", () => {

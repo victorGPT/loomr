@@ -5,7 +5,8 @@ import { ScrollArea, cn } from "./ui.jsx";
 import { Body, Count, DecisionOptions, Dot } from "./bits.jsx";
 import { Composer } from "./chat.jsx";
 import { chatMode, orchAgent } from "./orch.js";
-import { agentOf, isShell, railOf, rowLabel } from "./rail.js";
+import { agentOf, foldKey, isShell, rowLabel } from "./rail.js";
+import { LOCAL } from "./tree.js";
 import { Evidence } from "./work.jsx";
 
 const ASK = { awaiting_approval: "Approval", needs_input: "Needs input" };
@@ -32,63 +33,103 @@ export function SyncState(props) {
 }
 
 export function Sidebar(props) {
-  const [shells, setShells] = createSignal(false);
-  const terms = () => props.data?.terminals ?? [];
+  const tree = props.tree;
   const byId = createMemo(() => new Map((props.data?.threads ?? []).map((t) => [t.thread, t])));
   const blocked = createMemo(() => new Map((props.data?.repos ?? []).map((r) => [r.repo, r.blocked])));
-  const projects = createMemo(() => [...new Set([...(props.data?.repos ?? []).map((r) => r.repo), ...terms().map((t) => t.repo)].filter(Boolean))].sort());
-  const scoped = createMemo(() => terms().filter((t) => !props.repo || t.repo === props.repo));
-  const hidden = () => scoped().filter(isShell).length;
-  const herdr = () => Boolean(props.orch) && chatMode(props.orch) === "herdr";
-  const orchs = createMemo(() => new Set(herdr() ? props.orch.list.map((o) => o.terminal) : []));
-  const rows = createMemo(() => {
-    const { under, rest } = railOf(shells() ? scoped() : scoped().filter((t) => !isShell(t)), herdr() ? props.orch.terminal : null);
-    return [...under, ...rest];
-  });
+  const orchIds = createMemo(() => new Set([...tree.spaces().values()].flatMap((s) => s.orchs.map((o) => o.id))));
+  const hidden = () => tree.terms().filter(isShell).length;
+  const herdr = () => chatMode(props.orch) === "herdr";
   const chatLed = () => (herdr() ? (props.orch.status === "working" ? "busy" : props.orch.status === "blocked" ? "blocked" : "ok")
     : props.chat.waiting ? "busy" : props.chat.link === "open" ? "ok" : props.chat.link === "error" ? "blocked" : "idle");
-  const goTerm = (t) => { if (orchs().has(t)) { props.orch.select(t); props.setFocus(null); } else props.setFocus(t); props.onPicked?.(); };
   const allBlocked = () => [...blocked().values()].reduce((a, b) => a + b, 0);
-  const running = (r) => terms().filter((t) => (!r || t.repo === r) && !isShell(t) && t.status === "working").length;
+  const alarm = (rows) => rows.some((x) => termLed(x.t, byId()) === "blocked");
+  const on = (id) => tree.current() === id;
+  const here = (id) => (on(id) ? "true" : undefined);
 
-  const Live = () => (
-    <div class="mt-0.5 mb-1.5 ml-[15px] flex min-w-0 flex-col gap-px border-l border-[var(--hair-2)] pl-1.5">
-      <button type="button" data-orchestrator data-orch-terminal={herdr() ? props.orch.terminal : undefined} title={herdr() ? "ORCH · " + props.orch.terminal : undefined}
-        onClick={() => { props.setFocus(null); props.onPicked?.(); }} class={cn("srow", !props.focus && "on")}>
-        <span class="tag">ORCH</span>
-        <span class="m min-w-0 flex-1 truncate">{herdr() ? (props.orch.live ? orchAgent(props.orch.live.agent) : "") : props.chat.agent}</span>
-        <Dot led={chatLed()} />
+  const Row = (p) => {
+    const r = () => rowLabel(p.x.t, { threads: byId(), orchs: orchIds() }), id = () => p.x.t.address;
+    return (
+      <button type="button" data-terminal={id()} data-depth={p.x.depth} data-role={r().role} title={r().tip} aria-current={here(id())}
+        onClick={() => { tree.pickAgent(p.repo, id()); props.onPicked?.(); }}
+        class={cn("srow h-7 text-[12.5px] max-lg:h-10", on(id()) && "on")} style={{ "padding-left": 8 + Math.max(0, Math.min(p.x.depth, 3) - p.base) * 12 + "px" }}>
+        <Dot led={termLed(p.x.t, byId())} />
+        <span data-row-label class="min-w-0 flex-1 truncate">{r().label}</span>
+        <span data-row-meta class="sr-only">{r().meta}</span>
       </button>
-      <For each={rows()} keyed={(x) => x.t.address}>{(x) => {
-        const r = () => rowLabel(x().t, { threads: byId(), orchs: orchs() }), on = () => props.focus === x().t.address, isOrch = () => r().role === "ORCH";
-        return (
-          <button type="button" data-terminal={x().t.address} data-depth={x().depth} data-role={r().role} title={r().tip}
-            data-live-orch={orchs().has(x().t.address) ? "true" : undefined} onClick={() => goTerm(x().t.address)}
-            class={cn("srow h-7 text-[12.5px] max-lg:h-10", on() && "on")} style={{ "padding-left": 8 + Math.max(0, Math.min(x().depth, 3) - 1) * 12 + "px" }}>
-            <Show when={isOrch()} fallback={<Dot led={termLed(x().t, byId())} />}><span data-row-label class="tag">{r().label}</span></Show>
-            <Show when={!isOrch()}><span data-row-label class="min-w-0 flex-1 truncate">{r().label}</span></Show>
-            <span data-row-meta class={isOrch() ? "m min-w-0 flex-1 truncate" : "sr-only"}>{r().meta}</span>
-          </button>
-        );
-      }}</For>
-      <Show when={!rows().length}><p class="px-2 py-2 text-[12px] leading-relaxed text-ink-3">{terms().length ? "No live terminals in this workspace" : "No live hc terminals (or hc is unavailable)"}</p></Show>
-    </div>
-  );
+    );
+  };
+  const Rows = (p) => <For each={p.rows} keyed={(x) => x.t.address}>{(x) => <Row x={x()} repo={p.repo} base={p.base} />}</For>;
+  // A fold's red dot only shows while it hides the blocked row itself.
+  const Alarm = (p) => <Show when={p.shut && alarm(p.rows)}><span data-alarm class="dot red" title="Blocked inside" /></Show>;
 
+  // The ORCH row: its name opens the Chat, its count folds its workers.
+  const Orch = (p) => {
+    const id = () => p.o.id, active = () => tree.orchRow() === id(), key = () => foldKey.orch(id()), shut = () => tree.isShut(key());
+    const engine = () => (p.o.local ? props.chat.agent : orchAgent(p.o.t.agent));
+    return (
+      <div class="flex min-w-0 flex-col gap-px">
+        <div data-orch-row={id()} class={cn("srow srow-split", on(id()) && "on")}>
+          <button type="button" class="srow-main" aria-current={here(id())} title={p.o.local ? undefined : rowLabel(p.o.t, { orchs: orchIds() }).tip}
+            data-orchestrator={active() ? "" : undefined} data-orch-terminal={active() && !p.o.local ? id() : undefined}
+            data-terminal={active() ? undefined : id()} data-depth={active() ? undefined : "0"} data-role={active() ? undefined : "ORCH"}
+            onClick={() => { tree.pickOrch(p.repo, p.o.local ? null : id()); props.onPicked?.(); }}>
+            <Dot led={active() ? chatLed() : termLed(p.o.t, byId())} />
+            <span data-row-label class="tag">ORCH</span>
+            <span data-row-meta class="m min-w-0 flex-1 truncate">{engine()}</span>
+          </button>
+          <Show when={p.o.workers.length}>
+            <button type="button" class="srow-fold" data-fold={key()} aria-expanded={shut() ? "false" : "true"} onClick={() => tree.toggleFold(key())}
+              aria-label={(shut() ? "Show " : "Hide ") + p.o.workers.length + " workers" + (shut() && alarm(p.o.workers) ? ", blocked inside" : "")}>
+              <Alarm shut={shut()} rows={p.o.workers} /><span class="tabular-nums">{p.o.workers.length}</span><ChevronRight class={cn("chev", !shut() && "open")} />
+            </button>
+          </Show>
+        </div>
+        <Show when={p.o.workers.length && !shut()}><div class="branch"><Rows rows={p.o.workers} repo={p.repo} base={1} /></div></Show>
+      </div>
+    );
+  };
+
+  const Folder = (p) => {
+    const leads = () => (p.s.orchs.length || props.chat.repo !== p.r || herdr() ? p.s.orchs : [{ id: LOCAL + p.r, local: true, workers: [] }]);
+    const key = () => foldKey.sessions(p.r), titled = () => leads().length > 0, shut = () => titled() && tree.isShut(key());
+    const away = () => [...new Set(p.s.away.map((x) => x.repo))];
+    return (
+      <div data-folder={p.r} class="branch mb-1.5">
+        <For each={leads()} keyed={(o) => o.id}>{(o) => <Orch o={o()} repo={p.r} />}</For>
+        <Show when={p.s.sessions.length}>
+          <Show when={titled()}>
+            <button type="button" data-sessions data-fold={key()} aria-expanded={shut() ? "false" : "true"} onClick={() => tree.toggleFold(key())} class="srow h-7 text-[12px] text-ink-3 max-lg:h-10">
+              <span class="min-w-0 flex-1 truncate">Sessions ({p.s.sessions.length})</span>
+              <Alarm shut={shut()} rows={p.s.sessions} /><ChevronRight class={cn("chev", !shut() && "open")} />
+            </button>
+          </Show>
+          <Show when={!shut()}><Rows rows={p.s.sessions} repo={p.r} base={0} /></Show>
+        </Show>
+        <Show when={away().length}><p data-away class="px-2 py-1.5 text-[12px] leading-relaxed text-ink-3">{p.s.away.length} {p.s.away.length === 1 ? "worker" : "workers"} under ORCH in {away().join(", ")}</p></Show>
+        <Show when={!leads().length && !p.s.sessions.length && !away().length}><p class="px-2 py-1.5 text-[12px] leading-relaxed text-ink-3">No live agents</p></Show>
+      </div>
+    );
+  };
+
+  const EMPTY = { orchs: [], sessions: [], away: [] };
   const Space = (p) => {
-    const on = () => props.repo === p.r;
+    const s = () => tree.spaces().get(p.r) ?? EMPTY, open = () => tree.isOpen(p.r);
+    const rows = createMemo(() => [...s().orchs.flatMap((o) => [{ t: o.t }, ...o.workers]), ...s().sessions]);
+    const running = () => rows().filter((x) => x.t.status === "working").length;
     return (
       <>
-        <button type="button" data-space={p.r || "*"} aria-current={on() ? "true" : undefined} onClick={() => props.pickRepo(p.r)} class={cn("srow h-8 text-[13.5px] max-lg:h-11", on() && "on")}>
-          <Show when={p.r} fallback={<Layers class="size-3.5 shrink-0 text-ink-3" />}><ChevronRight class={cn("chev", on() && "open")} /></Show>
-          <span class="min-w-0 flex-1 truncate">{p.label}</span>
-          <Count n={p.r ? blocked().get(p.r) : allBlocked()} alert />
-          <Show when={running(p.r) > 0}><span class="m inline-flex items-center gap-1.5 tabular-nums" title={running(p.r) + " running"}><span class="dot green" />{running(p.r)}</span></Show>
+        <button type="button" data-space={p.r} data-scope={props.repo === p.r ? "true" : undefined} aria-expanded={open() ? "true" : "false"} onClick={() => tree.toggleSpace(p.r)}
+          class={cn("srow h-8 text-[13.5px] max-lg:h-11", open() && "font-[640] text-ink")}>
+          <ChevronRight class={cn("chev", open() && "open")} />
+          <span class="min-w-0 flex-1 truncate">{p.r}</span>
+          <Show when={blocked().get(p.r)} fallback={<Alarm shut={!open()} rows={rows()} />}><Count n={blocked().get(p.r)} alert /></Show>
+          <Running n={running()} />
         </button>
-        <Show when={on()}><Live /></Show>
+        <Show when={open()}><Folder r={p.r} s={s()} /></Show>
       </>
     );
   };
+  const Running = (p) => <Show when={p.n > 0}><span class="m inline-flex items-center gap-1.5 font-normal tabular-nums" title={p.n + " running"}><span class="dot green" />{p.n}</span></Show>;
 
   return (
     <aside aria-label="Projects and live terminals" class={cn("flex min-h-0 min-w-0 flex-col overflow-hidden", props.class)}>
@@ -99,20 +140,26 @@ export function Sidebar(props) {
       </Show>
       <ScrollArea class="min-h-0 flex-1">
         <div class="flex min-w-0 flex-col gap-px pb-3">
-          <Space r="" label="All Workspaces" />
+          <button type="button" data-space="*" data-scope={props.repo ? undefined : "true"} aria-current={here("*")} onClick={() => tree.scope("")}
+            class={cn("srow h-8 text-[13.5px] max-lg:h-11", !props.repo && "font-[560] text-ink", on("*") && "on")}>
+            <Layers class="size-3.5 shrink-0 text-ink-3" />
+            <span class="min-w-0 flex-1 truncate">All Workspaces</span>
+            <Count n={allBlocked()} alert />
+            <Running n={tree.terms().filter((t) => !isShell(t) && t.status === "working").length} />
+          </button>
           <div class="side-h mt-3">
             <span class="min-w-0 flex-1 truncate">Workspaces</span>
-            <button type="button" aria-pressed={shells() ? "true" : "false"} onClick={() => setShells(!shells())} class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-1 py-0.5 text-[12px] text-ink-3 transition-colors hover:text-ink max-lg:py-2">
-              <span class={cn("relative h-3 w-5 shrink-0 rounded-full transition-colors", shells() ? "bg-ink-2" : "bg-fill-2")}>
-                <span class={cn("absolute top-0.5 size-2 rounded-full bg-sheet transition-all", shells() ? "left-2.5" : "left-0.5")} />
+            <button type="button" aria-pressed={tree.shells() ? "true" : "false"} onClick={() => tree.toggleShells()} class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-1 py-0.5 text-[12px] text-ink-3 transition-colors hover:text-ink max-lg:py-2">
+              <span class={cn("relative h-3 w-5 shrink-0 rounded-full transition-colors", tree.shells() ? "bg-ink-2" : "bg-fill-2")}>
+                <span class={cn("absolute top-0.5 size-2 rounded-full bg-sheet transition-all", tree.shells() ? "left-2.5" : "left-0.5")} />
               </span>
               Show shell{hidden() ? " " + hidden() : ""}
             </button>
           </div>
-          <For each={projects()}>{(r) => <Space r={r} label={r} />}</For>
+          <For each={tree.repos()}>{(r) => <Space r={r} />}</For>
         </div>
       </ScrollArea>
-      <div class="flex h-10 shrink-0 items-center px-2"><SyncState data={props.data} error={props.error} /></div>
+      <div class="flex h-10 shrink-0 items-center px-2"><SyncState data={props.scoped} error={props.error} /></div>
     </aside>
   );
 }
