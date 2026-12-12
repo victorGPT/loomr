@@ -39,21 +39,21 @@ export function shownIndexOf(shown, id) {
 
 export const ORCH = "ORCH";
 export const bare = (address) => String(address ?? "").replace(/^hc:/, "");
+const SHELLS = new Set(["zsh", "bash", "sh", "fish", "nu", "pwsh", "tmux"]);
+// The real orchestrators, the same rule as the web rail's leadsOf: a top-level agent that is guarded (its address or its
+// name) or has a live worker (an agent, not a shell) right under it. One alone in its space is a plain session.
 export function orchestrators(agents = [], terms = [], guarded = new Set()) {
-  const parent = new Map(), parents = new Set();
+  const ids = agents.map((a) => bare(a.address)), known = new Set(ids), term = new Map(), busy = new Set();
   for (const k of terms) {
-    parent.set(bare(k.address), k.parent ?? null);
-    if (k.parent && (k.state ?? "live") === "live") parents.add(bare(k.parent));
+    const id = bare(k.address);
+    term.set(id, k);
+    const worker = k.agent ? !SHELLS.has(k.agent) : known.has(id);
+    if (k.parent && worker && (k.state ?? "live") === "live") busy.add(bare(k.parent));
   }
-  const top = agents.filter((a) => !parent.get(bare(a.address)));
-  const bySpace = new Map();
-  for (const a of top) bySpace.set(a.space, (bySpace.get(a.space) ?? 0) + 1);
-  const out = new Set();
-  for (const a of top) {
-    const id = bare(a.address);
-    if (parents.has(id) || guarded.has(id) || bySpace.get(a.space) === 1) out.add(id);
-  }
-  return out;
+  return new Set(ids.filter((id) => {
+    const k = term.get(id);
+    return !k?.parent && (busy.has(id) || guarded.has(id) || (k?.name != null && guarded.has(bare(k.name))));
+  }));
 }
 
 export const pureFor = (isOrchestrator, mode = true) => Boolean(isOrchestrator) && mode !== false;

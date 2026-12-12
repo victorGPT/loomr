@@ -118,7 +118,12 @@ test("pure.js property: 2000 random feeds preserve all projection invariants", (
 
 test("orchestrator detection, pureFor, naming and engine subtitle", () => {
   const orch = orchestrators(AGENTS, TERMS);
-  assert.deepEqual([...orch].sort(), ["t1fh", "t237", "t3aa"]);
+  assert.deepEqual([...orch].sort(), ["t1fh", "t237"], "t3aa, alone in its space with no worker, is a plain session");
+  assert.ok(orchestrators(AGENTS, TERMS, new Set(["t3aa"])).has("t3aa"), "guarded: an ORCH even with no worker");
+  assert.ok(orchestrators(AGENTS, TERMS, new Set(["nawaban-100x-agy"])).has("t22r"), "guarded by its name, like /api/orch/list");
+  const kid = (agent) => [...TERMS, { address: "k", agent, parent: "hc:t3aa", state: "live" }];
+  assert.ok(orchestrators(AGENTS, kid("claude-code")).has("t3aa"), "a live worker makes an ORCH");
+  assert.ok(!orchestrators(AGENTS, kid("zsh")).has("t3aa") && !orchestrators(AGENTS, kid(null)).has("t3aa"), "a shell is no worker");
   assert.ok(orchestrators(AGENTS, TERMS, new Set(["t22r"])).has("t22r"));
   assert.ok(!orchestrators(AGENTS, TERMS, new Set(["t2kq"])).has("t2kq"), "a worker is never an orchestrator");
   const dead = TERMS.map((k) => (k.parent === "t1fh" ? { ...k, state: "exited" } : k));
@@ -131,7 +136,7 @@ test("orchestrator detection, pureFor, naming and engine subtitle", () => {
 
   const titles = AGENTS.map((a) => agentTitle(a, termOf(a), { orchestrator: orch.has(a.address.slice(3)) }));
   assert.equal(ORCH, "ORCH");
-  assert.deepEqual(titles, ["ORCH", "nawaban-100x-agy", "Antigravity", "loomr-orch-worker", "ORCH", "roubao-site-v2", "ORCH"]);
+  assert.deepEqual(titles, ["ORCH", "nawaban-100x-agy", "Antigravity", "loomr-orch-worker", "ORCH", "roubao-site-v2", "Claude Code"]);
   assert.equal(agentTitle(mkAgent("hc:x", "nawaban", CC), { cwd: "/w/nawaban-hotfix" }, { orchestrator: true }), "nawaban-hotfix");
   assert.equal(agentTitle(mkAgent("hc:x", "nawaban", CC, "1", { pane_name: "审稿" }), { cwd: "/w/nawaban-hotfix" }), "审稿");
   assert.deepEqual(["5", "tb3", "Antigravity", "Claude Code", "claude", "agy", " ", null].map((s) => realName(s)), Array(8).fill(null));

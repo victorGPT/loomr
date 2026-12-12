@@ -6,7 +6,7 @@ import { Chat } from "./chat.jsx";
 import { Deliverables, Pending, TerminalSheet, livePending } from "./work.jsx";
 import { REPO_RE, Sidebar, WorkerView } from "./herd.jsx";
 import { api, copyText, createChat, createFeed, createMedia, createOrch, createOrchs, createSnooze, createTheme } from "./data.js";
-import { readSide, writeSide } from "./rail.js";
+import { leadsOf, readSide, writeSide } from "./rail.js";
 import { createTree } from "./tree.js";
 import { createScroller } from "./scroll.js";
 
@@ -28,7 +28,7 @@ const toggled = (s, k) => { const n = new Set(s); n.has(k) ? n.delete(k) : n.add
 
 export default function App() {
   const theme = createTheme(), feed = createFeed(), chat = createChat(), snz = createSnooze();
-  const orch = createOrch(() => chat.repo);
+  const orch = createOrch(() => chat.repo, () => feed.all()?.terminals ?? (feed.error() ? [] : null));
   const wide = createMedia("(min-width: 1024px)"), tri = createMedia("(min-width: 1080px)");
   const [side, setSideState] = createSignal(readSide(localStorage));
   const setSide = (on) => { writeSide(localStorage, on); setSideState(on); };
@@ -46,14 +46,14 @@ export default function App() {
   let started = false;
   const d = () => feed.data();
 
-  // First Chat project: the remembered one, else the scoped repo; under All, the first repo with a live Herdr orchestrator.
+  // First Chat project: the remembered one, else the scoped repo; under All, the first repo with a live Herdr agent, a real ORCH first.
   createEffect(d, (data) => {
     const remembered = untrack(() => chat.repo || feed.repo());
     if (started || !(remembered || data)) return;
     started = true;
     const fixed = remembered, fallback = () => data?.chat_repo || data?.repos[0]?.repo;
     if (fixed) return void chat.open(fixed);
-    api("/api/orch/list").then((j) => (j.orchestrators ?? []).map((o) => o.repo).find((r) => REPO_RE.test(r ?? "")), () => null)
+    api("/api/orch/list").then((j) => leadsOf(j.orchestrators ?? [], data?.terminals ?? []).map((o) => o.repo).find((r) => REPO_RE.test(r ?? "")), () => null)
       .then((r) => { const pick = r || fallback(); if (pick) chat.open(pick); else started = false; });
   });
   onSettled(() => {

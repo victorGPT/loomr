@@ -6,6 +6,15 @@ const AGENT = { "claude-code": "claude", antigravity: "agy" };
 export const isShell = (t) => !t.thread && SHELLS.has(t.agent);
 export const agentOf = (a) => AGENT[a] ?? a;
 
+// /api/orch/list names every live top-level agent; only a real orchestrator is an ORCH: a guarded one, or one with a live
+// worker (an agent, not a shell) right under it. Each entry gets `orch`, and the ORCHs come first, else in the list's order.
+// Any other entry is a plain session, however alone it is in its workspace.
+export function leadsOf(list = [], terms = []) {
+  const busy = new Set(terms.filter((t) => t.parent && t.parent !== t.address && (t.thread || (t.agent && !SHELLS.has(t.agent)))).map((t) => t.parent));
+  const out = list.map((o) => ({ ...o, orch: o.guarded === true || busy.has(o.terminal) }));
+  return [...out.filter((o) => o.orch), ...out.filter((o) => !o.orch)];
+}
+
 export function treeOf(terms) {
   const shown = new Map(terms.map((t) => [t.address, t])), kids = new Map(), out = [], seen = new Set();
   for (const t of terms) if (shown.has(t.parent) && t.parent !== t.address) (kids.get(t.parent) ?? kids.set(t.parent, []).get(t.parent)).push(t);
@@ -15,15 +24,15 @@ export function treeOf(terms) {
   return out;
 }
 
-// The rail's directory: Map(repo → { repo, orchs, sessions, away }). `orchs` is /api/orch/list's answer (the Chat capsules'
-// list and order); each carries its whole subtree as `workers`. A worker stays under the ORCH that runs it even when its
-// thread belongs to another repo: that repo only counts it in `away` ([{ t, repo: where it sits }]). Every other root, with
-// its own subtree, is a session of its repo.
-export function spacesOf(terms, orchs = []) {
+// The rail's directory: Map(repo → { repo, orchs, sessions, away }). `list` is /api/orch/list's answer (the Chat capsules'
+// list); its real ORCHs (leadsOf) are `orchs`, each with its whole subtree as `workers`. A worker stays under the ORCH that
+// runs it even when its thread belongs to another repo: that repo only counts it in `away` ([{ t, repo: where it sits }]).
+// Every other root, with its own subtree, is a session of its repo.
+export function spacesOf(terms, list = []) {
   const out = new Map(), at = (repo) => out.get(repo) ?? out.set(repo, { repo, orchs: [], sessions: [], away: [] }).get(repo);
   const leads = new Map();
-  for (const o of orchs) {
-    if (leads.has(o.terminal)) continue;
+  for (const o of leadsOf(list, terms)) {
+    if (!o.orch || leads.has(o.terminal)) continue;
     const lead = { id: o.terminal, repo: o.repo, t: { address: o.terminal, agent: o.agent, status: o.status, cwd: o.cwd }, workers: [] };
     leads.set(o.terminal, lead); at(o.repo).orchs.push(lead);
   }

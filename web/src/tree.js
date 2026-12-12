@@ -13,6 +13,7 @@ export function createTree({ feed, chat, orch, orchs, focus, setFocus, valid }) 
   const terms = () => feed.all()?.terminals ?? [];
   // The Chat's own list is the fresher one for its project.
   const leads = createMemo(() => (orch.repo && orch.loaded ? [...orchs().filter((o) => o.repo !== orch.repo), ...orch.list] : orchs()));
+  const talks = createMemo(() => new Set(leads().map((o) => o.terminal)));
   const spaces = createMemo(() => spacesOf(shells() ? terms() : terms().filter((t) => !isShell(t)), leads()));
   const repos = createMemo(() => [...new Set([...(feed.all()?.repos ?? []).map((r) => r.repo), ...terms().map((t) => t.repo), ...leads().map((o) => o.repo)].filter(Boolean))].sort());
   const orchRow = () => (!chat.repo ? null : chatMode(orch) === "herdr" ? orch.terminal : LOCAL + chat.repo);
@@ -29,6 +30,15 @@ export function createTree({ feed, chat, orch, orchs, focus, setFocus, valid }) 
   });
 
   const scope = (r) => { feed.setRepo(r); setOrchPicked(false); setFocus(null); if (valid(r)) chat.pick(r); };
+  // Opens the Chat on one of its live agents (`id` null: the local session).
+  const pickOrch = (r, id) => {
+    if (feed.repo() && feed.repo() !== r) feed.setRepo(r);
+    setOrchPicked(true);
+    setFocus(null);
+    if (r === chat.repo) return id && orch.select(id);
+    if (id) localStorage.setItem(orchKey(r), id);
+    if (valid(r)) chat.pick(r);
+  };
   return {
     spaces, repos, current, orchRow, shells, terms,
     toggleShells: () => setShells((s) => !s),
@@ -37,15 +47,13 @@ export function createTree({ feed, chat, orch, orchs, focus, setFocus, valid }) 
     // Opening a workspace also scopes the right column and the Chat to it; folding one changes nothing else.
     toggleSpace: (r) => { if (open().has(r)) return setOpen((s) => without(s, r)); expand(r); if (feed.repo() !== r) scope(r); },
     scope: (r) => { if (r) expand(r); scope(r); },
-    // An agent of another workspace takes a narrowed scope (and the Chat) along; All Workspaces stays All.
-    pickAgent: (r, id) => { if (feed.repo() && feed.repo() !== r) scope(r); setFocus(id); },
-    pickOrch: (r, id) => {
-      if (feed.repo() && feed.repo() !== r) feed.setRepo(r);
-      setOrchPicked(true);
-      setFocus(null);
-      if (r === chat.repo) return id && orch.select(id);
-      if (id) localStorage.setItem(orchKey(r), id);
-      if (valid(r)) chat.pick(r);
+    // A plain top-level session talks in the Chat like an ORCH does; any other agent opens its WorkerView. An agent of another
+    // workspace takes a narrowed scope (and the Chat) along; All Workspaces stays All.
+    pickAgent: (r, id) => {
+      if (talks().has(id)) return pickOrch(r, id);
+      if (feed.repo() && feed.repo() !== r) scope(r);
+      setFocus(id);
     },
+    pickOrch,
   };
 }

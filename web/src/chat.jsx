@@ -3,7 +3,7 @@ import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, CircleAlert, ImagePlus, 
 import { Button, Dialog, Modal, ScrollArea, Select, cn } from "./ui.jsx";
 import { Markdown } from "./bits.jsx";
 import { mergeQuoteText } from "../../mods/loomr-flockbook/pure.js";
-import { ATTACH_MAX, PICS_SHOWN, attachError, chatMode, imageCount, imagesLabel, orchAgent, orchNames, orchNote, orchStale, picsOf, quietDetail, quietText, withPending, withoutPaths } from "./orch.js";
+import { ATTACH_MAX, PICS_SHOWN, attachError, chatMode, imageCount, imagesLabel, orchAgent, orchKind, orchNames, orchNote, orchStale, picsOf, quietDetail, quietText, sharedKind, withPending, withoutPaths } from "./orch.js";
 import { uploadImage } from "./data.js";
 import { createScroller } from "./scroll.js";
 import { formatQuotePayload, hhmm, messageQuote, selectionQuote } from "./quote.js";
@@ -316,6 +316,9 @@ export function Chat(props) {
   let section, viewEl, composer;
   const mode = createMemo(() => chatMode(orch)), herdr = () => mode() === "herdr";
   const orchName = createMemo(() => orchNames(orch.list));
+  // What the header says once (ORCH, or Session with only plain sessions); null when both are live and each capsule says its own.
+  const kind = createMemo(() => (herdr() ? sharedKind(orch.list) : "ORCH"));
+  const plain = () => herdr() && Boolean(orch.live) && !orch.live.orch, title = () => orchName()[orch.terminal] ?? orchKind(orch.live);
   // Each conversation (project × live orchestrator, or the local session) keeps its own reading position.
   const scroller = createScroller(() => "chat:" + (chat.repo || "") + ":" + (herdr() ? orch.terminal : mode()), { bottom: true });
   const cite = (q) => { if (!q) return; setAnchor(q); setPill(null); composer?.focus(); };
@@ -341,7 +344,7 @@ export function Chat(props) {
   const onDragOver = (e) => { if (!canAttach() || !hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; if (!drag()) setDrag(true); };
   const onDragLeave = (e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDrag(false); };
   const onDrop = (e) => { if (!canAttach() || !hasFiles(e)) return; e.preventDefault(); setDrag(false); composer?.addFiles(e.dataTransfer.files); };
-  const engineOf = (t) => String(orchName()[t] ?? "").replace(/^ORCH · /, "");
+  const faceOf = (t) => { const n = orchName()[t] ?? "", k = kind(); return k && n.startsWith(k + " · ") ? n.slice(k.length + 3) : n; };
 
   return (
     <section ref={(el) => (section = el)} aria-label="Orch chat" data-chat-mode={mode()} data-orch={herdr() ? orch.terminal : undefined}
@@ -352,18 +355,18 @@ export function Chat(props) {
         <Select label="Project" value={chat.repo} onChange={(v) => chat.pick(v)} placeholder="Pick a project" options={names().map((n) => ({ value: n, label: n }))}
           class="h-8 max-w-[40%] min-w-0 shrink bg-transparent px-2 text-[13.5px] font-[560] text-ink hover:bg-soft max-lg:h-9" />
         <span aria-hidden="true" class="shrink-0 text-ink-4 max-sm:hidden">/</span>
-        <span class="shrink-0 px-1 text-[13px] font-[620] tracking-[0.03em] text-ink max-sm:hidden">ORCH</span>
+        <Show when={kind()}>{(k) => <span data-chat-kind class="shrink-0 px-1 text-[13px] font-[620] tracking-[0.03em] text-ink max-sm:hidden">{k()}</span>}</Show>
         <div class="ml-1 flex min-w-0 flex-1 items-center justify-end gap-2.5">
           <Switch>
             <Match when={herdr()}>
-              {/* Live Herdr orchestrators of this repo, guarded first: one soft capsule each, the picked one raised. 3+ of them on a
+              {/* Live top-level Herdr agents of this repo, real ORCHs first: one soft capsule each, the picked one raised. 3+ of them on a
                   phone scroll sideways inside this lane (ml-auto keeps a short row right-aligned and a long one scrollable from its start). */}
               <div data-orch-lane class="no-scrollbar flex min-w-0 flex-1 overflow-x-auto overscroll-x-contain">
-                <div role="radiogroup" aria-label="Live orchestrator" class="seg mr-auto shrink-0 whitespace-nowrap max-sm:mr-0 max-sm:ml-auto">
+                <div role="radiogroup" aria-label="Live agents" class="seg mr-auto shrink-0 whitespace-nowrap max-sm:mr-0 max-sm:ml-auto">
                   <For each={orch.list} keyed={(o) => o.terminal}>{(o) => (
                     <button type="button" role="radio" aria-checked={orch.terminal === o().terminal ? "true" : "false"} data-orch-pick={o().terminal}
                       title={(o().name || o().terminal) + (o().cwd ? " · " + o().cwd : "") + (o().guarded ? " · guarded" : "")}
-                      aria-label={orchName()[o().terminal]} onClick={() => orch.select(o().terminal)} class="seg-btn">{engineOf(o().terminal)}</button>
+                      aria-label={orchName()[o().terminal]} onClick={() => orch.select(o().terminal)} class="seg-btn">{faceOf(o().terminal)}</button>
                   )}</For>
                 </div>
               </div>
@@ -418,9 +421,9 @@ export function Chat(props) {
             }>
               <Match when={herdr()}>
                 <Show when={!rows().length && (orch.fed || orch.error)}>
-                  <Hello title={<>ORCH · <span class="font-mono">{orchAgent(orch.live?.agent)}</span></>} hint="The orchestrator live in Herdr. Same conversation as on the desk; what you send goes straight to it." />
+                  <Hello title={<>{orchKind(orch.live)} · <span class="font-mono">{orchAgent(orch.live?.agent)}</span></>} hint={(plain() ? "A session" : "The orchestrator") + " live in Herdr. Same conversation as on the desk; what you send goes straight to it."} />
                 </Show>
-                <Show when={!rows().length && !orch.fed && !orch.error}><div class="flex h-24 items-center justify-center text-xs text-dim">Reading ORCH…</div></Show>
+                <Show when={!rows().length && !orch.fed && !orch.error}><div class="flex h-24 items-center justify-center text-xs text-dim">Reading {orchKind(orch.live)}…</div></Show>
                 <For each={rows()} keyed={(r) => r.id}>{(r) => <OrchRow r={r()} onOpen={openPics} onQuote={cite} onRetry={(id) => { scroller.toBottom(); orch.retry(id); }} onDiscard={(id) => orch.discard(id)} />}</For>
               </Match>
               <Match when={mode() === "loading"}><div class="flex h-24 items-center justify-center text-xs text-dim">Looking for a live orchestrator…</div></Match>
@@ -440,7 +443,7 @@ export function Chat(props) {
       <div class="shrink-0 px-3 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:px-8 lg:pb-[18px]">
         <Composer bind={(h) => (composer = h)} attach={canAttach()} disabled={!chat.repo || mode() === "loading"} onSend={(...a) => (herdr() ? orch.send(...a) : chat.send(...a))}
           onSent={() => scroller.toBottom()} quote={props.quote} onQuoted={props.onQuoted} anchor={anchor()} onAnchor={setAnchor}
-          placeholder={herdr() ? "Message " + (orchName()[orch.terminal] ?? "ORCH") + "…" : "Ask Orch…"} />
+          label={plain() ? "Message " + title() : undefined} placeholder={herdr() ? "Message " + title() + "…" : "Ask Orch…"} />
       </div>
 
       <Show when={pill()}>{(p) => (

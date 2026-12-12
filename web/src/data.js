@@ -1,6 +1,7 @@
 import { createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
 import { nextSnoozeExpiry } from "../../mods/spec01-panel/panel.js";
 import { SNOOZE_KEY, snoozeStore } from "./snooze.js";
+import { leadsOf } from "./rail.js";
 import { ORCH_FEED_LIMIT, ORCH_LIST_MS, ORCH_POLL_MS, orchKey, pendingOf, pickOrch, prunePending } from "./orch.js";
 
 const POLL_MS = 3000;
@@ -150,7 +151,7 @@ export function createChat() {
   };
 }
 
-// Every live Herdr orchestrator, whatever its repo: the rail's directory needs them all, not only the Chat project's.
+// Every live top-level Herdr agent, whatever its repo: the rail's directory needs them all, not only the Chat project's.
 export function createOrchs() {
   const [list, setList] = createSignal([]);
   onSettled(() => {
@@ -161,29 +162,31 @@ export function createOrchs() {
   return list;
 }
 
-// The Chat tab's live Herdr orchestrator for a repo: /api/orch/list picks it (guarded first), /api/orch/feed is polled
+// The Chat tab's live Herdr agent for a repo: /api/orch/list picks it (a real ORCH first; `terms`, every live terminal or null
+// while unknown, tells which have workers), /api/orch/feed is polled
 // every ORCH_POLL_MS with an ETag while the page is visible, /api/orch/send types into it. No live one: list stays [].
 // A send is optimistic: its bubble shows at once, settles into the echoed feed row, and on a failed send stays with Retry.
 const ORCH_BLANK = { loaded: false, list: [], terminal: null, rows: [], status: null, error: null, fed: false, pending: [], note: "" };
-export function createOrch(repo) {
+export function createOrch(repo, terms) {
   const [s, setS] = createSignal({ ...ORCH_BLANK, repo: null });
   const patch = (p) => setS((o) => ({ ...o, ...(typeof p === "function" ? p(o) : p) }));
   const view = createMemo(() => (s().repo === repo() ? s() : { ...ORCH_BLANK, repo: repo() }));
   const terminal = createMemo(() => view().terminal);
+  const raw = createMemo(() => view().list), list = createMemo(() => leadsOf(raw(), terms() ?? [])), known = createMemo(() => terms() !== null);
   let etag = null;
 
-  createEffect(repo, (r) => {
+  createEffect(() => [repo(), known()], ([r, ready]) => {
     setS({ ...ORCH_BLANK, repo: r });
-    if (!r) return;
+    if (!r || !ready) return;
     let dead = false;
     const load = async () => {
       try {
         const j = await api("/api/orch/list?repo=" + encodeURIComponent(r));
         if (dead) return;
-        const list = Array.isArray(j.orchestrators) ? j.orchestrators : [];
+        const list = Array.isArray(j.orchestrators) ? j.orchestrators : [], leads = leadsOf(list, untrack(terms) ?? []);
         setS((o) => {
           if (o.repo !== r) return o;
-          const t = pickOrch(list, o.terminal, localStorage.getItem(orchKey(r)));
+          const t = pickOrch(leads, o.terminal, localStorage.getItem(orchKey(r)));
           return t === o.terminal ? { ...o, loaded: true, list } : { ...o, ...ORCH_BLANK, repo: r, loaded: true, list, terminal: t };
         });
       } catch { if (!dead) patch((o) => (o.loaded || o.repo !== r ? {} : { loaded: true })); }
@@ -241,10 +244,10 @@ export function createOrch(repo) {
     localStorage.setItem(orchKey(repo()), t);
     patch((o) => ({ ...ORCH_BLANK, repo: o.repo, loaded: true, list: o.list, terminal: t }));
   };
-  const live = createMemo(() => view().list.find((o) => o.terminal === terminal()) ?? null);
+  const live = createMemo(() => list().find((o) => o.terminal === terminal()) ?? null);
   return {
     get repo() { return repo(); }, get terminal() { return terminal(); }, get live() { return live(); },
-    get loaded() { return view().loaded; }, get list() { return view().list; }, get rows() { return view().rows; },
+    get loaded() { return view().loaded; }, get list() { return list(); }, get rows() { return view().rows; },
     get status() { return view().status ?? live()?.status ?? null; }, get error() { return view().error; }, get fed() { return view().fed; },
     get pending() { return view().pending; }, get note() { return view().note; },
     send, retry, discard, select, reload: () => pull(terminal(), true),

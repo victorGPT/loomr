@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { currentRow, placeOf, readSide, rowLabel, spacesOf, writeSide } from "../web/src/rail.js";
+import { currentRow, leadsOf, placeOf, readSide, rowLabel, spacesOf, writeSide } from "../web/src/rail.js";
 
 const T = [
   { address: "t237", agent: "antigravity" },
@@ -14,8 +14,38 @@ const T = [
 const R = T.map((t) => ({ repo: "alpha", ...t }));
 const ids = (rows) => rows.map((r) => [r.t.address, r.depth]);
 
+test("leadsOf: ORCH only when guarded or running a live worker; a lone or busy plain session never is; ORCHs lead the list", () => {
+  const marks = (list, terms) => leadsOf(list, terms).map((o) => [o.terminal, o.orch]);
+  expect(marks([{ terminal: "solo", repo: "x", agent: "claude-code", guarded: false }], [{ address: "solo", agent: "claude-code" }])).toEqual([["solo", false]]);
+  expect(marks([{ terminal: "g", guarded: true }], [])).toEqual([["g", true]]);
+  expect(marks([{ terminal: "a", guarded: false, status: "working" }, { terminal: "b", guarded: false }], [{ address: "a" }, { address: "b" }, { address: "w", agent: "claude-code", parent: "b" }]))
+    .toEqual([["b", true], ["a", false]]);
+  expect(marks([{ terminal: "a" }], [{ address: "s", agent: "zsh", parent: "a" }])).toEqual([["a", false]]); // a shell is no worker
+  expect(marks([{ terminal: "a" }], [{ address: "s", agent: "zsh", parent: "a", thread: "X" }])).toEqual([["a", true]]);
+  expect(marks([{ terminal: "a" }], [{ address: "a", agent: "codex", parent: "a" }])).toEqual([["a", false]]);
+  expect(marks([{ terminal: "a" }], undefined)).toEqual([["a", false]]);
+  expect(leadsOf()).toEqual([]);
+});
+
+test("spacesOf: guarded:false without a worker sits in Sessions, even alone in its workspace; guarded:true or with a worker is an ORCH", () => {
+  const terms = [
+    { address: "t2rb", agent: "antigravity", repo: "roubao" }, { address: "t2qk", agent: "antigravity", repo: "roubao" },
+    { address: "t2vy", name: "nightly-1211", agent: "claude-code", repo: "roubao-nightly-1211" },
+    { address: "t237", agent: "antigravity", repo: "nawaban" }, { address: "t2w3", agent: "claude-code", parent: "t237", repo: "nawaban", thread: "X" },
+  ];
+  const s = spacesOf(terms, [{ terminal: "t2rb", repo: "roubao", guarded: true }, { terminal: "t237", repo: "nawaban", guarded: false },
+    { terminal: "t2qk", repo: "roubao", guarded: false }, { terminal: "t2vy", repo: "roubao-nightly-1211", guarded: false }]);
+  const at = (r) => [s.get(r).orchs.map((o) => o.id), s.get(r).sessions.map((x) => x.t.address)];
+  expect(at("roubao")).toEqual([["t2rb"], ["t2qk"]]);
+  expect(at("roubao-nightly-1211")).toEqual([[], ["t2vy"]]);
+  expect(at("nawaban")).toEqual([["t237"], []]);
+  const orchs = new Set([...s.values()].flatMap((x) => x.orchs.map((o) => o.id)));
+  expect(rowLabel(terms[1], { orchs })).toMatchObject({ label: "Session", meta: "agy", role: "Session" });
+  expect(rowLabel(terms[2], { orchs })).toMatchObject({ label: "nightly-1211", role: "Session" });
+});
+
 test("spacesOf: each workspace holds its ORCHs (the list's order) with their subtrees; every other root is a session", () => {
-  const s = spacesOf([...R, { address: "t50", agent: "claude-code", repo: "beta", thread: "DOCS" }], [{ terminal: "t2", repo: "alpha" }, { terminal: "t237", repo: "alpha" }]);
+  const s = spacesOf([...R, { address: "t50", agent: "claude-code", repo: "beta", thread: "DOCS" }], [{ terminal: "t2", repo: "alpha", guarded: true }, { terminal: "t237", repo: "alpha" }]);
   const a = s.get("alpha");
   expect(a.orchs.map((o) => o.id)).toEqual(["t2", "t237"]);
   expect(ids(a.orchs[0].workers)).toEqual([]);
@@ -34,7 +64,7 @@ test("spacesOf: a worker on another repo's thread stays under its ORCH; its own 
 
 test("spacesOf: no terminal is ever lost or shown twice, whatever the parents (exited, self, a cycle)", () => {
   const odd = [...R, { address: "a", parent: "b", repo: "alpha" }, { address: "b", parent: "a", repo: "alpha" }, { address: "c", parent: "c", repo: "alpha" }, { address: "d", parent: "gone", repo: "alpha" }];
-  const s = spacesOf(odd, [{ terminal: "t237", repo: "alpha" }, { terminal: "late", repo: "alpha", agent: "codex" }]).get("alpha");
+  const s = spacesOf(odd, [{ terminal: "t237", repo: "alpha" }, { terminal: "late", repo: "alpha", agent: "codex", guarded: true }]).get("alpha");
   const seen = [...s.orchs.flatMap((o) => [o.id, ...o.workers.map((r) => r.t.address)]), ...s.sessions.map((r) => r.t.address)];
   expect(seen.sort()).toEqual([...odd.map((t) => t.address), "late"].sort());
 });

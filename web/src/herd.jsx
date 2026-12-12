@@ -48,13 +48,14 @@ export function Sidebar(props) {
 
   const Row = (p) => {
     const r = () => rowLabel(p.x.t, { threads: byId(), orchs: orchIds() }), id = () => p.x.t.address;
+    const bare = () => r().label === "Session"; // a nameless session shows its engine
     return (
       <button type="button" data-terminal={id()} data-depth={p.x.depth} data-role={r().role} title={r().tip} aria-current={here(id())}
         onClick={() => { tree.pickAgent(p.repo, id()); props.onPicked?.(); }}
         class={cn("srow h-7 text-[12.5px] max-lg:h-10", on(id()) && "on")} style={{ "padding-left": 8 + Math.max(0, Math.min(p.x.depth, 3) - p.base) * 12 + "px" }}>
         <Dot led={termLed(p.x.t, byId())} />
-        <span data-row-label class="min-w-0 flex-1 truncate">{r().label}</span>
-        <span data-row-meta class="sr-only">{r().meta}</span>
+        <span data-row-label class={cn("min-w-0 truncate", !bare() && "flex-1")}>{r().label}</span>
+        <span data-row-meta class={bare() ? "m min-w-0 flex-1 truncate" : "sr-only"}>{r().meta}</span>
       </button>
     );
   };
@@ -90,7 +91,7 @@ export function Sidebar(props) {
   };
 
   const Folder = (p) => {
-    const leads = () => (p.s.orchs.length || props.chat.repo !== p.r || herdr() ? p.s.orchs : [{ id: LOCAL + p.r, local: true, workers: [] }]);
+    const leads = () => (p.s.orchs.length || props.chat.repo !== p.r || chatMode(props.orch) !== "local" ? p.s.orchs : [{ id: LOCAL + p.r, local: true, workers: [] }]);
     const key = () => foldKey.sessions(p.r), titled = () => leads().length > 0, shut = () => titled() && tree.isShut(key());
     const away = () => [...new Set(p.s.away.map((x) => x.repo))];
     return (

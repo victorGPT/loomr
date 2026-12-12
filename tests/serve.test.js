@@ -195,7 +195,7 @@ test("GET / holds the pure ORCH chat pane beside the Inbox | Threads workbench (
 test("GET / Chat prefers the live Herdr orchestrator: /api/orch/list → /api/orch/feed (ETag) → /api/orch/send, capsules replace claude|agy + New", async () => {
   const { base } = await setup();
   const html = await (await fetch(base + "/")).text();
-  for (const s of ["/api/orch/list?repo=", "/api/orch/list", "/api/orch/feed?terminal=", "&limit=", "/api/orch/send", "if-none-match", "visibilitychange", "Live orchestrator", "loomr.orch.", "quiet tool call", "data-quiet", "Looking for a live orchestrator", "Herdr feed unavailable"]) expect(html).toContain(s);
+  for (const s of ["/api/orch/list?repo=", "/api/orch/list", "/api/orch/feed?terminal=", "&limit=", "/api/orch/send", "if-none-match", "visibilitychange", "Live agents", "loomr.orch.", "quiet tool call", "data-quiet", "Looking for a live orchestrator", "Herdr feed unavailable"]) expect(html).toContain(s);
   // the local /api/chat/* session stays as the fallback
   for (const s of ["/api/chat/stream?repo=", "Orch agent", "New session?"]) expect(html).toContain(s);
 });

@@ -7,7 +7,8 @@
 // sticks the chat to the bottom only while the reader is there (a ↓ pill otherwise; each capsule and tab keeps its scroll),
 // grows the composer to ~5 lines then scrolls inside, shows a send at once (a failed one keeps an inline Retry),
 // opens light-first (neutral paper canvas, white sheet) even under a dark system, toggles light/dark themes, and fails on any console error or page error. Screenshots land in argv[2] (default /tmp/loomr-web-deliv-shots).
-// Chat: alpha has two live Herdr orchestrators (t1 agy, guarded; t2 claude), so the Chat tab reads /api/orch/list, polls
+// Chat: alpha has one real ORCH (t1 agy, guarded, with workers) and two plain sessions (t2 claude, t2qm agy), which are never
+// labelled ORCH; beta's lone agent (t4) is a plain session too. The Chat tab reads /api/orch/list, polls
 // /api/orch/feed (ETag 304s) for the faked flockbook-modfeed rows, folds quiet chips, sends via /api/orch/send (hc send) and
 // switches capsules; a second server whose hc lists no orchestrator proves the fallback to the local /api/chat/* session.
 // Pictures: the faked modfeed has `picture` (feed --pictures rows carry pics, `picture` writes real PNGs), so row thumbnails
@@ -225,7 +226,7 @@ const step = async (name, fn) => { try { await fn(); check(name, true); } catch 
 async function assertPhoneCapsules(page, vw) {
   const m = await page.evaluate(() => {
     const doc = document.documentElement, body = document.body, pane = document.querySelector('section[aria-label="Orch chat"]');
-    const group = pane.querySelector('[role="radiogroup"][aria-label="Live orchestrator"]'), lane = group.closest("[data-orch-lane]") ?? group;
+    const group = pane.querySelector('[role="radiogroup"][aria-label="Live agents"]'), lane = group.closest("[data-orch-lane]") ?? group;
     const radios = [...group.querySelectorAll('[role="radio"]')].map((b) => { const r = b.getBoundingClientRect(); return { h: Math.round(r.height), lines: Math.round(r.height / parseFloat(getComputedStyle(b).lineHeight || "16")) }; });
     const lr = lane.getBoundingClientRect();
     const text = [...pane.querySelectorAll("[data-row] p, [data-row] li, [data-row] h2, [data-row] pre, [data-row='user'] > div")].map((el) => el.getBoundingClientRect()).filter((r) => r.width > 0);
@@ -437,19 +438,19 @@ try {
     await assertInkOnly(page, "1440 dark inbox");
   });
   const chatPane = page.locator('section[aria-label="Orch chat"]');
-  await step("Chat connects to alpha's live Herdr orchestrators: guarded t1 first, ORCH · agy #1 / ORCH · claude / ORCH · agy #2 capsules (raw tXXX only in tooltips and the placeholder free of it), no claude|agy + New", async () => {
+  await step("Chat connects to alpha's live Herdr agents: guarded t1 first, ORCH · agy / Session · claude / Session · agy capsules (only t1 is an ORCH; raw tXXX only in tooltips and the placeholder free of it), no claude|agy + New", async () => {
     await page.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
-    const radios = chatPane.getByRole("radiogroup", { name: "Live orchestrator" }).getByRole("radio");
+    const radios = chatPane.getByRole("radiogroup", { name: "Live agents" }).getByRole("radio");
     const caps = await radios.evaluateAll((els) => els.map((e) => e.getAttribute("aria-label")));
-    if (caps.join("|") !== "ORCH · agy #1|ORCH · claude|ORCH · agy #2") throw new Error("capsules are " + caps.join("|"));
+    if (caps.join("|") !== "ORCH · agy|Session · claude|Session · agy") throw new Error("capsules are " + caps.join("|"));
     const engines = (await radios.allInnerTexts()).map((t) => t.trim());
-    if (engines.join("|") !== "agy #1|claude|agy #2") throw new Error("capsule faces read " + engines.join("|") + " (the header already says / ORCH)");
-    if ((await chatPane.locator(":scope > div").first().innerText()).replace(/\s+/g, " ").indexOf("/ ORCH") < 0) throw new Error("chat crumb lost its / ORCH");
-    if ((await chatPane.getByRole("radio", { name: "ORCH · agy #1" }).getAttribute("aria-checked")) !== "true") throw new Error("t1 not picked");
-    const tips = await chatPane.getByRole("radiogroup", { name: "Live orchestrator" }).getByRole("radio").evaluateAll((els) => els.map((e) => e.dataset.orchPick + "=" + (e.getAttribute("title") ?? "")));
+    if (engines.join("|") !== "ORCH · agy|Session · claude|Session · agy") throw new Error("capsule faces read " + engines.join("|") + " (an ORCH and sessions: each says its own kind)");
+    if (await chatPane.locator("[data-chat-kind]").count()) throw new Error("the header names one kind over a mixed list");
+    if ((await chatPane.getByRole("radio", { name: "ORCH · agy" }).getAttribute("aria-checked")) !== "true") throw new Error("t1 not picked");
+    const tips = await chatPane.getByRole("radiogroup", { name: "Live agents" }).getByRole("radio").evaluateAll((els) => els.map((e) => e.dataset.orchPick + "=" + (e.getAttribute("title") ?? "")));
     for (const tip of tips) { const [t, title] = tip.split("="); if (!title.startsWith(t + " ")) throw new Error("capsule " + t + " lost its address tooltip: " + title); }
     const ph = await page.getByLabel("Ask Orch").getAttribute("placeholder");
-    if (ph !== "Message ORCH · agy #1…") throw new Error("placeholder reads " + JSON.stringify(ph));
+    if (ph !== "Message ORCH · agy…") throw new Error("placeholder reads " + JSON.stringify(ph));
     const head = await chatPane.locator(":scope > div").first().innerText();
     const raw = HC.terminals.map((t) => t.address).filter((a) => new RegExp("(^|[^A-Za-z0-9])" + a + "([^A-Za-z0-9]|$)").test(head + " " + ph));
     if (raw.length) throw new Error("raw terminal ids in the chat header / placeholder: " + raw.join(","));
@@ -464,14 +465,15 @@ try {
     if ((await orchRow.getAttribute("data-orch-terminal")) !== "t1" || !(await orchRow.getAttribute("title"))?.includes("t1")) throw new Error("ORCH row lost its t1 tooltip");
     if (await rail.locator('[data-terminal="t1"]').count()) throw new Error("the active ORCH t1 is rendered again as a tree row");
     const roles = await rail.locator("[data-terminal]").evaluateAll((els) => els.map((e) => [e.dataset.terminal, e.dataset.depth, e.dataset.role]));
-    const want = [["t9", "1", "Worker"], ["t8", "2", "Session"], ["t6", "1", "Worker"], ["t7", "1", "Worker"], ["t2", "0", "ORCH"], ["t2qm", "0", "ORCH"], ["t11", "0", "Session"]];
+    const want = [["t9", "1", "Worker"], ["t8", "2", "Session"], ["t6", "1", "Worker"], ["t7", "1", "Worker"], ["t2", "0", "Session"], ["t2qm", "0", "Session"], ["t11", "0", "Session"]];
     if (JSON.stringify(roles) !== JSON.stringify(want)) throw new Error("rail rows " + JSON.stringify(roles));
     const row = (t) => rail.locator(`[data-terminal="${t}"]`);
     if ((await row("t9").locator("[data-row-label]").innerText()).trim() !== "React + Vite 重做工作台：统一顶栏与三栏节奏、消除重复项目选择器") throw new Error("t9 should read its thread title");
     if ((await row("t9").locator("[data-row-meta]").innerText()).trim() !== "Worker · claude · WEB-UI") throw new Error("t9 meta " + (await row("t9").locator("[data-row-meta]").innerText()));
     if ((await row("t8").locator("[data-row-label]").innerText()).trim() !== "vite-dev") throw new Error("t8 should keep its explicit name");
     if ((await row("t7").locator("[data-row-label]").innerText()).trim() !== "确认构建产物入库方式") throw new Error("t7 should read its thread title");
-    for (const [t, eng] of [["t2", "claude"], ["t2qm", "agy"]]) if ((await row(t).innerText()).replace(/\s+/g, " ").trim() !== "ORCH " + eng) throw new Error(t + " should read ORCH " + eng);
+    for (const [t, eng] of [["t2", "claude"], ["t2qm", "agy"]]) if ((await row(t).innerText()).replace(/\s+/g, " ").trim() !== "Session " + eng) throw new Error(t + " should read Session " + eng + ", never ORCH");
+    if ((await rail.getByText("ORCH", { exact: true }).count()) !== 1) throw new Error("more than one ORCH tag in the rail");
     const text = await rail.innerText();
     if (/1v1/.test(text)) throw new Error("1v1 still in the left rail");
     const raw = HC.terminals.map((t) => t.address).filter((a) => new RegExp("(^|[^A-Za-z0-9])" + a + "([^A-Za-z0-9]|$)").test(text));
@@ -681,15 +683,15 @@ try {
     await page.mouse.move(0, 0);
     await page.screenshot({ path: join(out, "desktop-chat-images.png") });
   });
-  await step("a capsule switches to the other live orchestrator (ORCH · claude = t2), remembered per repo, and back", async () => {
-    await chatPane.getByRole("radio", { name: "ORCH · claude" }).click();
+  await step("a capsule switches to a plain session (Session · claude = t2), remembered per repo, and back", async () => {
+    await chatPane.getByRole("radio", { name: "Session · claude" }).click();
     await page.locator('[data-chat-mode="herdr"][data-orch="t2"]').waitFor();
     await chatPane.getByText("t2 的独立会话").waitFor();
     if (await chatPane.getByText("O-WEB 现在进展怎么样？").count()) throw new Error("t1's rows still shown on t2");
     if ((await chatPane.locator("[data-chat-status]").innerText()).trim() !== "Working") throw new Error("t2 should read Working");
     if ((await page.evaluate(() => localStorage.getItem("loomr.orch.alpha"))) !== "t2") throw new Error("pick not remembered");
-    if ((await page.getByLabel("Ask Orch").getAttribute("placeholder")) !== "Message ORCH · claude…") throw new Error("t2 placeholder");
-    await chatPane.getByRole("radio", { name: "ORCH · agy #1" }).click();
+    if ((await page.getByLabel("Message Session · claude").getAttribute("placeholder")) !== "Message Session · claude…") throw new Error("t2 placeholder");
+    await chatPane.getByRole("radio", { name: "ORCH · agy" }).click();
     await page.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
     await chatPane.getByText("收到：截图前最后确认一下？").waitFor();
   });
@@ -890,7 +892,13 @@ try {
     await page.locator('[data-terminal="t5"]').waitFor();
     if ((await page.locator('[data-terminal="t5"]').innerText()).replace(/\s+/g, " ").trim() !== "Shell zsh") throw new Error("shell row should read Shell zsh");
     await page.locator('[data-space="beta"]').click();
-    await page.locator('[data-orchestrator][data-orch-terminal="t4"]').waitFor();
+    const pane = page.locator('section[aria-label="Orch chat"]');
+    await page.locator('[data-folder="beta"] [data-terminal="t4"][data-role="Session"][aria-current="true"]').waitFor();
+    await page.locator('[data-chat-mode="herdr"][data-orch="t4"]').waitFor();
+    if (await page.locator('[data-folder="beta"] [data-orch-row]').count()) throw new Error("beta's lone plain session is tagged ORCH in the rail");
+    if ((await pane.locator("[data-chat-kind]").innerText()).trim() !== "Session") throw new Error("beta's header should read Session");
+    if ((await pane.getByRole("radio").allInnerTexts()).join("|").trim() !== "beta-docs") throw new Error("t4's capsule should read its name");
+    if (/ORCH/.test(await pane.innerText())) throw new Error("ORCH printed over a plain session's chat");
     await page.locator('[data-terminal="t9"]').waitFor();
     await page.locator('[data-space="beta"]').click();
     await page.locator('[data-folder="beta"]').waitFor({ state: "detached" });
@@ -936,7 +944,7 @@ try {
     m = await at();
     if (m.stray || !m.below.startsWith("Workspaces")) throw new Error("All was unfolded by a click " + JSON.stringify(m));
   });
-  await step("rail: a single grey row follows what is on screen (ORCH, worker, session, another ORCH, All), never the open workspace", async () => {
+  await step("rail: a single grey row follows what is on screen (ORCH, worker, session, a session in the Chat, All), never the open workspace", async () => {
     await rail.locator("[data-orchestrator]").click();
     await greyIs(tree, "t1", "ORCH picked");
     await rail.locator('[data-terminal="t9"]').click();
@@ -947,7 +955,7 @@ try {
     await greyIs(tree, "t11", "session");
     await rail.locator('[data-terminal="t2"]').click();
     await tree.locator('[data-chat-mode="herdr"][data-orch="t2"]').waitFor();
-    await greyIs(tree, "t2", "the other ORCH");
+    await greyIs(tree, "t2", "a plain session in the Chat");
     if (await tree.evaluate(() => localStorage.getItem("loomr.repo"))) throw new Error("picking an agent left All Workspaces");
     await rail.locator('[data-space="*"]').click();
     await greyIs(tree, "*", "All");
@@ -977,11 +985,11 @@ try {
     await greyIs(tree, "t7", "revealed worker");
     if (await alarm.count()) throw new Error("alarm stayed after unfolding");
   });
-  await step("rail: Sessions (1) is open by default beside the ORCHs and folds", async () => {
+  await step("rail: Sessions (3) holds every plain session, is open by default beside the ORCH and folds", async () => {
     const head = rail.locator('[data-folder="alpha"] [data-sessions]');
-    if ((await head.innerText()).trim() !== "Sessions (1)") throw new Error("heading reads " + (await head.innerText()));
+    if ((await head.innerText()).trim() !== "Sessions (3)") throw new Error("heading reads " + (await head.innerText()));
     await head.click();
-    await gone('[data-terminal="t11"]');
+    for (const t of ["t2", "t2qm", "t11"]) await gone(`[data-terminal="${t}"]`);
     await rail.locator('[data-terminal="t9"]').waitFor();
     await head.click();
     await rail.locator('[data-terminal="t11"]').waitFor();
@@ -997,7 +1005,7 @@ try {
     if ((await tree.evaluate(() => localStorage.getItem("loomr.repo"))) !== "alpha") throw new Error("opening alpha did not scope to it");
     await greyIs(tree, "t1", "alpha opened");
     await rail.locator('[data-space="beta"]').click();
-    await rail.locator('[data-folder="beta"] [data-orch-terminal="t4"]').waitFor();
+    await rail.locator('[data-folder="beta"] [data-terminal="t4"]').waitFor();
     await rail.locator('[data-folder="alpha"] [data-terminal="t9"]').waitFor();
     await greyIs(tree, "t4", "beta opened beside alpha");
     if (!(await rail.locator('[data-terminal="t9"] [data-row-label]').innerText()).startsWith("React + Vite")) throw new Error("alpha's titles were lost under beta's scope");
@@ -1421,8 +1429,8 @@ try {
   await step("phone 390px Chat: the same live t1 conversation as the desk (capsules, quiet chip, footer), sends into t1, zero overflow", async () => {
     const pane = phone.locator('section[aria-label="Orch chat"]');
     await phone.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
-    await pane.getByRole("radio", { name: "ORCH · agy #1" }).waitFor();
-    await pane.getByRole("radio", { name: "ORCH · claude" }).waitFor();
+    await pane.getByRole("radio", { name: "ORCH · agy" }).waitFor();
+    await pane.getByRole("radio", { name: "Session · claude" }).waitFor();
     await pane.getByText("收到：截图前最后确认一下？").waitFor();
     await pane.locator("[data-quiet]").first().waitFor();
     await phone.getByLabel("Ask Orch").fill("手机上接着问");
@@ -1526,7 +1534,7 @@ try {
     await local.getByRole("radiogroup", { name: "Orch agent" }).waitFor();
     await local.getByRole("button", { name: "New" }).waitFor();
     await local.getByText("O-WEB 进展").waitFor();
-    if (await local.getByRole("radiogroup", { name: "Live orchestrator" }).count()) throw new Error("orchestrator capsules shown without one");
+    if (await local.getByRole("radiogroup", { name: "Live agents" }).count()) throw new Error("orchestrator capsules shown without one");
     const before = sends.length;
     await local.getByLabel("Ask Orch").fill("回退模式还在吗？");
     await local.keyboard.press("Enter");
