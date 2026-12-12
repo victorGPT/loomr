@@ -19,5 +19,6 @@ loomr reply <T> --kind evidence --file <path> --summary "<结论>" "<说明>"
 loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option "<A>" --option "<B>" --recommend "<A>" "<背景与代价>"
 ```
 
+仓内有 harness 入口（如 `scripts/harness.sh check`）时，它是验收的黄金路径（Golden Path）、唯一默认通道：evidence 的 `--cmd` 就写它，禁止手工拼接跳过。`RED` 是业务坏了就修业务；是契约漂移就停线（Drift & Stop-the-line），Fail-Fast，先修契约与回归测试再重跑，禁止违规绕过。契约只按棘轮收紧（Contract Ratcheting），过时规则用“改契约 + 改测试”同一提交修剪（Contract Pruning）；脚本不在你的 `OWNS` 内则挂 `blocked`。
 不建吃灰散票：顺手发现的小问题当场修掉并加回归测试，或记进 `nmem` / 本线程 `reply`。
 非阻塞环境或工具异常跑 `harness-friction --tool <名> "<现象>"` 记账后继续；留意 `show`/`reply` 回显的运行时长与 1h cache TTL 节奏。

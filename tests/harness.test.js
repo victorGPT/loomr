@@ -30,6 +30,8 @@ const SHIMS = {
     '    i=0; while [ $i -lt 400 ]; do echo "(pass) 通过的用例 $i: access denied is handled"; i=$((i+1)); [ $i != 200 ] || echo "(fail) CULPRIT 失败的用例"; done\n' +
     '    printf " 400 pass\\n 1 fail\\n"; exit 1\n' +
     '  fi\n' +
+    '  [ "$FAULT" != stray ] || echo stray >> web/src.txt\n' +
+    '  [ "$FAULT" != commit ] || git commit -q --allow-empty -m stray\n' +
     '  printf " 12 pass\\n 0 fail\\nRan 12 tests\\n" ;;\n' +
     '"web/smoke.js ") echo "57/57 checks passed" ;;\n' +
     '*) echo "unexpected: bun $*"; exit 64 ;;\n' +
@@ -123,6 +125,8 @@ function expectRed(b, r, stage, breach, code = 1) {
   expect(r.code).toBe(code);
   expect(r.out).toBe("");
   expect(bytes(r.out + r.err)).toBeLessThanOrEqual(2048);
+  // A broken contract says how the harness evolves; a typo in the arguments does not need to.
+  expect(/^next: .*scripts\/harness\.sh and tests\/harness\.test\.js in one commit, then rerun/m.test(r.err)).toBe(stage !== "arguments");
   expect(r.err).not.toContain("�");
   expectClean(b);
 }
@@ -135,7 +139,31 @@ test("check: all green in <= 1 KB, installs missing deps, writes nothing tracked
   expect(b.calls().map((c) => c.split(" --outDir")[0])).toEqual(["bun install --frozen-lockfile", "bun run build", "bun run build", "bun test --timeout 30000", "bun web/smoke.js"]);
   expect(readFileSync(join(b.root, "test-env"), "utf8")).not.toMatch(/^(FEED_|HC_|LOOMR_)/m);
   expect(b.state()).toEqual(before);
+  expect(r.out).toMatch(new RegExp("^tree +" + before.head + " clean$", "m"));
 }, 30000);
+
+test("check on uncommitted work is green but says it is no evidence for the commit", async () => {
+  const b = sandbox();
+  write(join(b.repo, "new.txt"), "draft\n"); write(join(b.repo, "install.sh"), "#!/bin/sh\n", 0o755);
+  const r = await b.run(["check"]);
+  expectGreen(r, "check");
+  expect(r.out).toContain(b.state().head + " + 2 uncommitted path(s): not evidence for that commit");
+}, 30000);
+
+test("fault 6: a suite that writes a tracked file, edits one already dirty, or commits is red at tree; ship installs nothing", async () => {
+  const b = sandbox();
+  expectRed(b, await b.run(["check"], { FAULT: "stray" }), "tree", /changed during the run[^]*M web\/src\.txt/);
+  // Now the path is dirty before the run too: only its content tells. The page is rebuilt to match so build passes.
+  const page = () => write(join(b.repo, "web/dist/index.html"), "page " + readFileSync(join(b.repo, "web/src.txt"), "utf8"));
+  page();
+  expectRed(b, await b.run(["check"], { FAULT: "stray" }), "tree", /changed during the run/);
+  b.git(b.repo, "checkout", "-q", ".");
+  expectRed(b, await b.run(["check"], { FAULT: "commit" }), "tree", /changed during the run/);
+  expectRed(b, await b.run(["ship"], { FAULT: "stray" }), "tree", /M web\/src\.txt/);
+  expect(ran(b, "install.sh")).toBe(false);
+  rmSync(join(b.repo, ".git"), { recursive: true });
+  expectRed(b, await b.run(["check"]), "contract", /not a git checkout/, 2);
+}, 60000);
 
 test("ship without --push: goes live locally, only ever GETs the page, never calls gh or touches origin", async () => {
   const b = sandbox(), origin = b.state().origin;

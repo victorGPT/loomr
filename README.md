@@ -97,6 +97,24 @@ loomr verify --repo your-repo --head <sha> --cmd "bun test" --exit 0 --retire
 
 It removes only what `install.sh` added: symlinks that point into a Loomr checkout (or the linked `loomr` mod), the `loomr-flockbook` copy that carries Loomr's own mark, the three `loomr guard` hooks, the two `keys.json` entries, and the `com.local.loomr-serve` launchd service if present. **It never touches stock Herdr mods (Flockbook's own `mods/flockbook` included) or any of your other files**: anything it does not recognise is printed as `keep` and left alone.
 
+## 6. Golden Path: the harness
+
+Acceptance and release scripts are executable contracts: they live in the repo and are versioned with the code they accept. `scripts/harness.sh` is the **Golden Path**, the one default way to accept and close out work here; never replace it with hand-assembled commands. Any repo can adopt the same contract:
+
+| Contract | Rule |
+| --- | --- |
+| `check` | read-only acceptance, in any checkout or worktree; green only if the checkout did not change during the run |
+| `ship` | close-out from the main checkout: `check` first, then install, restart and a live probe; merge, retire and push are opt-in flags. Safe to rerun |
+| `GREEN` | exit 0, at most 1 KB on stdout: one line per stage, and the commit it holds for. Uncommitted paths are called out as no evidence |
+| `RED` | stops at the first breach, at most 2 KB on stderr: stage, breach, key log lines, log path. Exit 1 is a broken contract, exit 2 a missing precondition or bad argument |
+| Drift & Stop-the-line | when the repo or environment outgrows the contract, fail fast and stop: fix the contract and its regression test first, then rerun. Never bypass it |
+| Contract Ratcheting | every pitfall and drift tightens into an executable contract locked by a test. An outdated rule goes only by Contract Pruning: contract and test changed in one commit |
+
+```sh
+scripts/harness.sh check                                    # what a worker hands in as evidence
+scripts/harness.sh ship --merge <branch> --retire [--push]  # what the orchestrator closes out with
+```
+
 ---
 
 Agent protocol, event fields and status rules: [AGENT.md](AGENT.md).

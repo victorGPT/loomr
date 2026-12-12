@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Loomr acceptance and close-out harness. Fast path: every contract holds, one short GREEN summary (<= 1 KB, stdout).
 # Slow path: the first broken contract stops the run with a RED diagnosis (<= 2 KB, stderr) naming the stage, the breach
-# and the log to open. When the repo outgrows a contract, change it here and in tests/harness.test.js in one commit.
-#   check  read-only: builds go to a temp dir, so web/dist is compared and never written.
+# and the log to open. On drift, stop the line: change the contract here and in tests/harness.test.js in one commit.
+#   check  read-only: builds go to a temp dir, and a run that changes the checkout is RED. GREEN names the commit it holds for.
 #   ship   main checkout only: [merge] -> check -> install.sh -> restart -> live GET -> [retire] -> [push].
 # The whole script is parsed before main runs, so a merge that rewrites this file cannot change a run in progress.
 set -uo pipefail
@@ -21,6 +21,7 @@ EOF
 }
 
 # --- diagnosis -------------------------------------------------------------------------------------------------------
+NEXT='next: fix the breach; if the contract drifted, stop the line and fix scripts/harness.sh and tests/harness.test.js in one commit, then rerun. Do not bypass it.'
 KEY='\(fail\)|^FAIL |^fatal:|^refuse|^ *\[plugin [^]]*\] /|error:|Error:|CONFLICT|not found|rejected|denied|Expected|Received'
 PASSED='^[0-9]+:(\(pass\)|PASS )'
 
@@ -40,6 +41,7 @@ fail() { # <breach> [log] [exit code]
     echo "RED $MODE · stage: $STAGE"
     printf 'breach: %s\n' "$1" | head -c 420 | utf8
     if [ -n "${2:-}" ] && [ -s "$2" ]; then excerpt "$2"; echo; echo "log: $2"; fi
+    [ "$STAGE" = arguments ] || echo "$NEXT"
   } >&2
   exit "${3:-1}"
 }
@@ -93,13 +95,17 @@ sealed() {
 install_deps() { cd "$ROOT/web" && bun install --frozen-lockfile; }
 build_to() { cd "$ROOT/web" && bun run build --outDir "$1" --emptyOutDir; }
 
+# What a verdict is about: the commit, the uncommitted paths and their content.
+tree_state() { git_ rev-parse HEAD && git_ status --porcelain && git_ diff --binary HEAD | shasum -a 1; }
+
 check() {
   local p a b dist="$ROOT/web/dist/index.html"
   STAGE=contract
-  need bun shasum
+  need bun shasum git
   for p in install.sh web/package.json web/bun.lock web/smoke.js web/dist/index.html; do
     [ -f "$ROOT/$p" ] || fail "missing required path: $ROOT/$p" "" 2
   done
+  tree_state > "$WORK/before" 2> "$LOGS/contract.log" || fail "not a git checkout with a commit: $ROOT" "$LOGS/contract.log" 2
 
   STAGE=deps
   run "bun install --frozen-lockfile failed in web" install_deps
@@ -123,6 +129,12 @@ check() {
   p=$(grep -Eo '[1-9][0-9]*/[0-9]+ checks passed' "$LOG" | tail -1)
   [ -n "$p" ] || fail "smoke exited 0 without reporting its checks" "$LOG"
   note "$p"
+
+  STAGE=tree
+  tree_state > "$WORK/after" 2>&1
+  diff "$WORK/before" "$WORK/after" > "$LOGS/tree.log" || fail "the checkout changed during the run, so the result holds for no commit" "$LOGS/tree.log"
+  p=$(git_ status --porcelain | wc -l | tr -d ' ')
+  if [ "$p" = 0 ]; then note "$(git_ rev-parse HEAD) clean"; else note "$(git_ rev-parse HEAD) + $p uncommitted path(s): not evidence for that commit"; fi
 }
 
 # --- ship -----------------------------------------------------------------------------------------------------------

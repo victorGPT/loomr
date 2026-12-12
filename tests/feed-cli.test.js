@@ -1442,6 +1442,20 @@ test("skills: both SKILL.md stay short, share the launch prompt's axis verbatim,
   for (const k of ["--url", "人话结论", "PR"]) expect(worker).toContain(k);
 });
 
+test("skills: the harness rule is one line in both SKILL.md (Golden Path, Drift & Stop-the-line, Contract Ratcheting and Pruning), and no version-step jargon comes back", () => {
+  const read = (p) => readFileSync(join(import.meta.dir, "..", p), "utf8");
+  const ruleOf = (p) => read(p).split("\n").filter((l) => l.includes("scripts/harness.sh"));
+  const skills = ["skills/orchestrator/SKILL.md", "skills/loomr/SKILL.md"], [orch, worker] = skills.map(ruleOf);
+  for (const rule of [orch, worker]) {
+    expect(rule.length).toBe(1);
+    for (const k of ["仓内有 harness 入口", "黄金路径（Golden Path）", "唯一默认通道", "禁止手工拼接跳过", "契约漂移", "停线（Drift & Stop-the-line）", "Fail-Fast", "修契约与回归测试再重跑", "禁止违规绕过", "Contract Ratcheting", "“改契约 + 改测试”同一提交修剪（Contract Pruning）"]) expect(rule[0]).toContain(k);
+  }
+  expect(orch[0]).toMatch(/^6\. .*同权共版本.*`GREEN`/);
+  expect(worker[0]).toMatch(/evidence 的 `--cmd`.*`RED`.*`OWNS`.*`blocked`/);
+  for (const k of ["Golden Path", "Drift & Stop-the-line", "Contract Ratcheting", "Contract Pruning"]) expect(read("README.md")).toContain(k);
+  for (const p of [...skills, "README.md", "scripts/harness.sh"]) expect(read(p)).not.toMatch(/\bA ?\+ ?\d|Living Harness/i);
+});
+
 test("blocked survives orchestrator/worker progress and worker evidence; decision, human reply, dispatch and a later passing verify clear it", async () => {
   const file = tempFile();
   await seed(file);

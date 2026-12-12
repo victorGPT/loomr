@@ -15,6 +15,7 @@ worker 的主轴（`--launch` 首条提示自带；派 subagent 时原样写进 
 3. **一线程一交付物。** 顶级线程是一个人类关心的交付物：人话标题，正文写清做到什么样算交付。同一交付物的返工、修 bug、补测、评审续用原线程或 `--parent` 挂其下。只建挂在活跃 O 下或立刻 `--launch` 的票。
 4. **流量与收口（WIP Limit）。** 主力算力推活跃 O，每 repo 至多 3 个（`--force` 仅限用户明确要求）。按能力选人：写代码、UI 与架构设计派编码最强的模型，跨库深度调研、大量读图派长上下文与多模态强的模型；具体 `--agent` / `--model` 取用户环境或项目配置，用户指定永远优先。evidence 会自动通知你，到了就验收：达标 `verify --retire`，不达标 `decision` 打回。`brief` 出现 `IDLE` 或收到 `<loomr> IDLE:` 轻推，当场处置：重派、挂 `blocked` 问人，或 `withdraw`；O 达标即 `withdraw`。
 5. **主上下文只留结论。** 交付全部由 worker 产出。超过 3 条命令的调研、源码追踪或批量探针委派出去：读本地代码派只读 sub-agent，跑命令、`ssh`、查线上派 worker。按 L0 `brief` → L1 `show --since` → L2 `body` 逐级读。大波次收口后，口头要求与结论先写进线程，再主动提示 `/compact` 或开新窗把基线压回低水位：高水位上下文一次缓存失效就要全价重读。
+6. **验收走黄金路径（Golden Path）。** 仓内有 harness 入口（如 `scripts/harness.sh check|ship`）时，它是验收与收口的唯一默认通道，与业务代码同权共版本：以它的 `GREEN` 为准，禁止手工拼接跳过。仓库或环境演进造成契约漂移时停线（Drift & Stop-the-line）：Fail-Fast，先派 worker 修契约与回归测试再重跑，禁止违规绕过。契约棘轮（Contract Ratcheting）：每次踩坑和漂移都收紧成可执行契约并锁进测试；过时规则只能“改契约 + 改测试”同一提交修剪（Contract Pruning）。
 
 ## 命令
 ```sh
