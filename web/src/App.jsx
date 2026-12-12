@@ -69,8 +69,9 @@ export default function App() {
     return () => window.removeEventListener("keydown", key);
   });
   createEffect(toast, (t) => { if (!t) return; const id = setTimeout(() => setToast(null), 4000); return () => clearTimeout(id); });
-  // A fresh feed settles the optimistic answers: a thread it no longer lists as blocked leaves the hold.
-  createEffect(() => [d(), answered()], ([data, held]) => {
+  // A fresh feed settles the optimistic answers: a thread it no longer lists as blocked leaves the hold. It reads the whole feed:
+  // the Chat can answer for a project outside the Inbox scope.
+  createEffect(() => [feed.all(), answered()], ([data, held]) => {
     if (!data || !held.size) return;
     const still = new Set(livePending(data.threads ?? [], {}, Date.now()).map((t) => t.thread)), now = Date.now();
     const next = new Map([...held].filter(([th, at]) => still.has(th) && now - at < ANSWER_HOLD_MS));
@@ -156,7 +157,8 @@ export default function App() {
       <button type="button" class="icon-btn -ml-1 mr-1" onClick={() => setSide(true)} aria-label="Expand sidebar" aria-expanded="false" title="Expand sidebar"><PanelLeftOpen /></button>
     </Show>
   );
-  const chatView = () => <Chat chat={chat} orch={orch} repos={d()?.repos ?? []} quote={quote()} onQuoted={() => setQuote(null)} lead={expandBtn()} />;
+  const chatThreads = createMemo(() => (feed.all()?.threads ?? []).filter((t) => t.repo === chat.repo));
+  const chatView = () => <Chat chat={chat} orch={orch} threads={chatThreads()} events={feed.all()?.events ?? {}} act={act} repos={d()?.repos ?? []} quote={quote()} onQuoted={() => setQuote(null)} lead={expandBtn()} />;
   const center = () => <Show when={focus()} keyed fallback={chatView()}>{(id) => <WorkerView id={id} data={feed.all()} onBack={() => setFocus(null)} act={act} lead={expandBtn()} />}</Show>;
   const themeBtn = () => (
     <button type="button" class="icon-btn max-lg:size-10" onClick={() => theme.toggle()} aria-label={theme.dark() ? "Light mode" : "Dark mode"} title={theme.dark() ? "Light mode" : "Dark mode"}>

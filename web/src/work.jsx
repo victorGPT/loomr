@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal, omit, onSettled } from "solid-js";
-import { ArrowUpRight, ChevronDown, ChevronRight, Copy, Inbox, Link2, ListTree, Pencil, Quote, RotateCcw, RotateCw, SquareTerminal, X } from "./icons.jsx";
+import { ArrowUpRight, ChevronDown, ChevronLeft, ChevronRight, Copy, Inbox, Link2, ListTree, Pencil, Quote, RotateCcw, RotateCw, SquareTerminal, X } from "./icons.jsx";
 import { pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, isCompactGroup, compactRow, rowTerminal, verifiedMark, eventBodyText, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, postByline, summaryOf, SUMMARY_CHARS, plain, ACTION, choicesOf, age, clip, hrefOf } from "../../mods/spec01-panel/panel.js";
 import { Button, buttonVariants, ScrollArea, Sheet, Skeleton, cn } from "./ui.jsx";
 import { Body, DecisionOptions, Empty, ExpandToggle, Markdown, Mono, ReplyBox, TermBadge } from "./bits.jsx";
@@ -59,6 +59,55 @@ export function Pending(props) {
   );
 }
 
+// The same cards inside the Chat flow, for the chat's own project only, after its latest message; nothing at all when none waits.
+// Two or more sit side by side in one snapping lane (swipe, trackpad, or the pager under it), so they never take more height
+// than one card: each keeps its own, on one bottom line, so the pager and the card actions stay where they are. The card being read stays put when another one comes or goes; an answered one gives its place to the next.
+export function ChatPending(props) {
+  const shown = createMemo(() => livePending(props.threads, props.act.snoozed, Date.now(), props.act.answered));
+  const ids = createMemo(() => shown().map((t) => t.thread).join(" "));
+  const [at, setAt] = createSignal(0);
+  let track, reading = null;
+  const lefts = () => [...track.children].map((el) => el.offsetLeft - track.firstElementChild.offsetLeft);
+  const read = () => {
+    if (!track?.children.length) return;
+    const x = track.scrollLeft, i = lefts().reduce((best, l, n, all) => (Math.abs(l - x) < Math.abs(all[best] - x) ? n : best), 0);
+    reading = track.children[i].dataset.chatCard;
+    setAt(i);
+  };
+  const go = (i) => track.scrollTo({ left: lefts()[i], behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+  const keep = () => {
+    if (!track?.children.length) return;
+    const i = [...track.children].findIndex((el) => el.dataset.chatCard === reading);
+    if (i >= 0) track.scrollTo({ left: lefts()[i], behavior: "instant" });
+    read();
+  };
+  createEffect(ids, (list) => { if (list) keep(); });
+  // Safari does not snap again when the lane's width changes (a turned phone, a dragged window), and may report a scroll at the
+  // new width first: that one says nothing about which card is being read.
+  let width = 0;
+  const ro = new ResizeObserver(() => { const w = track?.clientWidth; if (w && w !== width) { width = w; keep(); } });
+  const onScroll = () => { if (track.clientWidth === width) read(); };
+  onSettled(() => () => ro.disconnect());
+  return (
+    <Show when={shown().length}>
+      <section data-chat-pending={shown().length} aria-label="Pending decisions" class="-mx-5 flex min-w-0 flex-col lg:-mx-8">
+        <div ref={(el) => { ro.disconnect(); track = el; if (el) ro.observe(el); }} data-chat-track onScroll={onScroll}
+          class="no-scrollbar -mt-1 -mb-5 flex min-w-0 items-end snap-x snap-mandatory scroll-px-5 gap-3 overflow-x-auto overflow-y-hidden overscroll-x-contain px-5 pt-1 pb-7 lg:scroll-px-8 lg:px-8">
+          <For each={shown()} keyed={(t) => t.thread}>{(t) => <PendingCard t={t()} events={props.events[t().thread] ?? []} act={props.act} chat />}</For>
+        </div>
+        <Show when={shown().length > 1}>
+          <div class="relative flex items-center justify-center gap-1 text-[12px] text-ink-3">
+            <button type="button" class="icon-btn max-lg:size-10" data-chat-prev aria-label="Previous decision" disabled={at() === 0} onClick={() => go(at() - 1)}><ChevronLeft /></button>
+            <span data-chat-page class="min-w-9 text-center tabular-nums">{Math.min(at(), shown().length - 1) + 1} / {shown().length}</span>
+            <button type="button" class="icon-btn max-lg:size-10" data-chat-next aria-label="Next decision" disabled={at() >= shown().length - 1} onClick={() => go(at() + 1)}><ChevronRight /></button>
+          </div>
+        </Show>
+      </section>
+    </Show>
+  );
+}
+
+// up: opens above its button, inside the card (the Chat lane clips what hangs below one).
 function SnoozeMenu(props) {
   const [open, setOpen] = createSignal(false);
   let box;
@@ -76,7 +125,7 @@ function SnoozeMenu(props) {
         Snooze<ChevronDown />
       </button>
       <Show when={open()}>
-        <div role="menu" aria-label="Snooze" class="menu top-[calc(100%+4px)] bottom-auto animate-in fade-in-0 zoom-in-95 duration-100">
+        <div role="menu" aria-label="Snooze" class={cn("menu animate-in fade-in-0 zoom-in-95 duration-100", !props.up && "top-[calc(100%+4px)] bottom-auto")}>
           <button type="button" role="menuitem" data-snooze="1d" onClick={() => pick(SNOOZE_1D_MS, "1d")}>For 1 day<kbd>1d</kbd></button>
           <button type="button" role="menuitem" data-snooze="3d" onClick={() => pick(SNOOZE_3D_MS, "3d")}>For 3 days<kbd>3d</kbd></button>
         </div>
@@ -85,6 +134,7 @@ function SnoozeMenu(props) {
   );
 }
 
+// chat: a slide of the Chat lane. Its own attribute keeps it apart from its Inbox twin on a desk, where both are on screen.
 function PendingCard(props) {
   const ask = () => props.events.findLast((e) => e.kind === "blocked");
   const answer = (text) => props.act.answer(props.t.thread, text);
@@ -105,12 +155,13 @@ function PendingCard(props) {
     setMore((v) => !v);
   };
   return (
-    <article data-pending-card={props.t.thread} class="card animate-in fade-in-0 duration-200">
+    <article data-pending-card={props.chat ? undefined : props.t.thread} data-chat-card={props.chat ? props.t.thread : undefined}
+      class={cn("card animate-in fade-in-0 duration-200", props.chat && "w-full shrink-0 snap-start snap-always")}>
       <Kick dot="red" label={BLOCKED[props.t.blocked_kind] ?? BLOCKED.needs_input} age={age(props.t.updated, props.act.now)} repo={props.t.repo} />
       <h3 class="card-title clamp-2" title={props.t.title ?? ""}>{props.t.title ?? "(no intent)"}</h3>
       <div data-pending-body class="card-body flex min-w-0 flex-col items-start">
         <Show when={more()} fallback={<p ref={measure} class="clamp-2 w-full min-w-0 break-words">{plain(bodyText())}</p>}>
-          <Markdown text={bodyText()} class="w-full" />
+          <Markdown text={bodyText()} class={cn("w-full", props.chat && "max-h-[40dvh] overflow-y-auto overscroll-contain")} />
         </Show>
         <Show when={canMore()}><button type="button" class="more-link" aria-expanded={more() ? "true" : "false"} onClick={toggleMore}>{more() ? "Show less" : "Show more"}</button></Show>
       </div>
@@ -119,17 +170,17 @@ function PendingCard(props) {
         <Show when={own()} fallback={
           <div class="own-row">
             <Show when={hidden() > 0}><button type="button" class="own" onClick={() => setAllOpts(true)}>+{hidden()} more options</button></Show>
-            <button type="button" class="own" data-reply-open={props.t.thread} onClick={() => setOwn(true)}><Pencil />Write your own…</button>
+            <button type="button" class="own" data-reply-open={props.t.thread} onClick={() => setOwn("now")}><Pencil />Write your own…</button>
           </div>
         }>
-          <ReplyBox thread={props.t.thread} act={props.act} onSend={answer} autofocus />
+          <ReplyBox thread={props.t.thread} act={props.act} onSend={answer} autofocus={!props.chat || own() === "now"} />
         </Show>
       </div>
       <div data-pending-actions class="foot mt-1">
         <Show when={props.t.terminal}><TermBadge id={props.t.terminal} prefix="@" onPeek={props.act.peek} /></Show>
         <div class="ml-auto flex shrink-0 items-center gap-0.5">
           <Ghost icon={Quote} data-cite={props.t.thread} title="Quote into the ORCH composer" onClick={() => props.act.cite(props.t)}>Quote</Ghost>
-          <SnoozeMenu t={props.t} act={props.act} />
+          <SnoozeMenu t={props.t} act={props.act} up={props.chat} />
         </div>
       </div>
     </article>

@@ -2,6 +2,7 @@ import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSet
 import { ArrowDown, ArrowUp, ChevronLeft, ChevronRight, CircleAlert, ImagePlus, MessagesSquare, Quote, RotateCw, SquarePen, X } from "./icons.jsx";
 import { Button, Dialog, Modal, ScrollArea, Select, cn } from "./ui.jsx";
 import { Markdown } from "./bits.jsx";
+import { ChatPending } from "./work.jsx";
 import { mergeQuoteText } from "../../mods/loomr-flockbook/pure.js";
 import { ATTACH_MAX, PICS_SHOWN, attachError, chatMode, imageCount, imagesLabel, orchAgent, orchKind, orchNames, orchNote, orchStale, picsOf, quietDetail, quietText, sharedKind, withPending, withoutPaths } from "./orch.js";
 import { uploadImage } from "./data.js";
@@ -429,6 +430,7 @@ export function Chat(props) {
               <Match when={mode() === "loading"}><div class="flex h-24 items-center justify-center text-xs text-dim">Looking for a live orchestrator…</div></Match>
             </Switch>
             <Show when={note()}><div class="mx-auto max-w-full rounded-full bg-fill px-3 py-1 text-[12px] break-words text-ink-3">{note()}</div></Show>
+            <Show when={chat.repo} keyed>{(_) => <ChatPending threads={props.threads} events={props.events} act={props.act} />}</Show>
           </div>
         </ScrollArea>
         {/* Reading back up: the feed never pulls you down; this takes you to the latest. */}

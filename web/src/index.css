@@ -220,6 +220,7 @@
   .sheet { background: var(--sheet); border-radius: 14px; box-shadow: var(--shadow); }
   .icon-btn { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; color: var(--ink-3); cursor: pointer; transition: background .14s, color .14s; outline: none; }
   .icon-btn:hover { background: var(--soft); color: var(--ink); }
+  .icon-btn:disabled { pointer-events: none; opacity: .35; }
   .icon-btn:focus-visible { box-shadow: 0 0 0 2px var(--hair-2); }
   .icon-btn svg { width: 15px; height: 15px; }
 }

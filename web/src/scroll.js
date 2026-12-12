@@ -7,7 +7,7 @@ const SAVED = new Map();
 const NEAR = 96, GIVE_UP_MS = 2500;
 
 export function createScroller(key, { bottom = false } = {}) {
-  let el = null, ro = null, cur = null, target = null, until = 0, stick = bottom, lastTop = 0, handAt = 0;
+  let el = null, ro = null, cur = null, target = null, until = 0, stick = bottom, lastTop = 0, lastHeight = 0, handAt = 0;
   const [away, setAway] = createSignal(false);
   const gap = () => el.scrollHeight - el.scrollTop - el.clientHeight;
   const save = () => { if (el && cur != null && target == null) SAVED.set(cur, { top: el.scrollTop, stick }); };
@@ -15,13 +15,16 @@ export function createScroller(key, { bottom = false } = {}) {
   const onScroll = () => {
     if (!el) return;
     // Only the reader's own hand moving up lets go of the bottom: a scroll event that lands after the content grew again
-    // (our own jump to the end) or shrank (another conversation swapped in) never does.
-    const top = el.scrollTop;
+    // (our own jump to the end) or shrank (another conversation swapped in) never does. How far up
+    // they are is measured to the end they were at: what just landed (a message above the pending cards, the view shifting a
+    // few px with it) is not their move.
+    const top = el.scrollTop, height = el.scrollHeight;
     if (target == null) {
-      if (bottom) { if (top < lastTop - 1 && Date.now() - handAt < 1500) stick = gap() < NEAR; else if (gap() < NEAR) stick = true; }
+      if (bottom) { if (top < lastTop - 1 && Date.now() - handAt < 1500) stick = gap() - Math.max(0, height - lastHeight) < NEAR; else if (gap() < NEAR) stick = true; }
       save();
     }
     lastTop = top;
+    lastHeight = height;
     mark();
   };
   // A position restored before its content has arrived: hold it until the content is tall enough (or a moment passes,
@@ -34,6 +37,7 @@ export function createScroller(key, { bottom = false } = {}) {
       // Keep trying each frame while the content is still arriving.
       else if (!raf) raf = requestAnimationFrame(() => { raf = 0; settle(); });
     } else if (bottom && stick) el.scrollTop = el.scrollHeight;
+    lastHeight = el.scrollHeight;
     mark();
   };
   const takeOver = () => { handAt = Date.now(); if (target != null) { target = null; save(); } };

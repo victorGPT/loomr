@@ -12,6 +12,8 @@
 // /api/orch/feed (ETag 304s) for the faked flockbook-modfeed rows, folds quiet chips, sends via /api/orch/send (hc send) and
 // switches capsules; a second server whose hc lists no orchestrator proves the fallback to the local /api/chat/* session.
 // ORCH mode runs on its own server and feed copy, where beta (no ORCH) holds a blocked thread.
+// Chat pending cards run on a third server and feed copy (alpha: three blocked threads, beta: one): the Inbox's cards inside the
+// chat flow, the chat's own project only, side by side in one swipeable lane, gone from Chat and Inbox at once when settled.
 // Pictures: the faked modfeed has `picture` (feed --pictures rows carry pics, `picture` writes real PNGs), so row thumbnails
 // load through the /api/orch/pic allowlist and open a lightbox; the composer uploads (picker, paste, drop) into a throwaway
 // HERDR_HOME paste folder and sends image-only and text+image messages as Herdr's withFiles text.
@@ -196,6 +198,17 @@ setRole(fileOrch, "S-guard", true, { terminal: "t1", agent: "antigravity", repo:
 const serverOrch = serve({ port: 0, env: { ...serveEnv, FEED_FILE: fileOrch }, exec: execOrch, chat });
 const baseOrch = "http://127.0.0.1:" + serverOrch.port;
 
+// The Chat's pending lane: a copy of the same feed with a third blocked thread in alpha and one in beta; its sends are kept apart.
+mkdirSync(join(dir, "chat-pending"));
+const fileDeck = join(dir, "chat-pending", "feed-v2.jsonl"), deckEnv = { FEED_FILE: fileDeck }, readDeck = hcExec(HC), deckSends = [];
+const execDeck = async (cmd) => { if (cmd[0] === "hc" && cmd[1] === "send") { deckSends.push([cmd[2], cmd[3]]); return { code: 0, stdout: "", stderr: "" }; } return readDeck(cmd); };
+copyFileSync(fileOrch, fileDeck);
+await feed(["post", "--repo", "alpha", "--thread", "WEB-NAME", "--title", "新入口叫什么名字"], "", deckEnv, execDeck);
+await feed(["reply", "WEB-NAME", "--kind", "blocked", "--blocked-kind", "needs_input", "-"], "没有候选项，直接写一个名字就行。", deckEnv, execDeck);
+setRole(fileDeck, "S-guard", true, { terminal: "t1", agent: "antigravity", repo: "alpha" });
+const serverDeck = serve({ port: 0, env: { ...serveEnv, FEED_FILE: fileDeck }, exec: execDeck, chat });
+const baseDeck = "http://127.0.0.1:" + serverDeck.port;
+
 const cache = join(homedir(), process.platform === "darwin" ? "Library/Caches/ms-playwright" : ".cache/ms-playwright");
 const shell = existsSync(cache) && readdirSync(cache).filter((d) => d.startsWith("chromium_headless_shell-")).sort().at(-1);
 const executablePath = process.env.CHROME_PATH ?? (shell && readdirSync(join(cache, shell)).filter((d) => d.startsWith("chrome-headless-shell-")).map((d) => join(cache, shell, d, "chrome-headless-shell"))[0]);
@@ -264,9 +277,12 @@ async function assertNoOverflow(page) {
       if (r.width <= 0 || r.height <= 0) continue;
       if (vp.scrollWidth > vp.clientWidth + 1) issues.push(`scroll viewport overflow ${vp.scrollWidth} > ${vp.clientWidth}`);
     }
-    for (const el of document.querySelectorAll("[data-pending-card], [data-pin], [data-stream-card], [data-pending-actions]")) {
+    for (const el of document.querySelectorAll("[data-pending-card], [data-chat-card], [data-pin], [data-stream-card], [data-pending-actions]")) {
       const r = el.getBoundingClientRect();
       if (r.width <= 0 || r.height <= 0) continue;
+      // A slide waiting beside the one in view lies past the edge on purpose: only the Chat lane's current card is measured.
+      const lane = el.closest("[data-chat-track]")?.getBoundingClientRect(), slide = el.closest("[data-chat-card]")?.getBoundingClientRect();
+      if (lane && (slide.left >= lane.right - 40 || slide.right <= lane.left + 40)) continue;
       if (el.scrollWidth > el.clientWidth + 1) issues.push(`${el.tagName} overflow ${el.scrollWidth} > ${el.clientWidth}`);
       if (r.right > vw + 1) issues.push(`${el.tagName} clipped past viewport right ${Math.round(r.right)} > ${vw}`);
       const vp = el.closest("[data-scroll-viewport]");
@@ -316,8 +332,8 @@ async function assertSingleLineChrome(page) {
   if (bad.length) throw new Error(bad.join("; "));
 }
 
-async function assertLongDecisionGeometry(page, threadId) {
-  const card = page.locator(`[data-pending-card="${threadId}"]`);
+async function assertLongDecisionGeometry(page, threadId, attr = "data-pending-card") {
+  const card = page.locator(`[${attr}="${threadId}"]`);
   await card.waitFor();
   const bad = await card.evaluate((root) => {
     const issues = [];
@@ -398,11 +414,11 @@ async function assertCardFoot(page) {
   const bad = await page.evaluate(() => {
     const issues = [];
     for (const foot of document.querySelectorAll("[data-pending-actions], [data-card-foot]")) {
-      const card = foot.closest("[data-pending-card], [data-stream-card]");
+      const card = foot.closest("[data-pending-card], [data-chat-card], [data-stream-card]");
       const fr = foot.getBoundingClientRect();
       if (!card || fr.width <= 0) continue;
       const cr = card.getBoundingClientRect();
-      if (fr.left < cr.left - 1 || fr.right > cr.right + 1 || fr.bottom > cr.bottom + 1) issues.push("footer escapes its card " + (card.dataset.pendingCard || card.dataset.streamCard));
+      if (fr.left < cr.left - 1 || fr.right > cr.right + 1 || fr.bottom > cr.bottom + 1) issues.push("footer escapes its card " + (card.dataset.pendingCard || card.dataset.chatCard || card.dataset.streamCard));
       const kids = [...foot.querySelectorAll(":scope button, :scope a, :scope [data-verified-mark]")].filter((k) => !k.closest('[role="menu"]')).map((k) => [k, k.getBoundingClientRect()]).filter(([, r]) => r.width > 0);
       kids.forEach(([k, r], i) => {
         if (r.left < cr.left - 1 || r.right > cr.right + 1) issues.push("footer control clipped: " + k.textContent.trim());
@@ -413,6 +429,8 @@ async function assertCardFoot(page) {
       for (const menu of foot.querySelectorAll('[role="menu"]')) {
         const mr = menu.getBoundingClientRect();
         if (mr.right > window.innerWidth + 1 || mr.left < -1) issues.push("snooze menu leaves the viewport");
+        const lane = foot.closest("[data-chat-track]")?.getBoundingClientRect();
+        if (lane && (mr.top < lane.top || mr.bottom > lane.bottom)) issues.push("snooze menu clipped by the Chat lane");
       }
     }
     return issues;
@@ -427,7 +445,7 @@ async function assertAllWhite(page, where) {
     const issues = [], clear = (c) => /^(transparent|rgba\(.*, 0\))$/.test(c);
     const ground = (el) => { for (let e = el; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor; if (!clear(c)) return c; } return "none"; };
     const seen = (sel) => [...document.querySelectorAll(sel)].filter((e) => e.getBoundingClientRect().width > 0);
-    const rail = 'aside[aria-label="Projects and live terminals"]', cards = "[data-pending-card], [data-stream-card]:not(.calm)";
+    const rail = 'aside[aria-label="Projects and live terminals"]', cards = "[data-pending-card], [data-chat-card], [data-stream-card]:not(.calm)";
     const papers = ["body", "#root > div", "main", rail, '[aria-label="Orch chat"]', "[data-worker]", "[data-panel]", '[role="dialog"]', cards];
     for (const sel of papers) for (const el of seen(sel)) if (ground(el) !== "rgb(255, 255, 255)") issues.push(sel + " is " + ground(el));
     for (const el of seen([rail, rail + " *", "main", "[data-panel]", cards, "[data-history-panel]"].join(", "))) {
@@ -1397,7 +1415,7 @@ try {
   const lap1280 = await open({ viewport: { width: 1280, height: 800 }, colorScheme: "dark", theme: "dark" });
   await step("1280×800 dark: 3 columns, long pending options, and Threads pass geometric checks", async () => {
     await lap1280.locator('[data-cols="3"]').waitFor();
-    await lap1280.getByText("向量模型要不要上常驻 GPU").waitFor();
+    await lap1280.locator('[data-pending-card="WEB-GPU"]').getByText("向量模型要不要上常驻 GPU").waitFor();
     await assertNoOverflow(lap1280);
     await assertSingleLineChrome(lap1280);
     await assertLongDecisionGeometry(lap1280, "WEB-GPU");
@@ -1412,7 +1430,7 @@ try {
   const lapDark = await open({ viewport: { width: 1080, height: 900 }, colorScheme: "dark", theme: "dark" });
   await step("1080×900 dark: 3 columns fit comfortably with zero overflow, single-line status, and non-overlapping long options", async () => {
     await lapDark.locator('[data-cols="3"]').waitFor();
-    await lapDark.getByText("向量模型要不要上常驻 GPU").waitFor();
+    await lapDark.locator('[data-pending-card="WEB-GPU"]').getByText("向量模型要不要上常驻 GPU").waitFor();
     await lapDark.getByText("O-WEB 进展").waitFor();
     await assertNoOverflow(lapDark);
     await assertSingleLineChrome(lapDark);
@@ -1449,7 +1467,7 @@ try {
   const lapLight = await open({ viewport: { width: 1080, height: 900 }, colorScheme: "light" });
   await step("1080×900 light: pending long options and Threads pass geometric checks", async () => {
     await lapLight.locator('[data-cols="3"]').waitFor();
-    await lapLight.getByText("向量模型要不要上常驻 GPU").waitFor();
+    await lapLight.locator('[data-pending-card="WEB-GPU"]').getByText("向量模型要不要上常驻 GPU").waitFor();
     await assertNoOverflow(lapLight);
     await assertSingleLineChrome(lapLight);
     await assertLongDecisionGeometry(lapLight, "WEB-GPU");
@@ -1682,6 +1700,166 @@ try {
     await p.context().close();
   });
 
+  // The Inbox's cards inside the Chat flow. lane(): what the Chat shows; deckInbox(): its Inbox twin.
+  const lane = (p) => p.evaluate(() => {
+    const t = document.querySelector("[data-chat-track]");
+    if (!t) return { ids: "", page: null, height: 0 };
+    const box = t.getBoundingClientRect(), cards = [...t.querySelectorAll("[data-chat-card]")].map((c) => [c, c.getBoundingClientRect()]);
+    const view = cards.filter(([, r]) => r.left >= box.left && r.right <= box.right + 1);
+    return {
+      ids: cards.map(([c]) => c.dataset.chatCard).sort().join(" "), order: cards.map(([c]) => c.dataset.chatCard), current: view.map(([c]) => c.dataset.chatCard).join(" "),
+      page: document.querySelector("[data-chat-page]")?.textContent ?? null, lines: new Set(cards.map(([, r]) => Math.round(r.bottom))).size,
+      height: Math.round(t.closest("[data-chat-pending]").getBoundingClientRect().height), tallest: Math.round(Math.max(...cards.map(([, r]) => r.height))),
+      snap: getComputedStyle(t).scrollSnapType, after: [...document.querySelectorAll('section[aria-label="Orch chat"] [data-row]')].every((r) => r.getBoundingClientRect().bottom <= box.top + 1),
+    };
+  });
+  const laneIs = async (p, want, what) => {
+    const end = Date.now() + 8000;
+    let l;
+    do { l = await lane(p); if (Object.entries(want).every(([k, v]) => l[k] === v)) return l; await p.waitForTimeout(50); } while (Date.now() < end);
+    throw new Error(what + ": " + JSON.stringify(l) + ", want " + JSON.stringify(want));
+  };
+  const deckInbox = (p) => p.locator("[data-pending-card]").evaluateAll((els) => els.map((e) => e.dataset.pendingCard).sort().join(" "));
+  // A finger drags the card in view: dx < 0 brings the next one. Chromium gets a real touch gesture; WebKit has none to synthesize.
+  const swipe = async (p, dx) => {
+    const b = await p.locator("[data-chat-track]").boundingBox();
+    if (onWebkit) return p.locator("[data-chat-track]").evaluate((t, d) => t.scrollBy({ left: -Math.sign(d) * (t.firstElementChild.offsetWidth + 12), behavior: "smooth" }), dx);
+    const cdp = await p.context().newCDPSession(p);
+    await cdp.send("Input.synthesizeScrollGesture", { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height - 80), xDistance: dx, yDistance: 0, gestureSourceType: "touch", speed: 900 });
+    await cdp.detach();
+  };
+  for (const w of [390, 375, 320]) {
+    await step(`Chat pending cards, phone ${w}px: three sit side by side at one card's height after the last message, a swipe snaps to the next with the page and the chat still, zero overflow, white paper, no blue`, async () => {
+      const p = await open({ url: baseDeck, viewport: { width: w, height: w === 320 ? 640 : 844 }, colorScheme: "light", isMobile: true, hasTouch: true });
+      await p.getByRole("tab", { name: "Chat" }).click();
+      const l = await laneIs(p, { ids: "WEB-DIST WEB-GPU WEB-NAME", page: "1 / 3", after: true }, "the lane");
+      if (l.lines !== 1 || l.height > l.tallest + 60) throw new Error("the lane stacks its cards: " + JSON.stringify(l));
+      if (!/^x mandatory/.test(l.snap)) throw new Error("no scroll snap: " + l.snap);
+      if (l.current !== l.order[0]) throw new Error("first in view is " + l.current);
+      await p.waitForTimeout(400);
+      const still = () => p.evaluate(() => [document.documentElement.scrollLeft, document.documentElement.scrollWidth, document.querySelector("[data-chat-track]").closest("[data-scroll-viewport]").scrollTop, document.querySelector("[data-chat-track]").closest("[data-scroll-viewport]").scrollLeft].join(" "));
+      const before = await still();
+      for (const i of [1, 2]) {
+        await swipe(p, -Math.round(w * 0.6));
+        await laneIs(p, { current: l.order[i], page: i + 1 + " / 3" }, "after swipe " + i);
+        if ((await still()) !== before) throw new Error("the page or the chat moved with the swipe: " + before + " → " + (await still()));
+        await assertNoOverflow(p);
+      }
+      await swipe(p, Math.round(w * 0.6));
+      await laneIs(p, { current: l.order[1], page: "2 / 3" }, "a swipe back");
+      await assertLongDecisionGeometry(p, "WEB-GPU", "data-chat-card");
+      await assertCardFoot(p);
+      await assertSingleLineChrome(p);
+      await assertInkOnly(p, w + " chat pending");
+      await assertAllWhite(p, w + " chat pending");
+      await p.locator('[data-chat-card="' + l.order[1] + '"] [data-snooze-menu]').click();
+      await p.locator('[data-chat-card] [role="menu"]').waitFor();
+      await p.waitForTimeout(200);
+      await assertCardFoot(p);
+      await p.keyboard.press("Escape");
+      await p.waitForTimeout(250);
+      await p.screenshot({ path: join(out, "phone-" + w + "-chat-pending.png") });
+      await p.context().close();
+    });
+  }
+  const deck = await open({ url: baseDeck, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+  const card = (t) => deck.locator('[data-chat-card="' + t + '"]');
+  await step("Chat pending cards, desktop: only the chat's own project, the pager walks them, zero overflow from 1440 to 1040px, white paper, no blue", async () => {
+    const l = await laneIs(deck, { ids: "WEB-DIST WEB-GPU WEB-NAME", page: "1 / 3", after: true }, "the lane");
+    if ((await deckInbox(deck)) !== "BETA-ASK WEB-DIST WEB-GPU WEB-NAME") throw new Error("the Inbox lists " + (await deckInbox(deck)));
+    if (!(await deck.locator("[data-chat-prev]").isDisabled())) throw new Error("Previous is live on the first card");
+    await deck.waitForTimeout(400);
+    await deck.screenshot({ path: join(out, "desktop-chat-pending.png") });
+    for (const i of [1, 2]) { await deck.locator("[data-chat-next]").click(); await laneIs(deck, { current: l.order[i], page: i + 1 + " / 3" }, "Next " + i); }
+    if (!(await deck.locator("[data-chat-next]").isDisabled())) throw new Error("Next is live on the last card");
+    for (const w of [1280, 1080, 1040, 1440]) {
+      await deck.setViewportSize({ width: w, height: 900 });
+      await laneIs(deck, { current: l.order[2], page: "3 / 3" }, "kept at " + w + "px");
+      await assertNoOverflow(deck);
+      await assertCardFoot(deck);
+    }
+    await assertInkOnly(deck, "desktop chat pending");
+    await assertAllWhite(deck, "desktop chat pending");
+    await deck.locator('[data-space="beta"]').click();
+    await deck.locator('[data-chat-mode="herdr"][data-orch="t4"]').waitFor();
+    await laneIs(deck, { ids: "BETA-ASK", page: null }, "beta's chat");
+    await deck.locator('[data-space="alpha"]').click(); // still open: the first click folds it, the second opens and scopes to it
+    await deck.locator('[data-space="alpha"]').click();
+    await laneIs(deck, { ids: "WEB-DIST WEB-GPU WEB-NAME", page: "1 / 3" }, "back in alpha");
+  });
+  await step("Chat pending cards: pressing a card or typing in it is no scroll, a message landing above the cards right after keeps the chat at the bottom", async () => {
+    const vp = deck.locator('section[aria-label="Orch chat"] [data-scroll-viewport]');
+    const gap = () => vp.evaluate((v) => v.scrollHeight - v.scrollTop - v.clientHeight);
+    for (const type of ["pointerdown", "keydown"]) {
+      await vp.evaluate((v) => v.scrollTo({ top: v.scrollHeight }));
+      await deck.waitForTimeout(1700); // any earlier hand has expired
+      // What Safari does when a row lands above the cards: the content grows and the view moves up a few px in the same frame.
+      await vp.evaluate((v, type) => {
+        v.querySelector("[data-chat-card] button").dispatchEvent(new Event(type, { bubbles: true }));
+        const top = v.scrollTop;
+        const row = document.createElement("div");
+        row.id = "landed";
+        row.style.cssText = "height:400px;flex:none";
+        v.querySelector("[data-chat-pending]").before(row);
+        v.scrollTop = top - 9;
+      }, type);
+      await deck.waitForTimeout(300);
+      const g = await gap();
+      await vp.evaluate(() => document.getElementById("landed").remove());
+      if (g > 4) throw new Error(type + " on a card let go of the bottom: gap " + g);
+    }
+  });
+  await step("Chat pending cards: Quote fills the composer, Snooze takes the card out of Chat and Inbox, Write your own sends the typed reply", async () => {
+    await card("WEB-DIST").locator("[data-cite]").click();
+    await valueOf(deck.getByLabel("Ask Orch"), 'Re: "确认构建产物入库方式" (@t7): ');
+    await deck.getByLabel("Ask Orch").fill("");
+    await card("WEB-GPU").locator("[data-snooze-menu]").click();
+    await card("WEB-GPU").locator('[data-snooze="1d"]').click();
+    await laneIs(deck, { ids: "WEB-DIST WEB-NAME" }, "after Snooze");
+    if ((await deckInbox(deck)) !== "WEB-DIST WEB-NAME") throw new Error("the Inbox after Snooze lists " + (await deckInbox(deck)));
+    await deck.evaluate(() => localStorage.removeItem("loomr.snooze"));
+    await deck.reload();
+    await laneIs(deck, { ids: "WEB-DIST WEB-GPU WEB-NAME" }, "snooze cleared");
+    await card("WEB-NAME").locator("[data-reply-open]").click();
+    const own = card("WEB-NAME").getByLabel("Reply to WEB-NAME");
+    await own.fill("就叫工作台");
+    await own.press("Enter");
+    await laneIs(deck, { ids: "WEB-DIST WEB-GPU", page: "1 / 2" }, "after a typed reply");
+    if ((await deckInbox(deck)) !== "WEB-DIST WEB-GPU") throw new Error("the Inbox after a typed reply lists " + (await deckInbox(deck)));
+  });
+  await step("Chat pending cards: an option leaves Chat and Inbox before the reply returns, also when the Inbox is scoped elsewhere; a failed send brings it back; the last one settled by the orchestrator leaves no trace", async () => {
+    // The Chat stays on alpha while the Inbox is scoped to beta: the optimistic hold must still know alpha's threads.
+    await deck.evaluate(() => { localStorage.setItem("loomr.repo", "beta"); localStorage.setItem("loomr.chat.repo", "alpha"); });
+    await deck.reload();
+    await laneIs(deck, { ids: "WEB-DIST WEB-GPU" }, "chat on alpha, Inbox on beta");
+    if ((await deckInbox(deck)) !== "BETA-ASK") throw new Error("the Inbox should be scoped to beta, lists " + (await deckInbox(deck)));
+    let letGo, reply = "fail";
+    const held = new Promise((r) => (letGo = r));
+    await deck.route("**/api/reply", async (route) => { if (reply === "fail") return route.fulfill({ status: 200, contentType: "application/json", body: '{"ok":false,"step":"send","error":"herdr-core is not running"}' }); await held; return route.continue(); });
+    await card("WEB-DIST").locator('[data-recommended="true"]').click();
+    await deck.getByText(/Failed send → WEB-DIST/).waitFor();
+    await laneIs(deck, { ids: "WEB-DIST WEB-GPU" }, "after a failed send");
+    reply = "hold";
+    await card("WEB-DIST").locator('[data-recommended="true"]').click();
+    await laneIs(deck, { ids: "WEB-GPU", page: null }, "while the reply is on its way");
+    await deck.waitForTimeout(600);
+    await laneIs(deck, { ids: "WEB-GPU" }, "still gone while the reply is on its way");
+    letGo();
+    await deck.getByText(/Delivered → /).waitFor();
+    await deck.unroute("**/api/reply");
+    if (!deckSends.some(([t, text]) => t === "t7" && text.includes("提交 web/dist/index.html"))) throw new Error("the worker never got the answer: " + JSON.stringify(deckSends));
+    await deck.evaluate(() => localStorage.setItem("loomr.repo", ""));
+    await deck.reload();
+    await laneIs(deck, { ids: "WEB-GPU" }, "after a reload");
+    if ((await deckInbox(deck)) !== "BETA-ASK WEB-GPU") throw new Error("the Inbox after the answer lists " + (await deckInbox(deck)));
+    await feed(["reply", "WEB-GPU", "--kind", "decision", "--role", "orchestrator", "先不上"], "", deckEnv, execDeck);
+    await card("WEB-GPU").waitFor({ state: "detached", timeout: 8000 });
+    if (await deck.locator("[data-chat-pending]").count()) throw new Error("an empty lane is left in the chat");
+    if ((await deckInbox(deck)) !== "BETA-ASK") throw new Error("the Inbox after the decision lists " + (await deckInbox(deck)));
+    await assertNoOverflow(deck);
+    await deck.context().close();
+  });
+
   const local = await open({ url: baseLocal, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
   await step("no live Herdr orchestrator: Chat falls back to the local /api/chat/* session (claude|agy + New, history, streamed echo)", async () => {
     await local.locator('[data-chat-mode="local"]').waitFor();
@@ -1703,6 +1881,7 @@ try {
   server.stop(true);
   serverLocal.stop(true);
   serverOrch.stop(true);
+  serverDeck.stop(true);
   await chat.close();
 }
 check("0 console errors and 0 page errors" + (errors.length ? " · " + errors.join(" | ") : ""), errors.length === 0);

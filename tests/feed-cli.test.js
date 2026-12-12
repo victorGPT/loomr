@@ -1438,6 +1438,8 @@ test("skills: both SKILL.md stay short, share the launch prompt's axis verbatim,
   for (const s of [orch, worker]) expect(s).toContain("> " + axis);
   for (const k of ["管边界，不管过程", "Mission Command", "决策分级", "Management by Exception", "实验", "审美偏好", "人类关心的交付物", "--parent", "WIP Limit", "IDLE", "withdraw", "用户指定永远优先", "/compact", "低水位", "journal/YYYY-MM.md"]) expect(orch).toContain(k);
   expect(orch.split("\n").find((l) => l.startsWith("1. "))).toMatch(/硬边界.*`OWNS`.*`MUST NOT TOUCH`/);
+  // A decision made in Chat lands in the feed, or the blocked card would stay in every Inbox.
+  expect(orch.split("\n").find((l) => l.startsWith("2. "))).toMatch(/Chat.*`blocked`.*`loomr reply <T> --kind decision`.*`withdraw`.*落盘.*`hc send`/);
   expect(orch).not.toMatch(/gemini|opus|sonnet|gpt-|neon/i);
   for (const k of ["--url", "人话结论", "PR"]) expect(worker).toContain(k);
 });
