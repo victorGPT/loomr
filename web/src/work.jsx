@@ -52,7 +52,7 @@ export function Pending(props) {
         <Show when={parked() > 0}><button type="button" data-goto-snoozed onClick={() => props.act.showSnoozed()} class="ghost">{parked()} snoozed · View</button></Show>
       </div>
     }>
-      <div class="flex min-w-0 flex-col gap-2.5">
+      <div class="flex min-w-0 flex-col gap-3.5">
         <For each={shown()} keyed={(t) => t.thread}>{(t) => <PendingCard t={t()} events={props.events[t().thread] ?? []} act={props.act} />}</For>
       </div>
     </Show>
@@ -217,14 +217,14 @@ function Group(props) {
     <Show when={props.items.length}>
       <section data-deliverable-group={props.key} class="flex min-w-0 flex-col">
         <Show when={props.folded && !props.searching} fallback={
-          <div class="grp flat"><span>{props.title}</span><span class="n">{props.items.length}</span></div>
+          <div class="grp flat"><span>{props.title} <span class="n">({props.items.length})</span></span></div>
         }>
           <button type="button" class="grp" data-group-toggle={props.key} aria-expanded={isOpen() ? "true" : "false"} onClick={() => props.act.toggleGroup(props.key)}>
             <span>{props.title} <span class="n">({props.items.length})</span></span><ChevronRight />
           </button>
         </Show>
         <Show when={isOpen()}>
-          <div data-stream-list={props.key} class={cn("flex min-w-0 flex-col", compactList() ? "gap-px" : "gap-2.5 pt-1")}>
+          <div data-stream-list={props.key} class={cn("flex min-w-0 flex-col", compactList() ? "gap-px" : "gap-3.5 pt-1")}>
             <For each={slice().shown} keyed={(c) => c.thread.thread}>{(c) => (
               <TaskCard c={c()} group={props.key} events={props.events[c().thread.thread] ?? []} showRepo={!props.repo} act={props.act} />
             )}</For>
@@ -357,7 +357,7 @@ function FullCard(props) {
       </div>
 
       <Show when={hist()}>{(h) => (
-        <div data-history-panel={t().thread} class="mt-1 mb-2 flex min-w-0 flex-col gap-3 border-t border-border pt-3.5">
+        <div data-history-panel={t().thread} class="mt-1 mb-2 flex min-w-0 flex-col gap-3 pt-3">
           <Mono class="truncate text-[11.5px] text-ink-3">{[t().status, needs()].filter(Boolean).join(" · ")}</Mono>
           <ul data-history-list={t().thread} class="tl">
             <For each={h().items} keyed={(ev) => ev.id}>{(ev) => (
@@ -397,7 +397,7 @@ export function TerminalSheet(props) {
           <button type="button" class="icon-btn" aria-label="Close" onClick={() => props.onClose()}><X /></button>
         </div>
       </div>
-      <ScrollArea ref={(el) => (pre = el)} class="mx-3 mb-3 min-h-0 flex-1 rounded-xl bg-[var(--term-bg)] shadow-[inset_0_0_0_1px_var(--hair)]">
+      <ScrollArea ref={(el) => (pre = el)} class="mx-3 mb-3 min-h-0 flex-1 rounded-xl bg-[var(--term-bg)]">
         <Show when={!(s.loading && !s.text)} fallback={<div class="flex flex-col gap-2 p-4"><For each={[80, 65, 90, 40, 70]}>{(w) => <Skeleton class="h-3 bg-fill-2" style={{ width: w + "%" }} />}</For></div>}>
           <Show when={!s.error} fallback={<div class="flex items-center gap-2 p-4 font-mono text-xs text-ink"><span class="dot red" />Read failed · {s.error}</div>}>
             <pre class="p-4 font-mono text-[12px] leading-[1.7] whitespace-pre text-[var(--term-ink)]">{s.text}</pre>

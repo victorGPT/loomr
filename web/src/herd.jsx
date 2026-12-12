@@ -17,7 +17,7 @@ export const termLed = (t, byId) => (byId.get(t.thread)?.status?.startsWith("BLO
 
 export const Brand = (props) => (
   <div class={cn("flex h-9 min-w-0 shrink-0 items-center gap-[9px] px-2", props.class)}>
-    <span class="flex size-[22px] shrink-0 items-center justify-center rounded-[7px] bg-sheet text-ink shadow-[var(--shadow-card)]"><Waypoints class="size-3" /></span>
+    <span class="flex size-[22px] shrink-0 items-center justify-center rounded-[7px] bg-sheet text-ink shadow-[var(--shadow-chip)]"><Waypoints class="size-3" /></span>
     <span class="whitespace-nowrap text-[14px] font-[640] tracking-[-0.01em] text-ink">Loomr</span>
     {props.children}
   </div>
@@ -151,7 +151,7 @@ export function Sidebar(props) {
           <div class="side-h mt-3">
             <span class="min-w-0 flex-1 truncate">Workspaces</span>
             <button type="button" aria-pressed={tree.shells() ? "true" : "false"} onClick={() => tree.toggleShells()} class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-1 py-0.5 text-[12px] text-ink-3 transition-colors hover:text-ink max-lg:py-2">
-              <span class={cn("relative h-3 w-5 shrink-0 rounded-full transition-colors", tree.shells() ? "bg-ink-2" : "bg-fill-2")}>
+              <span class={cn("relative h-3 w-5 shrink-0 rounded-full transition-colors", tree.shells() ? "bg-ink-2" : "bg-[var(--off)]")}>
                 <span class={cn("absolute top-0.5 size-2 rounded-full bg-sheet transition-all", tree.shells() ? "left-2.5" : "left-0.5")} />
               </span>
               Show shell{hidden() ? " " + hidden() : ""}
@@ -244,7 +244,7 @@ export function WorkerView(props) {
       <div class="flex h-13 shrink-0 items-center gap-2 px-3 lg:px-4">
         {props.lead}
         <button type="button" onClick={() => props.onBack()} aria-label="Back to Orch" class="ghost -ml-1 h-8 text-[12.5px] max-lg:h-10"><ArrowLeft />Chat</button>
-        <span class="h-3.5 w-px shrink-0 bg-[var(--hair-2)]" />
+        <span aria-hidden="true" class="shrink-0 text-ink-4 max-sm:hidden">/</span>
         <div class="flex min-w-0 flex-1 items-center gap-2" title={term().cwd ? name() + " · " + term().cwd : name()}>
           <span class="shrink-0 font-mono text-[12px] text-ink-2">@{props.id}</span>
           <span class="min-w-0 truncate text-[13px] text-ink-3">{name()}</span>
@@ -254,7 +254,7 @@ export function WorkerView(props) {
         <button type="button" onClick={() => props.act.term(props.id)} class="ghost h-8 max-lg:h-10"><SquareTerminal />Terminal</button>
       </div>
 
-      <ScrollArea ref={(el) => (view = el)} class="min-h-0 flex-1">
+      <ScrollArea ref={(el) => (view = el)} class="fade-y min-h-0 flex-1">
         <div class="mx-auto flex w-full max-w-[720px] min-w-0 flex-col gap-6 px-5 pt-4 pb-6 lg:px-8">
           <Show when={th()} fallback={
             <div data-process class="flex min-w-0 flex-col gap-4">

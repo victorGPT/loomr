@@ -408,6 +408,26 @@ async function assertCardFoot(page) {
   if (bad.length) throw new Error(bad.join("; "));
 }
 
+// Light is one white paper: the page, the rail, the chat, the board and its cards (or an open drawer) all resolve to #fff, and the
+// order comes from whitespace, so no structural border or 1px outline is drawn around the rail's rows, the columns or the cards.
+async function assertAllWhite(page, where) {
+  const bad = await page.evaluate(() => {
+    const issues = [], clear = (c) => /^(transparent|rgba\(.*, 0\))$/.test(c);
+    const ground = (el) => { for (let e = el; e; e = e.parentElement) { const c = getComputedStyle(e).backgroundColor; if (!clear(c)) return c; } return "none"; };
+    const seen = (sel) => [...document.querySelectorAll(sel)].filter((e) => e.getBoundingClientRect().width > 0);
+    const rail = 'aside[aria-label="Projects and live terminals"]', cards = "[data-pending-card], [data-stream-card]:not(.calm)";
+    const papers = ["body", "#root > div", "main", rail, '[aria-label="Orch chat"]', "[data-worker]", "[data-panel]", '[role="dialog"]', cards];
+    for (const sel of papers) for (const el of seen(sel)) if (ground(el) !== "rgb(255, 255, 255)") issues.push(sel + " is " + ground(el));
+    for (const el of seen([rail, rail + " *", "main", "[data-panel]", cards, "[data-history-panel]"].join(", "))) {
+      const cs = getComputedStyle(el);
+      if (["Top", "Right", "Bottom", "Left"].some((s) => parseFloat(cs["border" + s + "Width"]) > 0 && !clear(cs["border" + s + "Color"]))) issues.push("a line on " + el.tagName.toLowerCase() + "." + el.className);
+    }
+    for (const el of seen(cards)) if (/ 0px 0px 0px 1px/.test(getComputedStyle(el).boxShadow)) issues.push("an outlined card");
+    return [...new Set(issues)].slice(0, 8);
+  });
+  if (bad.length) throw new Error("not one white paper (" + where + "): " + bad.join("; "));
+}
+
 const chroma = (c) => { const [r, g, b] = (String(c).match(/[\d.]+/g) ?? []).map(Number); return (Math.max(r, g, b) - Math.min(r, g, b)) / 255; };
 
 try {
@@ -808,12 +828,16 @@ try {
     const isDark = () => page.evaluate(() => document.documentElement.classList.contains("dark"));
     if (await isDark()) throw new Error("opened .dark under a dark system");
     const [bg, sheet] = await page.evaluate(() => [getComputedStyle(document.body).backgroundColor, getComputedStyle(document.querySelector("main")).backgroundColor]);
-    if (bg !== "rgb(244, 244, 244)") throw new Error("paper canvas is " + bg);
+    if (bg !== "rgb(255, 255, 255)") throw new Error("paper canvas is " + bg);
     if (sheet !== "rgb(255, 255, 255)") throw new Error("the chat sheet is " + sheet);
+    await assertAllWhite(page, "desktop chat + inbox");
     await page.getByLabel("Dark mode").click();
     if (!(await isDark())) throw new Error("no .dark after the toggle");
+    const dark = await page.evaluate(() => getComputedStyle(document.body).backgroundColor);
+    if (Math.max(...dark.match(/\d+/g).map(Number)) > 40) throw new Error("dark canvas is " + dark);
   });
   await page.mouse.move(0, 0);
+  await page.waitForTimeout(300); // the theme's colour transitions
   await page.screenshot({ path: join(out, "desktop-dark-chat.png") });
 
   const noTui = async (w) => {
@@ -1307,11 +1331,13 @@ try {
     await assertNoOverflow(lapLight);
     await assertSingleLineChrome(lapLight);
     await assertLongDecisionGeometry(lapLight, "WEB-GPU");
+    await lapLight.waitForTimeout(300); // past the fades
     await lapLight.screenshot({ path: join(out, "laptop-1080-light-pending.png") });
     await lapLight.getByRole("tab", { name: /Threads/ }).click();
     await lapLight.locator('[data-group-toggle="recent"]').click(); // Recent starts folded
     await lapLight.locator('[data-stream-card="WEB-HIST"]').waitFor();
     await assertNoOverflow(lapLight);
+    await lapLight.waitForTimeout(300); // past the fades
     await lapLight.screenshot({ path: join(out, "laptop-1080-light-deliverables.png") });
   });
 
@@ -1343,9 +1369,11 @@ try {
       if ((await p.locator('[data-pending-card="WEB-GPU"] [data-recommended="true"]').innerText()).indexOf("Recommended") < 0) throw new Error(w + "px dropped the Recommended label");
       await assertCardFoot(p);
       await assertInkOnly(p, w + " inbox");
+      await assertAllWhite(p, w + " inbox");
       await p.locator('[data-pending-card="WEB-DIST"] [data-snooze-menu]').click();
       await assertCardFoot(p);
       await p.keyboard.press("Escape");
+      await p.waitForTimeout(300); // past the fades
       if (w === 320) await p.screenshot({ path: join(out, "phone-320-inbox.png") });
       await p.getByRole("tab", { name: /Threads/ }).click();
       await p.locator('[data-deliverable-group="inProgress"]').waitFor();
@@ -1353,11 +1381,14 @@ try {
       await assertNoOverflow(p);
       await assertCardFoot(p);
       await assertInkOnly(p, w + " threads");
+      await assertAllWhite(p, w + " threads");
+      await p.waitForTimeout(300); // past the fades
       if (w === 320) await p.screenshot({ path: join(out, "phone-320-threads.png") });
       await p.getByLabel("Open workspaces").click();
       await p.locator('[role="dialog"] [data-orchestrator]').waitFor();
       await assertNoOverflow(p);
       await assertInkOnly(p, w + " drawer");
+      await assertAllWhite(p, w + " drawer");
       const dlg = p.locator('[role="dialog"]');
       await dlg.locator('[data-fold="orch:t1"]').click();
       await dlg.locator('[data-terminal="t9"]').waitFor({ state: "detached" });
@@ -1398,6 +1429,7 @@ try {
     await assertLongDecisionGeometry(phone, "WEB-GPU");
     await assertCardFoot(phone);
     await assertInkOnly(phone, "390 inbox");
+    await assertAllWhite(phone, "390 inbox");
     await phone.evaluate(() => document.activeElement?.blur());
     await settle(phone);
     await phone.screenshot({ path: join(out, "phone-light.png") });

@@ -168,20 +168,20 @@ export default function App() {
   const Board = () => (
     <>
       <Show when={wtab() === "deliverables"}>
-        <div class="shrink-0 px-1 pb-2.5 max-lg:px-3">
+        <div class="shrink-0 px-3 pb-1">
           <div class="relative min-w-0">
             <Search class="pointer-events-none absolute top-1/2 left-3 size-3.5 -translate-y-1/2 text-ink-3" />
             <input ref={(el) => (search = el)} type="search" value={q()} onInput={(e) => setQ(e.currentTarget.value)} onKeyDown={(e) => { if (e.key === "Escape" && q()) { e.preventDefault(); setQ(""); } }}
               placeholder="Search threads…" enterkeyhint="search" autocomplete="off" aria-label="Search threads"
-              class="h-9 w-full min-w-0 rounded-[10px] bg-sheet pr-9 pl-9 text-[13px] text-ink shadow-[var(--shadow-card)] outline-none transition-shadow placeholder:text-ink-3 focus:shadow-[inset_0_0_0_1.25px_var(--hair-2),0_0_0_4px_var(--soft)] [&::-webkit-search-cancel-button]:appearance-none max-lg:h-10 max-lg:text-[14px]" />
+              class="h-9 w-full min-w-0 rounded-[10px] bg-fill pr-9 pl-9 text-[13px] text-ink outline-none transition-[background-color,box-shadow] placeholder:text-ink-3 focus:bg-[var(--focus)] focus:shadow-[var(--shadow-focus)] [&::-webkit-search-cancel-button]:appearance-none max-lg:h-10 max-lg:text-[14px]" />
             <Show when={q()} fallback={<kbd class="kbd pointer-events-none absolute top-1/2 right-3 -translate-y-1/2 max-lg:hidden">/</kbd>}>
               <button type="button" onClick={() => setQ("")} aria-label="Clear search" class="absolute top-1/2 right-2 flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-ink-3 hover:bg-fill hover:text-ink"><X class="size-3" /></button>
             </Show>
           </div>
         </div>
       </Show>
-      <ScrollArea ref={(el) => board.viewport(el)} class="min-h-0 flex-1">
-        <div ref={(el) => board.content(el)} role="tabpanel" data-panel={wtab()} class="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-2.5 px-1 pt-0.5 pb-[max(1.25rem,env(safe-area-inset-bottom))] max-lg:px-3">
+      <ScrollArea ref={(el) => board.viewport(el)} class="fade-top min-h-0 flex-1">
+        <div ref={(el) => board.content(el)} role="tabpanel" data-panel={wtab()} class="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-3.5 px-3 pt-2.5 pb-[max(1.75rem,env(safe-area-inset-bottom))]">
           <Show when={feed.error()}><div class="flex min-w-0 items-center gap-2 rounded-xl bg-sheet px-3.5 py-2.5 text-[12.5px] text-ink-2 shadow-[var(--shadow-card)]"><span class="dot red" /><span class="min-w-0 break-words">Feed read failed · {feed.error()}</span></div></Show>
           <Show when={d()} fallback={<For each={[0, 1, 2]}>{() => <div class="card gap-3"><div class="flex gap-2"><Skeleton class="h-4 w-16" /><Skeleton class="h-4 w-24" /></div><Skeleton class="h-4 w-3/4" /><Skeleton class="h-10 w-full" /></div>}</For>}>
             <Show when={wtab() === "pending"} fallback={<Deliverables threads={threads()} events={events()} repo={feed.repo()} q={q()} act={act} />}>
@@ -211,11 +211,11 @@ export default function App() {
           </Show>
         </div>
       }>
-        <div data-cols={sideOpen() ? 3 : 2} class={cn("grid min-h-0 flex-1 overflow-hidden py-2 pr-2", sideOpen() ? "grid-cols-[clamp(224px,17.5vw,252px)_minmax(0,1fr)_clamp(360px,29vw,420px)]" : "grid-cols-[minmax(0,1fr)_clamp(360px,36vw,420px)] pl-2")}>
-          <Show when={sideOpen()}>{sidebar({ class: "pt-1.5 pr-2.5 pl-3", onCollapse: () => setSide(false) })}</Show>
+        <div data-cols={sideOpen() ? 3 : 2} class={cn("grid min-h-0 flex-1 overflow-hidden py-2 pr-2", sideOpen() ? "grid-cols-[clamp(224px,17.5vw,252px)_minmax(0,1fr)_clamp(360px,30vw,428px)]" : "grid-cols-[minmax(0,1fr)_clamp(360px,36vw,420px)] pl-2")}>
+          <Show when={sideOpen()}>{sidebar({ class: "pt-2 pr-2.5 pl-3", onCollapse: () => setSide(false) })}</Show>
           <main class="sheet flex min-h-0 min-w-0 flex-col overflow-hidden overflow-x-hidden">{center()}</main>
-          <div class="flex min-h-0 min-w-0 flex-col overflow-hidden pr-0.5 pl-3">
-            <div class="mb-1.5 flex h-11 min-w-0 shrink-0 items-center gap-2 px-1">
+          <div class="flex min-h-0 min-w-0 flex-col overflow-hidden pl-1">
+            <div class="flex h-13 min-w-0 shrink-0 items-center gap-2 px-3">
               <TabsList class="shrink-0">{TABS.slice(1).map((t) => <Trigger t={t} desk />)}</TabsList>
               <Show when={!sideOpen()}><ScopeSelect feed={feed} onPick={tree.scope} class="max-w-40 min-w-0" /></Show>
               <div class="ml-auto flex shrink-0 items-center">{themeBtn()}</div>
@@ -230,7 +230,7 @@ export default function App() {
       </Drawer>
       <TerminalSheet id={peek()} onClose={() => setPeek(null)} />
       <For each={toast() ? [toast()] : []}>{(t) => (
-        <div role="status" aria-live="polite" class="fixed bottom-24 left-1/2 z-50 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-full bg-sheet px-4 py-2 text-[13px] text-ink shadow-[var(--shadow-pop),0_0_0_1px_var(--hair)] animate-in fade-in-0 slide-in-from-bottom-2 lg:top-3 lg:bottom-auto lg:px-3.5 lg:py-1.5 lg:text-[12.5px] lg:slide-in-from-top-1">
+        <div role="status" aria-live="polite" class="fixed bottom-24 left-1/2 z-50 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-full bg-sheet px-4 py-2 text-[13px] text-ink shadow-[var(--shadow-pop),0_0_0_1px_var(--hair)] animate-in fade-in-0 slide-in-from-bottom-2 lg:top-16 lg:bottom-auto lg:px-3.5 lg:py-1.5 lg:text-[12.5px] lg:slide-in-from-top-1">
           <Show when={t.ok} fallback={<span class="dot red" />}><Check class="size-3.5 shrink-0 text-ink-3" /></Show>
           <span class="min-w-0 truncate">{t.text}</span>
         </div>

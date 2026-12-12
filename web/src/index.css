@@ -9,32 +9,38 @@
 
 @utility no-scrollbar { scrollbar-width: none; &::-webkit-scrollbar { display: none; } }
 
-/* Paper and ink only: a neutral canvas, white sheets, grey ink steps. The one colour left is a tiny status dot (red = blocked, green = running). */
+/* Paper and ink only, all white: in light the canvas and every sheet are the same #fff, so order comes from whitespace and type.
+   Depth has two moves: a shallow grey dent (picked row, composer, search, bubble) and a card lifted by a soft shadow with no
+   outline. The one colour left is a tiny status dot (red = blocked, green = running). */
 :root {
-  --canvas: #f4f4f4; --sheet: #ffffff; --fill: #f1f1f1; --fill-2: #e8e8e8; --pick: #e9e9e9; --opt: #f4f4f4; --bubble: #efefef;
-  --ink: #1a1a1a; --ink-2: #4a4a4a; --ink-3: #646464; --ink-4: #a3a3a3; --hair: rgba(0, 0, 0, 0.07); --hair-2: rgba(0, 0, 0, 0.12);
-  --soft: rgba(0, 0, 0, 0.05); --soft-2: rgba(0, 0, 0, 0.085);
+  --canvas: #ffffff; --sheet: #ffffff; --fill: #f5f5f5; --fill-2: #ebebeb; --pick: #f1f1f1; --opt: #f6f6f6; --bubble: #f3f3f3; --calm: #fafafa; --off: #d9d9d9;
+  --ink: #1a1a1a; --ink-2: #4a4a4a; --ink-3: #646464; --ink-4: #979797; --hair: rgba(0, 0, 0, 0.06); --hair-2: rgba(0, 0, 0, 0.12);
+  --soft: rgba(0, 0, 0, 0.04); --soft-2: rgba(0, 0, 0, 0.075);
   --red: #d6334a; --green: #16865a;
-  --term-bg: #f6f6f6; --term-ink: #3b3b3b; --term-dim: #8a8a8a;
-  --shadow: 0 1px 2px rgba(0, 0, 0, 0.035), 0 6px 20px -10px rgba(0, 0, 0, 0.09);
-  --shadow-card: 0 0 0 1px rgba(0, 0, 0, 0.07), 0 1px 2px rgba(0, 0, 0, 0.024);
+  --term-bg: #f7f7f7; --term-ink: #3b3b3b; --term-dim: #8a8a8a;
+  --shadow: 0 0 #0000;
+  --shadow-card: 0 0 2px rgba(0, 0, 0, 0.1), 0 2px 5px -1px rgba(0, 0, 0, 0.035), 0 12px 28px -14px rgba(0, 0, 0, 0.13);
+  --shadow-chip: 0 0 1.5px rgba(0, 0, 0, 0.2), 0 1px 2px rgba(0, 0, 0, 0.06);
   --shadow-pop: 0 2px 6px rgba(0, 0, 0, 0.06), 0 18px 48px -16px rgba(0, 0, 0, 0.22);
+  --focus: #ffffff; --shadow-focus: 0 0 2px rgba(0, 0, 0, 0.18), 0 2px 6px -1px rgba(0, 0, 0, 0.06), 0 14px 30px -14px rgba(0, 0, 0, 0.18);
   --seg-on: #ffffff; --seg-shadow: 0 1px 2px rgba(0, 0, 0, 0.06), 0 1px 1px rgba(0, 0, 0, 0.03);
   --ease: cubic-bezier(0.16, 1, 0.3, 1);
-  --background: var(--sheet); --foreground: var(--ink); --card: var(--sheet); --subtle: var(--canvas); --muted: var(--fill); --hover: var(--fill-2);
+  --background: var(--sheet); --foreground: var(--ink); --card: var(--sheet); --subtle: var(--calm); --muted: var(--fill); --hover: var(--fill-2);
   --muted-foreground: var(--ink-2); --dim: var(--ink-3); --border: var(--hair); --border-strong: var(--hair-2);
   --primary: var(--fill-2); --primary-foreground: var(--ink); --accent: var(--ink); --accent-foreground: var(--sheet); --ring: var(--ink-4);
   color-scheme: light;
 }
 .dark {
-  --canvas: #121212; --sheet: #1b1b1b; --fill: #232323; --fill-2: #2d2d2d; --pick: #2a2a2a; --opt: #212121; --bubble: #272727;
+  --canvas: #121212; --sheet: #1b1b1b; --fill: #232323; --fill-2: #2d2d2d; --pick: #2a2a2a; --opt: #212121; --bubble: #272727; --calm: #161616; --off: #3a3a3a;
   --ink: #ececec; --ink-2: #c4c4c4; --ink-3: #9c9c9c; --ink-4: #686868; --hair: rgba(255, 255, 255, 0.075); --hair-2: rgba(255, 255, 255, 0.13);
   --soft: rgba(255, 255, 255, 0.06); --soft-2: rgba(255, 255, 255, 0.1);
   --red: #ec5e70; --green: #3fb37f;
   --term-bg: #161616; --term-ink: #d4d4d4; --term-dim: #7c7c7c;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 20px -10px rgba(0, 0, 0, 0.5);
-  --shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.04), 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-chip: 0 0 0 1px rgba(255, 255, 255, 0.07), 0 1px 2px rgba(0, 0, 0, 0.25);
   --shadow-pop: 0 2px 6px rgba(0, 0, 0, 0.35), 0 18px 48px -16px rgba(0, 0, 0, 0.7);
+  --focus: #292929; --shadow-focus: 0 0 0 1px rgba(255, 255, 255, 0.05), 0 2px 8px rgba(0, 0, 0, 0.3);
   --seg-on: #353535; --seg-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
   color-scheme: dark;
 }
@@ -95,7 +101,9 @@
   /* Cards: Inbox and Threads share one surface grammar. */
   .card { position: relative; display: flex; flex-direction: column; min-width: 0; overflow-wrap: anywhere; padding: 18px 20px 10px; border-radius: 14px; background: var(--sheet); box-shadow: var(--shadow-card); outline: none; transition: box-shadow .16s; }
   .card:focus-visible { box-shadow: var(--shadow-card), 0 0 0 3px var(--soft-2); }
-  .card.calm { background: color-mix(in srgb, var(--sheet) 42%, transparent); box-shadow: inset 0 0 0 1px var(--hair); }
+  [data-compact="open"]:not(:first-child) { margin-top: 6px; } [data-compact="open"]:not(:last-child) { margin-bottom: 10px; }
+  .card.calm { background: var(--calm); box-shadow: none; }
+  .card.calm:focus-visible { box-shadow: 0 0 0 3px var(--soft-2); }
   .kick { display: flex; align-items: center; gap: 6px; min-width: 0; height: 20px; margin-bottom: 6px; font-size: 12px; line-height: 16px; color: var(--ink-3); white-space: nowrap; }
   .kick b { font-weight: 560; color: var(--ink); }
   .kick .sep { color: var(--ink-4); }
@@ -116,8 +124,8 @@
   .ghost:focus-visible { box-shadow: 0 0 0 2px var(--hair-2); }
   .ghost:disabled { pointer-events: none; opacity: .5; }
   .ghost svg { width: 13px; height: 13px; flex: none; }
-  .term-link { display: inline-flex; flex: none; align-items: center; gap: 5px; height: 24px; padding: 0 4px; border-radius: 6px; font-family: var(--font-mono); font-size: 12px; color: var(--ink-2); white-space: nowrap; cursor: pointer; transition: background .14s, color .14s; }
-  .term-link:hover { background: var(--fill); color: var(--ink); }
+  .term-link { display: inline-flex; flex: none; align-items: center; gap: 5px; height: 24px; padding: 0 4px 0 0; border-radius: 6px; font-family: var(--font-mono); font-size: 12px; color: var(--ink-2); white-space: nowrap; cursor: pointer; transition: background .14s, color .14s; }
+  .term-link:hover { background: var(--fill); box-shadow: -4px 0 0 var(--fill); color: var(--ink); }
   .term-link svg { width: 13px; height: 13px; flex: none; color: var(--ink-3); }
   .btn-soft { display: inline-flex; flex: none; align-items: center; gap: 6px; height: 34px; padding: 0 12px 0 14px; border-radius: 10px; font-size: 13px; font-weight: 560; color: var(--ink); background: var(--soft); white-space: nowrap; cursor: pointer; transition: background .14s; outline: none; }
   .btn-soft:hover { background: var(--soft-2); }
@@ -126,7 +134,7 @@
 
   /* Decision options: a ring, the label in full (never clipped), "Recommended" at the line end or wrapped under a long label. */
   .opts { display: flex; flex-direction: column; margin-top: 12px; min-width: 0; }
-  .opt { display: flex; align-items: flex-start; gap: 9px; width: 100%; min-width: 0; min-height: 40px; padding: 9px 6px 9px 0; border-radius: 10px; text-align: left; font-size: 13px; line-height: 1.45; color: var(--ink-2); font-weight: 450; cursor: pointer; transition: color .14s, background .14s; outline: none; }
+  .opt { display: flex; align-items: flex-start; gap: 9px; width: 100%; min-width: 0; min-height: 40px; padding: 9px 0; border-radius: 10px; text-align: left; font-size: 13px; line-height: 1.45; color: var(--ink-2); font-weight: 450; cursor: pointer; transition: color .14s, background .14s; outline: none; }
   .opt:hover, .opt:focus-visible { color: var(--ink); }
   .opt:focus-visible .radio { box-shadow: inset 0 0 0 1.25px var(--ink), 0 0 0 3px var(--soft-2); }
   .opt:disabled { pointer-events: none; opacity: .5; }
@@ -142,7 +150,7 @@
   .own:hover { color: var(--ink); }
   .own svg { width: 14px; height: 14px; flex: none; }
   .reply { position: relative; display: flex; align-items: center; min-width: 0; margin-top: 4px; border-radius: 10px; background: var(--opt); transition: background .16s, box-shadow .16s; }
-  .reply:focus-within { background: var(--sheet); box-shadow: inset 0 0 0 1.25px var(--hair-2), 0 0 0 3px var(--soft); }
+  .reply:focus-within { background: var(--focus); box-shadow: var(--shadow-focus); }
   .reply input { flex: 1; min-width: 0; height: 40px; padding: 0 6px 0 13px; border: 0; background: transparent; font-size: 13px; color: var(--ink); outline: none; }
   .reply input::placeholder { color: var(--ink-3); }
   .reply button { display: inline-flex; flex: none; align-items: center; justify-content: center; gap: 5px; height: 30px; margin-right: 5px; padding: 0 10px; border-radius: 8px; font-size: 12px; font-weight: 560; color: var(--ink); background: var(--soft); cursor: pointer; transition: background .14s, opacity .14s; }
@@ -156,20 +164,20 @@
   .menu kbd, .kbd { font-family: var(--font-mono); font-size: 11px; color: var(--ink-3); }
 
   /* Threads groups and one-line rows. */
-  .grp { display: flex; align-items: center; gap: 6px; width: 100%; height: 32px; padding: 0 12px 0 20px; border-radius: 8px; font-size: 12px; font-weight: 540; color: var(--ink-3); cursor: pointer; transition: background .14s, color .14s; outline: none; }
-  .grp:hover { background: var(--soft); color: var(--ink-2); }
-  .grp .n { font-weight: 450; color: var(--ink-4); font-variant-numeric: tabular-nums; }
+  .grp { display: flex; align-items: center; gap: 6px; width: 100%; height: 32px; padding: 0 17px 0 20px; border-radius: 8px; font-size: 12px; font-weight: 540; color: var(--ink-3); cursor: pointer; transition: background .14s, color .14s; outline: none; }
+  @media (hover: hover) { .grp:hover { background: var(--soft); color: var(--ink-2); } .trow:hover { background: var(--soft); } .trow:hover .t { color: var(--ink); } }
+  .grp:focus-visible { box-shadow: inset 0 0 0 1.5px var(--hair-2); }
+  .grp .n { font-weight: 450; color: var(--ink-3); font-variant-numeric: tabular-nums; }
   .grp.flat { cursor: default; } .grp.flat:hover { background: none; color: var(--ink-3); }
   .grp svg { width: 13px; height: 13px; margin-left: auto; color: var(--ink-4); transition: transform .2s var(--ease); }
   .grp[aria-expanded="true"] svg { transform: rotate(90deg); }
-  .trow { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; height: 40px; padding: 0 14px 0 20px; border-radius: 10px; text-align: left; cursor: pointer; transition: background .14s; outline: none; }
-  .trow:hover, .trow:focus-visible { background: color-mix(in srgb, var(--sheet) 70%, transparent); }
+  .trow { display: flex; align-items: center; gap: 10px; width: 100%; min-width: 0; height: 40px; padding: 0 20px; border-radius: 10px; text-align: left; cursor: pointer; transition: background .14s; outline: none; }
+  .trow:focus-visible { background: var(--soft); }
   .trow .t { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; color: var(--ink-2); }
-  .trow:hover .t { color: var(--ink); }
   .trow .a { flex: none; font-size: 12px; color: var(--ink-3); font-variant-numeric: tabular-nums; white-space: nowrap; }
   .tl { position: relative; display: flex; flex-direction: column; min-width: 0; }
   .tl > li { position: relative; padding: 0 0 16px 20px; min-width: 0; }
-  .tl > li::before { content: ""; position: absolute; left: 3px; top: 13px; bottom: -3px; width: 1px; background: var(--hair-2); }
+  .tl > li::before { content: ""; position: absolute; left: 3px; top: 13px; bottom: -3px; width: 1px; background: var(--hair); }
   .tl > li:last-child::before { display: none; }
   .tl > li > .tl-dot { position: absolute; left: 0; top: 5px; width: 7px; height: 7px; border-radius: 50%; box-shadow: inset 0 0 0 1.25px var(--ink-4); background: var(--sheet); }
   .tl > li > .tl-dot.red { box-shadow: none; background: var(--red); }
@@ -193,7 +201,9 @@
   .srow-main { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; height: 100%; padding: 0 4px 0 8px; border-radius: 8px; text-align: left; cursor: pointer; outline: none; }
   .srow-fold { display: inline-flex; flex: none; align-items: center; justify-content: flex-end; gap: 5px; min-width: 34px; height: calc(100% - 4px); padding: 0 6px; border-radius: 6px; font-size: 12px; font-weight: 450; color: var(--ink-3); cursor: pointer; outline: none; transition: background .14s, color .14s; }
   .srow-main:focus-visible, .srow-fold:focus-visible { box-shadow: inset 0 0 0 1.5px var(--hair-2); }
-  .branch { display: flex; flex-direction: column; gap: 1px; min-width: 0; margin-left: 14px; padding-left: 6px; border-left: 1px solid var(--hair-2); }
+  /* A level is its indent, no guide line: each status dot sits under the first letter of the row it belongs to. */
+  .branch { display: flex; flex-direction: column; gap: 1px; min-width: 0; margin-left: 14px; }
+  [data-folder].branch { margin-left: 21px; }
   .side-h { display: flex; align-items: center; gap: 6px; height: 30px; padding: 0 8px; font-size: 12.5px; color: var(--ink-3); }
   .chev { width: 13px; height: 13px; flex: none; color: var(--ink-4); transition: transform .2s var(--ease); }
   .chev.open { transform: rotate(90deg); }
@@ -203,6 +213,10 @@
   .term { display: flex; flex-direction: column; min-width: 0; border-radius: 12px; background: var(--term-bg); }
   .term-pre { margin: 0; padding: 16px; max-height: 260px; overflow: auto; border-radius: 12px; background: color-mix(in srgb, var(--fill) 55%, transparent); font-family: var(--font-mono); font-size: 12px; line-height: 1.75; color: var(--term-ink); white-space: pre; }
 
+  /* Where a column scrolls under its header or composer, the text fades into the paper instead of meeting a rule. */
+  .fade-top { mask-image: linear-gradient(to bottom, transparent, #000 10px); }
+  .fade-y { mask-image: linear-gradient(to bottom, transparent, #000 14px, #000 calc(100% - 18px), transparent); }
+
   .sheet { background: var(--sheet); border-radius: 14px; box-shadow: var(--shadow); }
   .icon-btn { display: inline-flex; flex: none; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 8px; color: var(--ink-3); cursor: pointer; transition: background .14s, color .14s; outline: none; }
   .icon-btn:hover { background: var(--soft); color: var(--ink); }
@@ -211,6 +225,7 @@
 }
 
 @media (max-width: 1023px) {
+  .grp { padding: 0 13px 0 16px; } .trow { padding: 0 16px; }
   .card { padding: 14px 16px 10px; }
   .card-title { font-size: 16px; }
   .ghost { height: 40px; padding: 0 9px; }

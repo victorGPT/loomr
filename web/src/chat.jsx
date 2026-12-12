@@ -134,7 +134,7 @@ export function Composer(props) {
   };
   return (
     <form class="mx-auto w-full max-w-[760px] min-w-0" onSubmit={(e) => { e.preventDefault(); submit(); }}>
-      <div data-cbox class="min-w-0 rounded-2xl bg-fill transition-[background-color,box-shadow] duration-150 focus-within:bg-sheet focus-within:shadow-[inset_0_0_0_1.25px_var(--hair-2),0_0_0_4px_var(--soft)]">
+      <div data-cbox class="min-w-0 rounded-2xl bg-fill transition-[background-color,box-shadow] duration-150 focus-within:bg-[var(--focus)] focus-within:shadow-[var(--shadow-focus)]">
         <Attachments items={atts()} onRemove={remove} />
         <Show when={props.anchor}>{(q) => <QuoteChip quote={q()} onClear={() => { props.onAnchor?.(null); ta?.focus(); }} />}</Show>
         <div class={cn("grid min-w-0 items-end gap-1 py-2 pr-2", props.attach ? "grid-cols-[32px_minmax(0,1fr)_auto] pl-1.5" : "grid-cols-[minmax(0,1fr)_auto] pl-3")}>
@@ -150,7 +150,7 @@ export function Composer(props) {
             onKeyDown={(e) => { if (e.key === "Escape" && props.anchor && !text()) { e.preventDefault(); props.onAnchor?.(null); return; } if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); submit(); } }}
             class="block max-h-[8.25rem] min-h-8 w-full resize-none overflow-y-hidden bg-transparent px-1.5 py-[5px] text-[14px] leading-[22px] text-ink outline-none transition-[height] duration-150 ease-out placeholder:text-ink-3 disabled:cursor-not-allowed max-lg:text-[15px] motion-reduce:transition-none" />
           <button type="submit" disabled={!canSend()} aria-label="Send"
-            class="flex size-[30px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-sheet text-ink shadow-[var(--shadow-card)] transition-[background-color,color,box-shadow,opacity] hover:bg-fill-2 disabled:cursor-default disabled:bg-transparent disabled:text-ink-4 disabled:shadow-none max-lg:size-9"><ArrowUp class="size-4" /></button>
+            class="flex size-[30px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-sheet text-ink shadow-[var(--shadow-chip)] transition-[background-color,color,box-shadow,opacity] hover:bg-fill-2 disabled:cursor-default disabled:bg-transparent disabled:text-ink-4 disabled:shadow-none max-lg:size-9"><ArrowUp class="size-4" /></button>
         </div>
         <Show when={note() || failedAtt()}>
           <div role="alert" class="flex min-w-0 items-center gap-2 px-3.5 pb-2.5 text-[12px] text-ink-2"><span class="dot red" /><span class="min-w-0 truncate">{note() || failedAtt()?.error}</span></div>
@@ -227,9 +227,9 @@ function Quiet(props) {
         <ChevronRight class={cn("size-3 shrink-0 text-ink-4 transition-transform", open() && "rotate-90")} /><span class="min-w-0 truncate">{quietText(props.q)}</span>
       </button>
       <Show when={open()}>
-        <ul data-quiet-detail class="flex min-w-0 flex-col gap-0.5 border-l border-[var(--hair-2)] pl-3 text-[12px] leading-relaxed text-ink-3">
+        <ul data-quiet-detail class="flex min-w-0 flex-col gap-0.5 pl-4 text-[12px] leading-relaxed text-ink-3">
           <For each={quietDetail(props.q)}>{(l) => <li class="min-w-0 break-words">{l}</li>}</For>
-          <Show when={props.q.label}><li class="min-w-0 break-words text-ink-4">{props.q.label}</li></Show>
+          <Show when={props.q.label}><li class="min-w-0 break-words">{props.q.label}</li></Show>
         </ul>
       </Show>
       <RowPics row={props.q} onOpen={props.onOpen} small class="max-w-full min-w-0" />
@@ -361,7 +361,7 @@ export function Chat(props) {
             <Match when={herdr()}>
               {/* Live top-level Herdr agents of this repo, real ORCHs first: one soft capsule each, the picked one raised. 3+ of them on a
                   phone scroll sideways inside this lane (ml-auto keeps a short row right-aligned and a long one scrollable from its start). */}
-              <div data-orch-lane class="no-scrollbar flex min-w-0 flex-1 overflow-x-auto overscroll-x-contain">
+              <div data-orch-lane class="no-scrollbar flex min-w-0 flex-1 overflow-x-auto overscroll-x-contain max-sm:-mr-3 max-sm:pr-3">
                 <div role="radiogroup" aria-label="Live agents" class="seg mr-auto shrink-0 whitespace-nowrap max-sm:mr-0 max-sm:ml-auto">
                   <For each={orch.list} keyed={(o) => o.terminal}>{(o) => (
                     <button type="button" role="radio" aria-checked={orch.terminal === o().terminal ? "true" : "false"} data-orch-pick={o().terminal}
@@ -395,7 +395,7 @@ export function Chat(props) {
       </div>
 
       <div class="relative flex min-h-0 min-w-0 flex-1 flex-col">
-        <ScrollArea ref={(el) => { viewEl = el; scroller.viewport(el); }} class="min-h-0 min-w-0 flex-1">
+        <ScrollArea ref={(el) => { viewEl = el; scroller.viewport(el); }} class="fade-y min-h-0 min-w-0 flex-1">
           <div ref={(el) => scroller.content(el)} class="mx-auto flex w-full max-w-[760px] min-w-0 flex-col gap-7 overflow-x-hidden px-5 pt-4 pb-6 lg:px-8">
             <Switch fallback={
               <>
