@@ -47,6 +47,9 @@ export function spacesOf(terms, list = []) {
   return out;
 }
 
+// ORCH mode: only the workspaces with a live ORCH, and in them only the ORCHs and their workers.
+export const orchOnly = (spaces) => new Map([...spaces].filter(([, s]) => s.orchs.length).map(([repo, s]) => [repo, { ...s, sessions: [], away: [] }]));
+
 // Where a terminal sits in that directory: { repo, group } with group the fold it hides under (foldKey), or null.
 export const foldKey = { orch: (id) => "orch:" + id, sessions: (repo) => "sessions:" + repo };
 export function placeOf(spaces, address) {
@@ -68,6 +71,11 @@ export const currentRow = ({ focus, repo, orchPicked, orchRow }) => focus || (!r
 export const SIDE_KEY = "loomr.side";
 export const readSide = (store) => ({ open: true, closed: false })[store.getItem(SIDE_KEY)] ?? null;
 export const writeSide = (store, open) => store.setItem(SIDE_KEY, open ? "open" : "closed");
+
+// ORCH mode, remembered; off until the reader turns it on.
+export const ORCH_MODE_KEY = "loomr.orchMode";
+export const readOrchMode = (store) => store.getItem(ORCH_MODE_KEY) === "on";
+export const writeOrchMode = (store, on) => store.setItem(ORCH_MODE_KEY, on ? "on" : "off");
 
 // A row's human label and its quiet meta line. Orchestrators: ORCH + engine. Bound workers: the thread's title,
 // "Worker · engine · THREAD". Shells: Shell + zsh. Anything else: its explicit name (never one that is just its

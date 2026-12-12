@@ -152,8 +152,9 @@ export function createChat() {
 }
 
 // Every live top-level Herdr agent, whatever its repo: the rail's directory needs them all, not only the Chat project's.
+// null until the first answer, so "not known yet" never reads as "none".
 export function createOrchs() {
-  const [list, setList] = createSignal([]);
+  const [list, setList] = createSignal(null);
   onSettled(() => {
     const load = () => api("/api/orch/list").then((j) => setList(Array.isArray(j.orchestrators) ? j.orchestrators : []), () => {});
     load();

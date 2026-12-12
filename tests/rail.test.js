@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { currentRow, leadsOf, placeOf, readSide, rowLabel, spacesOf, writeSide } from "../web/src/rail.js";
+import { currentRow, leadsOf, orchOnly, placeOf, readOrchMode, readSide, rowLabel, spacesOf, writeOrchMode, writeSide } from "../web/src/rail.js";
 
 const T = [
   { address: "t237", agent: "antigravity" },
@@ -92,6 +92,31 @@ test("readSide / writeSide: the left column's fold survives a reload; unset or j
   writeSide(store, false); expect(readSide(store)).toBe(false);
   writeSide(store, true); expect(readSide(store)).toBe(true);
   store.setItem("loomr.side", "junk"); expect(readSide(store)).toBeNull();
+});
+
+test("orchOnly: only workspaces with a live ORCH, only the ORCHs and their workers; the full directory is left as it was", () => {
+  const terms = [...R, // alpha: ORCH t237 with t9 > t8 and t6, sessions t2 and t4, shell t5
+    { address: "b1", agent: "claude-code", repo: "beta", thread: "BETA", status: "blocked" }, // a blocked worker, but no ORCH
+    { address: "w", agent: "claude-code", parent: "t237", repo: "lib", thread: "X" }]; // lib only points at alpha's ORCH
+  const full = spacesOf(terms, [{ terminal: "t237", repo: "alpha" }, { terminal: "t2", repo: "alpha" }, { terminal: "g", repo: "gamma", agent: "codex", guarded: true }]);
+  const before = structuredClone(full), only = orchOnly(full);
+  expect([...full.keys()].sort()).toEqual(["alpha", "beta", "gamma", "lib"]);
+  expect([...only.keys()].sort()).toEqual(["alpha", "gamma"]);
+  expect(only.get("alpha").orchs.map((o) => o.id)).toEqual(["t237"]);
+  expect(ids(only.get("alpha").orchs[0].workers)).toEqual([["t9", 1], ["t8", 2], ["t6", 1], ["w", 1]]);
+  expect(only.get("gamma").orchs.map((o) => [o.id, o.workers.length])).toEqual([["g", 0]]); // an ORCH without workers still shows
+  for (const s of only.values()) expect([s.sessions, s.away]).toEqual([[], []]);
+  for (const id of ["t2", "t4", "t5", "b1"]) expect(placeOf(only, id)).toBeNull();
+  expect(full).toEqual(before);
+  expect(orchOnly(spacesOf(terms, [])).size).toBe(0); // no ORCH at all: the empty state
+});
+
+test("readOrchMode / writeOrchMode: off by default and on junk; the choice survives a reload", () => {
+  const m = new Map(), store = { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v) };
+  expect(readOrchMode(store)).toBe(false);
+  writeOrchMode(store, true); expect(readOrchMode(store)).toBe(true);
+  writeOrchMode(store, false); expect(readOrchMode(store)).toBe(false);
+  store.setItem("loomr.orchMode", "junk"); expect(readOrchMode(store)).toBe(false);
 });
 
 test("rowLabel: human labels + engine; the raw address only in the tooltip", () => {

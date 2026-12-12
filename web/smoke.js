@@ -11,11 +11,12 @@
 // labelled ORCH; beta's lone agent (t4) is a plain session too. The Chat tab reads /api/orch/list, polls
 // /api/orch/feed (ETag 304s) for the faked flockbook-modfeed rows, folds quiet chips, sends via /api/orch/send (hc send) and
 // switches capsules; a second server whose hc lists no orchestrator proves the fallback to the local /api/chat/* session.
+// ORCH mode runs on its own server and feed copy, where beta (no ORCH) holds a blocked thread.
 // Pictures: the faked modfeed has `picture` (feed --pictures rows carry pics, `picture` writes real PNGs), so row thumbnails
 // load through the /api/orch/pic allowlist and open a lightbox; the composer uploads (picker, paste, drop) into a throwaway
 // HERDR_HOME paste folder and sends image-only and text+image messages as Herdr's withFiles text.
 // Uses Playwright's cached chrome-headless-shell (never the user's Chrome, so no keychain prompt); CHROME_PATH overrides.
-import { mkdtempSync, mkdirSync, writeFileSync, readdirSync, existsSync } from "node:fs";
+import { copyFileSync, mkdtempSync, mkdirSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
@@ -126,8 +127,8 @@ const hcExec = (hc) => async (cmd) => {
 const exec = hcExec(HC);
 // Same desk without any live top-level agent: Chat falls back to the local /api/chat/* orchestrator.
 const execLocal = hcExec({ terminals: HC.terminals.filter((t) => t.parent || t.agent === "zsh") });
-const feed = async (args, input = "", as = {}) => {
-  const r = await run(args, { env: { ...env, ...as }, exec, stdin: () => input });
+const feed = async (args, input = "", as = {}, runExec = exec) => {
+  const r = await run(args, { env: { ...env, ...as }, exec: runExec, stdin: () => input });
   if (r.code !== 0) throw new Error("seed " + args.join(" ") + ": " + (r.err || r.out));
 };
 const worker = (t) => ({ FEED_AUTHOR: "worker:" + t, FEED_TERMINAL: t });
@@ -183,6 +184,17 @@ const server = serve({ port: 0, env: serveEnv, exec, chat });
 const base = "http://127.0.0.1:" + server.port;
 const serverLocal = serve({ port: 0, env: serveEnv, exec: execLocal, chat });
 const baseLocal = "http://127.0.0.1:" + serverLocal.port;
+
+// ORCH mode's desk: a copy of the feed with beta blocked on the human, and an hc that swallows sends (the main one logs them).
+mkdirSync(join(dir, "orch-mode"));
+const fileOrch = join(dir, "orch-mode", "feed-v2.jsonl"), HC_ORCH = { terminals: HC.terminals }, readOrch = hcExec(HC_ORCH);
+const execOrch = async (cmd) => (cmd[0] === "hc" && cmd[1] === "send" ? { code: 0, stdout: "", stderr: "" } : readOrch(cmd));
+copyFileSync(file, fileOrch);
+await feed(["post", "--repo", "beta", "--thread", "BETA-ASK", "--title", "beta 没有 ORCH 的待决"], "", { FEED_FILE: fileOrch }, execOrch);
+await feed(["reply", "BETA-ASK", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "发", "--option", "不发", "--recommend", "发", "-"], "要不要发？", { FEED_FILE: fileOrch }, execOrch);
+setRole(fileOrch, "S-guard", true, { terminal: "t1", agent: "antigravity", repo: "alpha" });
+const serverOrch = serve({ port: 0, env: { ...serveEnv, FEED_FILE: fileOrch }, exec: execOrch, chat });
+const baseOrch = "http://127.0.0.1:" + serverOrch.port;
 
 const cache = join(homedir(), process.platform === "darwin" ? "Library/Caches/ms-playwright" : ".cache/ms-playwright");
 const shell = existsSync(cache) && readdirSync(cache).filter((d) => d.startsWith("chromium_headless_shell-")).sort().at(-1);
@@ -493,7 +505,7 @@ try {
     if ((await row("t8").locator("[data-row-label]").innerText()).trim() !== "vite-dev") throw new Error("t8 should keep its explicit name");
     if ((await row("t7").locator("[data-row-label]").innerText()).trim() !== "确认构建产物入库方式") throw new Error("t7 should read its thread title");
     for (const [t, eng] of [["t2", "claude"], ["t2qm", "agy"]]) if ((await row(t).innerText()).replace(/\s+/g, " ").trim() !== "Session " + eng) throw new Error(t + " should read Session " + eng + ", never ORCH");
-    if ((await rail.getByText("ORCH", { exact: true }).count()) !== 1) throw new Error("more than one ORCH tag in the rail");
+    if ((await rail.locator(".tag").allInnerTexts()).join("|") !== "ORCH") throw new Error("more than one ORCH tag in the rail");
     const text = await rail.innerText();
     if (/1v1/.test(text)) throw new Error("1v1 still in the left rail");
     const raw = HC.terminals.map((t) => t.address).filter((a) => new RegExp("(^|[^A-Za-z0-9])" + a + "([^A-Za-z0-9]|$)").test(text));
@@ -1055,6 +1067,116 @@ try {
     await tree.context().close();
   });
 
+  // ORCH mode: the rail narrowed to the ORCHs and their workers; the Inbox and All Workspaces never lose a decision.
+  const om = await open({ url: baseOrch, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+  const omRail = om.locator(RAIL), omSwitch = omRail.getByRole("button", { name: "ORCH mode" });
+  const railRows = () => omRail.evaluate((el) => ({
+    spaces: [...el.querySelectorAll("[data-space]")].map((b) => b.dataset.space + ":" + (b.getAttribute("aria-expanded") ?? "-")).join(" "),
+    rows: [...el.querySelectorAll("[data-orch-row], button[data-terminal]:not(.srow-main)")].map((b) => b.dataset.orchRow ?? b.dataset.terminal).join(" "),
+    sessions: el.querySelectorAll("[data-sessions]").length, all: el.querySelector('[data-space="*"]').innerText.replace(/\s+/g, " ").trim(),
+  }));
+  const inbox = () => om.locator("[data-pending-card]").evaluateAll((els) => els.map((e) => e.dataset.pendingCard).sort().join(" "));
+  const inboxTab = () => om.getByRole("tab", { name: /Inbox/ }).innerText().then((t) => t.replace(/\s+/g, " ").trim());
+  const pressed = async (want) => { if ((await omSwitch.getAttribute("aria-pressed")) !== want) throw new Error("ORCH mode aria-pressed is not " + want); };
+  const modeKept = () => om.evaluate(() => localStorage.getItem("loomr.orchMode"));
+  const same = (got, want, what) => { if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(what + ": " + JSON.stringify(got) + ", want " + JSON.stringify(want)); };
+  let fullRail, fullInbox, fullTab;
+  await step("ORCH mode: off by default; on, only alpha's ORCH and its workers stay (no Sessions, no shell, no red-dotted beta) while All Workspaces and the Inbox keep every decision", async () => {
+    await omRail.locator('[data-terminal="t11"]').waitFor();
+    await om.locator('[data-pending-card="BETA-ASK"]').waitFor();
+    await pressed("false");
+    same(await modeKept(), null, "stored before any choice");
+    await omRail.getByRole("button", { name: /Show shell/ }).click(); // a shell shown before must hide too, and come back after
+    await omRail.locator('[data-terminal="t5"]').waitFor();
+    if (!(await omRail.locator('[data-space="beta"]').innerText()).includes("1")) throw new Error("beta should show its blocked count");
+    [fullRail, fullInbox, fullTab] = [await railRows(), await inbox(), await inboxTab()];
+    same(fullInbox, "BETA-ASK WEB-DIST WEB-GPU", "the full Inbox");
+    await om.mouse.move(700, 5);
+    await om.screenshot({ path: join(out, "rail-orch-mode-off.png"), clip: { x: 0, y: 0, width: 320, height: 520 } });
+    await omSwitch.click();
+    await omRail.locator('[data-space="beta"]').waitFor({ state: "detached" });
+    await pressed("true");
+    same(await railRows(), { spaces: "*:- alpha:true", rows: "t1 t9 t8 t6 t7", sessions: 0, all: fullRail.all }, "ORCH mode rail");
+    if (await omRail.getByRole("button", { name: /Show shell/ }).count()) throw new Error("Show shell offered in ORCH mode");
+    same([await inbox(), await inboxTab()], [fullInbox, fullTab], "Inbox in ORCH mode");
+    await greyIs(om, "*", "ORCH mode");
+    await assertInkOnly(om, "ORCH mode");
+    await assertAllWhite(om, "ORCH mode");
+    for (const w of [1080, 1280, 1440]) { await om.setViewportSize({ width: w, height: 900 }); await assertNoOverflow(om); await assertSingleLineChrome(om); }
+    await om.screenshot({ path: join(out, "rail-orch-mode-on.png"), clip: { x: 0, y: 0, width: 320, height: 520 } });
+  });
+  await step("ORCH mode: survives a reload (its workspaces open), folds on its own, and off restores the whole directory", async () => {
+    await om.reload();
+    await omRail.locator('[data-terminal="t9"]').waitFor();
+    await om.locator('[data-pending-card="BETA-ASK"]').waitFor();
+    await pressed("true");
+    same((await railRows()).spaces, "*:- alpha:true", "after a reload");
+    await omRail.locator('[data-space="alpha"]').click();
+    await omRail.locator('[data-folder="alpha"]').waitFor({ state: "detached" });
+    await omSwitch.click();
+    await omRail.locator('[data-space="beta"]').waitFor();
+    same(await modeKept(), "off", "stored after off");
+    await omRail.getByRole("button", { name: /Show shell/ }).click(); // the shell switch itself is not remembered over a reload
+    await omRail.locator('[data-terminal="t5"]').waitFor();
+    same(await railRows(), fullRail, "the restored rail");
+    await omRail.getByRole("button", { name: /Show shell/ }).click();
+  });
+  await step("ORCH mode: hiding the viewed session or the scoped workspace leaves no grey row behind, keeps the view and widens the scope to All", async () => {
+    await omRail.locator('[data-terminal="t11"]').click();
+    await om.locator('section[data-worker="t11"]').waitFor();
+    await omSwitch.click();
+    await omRail.locator('[data-terminal="t11"]').waitFor({ state: "detached" });
+    await om.locator('section[data-worker="t11"]').waitFor();
+    await greyIs(om, null, "the viewed session is hidden");
+    await omSwitch.click();
+    await greyIs(om, "t11", "the session is back");
+    await omRail.locator('[data-space="beta"]').click();
+    await om.locator('[data-chat-mode="herdr"][data-orch="t4"]').waitFor();
+    same(await inbox(), "BETA-ASK", "Inbox scoped to beta");
+    await omSwitch.click();
+    await om.locator('[data-pending-card="WEB-GPU"]').waitFor();
+    same([await inbox(), await om.evaluate(() => localStorage.getItem("loomr.repo"))], [fullInbox, ""], "scope after beta hid");
+    await greyIs(om, "*", "the scoped workspace is hidden");
+  });
+  await step("ORCH mode: with no live ORCH a quiet empty state turns it off in one click; a phone drawer has the same switch", async () => {
+    HC_ORCH.terminals = HC.terminals.filter((t) => t.address === "t4" || t.address === "t5");
+    await om.waitForTimeout(1600); // past the server's hc cache
+    await om.reload();
+    const empty = omRail.locator("[data-no-orch]");
+    await empty.getByText("No live ORCH").waitFor();
+    same((await railRows()).spaces, "*:-", "no ORCH");
+    same(await inbox(), fullInbox, "Inbox without an ORCH");
+    await assertNoOverflow(om);
+    await assertInkOnly(om, "ORCH mode empty");
+    await om.screenshot({ path: join(out, "rail-orch-mode-empty.png"), clip: { x: 0, y: 0, width: 320, height: 520 } });
+    await empty.getByRole("button", { name: "Show all workspaces" }).click();
+    await omRail.locator('[data-space="beta"]').waitFor();
+    await empty.waitFor({ state: "detached" });
+    await pressed("false");
+    same(await modeKept(), "off", "stored after the empty state");
+    await om.context().close();
+    HC_ORCH.terminals = HC.terminals;
+    await new Promise((r) => setTimeout(r, 1600));
+    for (const w of [390, 320]) {
+      const p = await open({ url: baseOrch, viewport: { width: w, height: 760 }, colorScheme: "light", isMobile: true, hasTouch: true });
+      await p.getByLabel("Open workspaces").click();
+      const dlg = p.locator('[role="dialog"]'), sw = dlg.getByRole("button", { name: "ORCH mode" });
+      await dlg.locator('[data-terminal="t11"]').waitFor();
+      const box = await sw.boundingBox();
+      if (box.height < 40) throw new Error(w + "px switch is only " + box.height + "px tall");
+      await sw.click();
+      await dlg.locator('[data-space="beta"]').waitFor({ state: "detached" });
+      if (await dlg.locator('[data-terminal="t11"]').count()) throw new Error(w + "px drawer kept a session");
+      await dlg.locator('[data-terminal="t9"]').waitFor();
+      await assertNoOverflow(p);
+      await assertInkOnly(p, w + " drawer ORCH mode");
+      await assertAllWhite(p, w + " drawer ORCH mode");
+      await p.waitForTimeout(300);
+      if (w === 320) await p.screenshot({ path: join(out, "phone-320-orch-mode.png") });
+      await p.context().close();
+    }
+  });
+
   const composer = page.getByLabel("Ask Orch");
   await step("Inbox Quote fills the ORCH composer with the thread's context, closes a worker view, and focuses it", async () => {
     await page.locator('[data-terminal="t9"]').click();
@@ -1580,6 +1702,7 @@ try {
   await browser.close();
   server.stop(true);
   serverLocal.stop(true);
+  serverOrch.stop(true);
   await chat.close();
 }
 check("0 console errors and 0 page errors" + (errors.length ? " · " + errors.join(" | ") : ""), errors.length === 0);

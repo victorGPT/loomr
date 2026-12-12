@@ -32,6 +32,17 @@ export function SyncState(props) {
   );
 }
 
+// A quiet switch with its word: ink when on, grey when off.
+const Toggle = (props) => (
+  <button type="button" aria-pressed={props.on ? "true" : "false"} aria-label={props["aria-label"]} title={props.title} onClick={() => props.onToggle()}
+    class={cn("inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-1 py-0.5 text-[12px] text-ink-3 transition-colors hover:text-ink", props.class)}>
+    <span class={cn("relative h-3 w-5 shrink-0 rounded-full transition-colors", props.on ? "bg-ink-2" : "bg-[var(--off)]")}>
+      <span class={cn("absolute top-0.5 size-2 rounded-full bg-sheet transition-all", props.on ? "left-2.5" : "left-0.5")} />
+    </span>
+    {props.children}
+  </button>
+);
+
 export function Sidebar(props) {
   const tree = props.tree;
   const byId = createMemo(() => new Map((props.data?.threads ?? []).map((t) => [t.thread, t])));
@@ -135,8 +146,9 @@ export function Sidebar(props) {
   return (
     <aside aria-label="Projects and live terminals" class={cn("flex min-h-0 min-w-0 flex-col overflow-hidden", props.class)}>
       <Show when={props.brand !== false}>
-        <Brand class="mb-1.5">
-          <Show when={props.onCollapse}><button type="button" class="icon-btn ml-auto size-7" onClick={() => props.onCollapse()} aria-label="Collapse sidebar" aria-expanded="true" title="Collapse sidebar"><PanelLeftClose /></button></Show>
+        <Brand class="mb-1.5 max-lg:h-10">
+          <Toggle on={tree.orchMode()} onToggle={tree.toggleOrchMode} aria-label="ORCH mode" title="Only ORCHs and their workers" class="ml-auto max-lg:h-10">ORCH</Toggle>
+          <Show when={props.onCollapse}><button type="button" class="icon-btn size-7" onClick={() => props.onCollapse()} aria-label="Collapse sidebar" aria-expanded="true" title="Collapse sidebar"><PanelLeftClose /></button></Show>
         </Brand>
       </Show>
       <ScrollArea class="min-h-0 flex-1">
@@ -150,14 +162,15 @@ export function Sidebar(props) {
           </button>
           <div class="side-h mt-3">
             <span class="min-w-0 flex-1 truncate">Workspaces</span>
-            <button type="button" aria-pressed={tree.shells() ? "true" : "false"} onClick={() => tree.toggleShells()} class="inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-1 py-0.5 text-[12px] text-ink-3 transition-colors hover:text-ink max-lg:py-2">
-              <span class={cn("relative h-3 w-5 shrink-0 rounded-full transition-colors", tree.shells() ? "bg-ink-2" : "bg-[var(--off)]")}>
-                <span class={cn("absolute top-0.5 size-2 rounded-full bg-sheet transition-all", tree.shells() ? "left-2.5" : "left-0.5")} />
-              </span>
-              Show shell{hidden() ? " " + hidden() : ""}
-            </button>
+            <Show when={!tree.orchMode()}><Toggle on={tree.shells()} onToggle={tree.toggleShells} class="max-lg:py-2">Show shell{hidden() ? " " + hidden() : ""}</Toggle></Show>
           </div>
           <For each={tree.repos()}>{(r) => <Space r={r} />}</For>
+          <Show when={tree.noOrch()}>
+            <div data-no-orch class="flex min-w-0 flex-col items-start px-2 py-1.5">
+              <p class="text-[12px] leading-relaxed text-ink-3">No live ORCH</p>
+              <button type="button" class="ghost -ml-2" onClick={() => tree.toggleOrchMode()}>Show all workspaces</button>
+            </div>
+          </Show>
         </div>
       </ScrollArea>
       <div class="flex h-10 shrink-0 items-center px-2"><SyncState data={props.scoped} error={props.error} /></div>
