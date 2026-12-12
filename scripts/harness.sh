@@ -1,0 +1,281 @@
+#!/usr/bin/env bash
+# Loomr acceptance and close-out harness. Fast path: every contract holds, one short GREEN summary (<= 1 KB, stdout).
+# Slow path: the first broken contract stops the run with a RED diagnosis (<= 2 KB, stderr) naming the stage, the breach
+# and the log to open. When the repo outgrows a contract, change it here and in tests/harness.test.js in one commit.
+#   check  read-only: builds go to a temp dir, so web/dist is compared and never written.
+#   ship   main checkout only: [merge] -> check -> install.sh -> restart -> live GET -> [retire] -> [push].
+# The whole script is parsed before main runs, so a merge that rewrites this file cannot change a run in progress.
+set -uo pipefail
+
+usage() {
+  cat <<'EOF'
+usage: harness.sh check
+       harness.sh ship [--merge <branch>] [--retire] [--head <sha>] [--push] [--message <text>]
+  --merge    merge <branch> into main first; undone if the check fails
+  --retire   loomr verify --retire once live, then remove the merged worktree, then its branch
+  --head     the evidence head to verify (default: tip of --merge, else HEAD)
+  --push     publish main's tree as one commit on origin/main as LOOMR_PUSH_USER, then restore the gh account
+  --message  that commit's message (default: HEAD's)
+env: LOOMR_ROOT LOOMR_LIVE_URL LOOMR_LIVE_WAIT LOOMR_SERVICE LOOMR_REPO LOOMR_PUSH_URL LOOMR_PUSH_USER LOOMR_LOG_BASE LOOMR_LAUNCHCTL
+EOF
+}
+
+# --- diagnosis -------------------------------------------------------------------------------------------------------
+KEY='\(fail\)|^FAIL |^fatal:|^refuse|^ *\[plugin [^]]*\] /|error:|Error:|CONFLICT|not found|rejected|denied|Expected|Received'
+PASSED='^[0-9]+:(\(pass\)|PASS )'
+
+utf8() { iconv -c -f UTF-8 -t UTF-8 2>/dev/null; true; }
+excerpt() { # <log>: a short log whole; a long one as its key lines (numbered) and its tail
+  local plain="$WORK/plain"
+  sed $'s/\x1b\\[[0-9;]*[A-Za-z]//g' "$1" > "$plain"
+  if [ "$(wc -c < "$plain")" -le 1100 ]; then cat "$plain"; return; fi
+  echo "-- key lines"
+  grep -nE "$KEY" "$plain" | grep -vE "$PASSED" | cut -c1-200 | head -c 650 | utf8
+  echo; echo "-- tail"
+  tail -c 450 "$plain" | utf8
+}
+
+fail() { # <breach> [log] [exit code]
+  {
+    echo "RED $MODE · stage: $STAGE"
+    printf 'breach: %s\n' "$1" | head -c 420 | utf8
+    if [ -n "${2:-}" ] && [ -s "$2" ]; then excerpt "$2"; echo; echo "log: $2"; fi
+  } >&2
+  exit "${3:-1}"
+}
+
+run() { # <breach> <command...>: output goes to the stage's log, a non-zero exit breaks the contract
+  local breach=$1 code; shift
+  LOG="$LOGS/$STAGE.log"
+  "$@" >> "$LOG" 2>&1 < /dev/null
+  code=$?
+  [ "$code" -eq 0 ] || fail "$breach (exit $code)" "$LOG"
+}
+
+note() { SUMMARY+="$(printf '%-8s %s' "$STAGE" "$1")"$'\n'; }
+sha1() { shasum -a 1 "$1" | cut -d' ' -f1; }
+need() { local c; for c in "$@"; do command -v "$c" > /dev/null || fail "missing dependency: $c is not on PATH" "" 2; done; }
+git_() { git -C "$ROOT" "$@"; }
+
+# --- undo, on every exit -----------------------------------------------------------------------------------------------
+gh_user() { gh config get -h github.com user 2> /dev/null; }
+restore_gh() {
+  [ -n "$GH_ORIG" ] || return 0
+  local want=$GH_ORIG
+  [ "$(gh_user)" = "$want" ] || gh auth switch -h github.com -u "$want" > /dev/null 2>&1
+  [ "$(gh_user)" = "$want" ] || return 1
+  GH_ORIG=''
+}
+
+finish() {
+  local code=$?
+  trap - EXIT; trap '' HUP INT TERM
+  if [ -n "$GH_ORIG" ]; then
+    if restore_gh; then echo "restored: gh account" >&2
+    else echo "NOT RESTORED: run gh auth switch -h github.com -u $GH_ORIG" >&2; [ "$code" -ne 0 ] || code=1; fi
+  fi
+  if [ -n "$MERGE_BASE" ]; then
+    if git_ merge --abort 2> /dev/null || git_ reset -q --keep "$MERGE_BASE" 2> /dev/null; then echo "undone: merge, main is back at ${MERGE_BASE:0:7}" >&2
+    else echo "NOT UNDONE: main still holds the merge, was ${MERGE_BASE:0:7}" >&2; [ "$code" -ne 0 ] || code=1; fi
+  fi
+  [ -z "$LOCK" ] || rm -rf "$LOCK"
+  [ -z "$WORK" ] || rm -rf "$WORK"
+  exit "$code"
+}
+
+# --- check -----------------------------------------------------------------------------------------------------------
+# A live agent session exports its own feed and terminal; the suites must never see them.
+sealed() {
+  local v drop=()
+  for v in $(compgen -e | grep -E '^(FEED_|HC_|LOOM_|LOOMR_)'); do drop+=(-u "$v"); done
+  (cd "$ROOT" && env ${drop[@]+"${drop[@]}"} "$@")
+}
+install_deps() { cd "$ROOT/web" && bun install --frozen-lockfile; }
+build_to() { cd "$ROOT/web" && bun run build --outDir "$1" --emptyOutDir; }
+
+check() {
+  local p a b dist="$ROOT/web/dist/index.html"
+  STAGE=contract
+  need bun shasum
+  for p in install.sh web/package.json web/bun.lock web/smoke.js web/dist/index.html; do
+    [ -f "$ROOT/$p" ] || fail "missing required path: $ROOT/$p" "" 2
+  done
+
+  STAGE=deps
+  run "bun install --frozen-lockfile failed in web" install_deps
+
+  STAGE=build
+  run "first bun run build failed" build_to "$WORK/a"
+  run "second bun run build failed" build_to "$WORK/b"
+  [ -s "$WORK/a/index.html" ] && [ -s "$WORK/b/index.html" ] || fail "bun run build left no index.html" "$LOG"
+  a=$(sha1 "$WORK/a/index.html"); b=$(sha1 "$WORK/b/index.html")
+  [ "$a" = "$b" ] || fail "build is not deterministic: index.html sha1 $a then $b" "$LOG"
+  [ "$a" = "$(sha1 "$dist")" ] || fail "web/dist/index.html is stale: sha1 $(sha1 "$dist"), the sources build $a; run bun run build in web and commit it" "$LOG"
+  note "2 builds and web/dist/index.html agree, sha1 $a"
+
+  STAGE='test'
+  run "bun test --timeout 30000 failed" sealed bun test --timeout 30000
+  { grep -Eq '^ *[1-9][0-9]* pass' "$LOG" && grep -Eq '^ *0 fail' "$LOG"; } || fail "bun test exited 0 without reporting passes and 0 fail" "$LOG"
+  note "$(grep -E '^ *[0-9]+ (pass|skip|fail)' "$LOG" | tr -s ' \n' ' ')"
+
+  STAGE=smoke
+  run "bun web/smoke.js failed" sealed bun web/smoke.js
+  p=$(grep -Eo '[1-9][0-9]*/[0-9]+ checks passed' "$LOG" | tail -1)
+  [ -n "$p" ] || fail "smoke exited 0 without reporting its checks" "$LOG"
+  note "$p"
+}
+
+# --- ship -----------------------------------------------------------------------------------------------------------
+worktree_of() { git_ worktree list --porcelain | awk -v b="branch refs/heads/$1" '/^worktree /{w=substr($0,10)} $0==b{print w}'; }
+
+# A branch already shipped and deleted: HEAD's reflog names its merge, and that merge is still in HEAD.
+already_shipped() {
+  local sha
+  sha=$(git_ reflog --format='%H %gs' HEAD | awk -v m="merge $1:" 'index($0, m)==42 && !s {s=$1} END {print s}')
+  [ -n "$sha" ] && git_ merge-base --is-ancestor "$sha" HEAD
+}
+
+preflight() {
+  local common wt
+  STAGE=preflight
+  need git bun curl shasum "$LAUNCHCTL"
+  common=$(git_ rev-parse --path-format=absolute --git-common-dir 2> /dev/null) || fail "not a git checkout: $ROOT" "" 2
+  [ "$(git_ rev-parse --path-format=absolute --git-dir)" = "$common" ] || fail "ship runs from the main checkout, not the worktree $ROOT: install.sh would link it" "" 2
+  mkdir "$common/harness-ship.lock" 2> /dev/null || {
+    kill -0 "$(cat "$common/harness-ship.lock/pid" 2> /dev/null)" 2> /dev/null && fail "another ship is running (pid $(cat "$common/harness-ship.lock/pid"))" "" 2
+    mkdir -p "$common/harness-ship.lock"
+  }
+  LOCK="$common/harness-ship.lock"; echo $$ > "$LOCK/pid"
+  [ "$(git_ symbolic-ref -q --short HEAD)" = main ] || fail "ship needs main checked out in $ROOT" "" 2
+  git_ status --porcelain > "$LOGS/preflight.log" 2>&1
+  [ ! -s "$LOGS/preflight.log" ] || fail "uncommitted changes in $ROOT" "$LOGS/preflight.log" 2
+  [ -z "$HEAD_SHA" ] || git_ rev-parse -q --verify "$HEAD_SHA^{commit}" > /dev/null || fail "unknown --head: $HEAD_SHA" "" 2
+  if [ -n "$RETIRE" ]; then need loomr; fi
+  if [ -n "$PUSH" ]; then
+    need gh; unset GH_TOKEN GITHUB_TOKEN
+    [ "$(git_ remote get-url --push origin 2> /dev/null)" = "$PUSH_URL" ] || fail "origin is not $PUSH_URL" "" 2
+    [ -n "$(gh_user)" ] || fail "gh reports no active github.com account to restore" "" 2
+    gh auth token -h github.com -u "$PUSH_USER" > /dev/null 2>&1 || fail "gh is not logged in as $PUSH_USER" "" 2
+  fi
+  [ -n "$BRANCH" ] || return 0
+  [ "$BRANCH" != main ] || fail "--merge main into itself" "" 2
+  if ! git_ rev-parse -q --verify "refs/heads/$BRANCH" > /dev/null; then
+    already_shipped "$BRANCH" || fail "unknown branch: $BRANCH" "" 2
+    note "$BRANCH was already shipped"; BRANCH=''
+    return 0
+  fi
+  wt=$(worktree_of "$BRANCH")
+  if [ -n "$wt" ] && [ -d "$wt" ]; then
+    git -C "$wt" status --porcelain > "$LOGS/preflight.log" 2>&1
+    [ ! -s "$LOGS/preflight.log" ] || fail "uncommitted changes in the worktree of $BRANCH: $wt" "$LOGS/preflight.log" 2
+  fi
+}
+
+merge() {
+  STAGE=merge
+  [ -n "$HEAD_SHA" ] || HEAD_SHA=$(git_ rev-parse "refs/heads/$BRANCH")
+  MERGE_BASE=$(git_ rev-parse HEAD)
+  run "git merge $BRANCH failed" git_ merge --no-edit "$BRANCH"
+  [ "$(git_ rev-parse HEAD)" != "$MERGE_BASE" ] || MERGE_BASE=''
+  note "$BRANCH into main at $(git_ rev-parse --short HEAD)"
+}
+
+# GET and compare bytes: serve answers HEAD / with 404, and a 200 alone may be an old page.
+live() {
+  local want code='' got='' deadline=$((SECONDS + LIVE_WAIT))
+  STAGE=live
+  want=$(sha1 "$ROOT/web/dist/index.html")
+  while :; do
+    rm -f "$WORK/live.html"
+    code=$(curl -sS --noproxy '*' --max-time 5 -o "$WORK/live.html" -w '%{http_code}' "$LIVE_URL" 2>> "$LOGS/live.log")
+    got=none; [ ! -f "$WORK/live.html" ] || got=$(sha1 "$WORK/live.html")
+    [ "$code" != 200 ] || [ "$got" != "$want" ] || break
+    [ "$SECONDS" -lt "$deadline" ] || fail "GET $LIVE_URL: want HTTP 200 sha1 $want, got HTTP $code sha1 $got" "$LOGS/live.log"
+    sleep 0.5
+  done
+  note "GET $LIVE_URL is 200, sha1 $got"
+}
+
+# The worktree goes before its branch: git refuses to delete a branch that is checked out anywhere.
+retire() {
+  local wt
+  STAGE=retire
+  run "loomr verify --retire failed" loomr verify --repo "$REPO" --head "${HEAD_SHA:-$(git_ rev-parse HEAD)}" --cmd "scripts/harness.sh ship" --exit 0 --summary "check, install, restart and live sha1 all hold" --retire
+  ! grep -Eq '^(kept|partial) ' "$LOG" || fail "loomr kept a finished thread's worktree or terminal" "$LOG"
+  if [ -n "$BRANCH" ]; then
+    wt=$(worktree_of "$BRANCH")
+    if [ -n "$wt" ] && [ -d "$wt" ]; then run "git worktree remove $wt failed" git_ worktree remove "$wt"; fi
+    run "git worktree prune failed" git_ worktree prune
+    run "git branch -d $BRANCH failed" git_ branch -d "$BRANCH"
+  fi
+  note "verified${BRANCH:+, worktree and branch $BRANCH removed}"
+}
+
+# Public history is one commit per push on origin/main with main's tree; local history stays local.
+push() {
+  local base tree new
+  STAGE=push
+  export GIT_TERMINAL_PROMPT=0
+  run "git fetch origin main failed" git_ fetch origin main
+  base=$(git_ rev-parse FETCH_HEAD); tree=$(git_ rev-parse 'HEAD^{tree}')
+  if [ "$(git_ rev-parse "$base^{tree}")" = "$tree" ]; then note "origin/main already has this tree"; return; fi
+  git_ log --format=%T HEAD | grep -xF "$(git_ rev-parse "$base^{tree}")" > /dev/null || fail "origin/main ${base:0:7} holds a tree local main never had; pushing would revert it"
+  if [ -n "$MESSAGE" ]; then printf '%s\n' "$MESSAGE"; else git_ log -1 --format=%B HEAD; fi > "$WORK/message"
+  new=$(git_ commit-tree "$tree" -p "$base" -F "$WORK/message" 2>> "$LOG") || fail "git commit-tree failed" "$LOG"
+  GH_ORIG=$(gh_user)
+  if [ "$GH_ORIG" != "$PUSH_USER" ]; then run "gh auth switch to $PUSH_USER failed" gh auth switch -h github.com -u "$PUSH_USER"; fi
+  run "git push to $PUSH_URL failed" git_ -c credential.helper= -c credential.helper='!gh auth git-credential' push origin "$new:refs/heads/main"
+  [ "$(git_ ls-remote origin refs/heads/main | cut -f1)" = "$new" ] || fail "origin/main is not ${new:0:7} after the push" "$LOG"
+  restore_gh || fail "pushed ${new:0:7}, but the gh account was not restored" "$LOG"
+  note "origin/main is ${new:0:7}, gh account restored"
+}
+
+ship() {
+  preflight
+  [ -z "$BRANCH" ] || merge
+  check
+  MERGE_BASE=''
+  STAGE=install; run "./install.sh failed" sh "$ROOT/install.sh"; note "install.sh done"
+  STAGE=restart; run "launchctl kickstart -k $SERVICE failed" "$LAUNCHCTL" kickstart -k "gui/$(id -u)/$SERVICE"; note "$SERVICE"
+  live
+  [ -z "$RETIRE" ] || retire
+  [ -z "$PUSH" ] || push
+}
+
+main() {
+  MODE=${1:-} STAGE=arguments SUMMARY='' WORK='' LOG='' LOCK='' GH_ORIG='' MERGE_BASE=''
+  BRANCH='' HEAD_SHA='' RETIRE='' PUSH='' MESSAGE=''
+  case "$MODE" in
+    check | ship) shift ;;
+    -h | --help) usage; exit 0 ;;
+    *) MODE=harness; usage >&2; fail "unknown command: ${1:-(none)}" "" 2 ;;
+  esac
+  while [ $# -gt 0 ]; do
+    case "$MODE $1" in
+      'ship --retire') RETIRE=1 ;;
+      'ship --push') PUSH=1 ;;
+      'ship --merge' | 'ship --head' | 'ship --message')
+        case "${2:-}" in '' | --*) fail "$1 needs a value" "" 2 ;; esac
+        case "$1" in --merge) BRANCH=$2 ;; --head) HEAD_SHA=$2 ;; --message) MESSAGE=$2 ;; esac
+        shift ;;
+      *) usage >&2; fail "unknown argument for $MODE: $1" "" 2 ;;
+    esac
+    shift
+  done
+  [ -z "$HEAD_SHA" ] || [ -n "$RETIRE" ] || fail "--head goes with --retire" "" 2
+  [ -z "$MESSAGE" ] || [ -n "$PUSH" ] || fail "--message goes with --push" "" 2
+
+  ROOT=$(cd "${LOOMR_ROOT:-$(dirname "${BASH_SOURCE[0]}")/..}" 2> /dev/null && pwd -P) || fail "no such directory: LOOMR_ROOT=${LOOMR_ROOT:-}" "" 2
+  LIVE_URL=${LOOMR_LIVE_URL:-http://127.0.0.1:4200/} LIVE_WAIT=${LOOMR_LIVE_WAIT:-15}
+  SERVICE=${LOOMR_SERVICE:-com.local.loomr-serve} LAUNCHCTL=${LOOMR_LAUNCHCTL:-launchctl} REPO=${LOOMR_REPO:-loomr}
+  PUSH_URL=${LOOMR_PUSH_URL:-https://github.com/victorGPT/loomr.git} PUSH_USER=${LOOMR_PUSH_USER:-victorGPT}
+  LOGS=$(mktemp -d "${LOOMR_LOG_BASE:-/tmp}/loomr-harness.XXXXXX") || fail "cannot create a log directory" "" 2
+  WORK="$LOGS/work"; mkdir "$WORK"
+  trap finish EXIT
+  # Trapped, a signal waits for the running child, so the account is never given back under a push still in flight.
+  trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
+
+  if [ "$MODE" = check ]; then check; else ship; fi
+  printf 'GREEN %s · %ss · %s\n%slogs     %s\n' "$MODE" "$SECONDS" "$ROOT" "$SUMMARY" "$LOGS"
+}
+main "$@"; exit
