@@ -80,14 +80,14 @@ test("a blank box sends nothing; a failed send keeps its receipt with the reason
   const b = c.box(fake.agents[0]);
   b.input.set_value("  \n"); await c.submit(cx);
   assert.equal(sent.length, 0); assert.deepEqual(c.receiptsOf("t1"), []);
-  const failed = async (text, result, message, reason) => {
+  const failed = async (text, result, message, reason, acts = /Retry ×$/) => {
     fake.sendResult = result; fake.sendMessage = message;
     b.input.set_value(text); await c.submit(cx);
     assert.equal(b.input.value(), "", `${result}: the text is in the receipt, not back in the box`);
     const r = lastReceipt(c);
     assert.deepEqual([r.text, r.state], [text, "failed"]);
     assert.match(receiptLine(c), reason);
-    assert.match(receiptLine(c), /Retry ×$/);
+    assert.match(receiptLine(c), acts);
     assert.equal(byId(c.render(fake.agents[0], THEME), "send-note"), null, "the reason is on the receipt");
   };
   await failed("hello", "failed", "The agent's terminal is gone.", /terminal is gone/);
@@ -95,8 +95,8 @@ test("a blank box sends nothing; a failed send keeps its receipt with the reason
   await failed("again", "changed", "another agent is in this pane now; nothing was sent", /Another agent is in this pane now/);
   // An agent Flockbook cannot tell apart: the sidecar's reason as it is.
   await failed("third", "no-identity", "Flockbook cannot tell this agent from another program in this terminal, so it sends nothing. Use the terminal.", /cannot tell this agent/);
-  // Text already in the agent's own box: the helper says to clear the box.
-  await failed("/status", "box_not_empty", "The agent's box has text in it. Clear it in the terminal first. Nothing was sent.", /Clear it in the terminal first/);
+  // Text already in the agent's own box: no Retry, which could only fail again (box-recover.test.mjs).
+  await failed("/status", "box_not_empty", "The agent's box has text in it. Clear it in the terminal first. Nothing was sent.", /already has text in it/, /Clear and resend Open terminal ×$/);
   assert.equal(c.receiptsOf("t1").length, 4, "no failed message vanishes");
   fake.sendResult = undefined; fake.sendMessage = undefined;
 });
@@ -130,7 +130,7 @@ test("multiline send: one sidecar send, the mod never presses Enter; sent / unco
   fake.sendResult = "unsubmitted"; fake.sendMessage = null;
   b.input.set_value("x\ny\n"); b.input._h.submit({}, cx); await cx.settle();
   assert.equal(lastReceipt(c).state, "unsubmitted");
-  assert.match(receiptLine(c), /Press Enter in the terminal.*Retry ×$/, "the default text when the helper gave none");
+  assert.match(receiptLine(c), /Press Enter in the terminal.*Clear and resend Open terminal ×$/, "the default text when the helper gave none");
   fake.sendResult = undefined; fake.sendMessage = undefined;
 });
 

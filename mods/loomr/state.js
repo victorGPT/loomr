@@ -1,6 +1,7 @@
 // Shared view state across layout blocks (stored in herdr shared()).
 import { agents, panes, focused, shared, setShared, run, spaces, openOverlay, closeOverlay, appHome, readTextFile, layout, window, settings } from "herdr";
 import { loadConfig } from "./config.js";
+import { theme } from "./paper.js";
 import { tabLabelOf, agentLabel } from "./loomr.js";
 
 export const KEY_AGENT = "loomr.agent";
@@ -192,10 +193,15 @@ export function openTerminal(a) {
   if (!a) return;
   const id = openOverlay({
     kind: "window", key: "flockbook-terminal", width: 0.7, height: 0.7, frame: "none",
-    layout: { type: "column", background: "background", radius: 16, border: { width: 1, color: "border" }, shadow: "lg", children: [
+    layout: { type: "column", background: "background", radius: 16, border: { width: 1, color: theme().border }, shadow: "lg", children: [
       { type: "block", size: { px: 42 }, content: { mod: "loomr", props: { view: "termbar", terminal: a.address, name: agentName(a) } } },
       { type: "block", content: { terminal: a.address } },
     ] },
   });
   setShared(KEY_TERM, id);
+}
+// Shows `address`'s terminal window, also when one is open already (openTerminal alone would only close that one).
+export function revealTerminal(address) {
+  if (shared(KEY_TERM)) openTerminal(null);
+  openTerminal(agents().find((a) => a.address === address) ?? { address });
 }

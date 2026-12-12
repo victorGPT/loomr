@@ -5,7 +5,8 @@
 // in the default app.
 import { div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { theme, props, shared, setShared, openOverlay, closeOverlay, appHome } from "herdr";
+import { props, shared, setShared, openOverlay, closeOverlay, appHome } from "herdr";
+import { theme } from "./paper.js";
 import { icon, appZoom } from "./state.js";
 import { drawable, fitSize, imageSource } from "./pictures.js";
 import * as sidecar from "./sidecar.js";

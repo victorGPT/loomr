@@ -1,6 +1,6 @@
 // Honest delivery receipts: Enter always sends at once (no queue in the mod, also while the agent works); the sent
 // message shows at once as a bubble at the bottom of its agent's chat with how the send went, and goes when its real
-// row comes in the feed. A send that did not go stays, with Retry and ×. Receipts are per agent.
+// row comes in the feed. A send that did not go stays, with Retry and × (Clear and resend when the agent's own box is full). Receipts are per agent.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, reset } from "./stub/herdr.mjs";
@@ -153,27 +153,27 @@ test("(c) the matching real user row takes the bubble away: never two of the sam
   void cx;
 });
 
-test("(d) unsubmitted or a failed send keeps the bubble with the reason; Retry sends it again, × dismisses it", async () => {
+test("(d) unsubmitted or a failed send keeps the bubble with the reason and a way on; a resend goes again, × dismisses it", async () => {
   const { c, enter, receipts, poll, cx } = await chat();
   fake.sendResult = "unsubmitted"; fake.sendMessage = null;
   await enter("stuck in the box\n");
   const [r] = c.receiptsOf("t1");
   assert.equal(r.state, "unsubmitted");
-  assert.match(textOf(byId(receipts(), `receipt-state-${r.id}`)), /^The text is in the agent's box but did not go\. Press Enter in the terminal\. Retry ×$/);
+  assert.match(textOf(byId(receipts(), `receipt-state-${r.id}`)), /^The text is in the agent's box but did not go\. Press Enter in the terminal\. Clear and resend Open terminal ×$/);
   // A newer user row of another text does not hide it: only its own text does.
   rows.t1 = [...rows.t1, user("u9", "unrelated")];
   await poll();
   assert.equal(c.receiptsOf("t1").length, 1);
-  // Retry: the same text again; the bubble shows Sending… then Sent.
+  // Clear and resend: the same text again; the bubble says what it does, then Sent.
   fake.sendResult = undefined;
   const open = hold();
-  byId(receipts(), `receipt-retry-${r.id}`)._h.on_click({}, cx);
+  byId(receipts(), `receipt-clear-${r.id}`)._h.on_click({}, cx);
   await new Promise((res) => setTimeout(res, 5));
-  assert.match(textOf(byId(receipts(), `receipt-state-${r.id}`)), /Sending…/);
+  assert.match(textOf(byId(receipts(), `receipt-state-${r.id}`)), /Clearing the box, then sending…/);
   open(); await cx.settle(); await new Promise((res) => setTimeout(res, 5));
   assert.deepEqual(sent.map((s) => s[1]), ["stuck in the box", "stuck in the box"]);
   assert.equal(r.state, "sent");
-  assert.equal(byId(receipts(), `receipt-retry-${r.id}`), null, "no Retry once it went");
+  for (const b of ["retry", "clear", "terminal"]) assert.equal(byId(receipts(), `receipt-${b}-${r.id}`), null, "nothing to press once it went");
   // A failed send: the reason, Retry and ×; × takes it away and sends nothing.
   fake.sendResult = "failed"; fake.sendMessage = "The agent's terminal is gone.";
   await enter("lost\n");

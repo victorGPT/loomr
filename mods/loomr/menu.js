@@ -2,7 +2,8 @@
 // and its arguments, or one of the mod's own actions) because the popup is another copy of the mod.
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, props, run, openOverlay, closeOverlay, agents, shared, setShared } from "herdr";
+import { props, run, openOverlay, closeOverlay, agents, shared, setShared } from "herdr";
+import { theme } from "./paper.js";
 import { openTerminal, showScreen, shownScreen, showAgent, openTab, showSettings, KEY_REMOVE, machineOf } from "./state.js";
 import { setting } from "./config.js";
 import { openPicture } from "./sidecar.js";
@@ -10,7 +11,7 @@ import { notify } from "herdr";
 
 const ROW_H = 28, PAD = 6, WIDTH = 220;
 
-// Item: { label, cmd?, args?, act?, danger?, sep? }. `sep`: a line above it.
+// Item: { label, cmd?, args?, act?, danger?, sep? }. `sep`: a gap above it.
 // `at`: where to open; "pointer" by default. A view in an overlay window passes the press's own
 // position, as Herdr's pointer is not updated while the pointer is over an overlay.
 export function openMenu(items, at = "pointer") {
@@ -108,9 +109,9 @@ export class MenuView {
     const p = props() ?? {};
     const rows = [];
     for (const [i, item] of (p.items ?? []).entries()) {
-      if (item.sep) rows.push(div().h(1).mx(6).my(4).bg(t.border));
+      if (item.sep) rows.push(div().h(9));
       rows.push(h_flex().id(`menu-${i}`).h(ROW_H).px(10).items_center().rounded(6).text_size(13)
-        .text_color(item.danger ? t.blocked : t.foreground).hover((s) => s.bg(t.hover))
+        .text_color(t.foreground).hover((s) => s.bg(t.hover))
         .on_click((_e, cx) => { closeOverlay(p.overlay); if (item.act === "copy") cx?.write_to_clipboard?.(item.args?.text ?? ""); else act(item); })
         .child(div().truncate().child(item.label)));
     }

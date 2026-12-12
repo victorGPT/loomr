@@ -4,8 +4,8 @@
 // walks the picker's tabs (`card --all`).
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState } from "gpui-base";
-import { shared, setShared, agents } from "herdr";
-import { icon, openTerminal, KEY_TERM } from "./state.js";
+import { shared, setShared } from "herdr";
+import { icon, revealTerminal } from "./state.js";
 import * as sidecar from "./sidecar.js";
 
 export const CARD_MS = 1500;
@@ -235,12 +235,8 @@ export class Cards {
       .child(div().size(8).flex_none().rounded(4).bg(t.blocked))
       .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(text));
     // The terminal window for this agent (one at a time: an open one closes first).
-    const toTerminal = async () => {
-      const a = (agents() ?? []).find((x) => x.address === address) ?? { address };
-      if (shared(KEY_TERM)) openTerminal(null);
-      openTerminal(a);
-    };
-    const tail = () => e.note ? div().id(`${id}-note`).text_size(12).text_color(t.blocked).child(e.note) : null;
+    const toTerminal = async () => revealTerminal(address);
+    const tail = () => e.note ? div().id(`${id}-note`).text_size(12).text_color(t.foreground).child(e.note) : null;
 
     if (!c) {
       return box
@@ -309,7 +305,7 @@ export class Cards {
     });
     // The terminal's review screen could not show these answers: `answer` would refuse, so Send is off from the start.
     if (c.blocked && !(c.unread > 0)) box.child(h_flex().id(`${id}-blocked`).gap(10).items_center()
-      .child(div().flex_1().min_w(0).text_size(12).text_color(t.blocked).child(c.blocked))
+      .child(div().flex_1().min_w(0).text_size(12).text_color(t.foreground).child(c.blocked))
       .child(button("terminal", "Answer in terminal", false, toTerminal)));
     if (c.unread > 0) {
       const total = q.questions.length + c.unread;

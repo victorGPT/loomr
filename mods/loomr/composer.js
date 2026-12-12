@@ -1,16 +1,16 @@
 // Under the chat: the status tag row (model, effort, context, cost, folder, branch, agent) and the
 // box to reply in. Enter always sends at once through the sidecar's `send`, also while the agent works (the agent
 // keeps its own queue); "+" or a drop attaches files. Each sent message shows at once as a receipt bubble at the
-// bottom of its agent's chat (Sending…, Sent, Waiting for agent…, or a warning with Retry and ×) until its real row
-// comes in the feed.
+// bottom of its agent's chat (Sending…, Sent, Waiting for agent…, or a warning with what to do about it) until its real
+// row comes in the feed.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState } from "gpui-base";
-import { theme, panes, home, exec, window } from "herdr";
-import { agentName, icon, SPIN_MS } from "./state.js";
+import { agents, panes, home, exec, hc, window } from "herdr";
+import { agentName, icon, SPIN_MS, revealTerminal } from "./state.js";
 import * as sidecar from "./sidecar.js";
 import { setting, textScale } from "./config.js";
 import { watchComposerQuote, skillList } from "./loomr.js";
-import { fuzzyCommands, mergeSkills, RECEIPT_STATE, receiptStuck, reconcileReceipts, userRowIds, filesLabel, receiptPreview, formatChatQuote, clipAnchor } from "./pure.js";
+import { fuzzyCommands, mergeSkills, RECEIPT_STATE, receiptStuck, reconcileReceipts, userRowIds, filesLabel, receiptPreview, formatChatQuote, clipAnchor, bare, BOX_FULL, boxFull } from "./pure.js";
 import { BUBBLE_PAD_X, BUBBLE_PAD_Y, BUBBLE_GAP, IMAGES_FS, bubbleWidth } from "./metrics.js";
 
 export const STATUS_MS = 5000;
@@ -18,6 +18,18 @@ export const STATUS_MS = 5000;
 export const WENT_OUT = ["sent", "unconfirmed", "unsubmitted"];
 export const UNSUBMITTED = "The text is in the agent's box but did not go. Press Enter in the terminal.";
 export const NOT_SENT = "The message was not sent.";
+// The agent's own box holds text (a draft typed in the terminal): the helper sends nothing over it.
+export const BOX_HAS_TEXT = "Not sent: the agent's box in the terminal already has text in it. Clear and resend erases that text, then sends this message.";
+export const BOX_KEPT = "Not sent: the text in the agent's box could not be cleared from here. Open the terminal, clear it there, then resend.";
+export const BOX_ASKS = "Not sent: the agent is waiting for an answer in the terminal. Open it and answer there, then resend.";
+// Emptying that box: Ctrl+K takes what is after the cursor and Ctrl+U what is before it, a line (or its break) a press; on
+// an empty box both do nothing, and neither stops the agent (Esc and Ctrl+C would). Checked in Claude Code, Codex and agy.
+// A draft longer than one round goes over several; the helper's own check before each send says when the box is empty.
+const CLEAR_KEYS = [...Array(24).fill("ctrl+k"), ...Array(24).fill("ctrl+u")], CLEAR_ROUNDS = 4;
+async function clearBox(address) {
+  try { return (await hc(["keys", bare(address), ...CLEAR_KEYS]))?.code === 0; } catch { return false; }
+}
+const asksNow = (address) => (agents() ?? []).find((x) => x.address === address)?.status === "blocked";
 // The newest receipts that show in a chat; older ones still waiting are counted above them.
 export const RECEIPT_ROWS = 3;
 
@@ -421,33 +433,45 @@ export class Composer {
   }
 
   // Sends receipt `r` to `a`, after the agent's sends before it (two sends at once would type into each other).
-  // Resolves when it has gone (or not).
-  sendReceipt(a, r, cx) {
-    r.state = "sending"; r.note = null;
+  // `clear`: empty the agent's box first when it has text. Resolves when it has gone (or not).
+  sendReceipt(a, r, cx, clear = false) {
+    r.state = clear ? "clearing" : "sending"; r.note = null; r.code = null;
     cx?.notify?.();
-    const run = (this.lanes.get(a) ?? Promise.resolve()).then(() => this.deliverReceipt(a, r, cx));
+    const run = (this.lanes.get(a) ?? Promise.resolve()).then(() => this.deliverReceipt(a, r, cx, clear));
     const tail = run.catch(() => {});
     this.lanes.set(a, tail);
     tail.then(() => { if (this.lanes.get(a) === tail) this.lanes.delete(a); });
     return run;
   }
 
-  async deliverReceipt(a, r, cx) {
-    if (!this.receiptsOf(a).includes(r)) return;   // dismissed, or its row came, while it waited its turn
-    const { result, note } = await this.deliver(a, r.text, r.files, cx);
+  async deliverReceipt(a, r, cx, clear = false) {
+    const gone = () => !this.receiptsOf(a).includes(r);
+    if (gone()) return;   // dismissed, or its row came, while it waited its turn
+    let out = await this.deliver(a, r.text, r.files, cx);
+    // Keys go out only right after the helper said "this agent's box has text" (so it is the same agent, at its box), and
+    // never while it asks something: there they would answer. Then the same send again, which checks the box itself.
+    for (let i = 0; clear && out.code === BOX_FULL; i++) {
+      const why = asksNow(a) ? BOX_ASKS : i < CLEAR_ROUNDS && await clearBox(a) ? null : BOX_KEPT;
+      if (gone()) return;
+      if (why) { out = { ...out, note: why }; break; }
+      out = await this.deliver(a, r.text, r.files, cx);
+    }
+    const { result, note, code } = out;
     r.state = result === "unconfirmed" ? "waiting" : result;
+    r.code = code ?? null;
     r.note = result === "failed" || result === "unsubmitted" ? note : null;
     // A "/" command runs in the terminal; it makes no chat message to wait for.
     if (result === "sent" && /^\//.test(r.text.trim()) && !r.files.length) this.dropReceipt(a, r.id);
     cx?.notify?.();
   }
 
-  // Retry: the same text and files again (the helper refuses a text still in the agent's box: box_not_empty).
+  // Retry: the same text and files again. When the agent's box is full a plain second send would fail the same way, so that
+  // one empties the box first ("Clear and resend").
   retryReceipt(a, id, cx) {
     const r = this.receiptsOf(a).find((x) => x.id === id);
     if (!r || !receiptStuck(r)) return null;
     r.at = Date.now(); r.seen = userRowIds(this.rowsOf?.(a));
-    return this.sendReceipt(a, r, cx);
+    return this.sendReceipt(a, r, cx, boxFull(r));
   }
 
   dropReceipt(a, id, cx) {
@@ -455,7 +479,8 @@ export class Composer {
     cx?.notify?.();
   }
 
-  // One sidecar send: { result: "sent", "unconfirmed", "unsubmitted" or "failed", note: the reason to show }.
+  // One sidecar send: { result: "sent", "unconfirmed", "unsubmitted" or "failed", note: the reason to show,
+  // code: the helper's own word for a failure }.
   async deliver(a, text, files, cx) {
     this.onSend?.(a, cx);
     const r = await sidecar.send(a, withFiles(text, files), files, this.seen?.(a) ?? null);
@@ -466,7 +491,9 @@ export class Composer {
     // The mod never presses Enter itself: the sidecar's send already checked the agent's box (docs/protocol.md, done).
     if (r.error || !done || !WENT_OUT.includes(done.result)) {
       if (fresh) this.onNewConversation?.(a, cx);
-      return { result: "failed", note: fresh ? sidecar.NEW_CONVERSATION : moved ? sidecar.AGENT_CHANGED : (r.error?.message ?? done?.message) || NOT_SENT };
+      const code = r.error?.code ?? done?.result ?? null;
+      return { result: "failed", code, note: fresh ? sidecar.NEW_CONVERSATION : moved ? sidecar.AGENT_CHANGED
+        : code === BOX_FULL ? BOX_HAS_TEXT : (r.error?.message ?? done?.message) || NOT_SENT };
     }
     if (done.result === "unsubmitted") return { result: "unsubmitted", note: done.message || UNSUBMITTED };
     return { result: done.result, note: null };
@@ -495,28 +522,35 @@ export class Composer {
   }
 
   // The receipts of `address` as bubbles at the bottom of its chat, right like the user's own rows: the text (and
-  // its files), and under it how the send went in one muted line. Stuck ones say why, with Retry and ×.
+  // its files), and under it how the send went in one muted line. Stuck ones say why, with Retry and ×; one the agent's
+  // full box stopped has no Retry (it could only fail again) but Clear and resend, and the way to the terminal.
   // `w`: the chat's reading column. Null when there are none.
   receiptsView(address, t, w) {
     const all = this.receiptsOf(address);
     if (!all.length) return null;
     const shown = all.slice(-RECEIPT_ROWS);
-    const act = (id, label, fn, tip) => div().id(id).flex_none().h(20).px(6).flex().items_center().rounded(5).text_size(11.5)
-      .text_color(t.muted).when(Boolean(tip), (el) => el.tooltip(tip)).hover((s) => s.bg(t.hover).text_color(t.foreground))
+    const act = (id, label, fn, tip, strong = false) => div().id(id).flex_none().h(20).px(6).flex().items_center().rounded(5).text_size(11.5)
+      .text_color(strong ? t.foreground : t.muted).when(strong, (el) => el.bg(t.raised).font_weight(600)).when(Boolean(tip), (el) => el.tooltip(tip)).hover((s) => s.bg(t.hover).text_color(t.foreground))
       .on_click((_e, cx) => fn(cx)).child(label);
+    const again = (r) => (cx) => cx.spawn((cx) => this.retryReceipt(address, r.id, cx));
+    const drop = (r) => act(`receipt-drop-${r.id}`, "×", (cx) => this.dropReceipt(address, r.id, cx), "Dismiss");
     const one = (r) => {
-      const stuck = receiptStuck(r), files = filesLabel(r.files), text = receiptPreview(r.text);
+      const stuck = receiptStuck(r), full = boxFull(r), files = filesLabel(r.files), text = receiptPreview(r.text);
       return v_flex().id(`receipt-${r.id}`).w_full().items_end().gap(4).py(6)
         .child(v_flex().max_w(bubbleWidth(w)).px(BUBBLE_PAD_X).py(BUBBLE_PAD_Y).gap(BUBBLE_GAP).rounded(16).bg(t.raised).text_color(t.foreground)
           .when(Boolean(text), (el) => el.child(div().text_size(16 * textScale()).child(text)))
           .when(Boolean(files), (el) => el.child(div().text_size(IMAGES_FS).text_color(t.muted).child(files))))
-        .child(h_flex().id(`receipt-state-${r.id}`).max_w(bubbleWidth(w)).gap(4).items_center().text_size(11.5)
-          .text_color(stuck ? t.blocked : t.muted)
-          .when(r.state === "sending", (el) => el.child(svg(icon("spinner")).size(10).text_color(t.dim).spin(SPIN_MS)))
-          .child(div().min_w(0).truncate().child(stuck ? r.note || NOT_SENT : RECEIPT_STATE[r.state] ?? ""))
-          .when(stuck, (el) => el
-            .child(act(`receipt-retry-${r.id}`, "Retry", (cx) => cx.spawn((cx) => this.retryReceipt(address, r.id, cx))))
-            .child(act(`receipt-drop-${r.id}`, "×", (cx) => this.dropReceipt(address, r.id, cx), "Dismiss"))));
+        .child((full ? v_flex().items_end() : h_flex().items_center()).id(`receipt-state-${r.id}`).max_w(bubbleWidth(w)).gap(4).text_size(11.5)
+          .text_color(stuck ? t.foreground : t.muted)
+          .when(r.state === "sending" || r.state === "clearing", (el) => el.child(svg(icon("spinner")).size(10).text_color(t.dim).spin(SPIN_MS)))
+          .child(h_flex().min_w(0).gap(6).items_center()
+            .when(stuck, (el) => el.child(div().size(6).flex_none().rounded(3).bg(t.blocked)))
+            .child(div().min_w(0).when(!full, (el) => el.truncate()).child(stuck ? r.note || NOT_SENT : RECEIPT_STATE[r.state] ?? "")))
+          .when(stuck && !full, (el) => el.child(act(`receipt-retry-${r.id}`, "Retry", again(r))).child(drop(r)))
+          .when(full, (el) => el.child(h_flex().gap(4).items_center()
+            .child(act(`receipt-clear-${r.id}`, "Clear and resend", again(r), "Erases the text in the agent's box, then sends this message", true))
+            .child(act(`receipt-terminal-${r.id}`, "Open terminal", () => revealTerminal(address)))
+            .child(drop(r)))));
     };
     return v_flex().id("receipts").w_full().gap(0)
       .when(all.length > shown.length, (el) => el.child(h_flex().id("receipts-more").w_full().justify_end().h(18).text_size(11).text_color(t.dim)
@@ -547,7 +581,8 @@ export class Composer {
     const empty = !b.input.value().trim() && !b.files.length;
     const quote = this.quoteOf(this.address);
     const tag = (x) => h_flex().h(22).px(8).gap(4).items_center().rounded(11).flex_none().text_size(11.5)
-      .bg(x.warn ? t.blocked : t.chrome).text_color(x.warn ? t.background : t.muted).border(1).border_color(x.warn ? t.blocked : t.border)
+      .bg(t.raised).text_color(x.warn ? t.foreground : t.muted).border(1).border_color(t.raised)
+      .when(Boolean(x.warn), (el) => el.child(div().size(6).flex_none().rounded(3).bg(t.blocked)))
       .when(x.kind === "branch", (el) => el.child(svg(icon("branch")).size(11)))
       .when(x.kind === "cwd", (el) => el.child(svg(icon("folder")).size(11)))
       .child(div().max_w(220).truncate().child(x.text));
@@ -589,6 +624,6 @@ export class Composer {
             .on_click((_e, cx) => cx.spawn((cx) => this.submit(cx)))
             .child(svg(icon("send")).size(14)))))
       .when(Boolean(this.note), (el) => el.child(div().id("send-note").w_full().max_w(800).text_size(12)
-        .text_color(this.note.bad ? t.blocked : t.muted).child(this.note.text)));
+        .text_color(this.note.bad ? t.foreground : t.muted).child(this.note.text)));
   }
 }

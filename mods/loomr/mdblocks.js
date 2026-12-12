@@ -5,6 +5,7 @@ import { div } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { colWidths, markdownHeight } from "./estimate.js";
 import { splitBlocks, tableCells } from "./blocks.js";
+import { MARK, MARK_CURRENT } from "./paper.js";
 
 export { splitBlocks, tableCells };
 
@@ -95,7 +96,7 @@ export function codeMarkdown(text, src = null, base = 0) {
 
 // Find marks (find.js): a match's colour, and the one shown's. Fixed, like a browser's find, so they read the same
 // in every theme.
-export const MARK = "#facc1566", MARK_CURRENT = "#f97316b3";
+export { MARK, MARK_CURRENT } from "./paper.js";
 
 // Where each mark ([{start, end, current}], offsets in the row's text) is in a view's markdown: [a, b) over the
 // characters whose `src` is in the mark. A mark that no character of the view shows is left out.
@@ -129,7 +130,7 @@ export function codeBlockAt(text, width, y, k = 1, zoom = 1) {
 function codeBox(key, b, t, k, marks) {
   const src = marks && b.start != null ? [] : null;
   const md = codeMarkdown(b.text, src, b.start ?? 0);
-  return v_flex().w_full().my(6).px(14).py(10).rounded(12).bg(t.raised).border(1).border_color(t.border)
+  return v_flex().w_full().my(6).px(14).py(10).rounded(12).bg(t.raised).border(1).border_color(t.raised)
     .font_family("Menlo").text_size(13 * k).text_color(t.foreground)
     .child(marked(TextView.markdown(key, md).selectable(true), src, marks));
 }

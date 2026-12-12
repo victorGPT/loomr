@@ -40,7 +40,7 @@ export function shownIndexOf(shown, id) {
 export const ORCH = "ORCH";
 export const bare = (address) => String(address ?? "").replace(/^hc:/, "");
 const SHELLS = new Set(["zsh", "bash", "sh", "fish", "nu", "pwsh", "tmux"]);
-// The real orchestrators, the same rule as the web rail's leadsOf: a top-level agent that is guarded (its address or its
+// The real orchestrators, the same rule as the web rail's leadsOf: a live top-level agent that is guarded (its address or its
 // name) or has a live worker (an agent, not a shell) right under it. One alone in its space is a plain session.
 export function orchestrators(agents = [], terms = [], guarded = new Set()) {
   const ids = agents.map((a) => bare(a.address)), known = new Set(ids), term = new Map(), busy = new Set();
@@ -52,7 +52,7 @@ export function orchestrators(agents = [], terms = [], guarded = new Set()) {
   }
   return new Set(ids.filter((id) => {
     const k = term.get(id);
-    return !k?.parent && (busy.has(id) || guarded.has(id) || (k?.name != null && guarded.has(bare(k.name))));
+    return !k?.parent && (k?.state ?? "live") === "live" && (busy.has(id) || guarded.has(id) || (k?.name != null && guarded.has(bare(k.name))));
   }));
 }
 
@@ -160,6 +160,8 @@ export function sideSections(rows) {
   }
   return { squads, sessions, count: sessions.filter((r) => (r.depth ?? 0) === 0).length };
 }
+// A row that runs no agent (a shell, a plain program): ORCH mode leaves it out, as the web rail does.
+export const shellLike = (agent, term) => { const app = term?.agent ?? agent?.program?.key; return app ? SHELLS.has(app) : !agent; };
 export const sessionsLabel = (n, collapsed = false) => `Sessions (${n}) ${collapsed ? "▸" : "▾"}`;
 
 // A terminal address's short form ("hc:t2qm" → "t2qm").
@@ -222,14 +224,18 @@ export const foldMark = (count, collapsed = false) => `${collapsed ? "▸" : "�
 
 // Delivery receipts: a message sent from the composer shows at once as a bubble at the bottom of its agent's chat,
 // with how its send went, until the real user row arrives in the feed. A receipt:
-// { id, text, files, sent, at, seen, state, note }. `sent`: the text that went (files named); `at`: when (ms);
-// `seen`: the user row ids the feed had then; `state`: "sending", "sent", "waiting" (unconfirmed), "unsubmitted"
-// (the text sits in the agent's box) or "failed"; `note`: the helper's reason for the last two.
-export const RECEIPT_STATE = { sending: "Sending…", sent: "Sent", waiting: "Waiting for agent…" };
+// { id, text, files, sent, at, seen, state, note, code }. `sent`: the text that went (files named); `at`: when (ms);
+// `seen`: the user row ids the feed had then; `state`: "sending", "clearing" (the agent's box is emptied, then it
+// goes), "sent", "waiting" (unconfirmed), "unsubmitted" (the text sits in the agent's box) or "failed"; `note`: the reason
+// for the last two; `code`: the helper's result.
+export const RECEIPT_STATE = { sending: "Sending…", clearing: "Clearing the box, then sending…", sent: "Sent", waiting: "Waiting for agent…" };
 // Rows written on another machine can carry a clock this far behind.
 export const RECEIPT_SKEW_MS = 60000;
 // A receipt that needs the user: it never reconciles by "a newer user turn", only by its own text.
 export const receiptStuck = (r) => r?.state === "failed" || r?.state === "unsubmitted";
+// Text in the agent's own box stops this one: sending it again as it is would fail again until that box is empty.
+export const BOX_FULL = "box_not_empty";
+export const boxFull = (r) => r?.state === "unsubmitted" || (r?.state === "failed" && r.code === BOX_FULL);
 // The user rows of a feed (not notes from other agents).
 const ownUserRows = (rows) => (rows ?? []).filter((r) => r && r.k === "user" && r.from == null);
 // The ids of the user rows now, for a receipt's `seen`.

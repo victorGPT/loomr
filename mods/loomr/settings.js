@@ -1,7 +1,8 @@
 // The "settings" dialog (sidebar row "Loomr" or ⌘⇧,): General settings saved in <appHome>/flockbook/config.json.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, props, closeOverlay } from "herdr";
+import { props, closeOverlay } from "herdr";
+import { theme } from "./paper.js";
 import { setting, setSetting, loadConfig, configBad, configPath } from "./config.js";
 import { icon, settingsClosed } from "./state.js";
 
@@ -50,7 +51,7 @@ export class SettingsView {
 
   nav(t) {
     const go = (id, cx) => { this.section = id; cx?.notify?.(); };
-    return v_flex().id("set-nav").w(196).h_full().flex_none().px(12).pt(18).pb(14).gap(2).border_r(1).border_color(t.border)
+    return v_flex().id("set-nav").w(196).h_full().flex_none().px(12).pt(18).pb(14).gap(2)
       .child(div().px(10).pb(14).text_size(18).font_semibold().text_color(t.foreground).child("Loomr"))
       .children(SECTIONS.map((s, i) => {
         const on = this.section === s.id;
@@ -71,11 +72,11 @@ export class SettingsView {
   content(t, _cx) {
     const bad = configBad();
     let stop = SECTIONS.length;
-    const seg = (key, choices, pick, current = setting(key), off = bad) => h_flex().flex_none().p(2).gap(2).rounded(8).bg(t.chrome).border(1).border_color(t.border)
+    const seg = (key, choices, pick, current = setting(key), off = bad) => h_flex().flex_none().p(2).gap(2).rounded(8).bg(t.raised)
       .children(choices.map(([value, label, slug]) => {
         const on = current === value;
         return div().id(`set-${key}-${slug}`).h(26).px(12).flex().items_center().rounded(6).text_size(12.5)
-          .tab_index(++stop).bg(on ? t.selected : t.chrome).text_color(on ? t.foreground : off ? t.dim : t.muted)
+          .tab_index(++stop).bg(on ? t.selected : t.raised).text_color(on ? t.foreground : off ? t.dim : t.muted)
           .when(on, (el) => el.font_semibold())
           .when(!off, (el) => el.hover((x) => x.bg(on ? t.selected : t.hover)))
           .focus((x) => x.border(1).border_color(t.accent))
@@ -87,12 +88,12 @@ export class SettingsView {
     const about = (title, line) => v_flex().flex_1().min_w(0).gap(3)
       .child(div().text_size(13.5).text_color(t.foreground).child(title))
       .children(String(line ?? "").split("\n").map((l, i) => div().when(i > 0, (el) => el.pt(3)).text_size(12).text_color(t.muted).child(l)));
-    const row = (s) => h_flex().id(`set-${s.key}`).w_full().py(14).gap(24).items_center().border_b(1).border_color(t.border)
+    const row = (s) => h_flex().id(`set-${s.key}`).w_full().py(14).gap(24).items_center()
       .child(about(s.title, s.about))
       .child(seg(s.key, s.choices, (v, cx) => this.choose(s.key, v, cx)));
     const sec = SECTIONS.find((x) => x.id === this.section) ?? SECTIONS[0];
     const body = v_flex().w_full().gap(0);
-    if (bad) body.child(div().id("set-bad").mt(12).p(10).rounded(8).bg(t.raised).border(1).border_color(t.blocked)
+    if (bad) body.child(div().id("set-bad").mt(12).p(10).rounded(8).bg(t.raised)
       .text_size(12.5).text_color(t.foreground)
       .child("config.json could not be read (it is not valid JSON), so the defaults apply. Fix the file or remove it to change these here."));
     for (const [h, keys] of sec.parts ?? []) {

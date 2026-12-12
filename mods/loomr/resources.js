@@ -23,7 +23,8 @@
 //   flockbook.res.jump        { terminal, row, at }: the chat scrolls to that row once
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { theme, props, shared, setShared, openOverlay, closeOverlay, exec, window } from "herdr";
+import { props, shared, setShared, openOverlay, closeOverlay, exec, window } from "herdr";
+import { theme } from "./paper.js";
 import { currentAgent, machineOf, icon, showScreen, sidebarShown, SPIN_MS, KEY_WIN_H, KEY_WIN_W } from "./state.js";
 import { bare } from "./pure.js";
 import * as sidecar from "./sidecar.js";
@@ -535,7 +536,7 @@ export class ResourcesView {
       .text_color(t.muted).hover((s) => s.bg(t.hover).text_color(t.foreground)).tooltip(tip)
       .on_mouse_down("left", stop).on_click((e, cx) => { cx?.stop_propagation?.(); action(e, cx); }).child(svg(icon(name)).size(13));
 
-    const header = h_flex().id("res-head").h(46).flex_none().px(14).gap(8).items_center().border_b(1).border_color(t.border)
+    const header = h_flex().id("res-head").h(46).flex_none().px(14).gap(8).items_center()
       .child(div().text_size(13).font_weight(600).text_color(t.foreground).child("Resources"))
       .child(div().id("res-scope").h(22).px(8).flex().items_center().rounded(11).bg(t.selected).text_size(11.5).text_color(t.muted).child("This agent"))
       .child(div().flex_1())
@@ -566,7 +567,7 @@ export class ResourcesView {
               .when(gone, (el) => el.line_through()).child(it.title || it.target))
             .child(div().flex_none().text_size(11).text_color(t.dim).child(ago(it.last_ts, now))))
           .child(div().truncate().text_size(11.5).text_color(t.muted).when(it.kind === "doc" || it.kind === "cmd", (el) => el.font_family("mono")).child(sub || it.target))
-          .when(this.note?.id === it.id, (el) => el.child(div().text_size(11.5).text_color(this.note.ok ? t.muted : t.blocked).child(this.note.text))))
+          .when(this.note?.id === it.id, (el) => el.child(div().text_size(11.5).text_color(this.note.ok ? t.muted : t.foreground).child(this.note.text))))
         .when(this.hover === it.id, (el) => el.child(h_flex().id(`res-acts-${it.id}`).gap(2).flex_none()
           .child(iconBtn(`res-jump-${it.id}`, ACT_ICONS.jump, "Show in chat", () => jumpTo(it, tk)))
           // A command's click copies it already.

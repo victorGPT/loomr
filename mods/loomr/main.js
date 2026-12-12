@@ -1,6 +1,7 @@
 // Loomr for herdr-app: one native mod, layout picks props.view ("side", "chat", "termbar", "menu", "settings", "resources", "viewer").
 import { View, div } from "gpui-kit";
-import { theme, props } from "herdr";
+import { props } from "herdr";
+import { theme } from "./paper.js";
 import { SideView } from "./side.js";
 import { ChatView } from "./chat.js";
 import { TermBar } from "./termbar.js";

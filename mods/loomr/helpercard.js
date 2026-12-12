@@ -30,8 +30,8 @@ export class HelperUI {
   button(t, id, label, kind, action) {
     const primary = kind === "primary", danger = kind === "danger";
     return div().id(id).h(30).px(14).flex().items_center().rounded(8).text_size(13)
-      .bg(primary ? t.accent : danger ? t.blocked : t.chrome).text_color(primary || danger ? t.background : t.foreground)
-      .border(1).border_color(primary ? t.accent : danger ? t.blocked : t.border)
+      .bg(primary || danger ? t.accent : t.chrome).text_color(primary || danger ? t.background : t.foreground)
+      .border(1).border_color(primary || danger ? t.accent : t.border)
       .hover((s) => s.opacity(0.9)).on_click((_e, cx) => action(cx))
       .child(label);
   }
@@ -61,7 +61,7 @@ export class HelperUI {
     const card = this.box(t).id("helper-card")
       .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(`Install the Flockbook helper on ${i.machine}?`))
       .child(div().text_size(12).text_color(t.muted).child(other ? `${why} This puts the version of this Flockbook beside it.` : why))
-      .when(i.source === "dev", (el) => el.child(div().id("helper-dev").px(8).py(4).rounded(6).bg(t.blocked).text_color(t.background)
+      .when(i.source === "dev", (el) => el.child(div().id("helper-dev").px(8).py(4).rounded(6).bg(t.selected).text_color(t.foreground)
         .text_size(12).font_semibold().child("Development source (FLOCKBOOK_REMOTE_HELPERS), not a release file")))
       .child(row("Machine", i.machine))
       .child(row("Path", i.path))
@@ -70,7 +70,7 @@ export class HelperUI {
       .child(row("SHA-256", i.sha256));
     if (s?.step === "busy") card.child(div().text_size(12).text_color(t.muted).child(`Installing on ${i.machine}…`));
     else {
-      if (s?.step === "failed") card.child(div().id("helper-note").text_size(12).text_color(t.blocked).child(`Nothing was installed. ${s.message}`));
+      if (s?.step === "failed") card.child(div().id("helper-note").text_size(12).text_color(t.foreground).child(`Nothing was installed. ${s.message}`));
       card.child(h_flex().gap(8).justify_end()
         .child(this.button(t, "helper-cancel", "Cancel", "plain", (cx) => { this.state.set(i.machine, { step: "cancelled" }); cx.notify(); }))
         .child(this.button(t, "helper-install", "Install", "primary", (cx) => this.install(cx, i, refresh))));
@@ -101,7 +101,7 @@ export class HelperUI {
     card.child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(`Remove the Flockbook helper from ${machine}?`))
       .child(div().text_size(12).text_color(t.muted).child(`This deletes ~/.local/share/flockbook/helper on ${machine}. The chat for its agents stops until you install it again.`));
     if (r?.step === "busy") return card.child(div().text_size(12).text_color(t.muted).child(`Removing from ${machine}…`));
-    if (r?.step === "failed") card.child(div().text_size(12).text_color(t.blocked).child(r.message));
+    if (r?.step === "failed") card.child(div().text_size(12).text_color(t.foreground).child(r.message));
     return card.child(h_flex().gap(8).justify_end()
       .child(this.button(t, "helper-keep", "Keep", "plain", (cx) => { this.removing = null; setShared(KEY_REMOVE, null); this.asked = null; cx.notify(); }))
       .child(this.button(t, "helper-remove", "Remove", "danger", (cx) => this.remove(cx, machine, refresh))));

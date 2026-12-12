@@ -3,7 +3,8 @@
 // cannot be scrolled from code, and the chat must open at the newest message. Every row shows in full.
 import { div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, TextView, Scrollbar, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
-import { theme, run, shared, setShared, appHome, notify } from "herdr";
+import { run, shared, setShared, appHome, notify } from "herdr";
+import { theme } from "./paper.js";
 import { currentAgent, machineOf, icon, SPIN_MS, FADE, shownScreen, viewOnScreen, windowUp, watchEdge, noteWindowHeight, KEY_WIN_H, appZoom } from "./state.js";
 import { Appear } from "./motion.js";
 import { now, record, flush, loadTiming } from "./timing.js";
@@ -43,7 +44,7 @@ const HEIGHT_MS = 40;
 
 // A chat chip: a tool chip, a note from another agent, a running call. The caller adds what it shows.
 function chip(t) {
-  return h_flex().h(CHIP_H).px(10).gap(6).items_center().rounded(14).bg(t.chrome).border(1).border_color(t.border)
+  return h_flex().h(CHIP_H).px(10).gap(6).items_center().rounded(14).bg(t.raised)
     .text_size(12.5).text_color(t.muted);
 }
 
@@ -416,7 +417,7 @@ export class ChatView {
         const what = oneLine(row.text || row.perm?.title || row.perm?.tool) || "a tool";
         const pending = row.perm?.state === "pending";
         return h_flex().w_full().h(CARD_ROW_H).items_center().child(chip(t)
-          .child(pending ? svg(icon("spinner")).size(11).text_color(t.working).spin(SPIN_MS) : svg(icon("check")).size(12).text_color(t.done))
+          .child(pending ? svg(icon("spinner")).size(11).text_color(t.working).spin(SPIN_MS) : svg(icon("check")).size(12).text_color(t.dim))
           .child(div().max_w(Math.floor(this.colWidth() * 0.8)).truncate().child(pending ? `Running · ${what}` : what)));
       }
       case "question":
@@ -427,7 +428,7 @@ export class ChatView {
   }
 
   note(t, text) {
-    return h_flex().w_full().h(CARD_ROW_H).items_center().child(div().px(12).py(6).rounded(10).border(1).border_color(t.border)
+    return h_flex().w_full().h(CARD_ROW_H).items_center().child(div().px(12).py(6).rounded(10).bg(t.raised)
       .text_size(12.5).text_color(t.muted).truncate().child(oneLine(text)));
   }
 
@@ -460,8 +461,8 @@ export class ChatView {
     return box.child(v_flex().pl(OPEN_INDENT).gap(0).children(calls.map((k) => h_flex().h(CALL_H).overflow_hidden().gap(8).items_center().text_size(12)
       .child(div().flex_none().text_color(t.foreground).child(oneLine(k.name) || "tool"))
       .child(div().flex_1().min_w(0).truncate().text_color(t.muted).child(oneLine(k.summary)))
-      .child(k.error ? div().flex_none().text_color(t.blocked).child("failed")
-        : k.done ? svg(icon("check")).size(12).flex_none().text_color(t.done)
+      .child(k.error ? h_flex().flex_none().gap(5).items_center().text_color(t.foreground).child(div().size(6).flex_none().rounded(3).bg(t.blocked)).child("failed")
+        : k.done ? svg(icon("check")).size(12).flex_none().text_color(t.dim)
         : svg(icon("spinner")).size(11).flex_none().text_color(t.working).spin(SPIN_MS)))))
       .when(Boolean(pics), (el) => el.child(pics));
   }
@@ -660,7 +661,7 @@ export class ChatView {
     }
     const stop = (_e, cx) => cx.stop_propagation();
     // Messages sent from the box whose rows are not in the feed yet: under the list, in the reading column. They are
-    // not list rows (no guessed height, and their Retry and × can be clicked); a row that came takes its receipt away.
+    // not list rows (no guessed height, and their buttons can be clicked); a row that came takes its receipt away.
     if (f) this.composer.reconcile(f.address, liveRows(f));
     const receipts = f ? this.composer.receiptsView(f.address, t, this.colWidth()) : null;
     return watchEdge(v_flex().id("root").relative().size_full().min_w(0).bg(t.background))
