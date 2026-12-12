@@ -327,8 +327,10 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs } = {}
         if (!t) return bad(404, "unknown or retired thread: " + thread);
         if (t.terminal && !t.blocked_kind) withStatus([t], await liveTerminals([t], env, runExec));
         const steps = [...(t.terminal && /^(LIVE|BLOCKED)/.test(t.status) ? [["send", "--raw", t.terminal, "-"]] : []), ["reply", t.thread, "--kind", "reply", "--role", "human", "-"]];
+        // The writer is the human in the browser, not the terminal serve was started from: an orchestrator that runs serve still gets its copy.
+        const human = { ...env, FEED_TERMINAL: "", HC_TERMINAL_ID: "", REX_BLOCK: "" };
         for (const args of steps) {
-          try { await run(args, { env, exec, stdin: () => text }); }
+          try { await run(args, { env: human, exec, stdin: () => text }); }
           catch (e) { return json({ ok: false, step: args[0], error: String(e?.message ?? e) }, args[0] === "send" ? 502 : 500); }
         }
         return json({ ok: true, thread, sent: steps[0][0] === "send" ? t.terminal : null });

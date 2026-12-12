@@ -1,8 +1,8 @@
-// Interrupt-free delivery: an evidence notice for an orchestrator that is mid-turn (hc status "working") waits in a
-// queue beside the feed log; serve flushes it once that terminal goes idle (or the oldest item waited maxWaitMs),
-// merged into one line per terminal and deduplicated by thread. A terminal that is gone drops its queue, and so does a
-// notice whose thread has settled (verified, withdrawn or superseded) by flush time: it would only wake the orchestrator.
-import { appendFileSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+// Interrupt-free delivery: a notice (evidence, a human's answer, a worker's blocked) for an orchestrator that is mid-turn
+// (hc status "working") waits in a queue beside the feed log; serve flushes it once that terminal goes idle (or the
+// oldest item waited maxWaitMs), merged into one line per terminal. A terminal that is gone drops its queue, and so does
+// a notice that is moot by flush time (see `moot`): it would only wake the orchestrator.
+import { appendFileSync, existsSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { makeRuntime } from "./runtime.js";
 
@@ -22,10 +22,28 @@ export function clearServePid(file) {
 }
 
 // One O_APPEND write of one line: concurrent writers never interleave.
-export const enqueueNotification = (file, { to, runtime, thread, summary, msg, ts = new Date().toISOString() }) =>
-  appendItems(queuePath(file), [{ to, runtime, thread, summary, msg, ts }]);
+// kind: evidence | reply | blocked; text: what the notice says after the thread id.
+export const enqueueNotification = (file, { to, runtime, thread, kind = "evidence", summary, text = `evidence ready (${summary})`, msg, ts = new Date().toISOString() }) =>
+  appendItems(queuePath(file), [{ to, runtime, thread, kind, summary, text, msg, ts }]);
+
+// Receipts of raw sends that reached their terminal (`send --raw`, then `reply --role human`, are two commands, run by
+// serve or by the panel): only a receipt lets the orchestrator's copy say the worker already has the answer. Text is
+// kept as a hash; the file starts over at 64 KB, and a lost receipt only makes the copy say "not sent".
+const RECEIPT_MS = 60_000;
+const receiptPath = (file) => join(dirname(file), "raw-sent.jsonl");
+const textHash = (text) => String(Bun.hash(text));
+export function recordRawSend(file, to, text, now = Date.now()) {
+  try {
+    const p = receiptPath(file), line = JSON.stringify({ to, text: textHash(text), ts: now }) + "\n";
+    if ((statSync(p, { throwIfNoEntry: false })?.size ?? 0) > 64 * 1024) writeFileSync(p, line); else appendFileSync(p, line);
+  } catch {}
+}
+export function wasRawSent(file, to, text, now = Date.now()) {
+  try { const h = textHash(text); return readLines(receiptPath(file)).some((r) => r.to === to && r.text === h && Math.abs(now - r.ts) <= RECEIPT_MS); } catch { return false; }
+}
 
 export function formatMergedNotification(items) {
+  if (items.some((i) => (i.kind ?? "evidence") !== "evidence")) return formatMixed(items);
   const by = new Map();
   for (const i of items) by.set(i.thread, { summary: i.summary, n: (by.get(i.thread)?.n ?? 0) + 1 });
   const part = ([t, { summary, n }]) => `${t} (${summary})${n > 1 ? " ×" + n : ""}`;
@@ -34,15 +52,31 @@ export function formatMergedNotification(items) {
   return `<loomr> ${all.length} threads evidence ready: ${all.map(part).join(" · ")} · loomr show <T>`;
 }
 
-// Threads that are verified or retired in the feed log. feed.js imports this module, so feed.js is loaded lazily here
-// (no import cycle at module load). Fails open: a missing or unreadable log settles nothing.
-export async function settledThreads(file) {
-  try {
-    if (!existsSync(file)) return new Set();
-    const { readEvents, foldThreads } = await import("./feed.js");
-    return new Set(foldThreads(await readEvents(file)).filter((t) => t.verified || t.retired).map((t) => t.thread));
-  } catch { return new Set(); }
+// Evidence and blocked keep the latest text per thread; every distinct human answer is listed, none hides another.
+function formatMixed(items) {
+  const by = new Map();
+  for (const i of items) {
+    const kind = i.kind ?? "evidence", text = i.text ?? `evidence ready (${i.summary})`, k = [i.thread, kind, kind === "reply" ? text : ""].join("\0");
+    by.set(k, { thread: i.thread, text, n: (by.get(k)?.n ?? 0) + 1 });
+  }
+  const parts = [...by.values()], threads = new Set(parts.map((p) => p.thread));
+  const lines = parts.map(({ thread, text, n }) => `${thread} ${text}${n > 1 ? " ×" + n : ""}`);
+  return `<loomr> ${parts.length > 1 ? parts.length + " notices: " : ""}${lines.join(" | ")} · loomr show ${threads.size === 1 ? parts[0].thread : "<T>"}`;
 }
+
+// Thread snapshots by id. feed.js imports this module, so feed.js is loaded lazily here (no import cycle at module
+// load). Fails open: with a missing or unreadable log no notice is moot.
+export async function feedThreads(file) {
+  try {
+    if (!existsSync(file)) return new Map();
+    const { readEvents, foldThreads } = await import("./feed.js");
+    return new Map(foldThreads(await readEvents(file)).map((t) => [t.thread, t]));
+  } catch { return new Map(); }
+}
+
+// Nothing left to act on: the thread is retired, its evidence is verified, or its question is already answered.
+// A human's answer on a verified thread still stands.
+const moot = (t, kind = "evidence") => Boolean(t && (t.retired || (kind === "evidence" && t.verified) || (kind === "blocked" && !t.blocked_kind)));
 
 export async function flushNotifyQueue({ file, env = process.env, exec, now = Date.now(), maxWaitMs = 5 * 60 * 1000 } = {}) {
   const q = queuePath(file), claim = q + "." + process.pid + ".flushing";
@@ -50,9 +84,9 @@ export async function flushNotifyQueue({ file, env = process.env, exec, now = Da
   try { renameSync(q, claim); } catch { return { sent: 0, dropped: 0, pending: 0 }; } // claim the batch; new appends start a fresh file
   const items = readLines(claim), groups = new Map(), lives = new Map(), keep = [];
   let sent = 0, dropped = 0;
-  const settled = items.length ? await settledThreads(file) : new Set();
+  const threads = items.length ? await feedThreads(file) : new Map();
   for (const i of items) {
-    if (settled.has(i.thread)) { dropped++; continue; }
+    if (moot(threads.get(i.thread), i.kind)) { dropped++; continue; }
     const k = i.runtime + "\0" + i.to;
     if (!groups.has(k)) groups.set(k, []);
     groups.get(k).push(i);

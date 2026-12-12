@@ -1,6 +1,6 @@
 import { openSync, closeSync, readSync, writeSync, readFileSync, statSync, mkdirSync, existsSync, writeFileSync, renameSync, appendFileSync } from "node:fs";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
-import { enqueueNotification, serveAlive } from "./notify-queue.js";
+import { enqueueNotification, recordRawSend, serveAlive, wasRawSent } from "./notify-queue.js";
 import { pinArtifacts, hrefOf, clip, oneLine, buildOkr, markOf, isLive, isReady, isStale } from "../mods/spec01-panel/panel.js";
 
 export { pinArtifacts, hrefOf, clip };
@@ -560,6 +560,16 @@ export function parseArgv(args) {
 }
 
 const ROLE_CHOICES = { post: ["orchestrator", "human"], reply: ["worker", "orchestrator", "human"], withdraw: ["orchestrator", "human"], supersede: ["orchestrator", "human"], reparent: ["orchestrator", "human"] };
+// Who hears about a reply, besides the log: the orchestrator gets evidence, a human's answer and a worker's blocked; the
+// worker gets decisions. An orchestrator that is the thread's own terminal already got the human's answer as raw text.
+function routeReply({ kind, role, target, body, summary, blockedKind }) {
+  const orch = target.dispatcher_terminal, short = clip(summary || body, 80);
+  if (kind === "evidence" && orch) return { kind, to: orch, summary: short, text: `evidence ready (${short})` };
+  if (kind === "reply" && role === "human" && orch && orch !== target.terminal) return { kind, to: orch, summary: short, text: `human answered (${short})` };
+  if (kind === "blocked" && role !== "orchestrator" && orch) return { kind, to: orch, summary: short, text: `BLOCKED:${blockedKind} (${short})` };
+  if (kind === "decision" && target.terminal) return { kind, to: target.terminal, runtime: target.runtime, text: `decision: ${clip(body, 120)}` };
+  return null;
+}
 const REPLY_KINDS = ["progress", "evidence", "decision", "blocked", "reply"];
 const textArg = async (v, stdin) => (v === "-" ? await stdin() : v ?? null);
 const parseExit = (v) => (v === undefined ? null : /^-?\d+$/.test(v) ? Number(v) : usage("--exit must be an integer"));
@@ -686,6 +696,12 @@ export async function run(argv, deps = {}) {
     for (const t of targets) results.push(await retireOne(t, { exec, env, ...opts, record: (x, body) => write(() => ({ kind: "progress", role: "system", thread: x.thread, repo: x.repo, body })) }));
     return { results, retireLine, text: results.filter((r) => r.action !== "skip" && r.action !== "nothing").map(retireLine).join("\n") };
   };
+  // Says whether the worker has the human's answer; "already sent" needs the receipt of a raw send, a live worker is not enough.
+  const workerGotIt = async (t, text, rt, live) => {
+    if (t.terminal && wasRawSent(file, t.terminal, text)) return `already sent to ${t.terminal}, no need to relay`;
+    const up = t.terminal && (t.runtime === rt.name ? live : await makeRuntime(t.runtime, { env, exec }).liveStatus()).has(t.terminal);
+    return up ? `recorded only, not sent to ${t.terminal}` : "recorded only, no live worker";
+  };
   const signed = (ev, done) => { if (v.file !== undefined && ev.exit) throw new Exit(1, `${ev.summary}, not ${ev.head} (${v.file}); recorded ${done.out.trim()}`); return done; };
 
   if (command === "search") {
@@ -761,19 +777,19 @@ export async function run(argv, deps = {}) {
     const clock = !written.duplicate && target && env.FEED_THREAD === target.thread ? workerClockLine(target, now, prevUpdated) : null;
     const tail = clock ? clock + "\n" : "";
     if (!written.duplicate && target && env.LOOM_NO_NOTIFY !== "1") {
-      const [to, rtName, msg] = v.kind === "evidence" && target.dispatcher_terminal
-        ? [target.dispatcher_terminal, null, `<loomr> ${target.thread} evidence ready (${clip(evidence?.summary || body, 80)}) · loomr show ${target.thread}`]
-        : v.kind === "decision" && target.terminal ? [target.terminal, target.runtime, `<loomr> ${target.thread} decision: ${clip(body, 120)} · loomr show ${target.thread}`] : [];
-      if (to && to !== terminal) {
+      const note = routeReply({ kind: v.kind, role, target, body, summary: evidence?.summary, blockedKind: v["blocked-kind"] });
+      if (note && note.to !== terminal) {
         try {
-          const rt = makeRuntime(rtName ?? runtimeOf(to), { env, exec }), live = await rt.liveStatus();
-          if (live.has(to)) {
-            // Interrupt-free: an orchestrator mid-turn gets the evidence later, merged, from serve's flush (cli/notify-queue.js).
-            if (v.kind === "evidence" && live.get(to) === "working" && serveAlive(file)) {
-              enqueueNotification(file, { to, runtime: rt.name, thread: target.thread, summary: clip(evidence?.summary || body, 80), msg });
-              return { code: 0, out: done.out + `queued ${to} (working)\n` + tail };
+          const rt = makeRuntime(note.runtime ?? runtimeOf(note.to), { env, exec }), live = await rt.liveStatus();
+          if (live.has(note.to)) {
+            if (note.kind === "reply") note.text += " · " + await workerGotIt(target, body, rt, live);
+            const msg = `<loomr> ${target.thread} ${note.text} · loomr show ${target.thread}`;
+            // Interrupt-free: an orchestrator mid-turn gets its copy later, merged, from serve's flush (cli/notify-queue.js).
+            if (note.kind !== "decision" && live.get(note.to) === "working" && serveAlive(file)) {
+              enqueueNotification(file, { to: note.to, runtime: rt.name, thread: target.thread, kind: note.kind, summary: note.summary, text: note.text, msg });
+              return { code: 0, out: done.out + `queued ${note.to} (working)\n` + tail };
             }
-            if ((await rt.send(to, msg)).ok) return { code: 0, out: done.out + `notified ${to}\n` + tail };
+            if ((await rt.send(note.to, msg)).ok) return { code: 0, out: done.out + `notified ${note.to}\n` + tail };
           }
         } catch {}
       }
@@ -841,6 +857,7 @@ export async function run(argv, deps = {}) {
     if (!v.raw && !guardMod.ENVELOPE.test(text)) throw new Exit(2, "refused: agent-to-agent message must start with <hc> or <loomr> (pass --raw for raw input)");
     const name = pickRuntime(target, v.runtime), sent = await makeRuntime(name, { env, exec }).send(target, text);
     if (!sent.ok) throw new Exit(1, `send to ${name} ${target} failed: ${sent.note}`);
+    if (v.raw) recordRawSend(file, target, text);
     let logged = "";
     if (!v.raw) {
       const bound = sortThreads(foldThreads(await readEvents(file)).filter((t) => !t.retired && t.terminal === target))[0];
