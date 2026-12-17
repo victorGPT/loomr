@@ -14,9 +14,9 @@ import { createScroller } from "./scroll.js";
 import { formatQuotePayload, hhmm, messageQuote, selectionQuote } from "./quote.js";
 
 const AGENTS = ["claude", "agy"];
-const ORCH_LINK = { working: ["green pulse", "Working"], blocked: ["red", "Blocked"], done: ["green", "Live"], idle: ["green", "Live"] };
+const ORCH_LINK = { working: ["green pulse", "Working"], blocked: ["red", "Blocked"], done: ["amber", "Idle"], idle: ["amber", "Idle"] };
 const ORCH_STALE = ["pulse", "Retrying"];
-const LINK = { open: ["green", "Connected"], connecting: ["pulse", "Connecting"], error: ["red", "Reconnecting"], idle: ["hollow", "Offline"] };
+const LINK = { open: ["amber", "Connected"], connecting: ["pulse", "Connecting"], error: ["red", "Reconnecting"], idle: ["hollow", "Offline"] };
 // The composer grows with its text up to about five lines, then scrolls inside (keep in step with max-h on the textarea).
 const COMPOSER_MAX_PX = 132;
 

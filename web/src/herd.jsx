@@ -11,10 +11,10 @@ import { LOCAL } from "./tree.js";
 import { Evidence } from "./work.jsx";
 
 const ASK = { awaiting_approval: "Approval", needs_input: "Needs input" };
-const LED_LABEL = { blocked: "Blocked", busy: "Running", ok: "Idle", idle: "Idle" };
+const LED_LABEL = { blocked: "Blocked", busy: "Running", idle: "Idle", offline: "Offline" };
 export const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export { agentOf, isShell };
-export const termLed = (t, byId) => (byId.get(t.thread)?.status?.startsWith("BLOCKED") || t.status === "blocked" ? "blocked" : t.status === "working" ? "busy" : t.status === "done" ? "ok" : "idle");
+export const termLed = (t, byId) => (byId.get(t.thread)?.status?.startsWith("BLOCKED") || t.status === "blocked" ? "blocked" : t.status === "working" ? "busy" : "idle");
 
 export const Brand = (props) => (
   <div class={cn("flex h-9 min-w-0 shrink-0 items-center gap-[9px] px-2", props.class)}>
@@ -83,8 +83,7 @@ export function Sidebar(props) {
   const orchIds = createMemo(() => new Set([...tree.spaces().values()].flatMap((s) => s.orchs.map((o) => o.id))));
   const hidden = () => tree.terms().filter(isShell).length;
   const herdr = () => chatMode(props.orch) === "herdr";
-  const chatLed = () => (herdr() ? (props.orch.status === "working" ? "busy" : props.orch.status === "blocked" ? "blocked" : "ok")
-    : props.chat.waiting ? "busy" : props.chat.link === "open" ? "ok" : props.chat.link === "error" ? "blocked" : "idle");
+  const chatLed = () => (herdr() ? termLed({ status: props.orch.status }, byId()) : props.chat.waiting ? "busy" : props.chat.link === "error" ? "blocked" : "idle");
   const waiting = (rows) => new Set(rows.map((x) => needKey(x.t, byId())).filter(Boolean)).size;
   const on = (id) => tree.current() === id;
   const here = (id) => (on(id) ? "true" : undefined);
@@ -311,12 +310,13 @@ export function WorkerView(props) {
   let view;
   const threads = () => props.data?.threads ?? [];
   const offline = () => Boolean(props.thread);
-  const term = createMemo(() => (offline() ? null : (props.data?.terminals ?? []).find((t) => t.address === props.id)) ?? { address: props.id });
+  const live = createMemo(() => (offline() ? null : (props.data?.terminals ?? []).find((t) => t.address === props.id)));
+  const term = createMemo(() => live() ?? { address: props.id });
   const th = createMemo(() => (offline() ? threads().find((t) => t.thread === props.thread) : threads().find((t) => t.thread === term().thread) ?? threads().find((t) => t.terminal === props.id)));
   const events = createMemo(() => (th() ? props.data.events[th().thread] ?? [] : []));
   const intent = createMemo(() => events().find((e) => e.kind === "intent"));
   const open = createMemo(() => (th()?.status.startsWith("BLOCKED") ? events().findLast((e) => e.kind === "blocked") : null));
-  const led = () => (offline() ? "idle" : termLed({ ...term(), thread: th()?.thread }, new Map(threads().map((t) => [t.thread, t]))));
+  const led = () => (live() ? termLed({ ...live(), thread: th()?.thread }, new Map(threads().map((t) => [t.thread, t]))) : "offline");
   let seen = { id: null, n: 0 };
   // Another worker opens at its goal; a new event on this one glides down to it.
   createEffect(() => [props.id, events().length], ([id, n]) => {
@@ -338,7 +338,7 @@ export function WorkerView(props) {
           <span class="min-w-0 truncate text-[13px] text-ink-3">{name()}</span>
           <Show when={term().agent}><span class="hidden shrink-0 text-[12px] text-ink-3 sm:inline">· {agentOf(term().agent)}</span></Show>
         </div>
-        <span class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[12px] font-[560] text-ink-2"><Dot led={led()} />{offline() ? "Offline" : LED_LABEL[led()]}</span>
+        <span class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[12px] font-[560] text-ink-2"><Dot led={led()} />{LED_LABEL[led()]}</span>
         <Show when={!offline()}><button type="button" onClick={() => props.act.term(props.id)} class="ghost h-8 max-lg:h-10"><SquareTerminal />Terminal</button></Show>
       </div>
 
@@ -347,7 +347,7 @@ export function WorkerView(props) {
           <Show when={th()} fallback={
             <div data-process class="flex min-w-0 flex-col gap-4">
               <div class="flex min-w-0 flex-col gap-1.5">
-                <div class="kick"><Dot led={termLed(term(), new Map())} /><b>{term().state ?? "live"}</b><span class="sep">·</span><span>Process</span></div>
+                <div class="kick"><Dot led={led()} /><b>{live()?.state ?? "offline"}</b><span class="sep">·</span><span>Process</span></div>
                 <h2 class="min-w-0 truncate text-[18px] leading-snug font-[640] tracking-[-0.01em] text-ink">{term().name || term().address}</h2>
               </div>
               <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-2 rounded-xl bg-fill px-4 py-3.5 text-[13px]">

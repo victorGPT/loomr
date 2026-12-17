@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
 import { bareName, byline, orchNames, roleName } from "../web/src/orch.js";
 import { countNeeds, currentRow, isLive, leadsOf, needsOf, orchOnly, pickSpace, placeOf, readOrchMode, readSide, rowLabel, spaceOpen, spacesOf, writeOrchMode, writeSide } from "../web/src/rail.js";
 
@@ -243,4 +244,42 @@ test("spacesOf: a workspace's label is the Herdr name its Leads (else sessions) 
   const s = spacesOf(terms, [{ terminal: "t2zq", repo: "roubao", workspace: "Software factory", guarded: true }, { terminal: "late", repo: "delta", workspace: "Delta Lab", guarded: true }]);
   expect([...s.values()].map((x) => [x.repo, x.workspace])).toEqual([["roubao", "Software factory"], ["delta", "Delta Lab"], ["beta", null], ["gamma", "软件工厂"]]);
   expect(orchOnly(s).get("roubao").workspace).toBe("Software factory");
+});
+
+// The LED rules live in .jsx modules bun test cannot load, so each const is read from its source and evaluated as it stands.
+const webSrc = (p) => readFileSync(new URL("../web/src/" + p, import.meta.url), "utf8");
+const constOf = (src, name, scope = {}) => {
+  const m = src.match(new RegExp("^\\s*(?:export )?const " + name + " = ([\\s\\S]+?);$", "m"));
+  if (!m) throw new Error("no const " + name);
+  return new Function(...Object.keys(scope), "return (" + m[1] + ")")(...Object.values(scope));
+};
+const LIVE_NOT_WORKING = ["done", "idle", "unauthenticated", "starting", null, undefined];
+
+test("agent LEDs are a strict traffic light: green only while working, red when blocked, amber for every other live status, hollow only offline", () => {
+  const bits = webSrc("bits.jsx"), herd = webSrc("herd.jsx");
+  const STATUS = constOf(bits, "STATUS"), termLed = constOf(herd, "termLed"), LABEL = constOf(herd, "LED_LABEL");
+  expect(bits).toMatch(/export const Dot = .*data-led=\{props\.led\} class=\{cn\("dot", STATUS\[props\.led\]/);
+  expect(STATUS).toEqual({ blocked: "red", working: "green", busy: "green", idle: "amber", ok: "amber", done: "amber", offline: "hollow" });
+  const byId = new Map([["ASK", { status: "BLOCKED:awaiting_approval" }], ["RUN", { status: "LIVE:t1" }]]);
+  const look = (t) => { const led = termLed(t, byId); return [led, STATUS[led], LABEL[led]]; };
+  expect(look({ status: "working" })).toEqual(["busy", "green", "Running"]);
+  expect(look({ status: "working", thread: "RUN" })).toEqual(["busy", "green", "Running"]);
+  for (const status of LIVE_NOT_WORKING) for (const thread of [undefined, "RUN"]) expect([status, ...look({ status, thread })]).toEqual([status, "idle", "amber", "Idle"]);
+  for (const t of [{ status: "blocked" }, { status: "working", thread: "ASK" }, { status: "done", thread: "ASK" }]) expect(look(t)).toEqual(["blocked", "red", "Blocked"]);
+  expect(LABEL.offline).toBe("Offline");
+});
+
+test("the active Lead's rail LED and the Chat header agree: green only on a turn in progress, red on blocked or a lost link, else amber", () => {
+  const herd = webSrc("herd.jsx"), chat = webSrc("chat.jsx");
+  const STATUS = constOf(webSrc("bits.jsx"), "STATUS"), termLed = constOf(herd, "termLed"), ORCH_LINK = constOf(chat, "ORCH_LINK"), LINK = constOf(chat, "LINK");
+  const rail = (herdr, props) => STATUS[constOf(herd, "chatLed", { herdr: () => herdr, props, termLed, byId: () => new Map() })()];
+  const lead = (status) => [rail(true, { orch: { status } }), ...(ORCH_LINK[status] ?? ORCH_LINK.idle)];
+  expect(lead("working")).toEqual(["green", "green pulse", "Working"]);
+  expect(lead("blocked")).toEqual(["red", "red", "Blocked"]);
+  for (const status of LIVE_NOT_WORKING) expect([status, ...lead(status)]).toEqual([status, "amber", "amber", "Idle"]);
+  const direct = (link, waiting = false) => rail(false, { chat: { link, waiting } });
+  expect(["open", "connecting", "idle", "error"].map((l) => direct(l))).toEqual(["amber", "amber", "amber", "red"]);
+  expect(direct("open", true)).toBe("green");
+  expect([LINK.open, LINK.error[0]]).toEqual([["amber", "Connected"], "red"]);
+  expect(Object.values(LINK).flat().join(" ")).not.toContain("green");
 });

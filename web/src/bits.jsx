@@ -175,5 +175,6 @@ export const Empty = (props) => (
   </div>
 );
 
-const STATUS = { blocked: "red", working: "green", ok: "green", busy: "green", done: "", idle: "hollow" };
+// A strict traffic light: green is an agent at work and nothing else, amber any other live one, hollow a terminal that is gone.
+const STATUS = { blocked: "red", working: "green", busy: "green", idle: "amber", ok: "amber", done: "amber", offline: "hollow" };
 export const Dot = (props) => <span data-led={props.led} class={cn("dot", STATUS[props.led] ?? "", props.class)} />;

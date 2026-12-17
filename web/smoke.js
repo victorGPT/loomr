@@ -667,6 +667,10 @@ const swipe = async (p, dx) => {
   await cdp.send("Input.synthesizeScrollGesture", { x: Math.round(b.x + b.width / 2), y: Math.round(b.y + b.height - 80), xDistance: dx, yDistance: 0, gestureSourceType: "touch", speed: 900 });
   await cdp.detach();
 };
+// The colour each rail row's LED wears, by terminal; and the Chat header's light with its word.
+const LIGHT = ["red", "green", "amber", "hollow"];
+const railLights = (rail) => rail.locator("[data-led]").evaluateAll((els, L) => Object.fromEntries(els.map((e) => [(e.closest("[data-orch-row]")?.dataset.orchRow ?? e.closest("[data-terminal]").dataset.terminal), L.filter((c) => e.classList.contains(c)).join("+")])), LIGHT);
+const chatLight = (pane) => pane.locator("[data-chat-status]").evaluate((e, L) => L.filter((c) => e.querySelector(".dot").classList.contains(c)).join("+") + " " + e.textContent.trim(), LIGHT);
 // The Lead mode desk: its page, rail and what they read.
 const leadDesk = async () => {
   const om = await open({ url: baseOrch, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
@@ -747,7 +751,14 @@ scenes.desk = async () => {
     if (raw.length) throw new Error("raw terminal ids in the chat header / placeholder: " + raw.join(","));
     if (await chatPane.getByRole("radiogroup", { name: "Lead agent" }).count()) throw new Error("claude|agy switch still shown");
     if (await chatPane.getByRole("button", { name: "New" }).count()) throw new Error("New session button still shown");
-    if ((await chatPane.locator("[data-chat-status]").innerText()).trim() !== "Live") throw new Error("status should read Live for an idle orchestrator");
+    same(await chatLight(chatPane), "amber Idle", "the header of an idle Lead");
+  });
+  await step("rail LEDs are a strict traffic light: green only on a working terminal, amber on done / idle / no status, red on a blocked terminal or thread", async () => {
+    const want = { t1: "amber", t9: "green", t8: "amber", t6: "red", t7: "red", t2: "green", t2qm: "amber", t11: "amber", t4: "amber" }; // t7 is done, its thread waits for the human
+    const rail = page.locator('aside[aria-label="Projects and live terminals"]');
+    same(await railLights(rail), want, "the rail's LEDs");
+    const green = await rail.locator(".dot.green[data-led]").evaluateAll((els) => els.map((e) => e.closest("[data-terminal]").dataset.terminal).sort());
+    same(green, HC.terminals.filter((t) => t.status === "working").map((t) => t.address).sort(), "the green LEDs");
   });
   await step("left rail is human-only: Lead (no 1v1) · agy, active t1 not repeated, its workers nest under it, sessions apart, no raw tXXX as visible text", async () => {
     const rail = page.locator('aside[aria-label="Projects and live terminals"]'), orchRow = rail.locator("[data-orchestrator]");
@@ -980,7 +991,7 @@ scenes.desk = async () => {
     await page.locator('[data-chat-mode="herdr"][data-orch="t2"]').waitFor();
     await chatPane.getByText("t2 的独立会话").waitFor();
     if (await chatPane.getByText("O-WEB 现在进展怎么样？").count()) throw new Error("t1's rows still shown on t2");
-    if ((await chatPane.locator("[data-chat-status]").innerText()).trim() !== "Working") throw new Error("t2 should read Working");
+    same(await chatLight(chatPane), "green Working", "the header of a working session");
     if ((await page.evaluate(() => localStorage.getItem("loomr.orch.alpha"))) !== "t2") throw new Error("pick not remembered");
     if ((await page.getByLabel("Message Session · claude").getAttribute("placeholder")) !== "Message Session · claude…") throw new Error("t2 placeholder");
     await chatPane.getByRole("radio", { name: "Lead · agy" }).click();
@@ -1837,6 +1848,7 @@ scenes.threads = async () => {
     if ((await gone.locator("[data-goal] h2").innerText()).trim() !== "HTTP API 契约回归") throw new Error("the past @t3 opened another thread: " + (await gone.locator("[data-goal] h2").innerText()));
     if (!(await gone.locator("[data-goal]").innerText()).includes("WEB-API")) throw new Error("the past worker view does not name WEB-API");
     if (!(await gone.locator('ol[aria-label="Timeline"] [data-kind="evidence"]').count())) throw new Error("the past worker view has no Timeline evidence");
+    same(await gone.locator("[data-led]").evaluateAll((els) => els.map((e) => e.className + " " + e.parentElement.innerText.trim())), ["dot hollow Offline"], "a gone terminal's LED");
     if (await gone.getByRole("button", { name: "Terminal" }).count()) throw new Error("an offline worker must not offer a live Terminal");
     if (await gone.locator("textarea, [data-cbox]").count()) throw new Error("an offline worker must not offer a composer");
     if (!/no longer live/.test(await gone.locator("[data-offline-note]").innerText())) throw new Error("the offline worker view does not say it is read-only");
@@ -2345,7 +2357,7 @@ scenes.phoneBar = async () => {
 
 scenes.offline = async () => {
   asked();
-  await step("a failing modfeed poll keeps the conversation: no 'Herdr feed unavailable' under it, a quiet Retrying status, Live again after", async () => {
+  await step("a failing modfeed poll keeps the conversation: no 'Herdr feed unavailable' under it, a quiet Retrying status, Idle again after", async () => {
     const p = await open({ viewport: { width: 1440, height: 900 }, colorScheme: "light" }), pane = p.locator('section[aria-label="Lead chat"]');
     await p.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
     await pane.getByText("收到：截图前最后确认一下？").waitFor();
@@ -2356,8 +2368,28 @@ scenes.offline = async () => {
       if (!(await pane.getByText("收到：截图前最后确认一下？").isVisible())) throw new Error("conversation dropped on a failed poll");
       if (!(await pane.locator("[data-chat-status]").getAttribute("title"))?.includes("timed out")) throw new Error("status title lacks the error");
     } finally { feedDown = null; }
-    await pane.locator("[data-chat-status]", { hasText: /Live|Working/ }).waitFor({ timeout: 8000 });
+    await pane.locator("[data-chat-status]", { hasText: /Idle|Working/ }).waitFor({ timeout: 8000 });
     await p.context().close();
+  });
+  await step("the active Lead's rail LED and the Chat header follow its status together; a viewed terminal that dies turns hollow and reads Offline", async () => {
+    const p = await open({ url: baseOrch, viewport: { width: 1440, height: 900 }, colorScheme: "light" }), pane = p.locator('section[aria-label="Lead chat"]');
+    const rail = p.locator('aside[aria-label="Projects and live terminals"]');
+    try {
+      await p.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
+      for (const [status, tone, word] of [["working", "green", "Working"], ["done", "amber", "Idle"], ["blocked", "red", "Blocked"], ["unauthenticated", "amber", "Idle"]]) {
+        HC_ORCH.terminals = HC.terminals.map((t) => (t.address === "t1" ? { ...t, status } : t));
+        await pane.locator("[data-chat-status]", { hasText: word }).waitFor({ timeout: 8000 });
+        await rail.locator('[data-orch-row="t1"] .dot.' + tone).waitFor({ timeout: 8000 });
+        same(await chatLight(pane), tone + " " + word, "the header of a Lead that is " + status);
+      }
+      await rail.locator('[data-terminal="t11"]').click();
+      const w = p.locator('section[data-worker="t11"]');
+      await w.locator("[data-process] .dot.amber").waitFor();
+      same(await w.locator("[data-led]").evaluateAll((els) => els.map((e) => e.dataset.led)), ["idle", "idle"], "a live idle session's LEDs");
+      HC_ORCH.terminals = HC.terminals.filter((t) => t.address !== "t11");
+      await w.getByText("Offline", { exact: true }).waitFor({ timeout: 8000 });
+      same(await w.locator(".dot.hollow[data-led]").count(), 2, "hollow LEDs of a dead terminal");
+    } finally { HC_ORCH.terminals = HC.terminals; await p.context().close(); }
   });
 
   const local = await open({ url: baseLocal, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
@@ -2366,6 +2398,8 @@ scenes.offline = async () => {
     await local.getByRole("radiogroup", { name: "Lead agent" }).waitFor();
     await local.getByRole("button", { name: "New" }).waitFor();
     await local.getByText("O-WEB 进展").waitFor();
+    await local.locator("[data-chat-status]", { hasText: "Connected" }).waitFor();
+    same(await chatLight(local), "amber Connected", "the header of a direct chat at rest");
     if (await local.getByRole("radiogroup", { name: "Live agents" }).count()) throw new Error("orchestrator capsules shown without one");
     const before = sends.length;
     await local.getByLabel("Ask Lead").fill("回退模式还在吗？");
