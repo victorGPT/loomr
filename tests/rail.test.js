@@ -1,7 +1,8 @@
 import { expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
+import { LED_COLOR, leadState, taskStatus, terminalState } from "../mods/spec01-panel/panel.js";
 import { bareName, byline, orchNames, roleName } from "../web/src/orch.js";
-import { countNeeds, currentRow, isLive, leadsOf, needsOf, orchOnly, pickSpace, placeOf, readOrchMode, readSide, rowLabel, spaceOpen, spacesOf, writeOrchMode, writeSide } from "../web/src/rail.js";
+import { countNeeds, currentRow, isLive, leadsOf, needKey, needsOf, orchOnly, pickSpace, placeOf, readOrchMode, readSide, rowLabel, spaceOpen, spacesOf, writeOrchMode, writeSide } from "../web/src/rail.js";
 
 const T = [
   { address: "t237", agent: "antigravity" },
@@ -246,40 +247,49 @@ test("spacesOf: a workspace's label is the Herdr name its Leads (else sessions) 
   expect(orchOnly(s).get("roubao").workspace).toBe("Software factory");
 });
 
-// The LED rules live in .jsx modules bun test cannot load, so each const is read from its source and evaluated as it stands.
+// What each light means is mods/spec01-panel/panel.js's to say; the .jsx modules bun test cannot load are read for the wiring.
 const webSrc = (p) => readFileSync(new URL("../web/src/" + p, import.meta.url), "utf8");
-const constOf = (src, name, scope = {}) => {
-  const m = src.match(new RegExp("^\\s*(?:export )?const " + name + " = ([\\s\\S]+?);$", "m"));
-  if (!m) throw new Error("no const " + name);
-  return new Function(...Object.keys(scope), "return (" + m[1] + ")")(...Object.values(scope));
-};
 const LIVE_NOT_WORKING = ["done", "idle", "unauthenticated", "starting", null, undefined];
+const look = (term, thread) => { const st = terminalState(term, thread); return [st.tone, LED_COLOR[st.tone], st.label]; };
 
 test("agent LEDs are a strict traffic light: green only while working, red when blocked, amber for every other live status, hollow only offline", () => {
-  const bits = webSrc("bits.jsx"), herd = webSrc("herd.jsx");
-  const STATUS = constOf(bits, "STATUS"), termLed = constOf(herd, "termLed"), LABEL = constOf(herd, "LED_LABEL");
-  expect(bits).toMatch(/export const Dot = .*data-led=\{props\.led\} class=\{cn\("dot", STATUS\[props\.led\]/);
-  expect(STATUS).toEqual({ blocked: "red", working: "green", busy: "green", idle: "amber", ok: "amber", done: "amber", offline: "hollow" });
-  const byId = new Map([["ASK", { status: "BLOCKED:awaiting_approval" }], ["RUN", { status: "LIVE:t1" }]]);
-  const look = (t) => { const led = termLed(t, byId); return [led, STATUS[led], LABEL[led]]; };
-  expect(look({ status: "working" })).toEqual(["busy", "green", "Running"]);
-  expect(look({ status: "working", thread: "RUN" })).toEqual(["busy", "green", "Running"]);
-  for (const status of LIVE_NOT_WORKING) for (const thread of [undefined, "RUN"]) expect([status, ...look({ status, thread })]).toEqual([status, "idle", "amber", "Idle"]);
-  for (const t of [{ status: "blocked" }, { status: "working", thread: "ASK" }, { status: "done", thread: "ASK" }]) expect(look(t)).toEqual(["blocked", "red", "Blocked"]);
-  expect(LABEL.offline).toBe("Offline");
+  expect(LED_COLOR).toEqual({ blocked: "red", working: "green", unverified: "amber", idle: "amber", offline: "hollow" });
+  const ask = { status: "BLOCKED:awaiting_approval" }, run = { status: "LIVE:t1" };
+  for (const th of [undefined, run]) {
+    expect(look({ status: "working" }, th)).toEqual(["working", "green", "Working"]);
+    for (const status of LIVE_NOT_WORKING) expect([status, ...look({ status }, th)]).toEqual([status, "idle", "amber", "Idle"]);
+    for (const status of ["blocked", "error"]) expect(look({ status }, th)).toEqual(["blocked", "red", "Blocked"]);
+  }
+  for (const status of ["working", "done", null]) expect(look({ status }, ask)).toEqual(["blocked", "red", "Blocked"]);
+  expect(look(null, ask)).toEqual(["offline", "hollow", "Offline"]);
 });
 
-test("the active Lead's rail LED and the Chat header agree: green only on a turn in progress, red on blocked or a lost link, else amber", () => {
-  const herd = webSrc("herd.jsx"), chat = webSrc("chat.jsx");
-  const STATUS = constOf(webSrc("bits.jsx"), "STATUS"), termLed = constOf(herd, "termLed"), ORCH_LINK = constOf(chat, "ORCH_LINK"), LINK = constOf(chat, "LINK");
-  const rail = (herdr, props) => STATUS[constOf(herd, "chatLed", { herdr: () => herdr, props, termLed, byId: () => new Map() })()];
-  const lead = (status) => [rail(true, { orch: { status } }), ...(ORCH_LINK[status] ?? ORCH_LINK.idle)];
-  expect(lead("working")).toEqual(["green", "green pulse", "Working"]);
-  expect(lead("blocked")).toEqual(["red", "red", "Blocked"]);
-  for (const status of LIVE_NOT_WORKING) expect([status, ...lead(status)]).toEqual([status, "amber", "amber", "Idle"]);
-  const direct = (link, waiting = false) => rail(false, { chat: { link, waiting } });
-  expect(["open", "connecting", "idle", "error"].map((l) => direct(l))).toEqual(["amber", "amber", "amber", "red"]);
+test("the rail's LED and its thread's badge agree for every status, and a red LED is what the rail counts as a need", () => {
+  for (const s of ["working", "blocked", "error", ...LIVE_NOT_WORKING]) for (const status of ["LIVE:t1", "BLOCKED:needs_input"]) {
+    const th = { thread: "X", status, terminal: "t1", terminal_status: s, verified: false }, term = { address: "t1", thread: "X", status: s }, [, color] = look(term, th);
+    expect([s, status, color]).toEqual([s, status, LED_COLOR[taskStatus(th).tone]]);
+    expect([s, status, needKey(term, new Map([["X", th]])) !== null]).toEqual([s, status, color === "red"]);
+  }
+});
+
+test("the active Lead's rail LED and the Chat header share leadState: green only on a turn in progress, red on blocked or a lost link, hollow without a link, else amber", () => {
+  const led = (o) => LED_COLOR[leadState(o).tone], herdr = (status) => led({ mode: "herdr", status, link: "error", waiting: true });
+  expect(["working", "blocked", "error"].map(herdr)).toEqual(["green", "red", "red"]);
+  for (const status of LIVE_NOT_WORKING) expect([status, herdr(status)]).toEqual([status, "amber"]);
+  const direct = (link, waiting = false) => led({ mode: "local", link, waiting });
+  expect(["open", "connecting", "idle", "error"].map((l) => direct(l))).toEqual(["amber", "amber", "hollow", "red"]);
   expect(direct("open", true)).toBe("green");
-  expect([LINK.open, LINK.error[0]]).toEqual([["amber", "Connected"], "red"]);
-  expect(Object.values(LINK).flat().join(" ")).not.toContain("green");
+  expect(led({ mode: "loading" })).toBe("amber");
+});
+
+test("no web module keeps a copy of the LED colours or the status rules: every light is LED_COLOR of a panel.js state", () => {
+  const src = Object.fromEntries(readdirSync(new URL("../web/src/", import.meta.url)).filter((f) => /\.jsx?$/.test(f)).map((f) => [f, webSrc(f)]));
+  for (const [f, s] of Object.entries(src)) {
+    const code = s.replace(/^const TL_DOT = .*$/m, ""); // the Timeline's dot marks an event's kind, no agent's state
+    expect([f, code.match(/\b(?:blocked|working|busy|idle|done|unverified|offline): \[?["'](?:red|green|amber|hollow)|["'\x60](?:amber|green pulse|red pulse)\b/g)]).toEqual([f, null]);
+    expect([f, code.match(/terminal_status|startsWith\("(?:BLOCKED|LIVE)|\bstatus === "working"/g)]).toEqual([f, null]);
+  }
+  expect(src["bits.jsx"]).toMatch(/export const Dot = .*data-led=\{props\.led\} class=\{cn\("dot", LED_COLOR\[props\.led\]/);
+  for (const f of ["herd.jsx", "chat.jsx"]) expect(src[f]).toContain("leadState({ mode: ");
+  expect(src["herd.jsx"].match(/terminalState\(/g)).toHaveLength(2);
 });

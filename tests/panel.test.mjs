@@ -8,11 +8,12 @@ import {
   loadFeed, pendingOf, streamOf, streamCards, taskStatus, eventBodyText, evidenceUrl, isNoiseEvent, latestEventOf, historySlice, HISTORY_PAGE, HISTORY_STEP,
   deliverableGroups, GROUP_ROWS, FRESH_WINDOW_MS, freshCount, STATES, threadState, isWorking, isVerified, SNOOZE_1D_MS, SNOOZE_3D_MS, QUOTE_SHARED_KEY,
   snoozeFile, parseSnooze, pruneSnooze, setSnoozeEntry, nextSnoozeExpiry, snoozeLeft, quoteTextFor, sliceGroup,
-  plain, calmText, summaryOf, fullPostText, SUMMARY_CHARS, postsOf, handleOf, postByline, evidenceLine, foldHint, matches, replySteps, deliverReply, focusCommand, statusLed,
+  plain, calmText, summaryOf, fullPostText, SUMMARY_CHARS, postsOf, handleOf, postByline, evidenceLine, foldHint, matches, replySteps, deliverReply, focusCommand,
   ROLE_NAME, ROLE_TAG, scopeRepo, shownRepo, inScope, offScopeBlocked, choicesOf,
   pinArtifacts, hrefOf, openTarget,
   threadRepos, defaultScope, scopeChips, RECEIPT_MS, receiptOf, liveReceipt, blockedTag,
-  cardStatus, isCompactGroup, compactRow, COMPACT_GROUPS, terminalBlocked, rowTerminal, pastWorker,
+  cardStatus, isCompactGroup, compactRow, COMPACT_GROUPS, terminalBlocked, terminalAlert, rowTerminal, pastWorker,
+  LED_COLOR, TERMINAL_STATES, terminalState, leadState,
 } from "../mods/spec01-panel/panel.js";
 import { SKINS, inkOf, nativeTheme } from "../mods/spec01-kit/skins.js";
 import { fake, reset } from "./loomr/stub/herdr.mjs";
@@ -27,7 +28,7 @@ test("待决 holds exactly the BLOCKED threads, 动态 lists newest first", () =
   const threads = [snap("a", "OPEN"), snap("b", "BLOCKED:needs_input", { updated: "2026-12-07T02:00:00Z" }), snap("c", "BLOCKED:awaiting_approval"), snap("d", "LIVE:t1", { updated: "2026-12-07T01:00:00Z" })];
   assert.deepEqual(pendingOf(threads).map((t) => t.thread), ["b", "c"]);
   assert.deepEqual(streamOf(threads).map((t) => t.thread), ["b", "d", "a", "c"]);
-  assert.deepEqual(["BLOCKED:x", "LIVE:t1", "VERIFIED:abc", "STALE", "OPEN"].map((s) => statusLed(snap("x", s))), ["blocked", "working", "done", "unverified", "unverified"]);
+  assert.deepEqual(["BLOCKED:x", "LIVE:t1", "VERIFIED:abc", "STALE", "OPEN"].map((s) => taskStatus(snap("x", s, { terminal_status: s === "LIVE:t1" ? "working" : null })).tone), ["blocked", "working", "done", "unverified", "unverified"]);
 });
 
 test("card text drops markdown syntax: headings, emphasis, code ticks, quotes, list marks, links", () => {
@@ -539,7 +540,7 @@ const threads = [
   { thread: "P3", status: "BLOCKED:needs_input", repo: "roubao", title: "已延后项验证", updated: now, events: 1, terminal: "t2jz", worker: "w3", blocked_kind: "needs_input", blocked_reason: "明天再看", blocked_options: [], needs: [], needs_open: [], children: [], parent_thread: null, verified: false, retired: null, artifacts: [] },
   { thread: "O1", status: "OPEN", repo: "roubao", title: "官网上线", updated: now, events: 2, terminal: null, needs: [], needs_open: [], children: ["K2"], parent_thread: null, verified: false, retired: null, artifacts: [{ url: "https://roubao.ai/preview", label: "原型", thread: "O1", ts: now, explicit: true }] },
   { thread: "O2", status: "OPEN", repo: "roubao", title: "播放页优化", updated: ago(36), events: 2, terminal: null, needs: [], needs_open: [], children: [], parent_thread: null, verified: false, retired: null, artifacts: [] },
-  { thread: "K2", status: "LIVE:t2ky", repo: "roubao", title: "向量优化", updated: now, events: 3, terminal: "t2ky", needs: [], needs_open: [], children: [], parent_thread: "O1", verified: false, retired: null, artifacts: [] },
+  { thread: "K2", status: "LIVE:t2ky", repo: "roubao", title: "向量优化", updated: now, events: 3, terminal: "t2ky", terminal_status: "working", needs: [], needs_open: [], children: [], parent_thread: "O1", verified: false, retired: null, artifacts: [] },
   { thread: "K3", status: "LIVE:t2kz", repo: "roubao", title: "卡在终端权限确认框的 worker", updated: now, events: 1, terminal: "t2kz", terminal_status: "blocked", needs: [], needs_open: [], children: [], parent_thread: "O1", verified: false, retired: null, artifacts: [] },
   { thread: "LONG", status: "VERIFIED:abcdef1", repo: "roubao", title: "130 条历史分批展开验证", updated: now, events: 130, terminal: "t21y", needs: [], needs_open: [], children: [], parent_thread: null, verified: true, retired: null, artifacts: [] },
   { thread: "OLDV", status: "VERIFIED:1122334", repo: "roubao", title: "三天前更早成果验证", updated: ago(72), events: 1, terminal: null, needs: [], needs_open: [], children: [], parent_thread: null, verified: true, retired: null, artifacts: [] },
@@ -657,7 +658,8 @@ test("动态 one-task-one-card: active threads newest-first, no retired, latest 
   assert.equal(isNoiseEvent(noisyEvents.at(-2)), true);
   assert.equal(latestEventOf(noisyEvents).id, "n-ev");
   // Status light labels & evidence URL extraction.
-  assert.deepEqual(["LIVE:t1", "BLOCKED:needs_input", "VERIFIED:abc", "STALE", "OPEN"].map((s) => taskStatus(snap("x", s)).label), ["Live", "Blocked", "Verified", "Unverified", "Unverified"]);
+  assert.deepEqual(["LIVE:t1", "BLOCKED:needs_input", "VERIFIED:abc", "STALE", "OPEN"].map((s) => taskStatus(snap("x", s)).label), ["Unverified", "Blocked", "Verified", "Unverified", "Unverified"]);
+  assert.equal(taskStatus(snap("x", "LIVE:t1", { terminal_status: "working" })).label, "Live");
   assert.equal(evidenceUrl({ url: "https://a.example/1", summary: "see https://b.example" }), "https://a.example/1");
   assert.equal(evidenceUrl({ summary: "预览 https://b.example/x." }), "https://b.example/x");
   assert.equal(evidenceUrl({ cmd: "curl https://c.example/ok", summary: "ok" }), "https://c.example/ok");
@@ -799,7 +801,7 @@ test("Snooze 持久化辅助、到期自动回弹进 needsYou、非 BLOCKED 忽�
   const now = Date.parse("2026-12-09T12:00:00Z");
   const blk1 = snap("B1", "BLOCKED:awaiting_approval", { title: "决定 A", terminal: "t21" });
   const blk2 = snap("B2", "BLOCKED:needs_input", { title: "决定 B", terminal: "t22" });
-  const live = snap("L1", "LIVE:t9", { title: "恢复运行的任务", terminal: "t9" });
+  const live = snap("L1", "LIVE:t9", { terminal_status: "working", title: "恢复运行的任务", terminal: "t9" });
 
   // Snooze B1 for 1d, B2 for 3d; sorted by soonest expiry in snoozed.
   let map = setSnoozeEntry({}, "B2", now + SNOOZE_3D_MS);
@@ -898,7 +900,7 @@ test("Spec01Panel UI 回归：顶栏精简为 Inbox + Threads 两 Tab，支持 S
   assert.ok(src.includes("setShared(QUOTE_SHARED_KEY"));
 });
 
-test("Liveness: Live is hc's working; without a runtime status a live terminal counts until its worker hands in evidence", () => {
+test("Liveness: Live is an explicit working and nothing else; a live terminal with no status is Unverified, evidence or not", () => {
   const now = Date.parse("2026-12-09T12:00:00Z"), h = (n) => new Date(now - n * 3600e3).toISOString();
   const threads = [
     snap("WORKING", "LIVE:t3", { terminal: "t3", updated: h(9), delivered_at: h(9), terminal_status: "working" }),
@@ -912,8 +914,8 @@ test("Liveness: Live is hc's working; without a runtime status a live terminal c
     snap("GONE", "STALE", { terminal: "t9", updated: h(5) }),
   ];
   const g = deliverableGroups(threads, new Map(), { now });
-  assert.deepEqual(g.live.map((c) => c.thread.thread), ["NO-META", "WORKING"]);
-  assert.deepEqual(g.unverified.map((c) => c.thread.thread), ["IDLE-NO-EVIDENCE", "ERROR", "DONE-ST", "GONE", "NO-META-DELIVERED", "IDLE-DELIVERED"]);
+  assert.deepEqual(g.live.map((c) => c.thread.thread), ["WORKING"]);
+  assert.deepEqual(g.unverified.map((c) => c.thread.thread), ["IDLE-NO-EVIDENCE", "ERROR", "DONE-ST", "GONE", "NO-META-DELIVERED", "NO-META", "IDLE-DELIVERED"]);
   assert.deepEqual(g.verified.map((c) => c.thread.thread), ["IDLE-VERIFIED"], "a live idle terminal no longer hides a verified thread");
 });
 
@@ -925,16 +927,36 @@ test("Threads compact rows: Unverified, Verified and Snoozed fold to one line (t
   const delivered = { thread: snap("D", "LIVE:t1", { title: "Ship the page", updated: h(3), terminal: "t1", terminal_status: "idle", delivered_at: h(3) }) };
   assert.deepEqual(compactRow(delivered, "unverified", now), { title: "Ship the page", label: "Unverified", tone: "unverified", time: "3h", mark: null });
   const parked = { thread: snap("S", "BLOCKED:needs_input", { title: null, updated: h(1) }), snoozedUntil: now + 26 * 3600e3 };
-  assert.deepEqual(compactRow(parked, "snoozed", now), { title: "S", label: "in 1d 2h", tone: "idle", time: "in 1d 2h", mark: null });
+  assert.deepEqual(compactRow(parked, "snoozed", now), { title: "S", label: "in 1d 2h", tone: "offline", time: "in 1d 2h", mark: null });
   assert.deepEqual(compactRow({ thread: snap("O", "STALE", { updated: h(30) }) }, "unverified", now), { title: "O title", label: "Unverified", tone: "unverified", time: "1d", mark: null });
   assert.deepEqual(compactRow({ thread: snap("V", "VERIFIED:abc", { updated: h(80) }) }, "verified", now), { title: "V title", label: "Verified", tone: "done", time: "3d", mark: "✓" });
+});
+
+// The rail lights a terminal, the Threads tab its thread. Both read the one state machine, so the two lights are one colour.
+test("left == right: a terminal and the thread it runs wear the same LED for every status; a verified one swaps its amber for the ✓", () => {
+  const color = { working: "green", blocked: "red", error: "red" };
+  for (const s of ["working", "done", "idle", null, undefined, "unauthenticated", "starting", "blocked", "error"])
+    for (const status of ["LIVE:t9", "BLOCKED:needs_input", "BLOCKED:awaiting_approval"]) for (const delivered_at of [null, "2026-12-07T00:00:00Z"]) for (const verified of [false, true]) {
+      const t = snap("P", status, { terminal: "t9", terminal_status: s, delivered_at, verified }), name = JSON.stringify({ s, status, delivered_at, verified });
+      const want = status.startsWith("BLOCKED") ? "red" : color[s] ?? "amber", left = LED_COLOR[terminalState({ address: "t9", status: s }, t).tone], right = taskStatus(t);
+      assert.equal(left, want, name + " left");
+      if (verified && want === "amber") assert.deepEqual([right.tone, right.mark, LED_COLOR[right.tone]], ["done", "✓", undefined], name + " right");
+      else assert.equal(LED_COLOR[right.tone], want, name + " right");
+      assert.equal(right.tone === "working", terminalState({ status: s }, t).tone === "working", name + " green together");
+    }
+  for (const [tone, st] of Object.entries(TERMINAL_STATES)) assert.ok(st.tone === tone && Object.hasOwn(LED_COLOR, tone), tone);
+  for (const gone of [null, undefined]) assert.equal(terminalState(gone, snap("P", "BLOCKED:needs_input")), TERMINAL_STATES.offline);
+  for (const none of [null, undefined, {}]) assert.equal(isWorking(none), false);
+  assert.equal(leadState({ mode: "herdr", status: "working" }), TERMINAL_STATES.working);
 });
 
 test("terminal_status blocked: a worker stuck on a terminal prompt badges as a loud Blocked over its state, never a calm Live", () => {
   const stuck = snap("K", "LIVE:t9", { terminal: "t9", terminal_status: "blocked" });
   assert.deepEqual(taskStatus(stuck), { label: "Blocked", tone: "blocked", terminal: true });
-  for (const s of [null, "working"]) assert.deepEqual(taskStatus({ ...stuck, terminal_status: s }), STATES.live, String(s));
-  for (const s of ["idle", "done", "error"]) assert.deepEqual(taskStatus({ ...stuck, terminal_status: s }), STATES.unverified, s);
+  assert.deepEqual(taskStatus({ ...stuck, terminal_status: "error" }), taskStatus(stuck), "an errored terminal is as loud");
+  assert.deepEqual([stuck, { ...stuck, terminal_status: "error" }].map(terminalAlert), ["Terminal blocked: @t9 waits on a prompt", "Terminal error: @t9"]);
+  assert.deepEqual(taskStatus({ ...stuck, terminal_status: "working" }), STATES.live);
+  for (const s of [null, undefined, "idle", "done", "unauthenticated"]) assert.deepEqual(taskStatus({ ...stuck, terminal_status: s }), STATES.unverified, String(s));
   assert.deepEqual(taskStatus(snap("Q", "BLOCKED:needs_input", { terminal_status: "blocked" })), { label: "Blocked", tone: "blocked" }, "a thread-level ask stays the Inbox kind");
   assert.equal(terminalBlocked(stuck), true);
   assert.equal(terminalBlocked({ ...stuck, terminal_status: "working" }), false);
@@ -958,7 +980,7 @@ test("Spec01Panel source: non-Live cards render foldedRow until unfolded, a clic
   for (const s of ['"Quote"', "evidenceBar", "artifactLinks", "cleanBodyText", '"Unsnooze"', '"Withdraw"']) assert.ok(!row.includes(s), "row has no " + s);
   assert.ok(blk("toggleUnfold").includes("this.unfolded.delete(") && blk("toggleUnfold").includes("this.unfolded.add("));
   const badge = blk("statusBadge");
-  assert.ok(badge.includes("taskStatus(t)") && badge.includes("TERM_ALERT") && badge.includes("Terminal blocked"));
+  assert.ok(badge.includes("taskStatus(t)") && badge.includes("TERM_ALERT") && badge.includes("terminalAlert(t)"));
   assert.match(src, /const TERM_ALERT = "#[0-9a-f]{6}";/);
 });
 
@@ -980,7 +1002,7 @@ test("statusBadge: Live is a green dot pill on monochrome clean skins, in the we
     ];
     for (const [name, ink, green] of skins) {
       Object.assign(INK, ink);
-      const live = badge("LIVE:t1"), [led, label] = live.kids;
+      const live = badge("LIVE:t1", { terminal_status: "working" }), [led, label] = live.kids;
       assert.deepEqual([live._a.h, live._a.px, live._a.gap, live._a.rounded, live._a.bg], [20, 7, 5, 10, green + "16"], name + " pill");
       assert.deepEqual([led._a.size, "rounded_full" in led._a, led._a.bg], [6, true, green], name + " dot");
       assert.deepEqual([label._a.text_color, "font_medium" in label._a, label.kids[0]], [green, true, "Live"], name + " text");
@@ -1093,11 +1115,11 @@ test("exhaustive truth table from real events: three states, MECE, no Done; only
     const state = threadState(t), badge = taskStatus(t);
     assert.ok(Object.hasOwn(STATES, state), name);
     assert.ok(!OLD_WORDS.test(badge.label) && !OLD_WORDS.test(STATES[state].label), name + " " + badge.label);
-    const attested = evidence && verify === "pass", working = rt === "working" || (alive && rt === null && !evidence && !blocked);
+    const attested = evidence && verify === "pass", working = rt === "working";
     assert.equal(isVerified(t), attested, name + " only a passing verify naming the evidence head attests it");
     assert.equal(state, working ? "live" : attested ? "verified" : "unverified", name + " Live is working now, then Verified, else Unverified");
     assert.deepEqual(where, [blocked ? "needsYou" : state], name + " one group: the Inbox flag, else the state");
-    assert.equal(badge.label, blocked || rt === "blocked" ? "Blocked" : STATES[state].label, name);
+    assert.equal(badge.label, blocked || rt === "blocked" || rt === "error" ? "Blocked" : STATES[state].label, name);
   }
   assert.equal(rows, 7 * 2 * 4 * 2 * 2);
 });
@@ -1117,7 +1139,8 @@ test("Unverified colours: an amber dot on every Herdr skin and the web, set apar
   for (const a of ambers) { const hu = hue(hex(a)); assert.ok(hu >= 25 && hu <= 45, "web amber hue " + hu); }
   assert.ok(css.includes(".dot.amber { background: var(--amber); }"));
   const web = readFileSync(new URL("../web/src/work.jsx", import.meta.url), "utf8");
-  assert.ok(web.includes('unverified: "amber"'), "web maps tone unverified to the amber dot");
+  assert.equal(LED_COLOR.unverified, "amber");
+  assert.ok(web.includes("LED_COLOR[r().tone]") && web.includes("LED_COLOR[st().tone]"), "web draws a thread's dot from the canonical map");
   assert.ok(web.includes("mark={st().mark}"), "the card head takes the shared ✓");
   assert.ok(!/isVerified|startsWith\("VERIFIED"\)/.test(web), "web does not judge verified itself");
   const dir = await mkdtemp(join(tmpdir(), "spec01-panel-amber-"));
@@ -1145,6 +1168,8 @@ test("Unverified colours: an amber dot on every Herdr skin and the web, set apar
       assert.equal(textOf(byId(ok, "rowmark-V")), "✓", name);
       assert.equal(byId(ok, "rowmark-V")._a.text_color, INK.dim, name + ": ✓ stays grey");
       assert.ok(!bgs(ok).includes(INK.unverified), name + ": no amber on settled work");
+      const parked = panel.foldedRow({ thread: snap("V", "BLOCKED:needs_input"), event: null, count: 0, snoozedUntil: now + SNOOZE_1D_MS }, now, false, "snoozed");
+      assert.ok([INK.ledOff, INK.dim].includes(bgs(parked).find((c) => [INK.ledOff, INK.dim, INK.blocked, "offline"].includes(c))), name + ": a snoozed row's dot is off");
     }
   } finally { await rm(dir, { recursive: true, force: true }); }
 });

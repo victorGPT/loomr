@@ -4,6 +4,7 @@ import { Button, Dialog, Modal, ScrollArea, Select, cn } from "./ui.jsx";
 import { Markdown } from "./bits.jsx";
 import { CopyButton } from "./copy.jsx";
 import { ChatPending } from "./work.jsx";
+import { LED_COLOR, leadState } from "../../mods/spec01-panel/panel.js";
 import { mergeQuoteText } from "../../mods/loomr-flockbook/pure.js";
 import { ATTACH_MAX, PICS_SHOWN, attachError, bareName, chatMode, composing, imageCount, imagesLabel, orchAgent, orchKind, orchNames, orchNote, orchStale, picsOf, quietDetail, quietText, sharedKind, withPending, withoutPaths } from "./orch.js";
 import { createPrompts, loadSkills, uploadImage } from "./data.js";
@@ -14,9 +15,9 @@ import { createScroller } from "./scroll.js";
 import { formatQuotePayload, hhmm, messageQuote, selectionQuote } from "./quote.js";
 
 const AGENTS = ["claude", "agy"];
-const ORCH_LINK = { working: ["green pulse", "Working"], blocked: ["red", "Blocked"], done: ["amber", "Idle"], idle: ["amber", "Idle"] };
 const ORCH_STALE = ["pulse", "Retrying"];
-const LINK = { open: ["amber", "Connected"], connecting: ["pulse", "Connecting"], error: ["red", "Reconnecting"], idle: ["hollow", "Offline"] };
+// What the direct chat's link reads; its light, like a Herdr Lead's, is leadState's, the one the rail shows.
+const LINK_WORD = { open: "Connected", connecting: "Connecting", error: "Reconnecting", idle: "Offline" };
 // The composer grows with its text up to about five lines, then scrolls inside (keep in step with max-h on the textarea).
 const COMPOSER_MAX_PX = 132;
 
@@ -485,7 +486,7 @@ function CardRow(props) {
       </Match>
       <Match when={pending()}>
         <div data-row={r().k} data-state={sent() ? "sent" : "pending"} class="flex min-w-0 items-center gap-2 text-[12.5px] text-ink-3">
-          <span class={cn("dot", sent() ? "" : "green pulse")} /><span class="min-w-0 truncate">{sent() ? "Answer sent · waiting for the agent" : "Running · " + permLine(r()).title}</span>
+          <span class={cn("dot", !sent() && [LED_COLOR.working, "pulse"])} /><span class="min-w-0 truncate">{sent() ? "Answer sent · waiting for the agent" : "Running · " + permLine(r()).title}</span>
         </div>
       </Match>
       <Match when={r().k === "question"}>
@@ -586,7 +587,12 @@ export function Chat(props) {
   const cardRow = createMemo(() => cardRowId(rows(), orch.card));
   const cardHost = createMemo(() => cardRow() ?? (orch.card ? null : rows().filter((r) => r.k === "question" && isPending(r)).at(-1)?.id ?? null));
   const stale = () => herdr() && orchStale(orch, rows().length);
-  const link = createMemo(() => (stale() ? ORCH_STALE : herdr() ? ORCH_LINK[orch.status] ?? ORCH_LINK.idle : mode() === "loading" ? LINK.connecting : chat.waiting ? ["green pulse", "Thinking"] : LINK[chat.link] ?? LINK.idle));
+  const link = createMemo(() => {
+    if (stale()) return ORCH_STALE;
+    const st = leadState({ mode: mode(), status: orch.status, waiting: chat.waiting, link: chat.link }), working = st.tone === "working";
+    const at = mode() === "loading" ? "connecting" : chat.link, joining = !herdr() && !working && at === "connecting";
+    return [cn(LED_COLOR[st.tone], (working || joining) && "pulse"), herdr() ? st.label : working ? "Thinking" : LINK_WORD[at] ?? LINK_WORD.idle];
+  });
   const note = () => (herdr() ? orchNote(orch, rows().length) : mode() === "local" ? chat.note : "");
   const canAttach = () => herdr() && Boolean(chat.repo);
   const openPics = (pics, i) => setBox({ pics, i, at: Date.now() });

@@ -6,7 +6,7 @@ import {
   feedBin, stateDir, loadFeed, pendingOf, deliverableGroups, GROUP_ROWS, SNOOZE_1D_MS, SNOOZE_3D_MS, QUOTE_SHARED_KEY,
   snoozeFile, parseSnooze, pruneSnooze, setSnoozeEntry, nextSnoozeExpiry, quoteTextFor, sliceGroup, firstLine,
   taskStatus, eventBodyText, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP,
-  plain, calmText, summaryOf, SUMMARY_CHARS, foldHint, ROLE_NAME, ACTION, postByline, evidenceLine, deliverReply, focusCommand, statusLed,
+  plain, calmText, summaryOf, SUMMARY_CHARS, foldHint, ROLE_NAME, ACTION, postByline, evidenceLine, deliverReply, focusCommand, terminalAlert,
   blockedTag, age, clip, inScope, offScopeBlocked, choicesOf, defaultScope, scopeChips, receiptOf, liveReceipt,
   openTarget, cardStatus, isCompactGroup, compactRow, rowTerminal, pastWorker, freshCount,
 } from "./panel.js";
@@ -86,7 +86,7 @@ export default class Spec01Panel extends View {
   toast(ok, text) { this.receipt = receiptOf(ok, text); }
   workspaceRepo() { return defaultScope(spaces().find((s) => s.active), this.threads); }
   // A #tmx chip's color: the same live green and alert red the thread cards use.
-  toneColor(tone) { return tone === "live" ? liveGreen() : tone === "blocked" ? TERM_ALERT : tone === "unverified" ? INK.unverified : INK.dim; }
+  toneColor(tone) { return tone === "working" ? liveGreen() : tone === "blocked" ? TERM_ALERT : tone === "unverified" ? INK.unverified : INK.dim; }
   // A #tmx chip's click: Threads, scoped so the thread shows, its group open and its card unfolded.
   openThread(threadId, cx) {
     const t = this.threads.find((x) => x.thread === threadId);
@@ -424,7 +424,7 @@ export default class Spec01Panel extends View {
   statusBadge(t, custom = null) {
     const { label, tone, terminal } = custom ?? taskStatus(t), fill = softFill();
     if (terminal) {
-      const tip = "Terminal blocked: @" + (t.terminal ?? "?") + " waits on a prompt";
+      const tip = terminalAlert(t);
       if (!INK.clean) return div().id("tb-" + t.thread).flex_none().h(16).px(5).flex().items_center().rounded(3).bg(TERM_ALERT).text_color("#ffffff").text_size(10.5).font_bold().font_family(MONO).tooltip(tip).child(label);
       return h_flex().id("tb-" + t.thread).flex_none().h(20).px(7).gap(5).rounded(10).items_center().bg(alpha(TERM_ALERT, "24")).border(1).border_color(alpha(TERM_ALERT, "66")).tooltip(tip)
         .child(div().size(6).flex_none().rounded_full().bg(TERM_ALERT)).child(div().text_size(11).font_semibold().text_color(TERM_ALERT).child(label));
@@ -477,13 +477,13 @@ export default class Spec01Panel extends View {
   foldedRow(c, now, first = false, group = null) {
     const t = c.thread, r = compactRow(c, group, now), click = (_e, cx) => this.toggleUnfold(t.thread, cx);
     if (!INK.clean) return h_flex().id("row-" + t.thread).w_full().h(30).px(14).gap(8).items_center().border_b(1).border_color(INK.hair).cursor_pointer().hover((s) => s.bg(INK.hover)).on_click(click)
-      .child(r.mark ? div().id("rowmark-" + t.thread).flex_none().text_size(11).text_color(INK.dim).tooltip(r.label).child(r.mark) : hwLed(r.tone)).child(div().flex_1().min_w(0).truncate().text_size(12.5).child(r.title)).child(this.meta(r.time));
+      .child(r.mark ? div().id("rowmark-" + t.thread).flex_none().text_size(11).text_color(INK.dim).tooltip(r.label).child(r.mark) : hwLed(r.tone, r.tone !== "offline")).child(div().flex_1().min_w(0).truncate().text_size(12.5).child(r.title)).child(this.meta(r.time));
     return h_flex().id("row-" + t.thread).w_full().h(36).px(18).mt(first ? 2 : 0).gap(8).items_center().cursor_pointer().hover((s) => s.bg(alpha(INK.hover, "55"))).on_click(click)
       .child(div().flex_1().min_w(0).truncate().text_size(13).text_color(INK.foreground).child(r.title))
       .child(h_flex().flex_none().items_center().gap(6)
         .child(r.mark
           ? div().id("rowmark-" + t.thread).flex_none().text_size(11.5).text_color(INK.dim).tooltip(r.label).child(r.mark)
-          : div().id("rowdot-" + t.thread).size(6).flex_none().rounded_full().bg(r.tone === "idle" ? INK.dim : INK[r.tone] ?? INK.dim).tooltip(r.label))
+          : div().id("rowdot-" + t.thread).size(6).flex_none().rounded_full().bg(INK[r.tone] ?? INK.dim).tooltip(r.label))
         .child(txt(r.time, 11.5, INK.dim)));
   }
 
@@ -546,7 +546,7 @@ export default class Spec01Panel extends View {
     const extraLinks = this.artifactLinks(c.artifacts, "art-" + t.thread, evUrl);
     const confirming = this.confirmWithdraw === t.thread;
     return v_flex().id("task-" + t.thread).gap(6).w_full().px(14).pt(12).pb(10).border_b(1).border_color(INK.hair).cursor_pointer().hover((s) => s.bg(INK.hover)).on_click((_e, cx) => (compact ? this.toggleUnfold(t.thread, cx) : this.toggleExpand(t.thread, cx)))
-      .child(h_flex().items_center().gap(8).w_full().child(hwLed(badgeOverride.terminal ? TERM_ALERT : statusLed(t))).child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().child(t.title ?? t.thread)).child(this.statusBadge(t, badgeOverride)).child(this.meta(age(t.updated, now))).when(compact, (el) => el.child(this.collapseKey(t))))
+      .child(h_flex().items_center().gap(8).w_full().child(hwLed(badgeOverride.terminal ? TERM_ALERT : badgeOverride.tone, badgeOverride.tone !== "offline")).child(div().flex_1().min_w(0).truncate().text_size(13).font_semibold().child(t.title ?? t.thread)).child(this.statusBadge(t, badgeOverride)).child(this.meta(age(t.updated, now))).when(compact, (el) => el.child(this.collapseKey(t))))
       .when(Boolean(line), (el) => el.child(div().w_full().whitespace_normal().text_size(12.5).line_height("19px").text_color(INK.muted).child(line)))
       .when(Boolean(e?.evidence), (el) => el.child(this.evidenceBar(e.evidence, "task-" + t.thread)))
       .when(Boolean(extraLinks), (el) => el.child(extraLinks))

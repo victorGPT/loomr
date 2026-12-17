@@ -1,6 +1,7 @@
 // Pure helpers for the left rail's Workspace tree: no framework, no DOM, so bun test imports them.
 // Every row reads as a human label (Lead, a thread title, Session, Shell) plus its engine; the raw hc address
 // (t237, t2rb) only ever goes into the row's title tooltip.
+import { isPending, terminalState } from "../../mods/spec01-panel/panel.js";
 import { orchAgent, repeatTags } from "./orch.js";
 
 export const SHELLS = new Set(["zsh", "bash", "sh", "fish", "nu", "pwsh", "tmux"]);
@@ -73,11 +74,13 @@ export function pickSpace(picks, repo, open, space) {
 
 // What waits for the human, by workspace: Map(repo → Set(key)). Its blocked threads, and the blocked agents in its rows; a blocked
 // thread and the terminal that runs it are one key, so they count once. `byId`: thread id → thread.
-export const isBlocked = (th) => Boolean(th?.status?.startsWith("BLOCKED"));
-export const needKey = (t, byId) => (isBlocked(byId.get(t.thread)) ? t.thread : t.status === "blocked" ? t.address : null);
+export const needKey = (t, byId) => {
+  const th = byId.get(t.thread);
+  return terminalState(t, th).tone !== "blocked" ? null : th && isPending(th) ? t.thread : t.address;
+};
 export function needsOf(spaces, byId) {
   const out = new Map(), add = (repo, key) => key && (out.get(repo) ?? out.set(repo, new Set()).get(repo)).add(key);
-  for (const th of byId.values()) if (isBlocked(th)) add(th.repo, th.thread);
+  for (const th of byId.values()) if (isPending(th)) add(th.repo, th.thread);
   for (const s of spaces.values()) for (const t of [...s.orchs.flatMap((o) => [o.t, ...o.workers.map((x) => x.t)]), ...s.sessions.map((x) => x.t)]) add(s.repo, needKey(t, byId));
   return out;
 }

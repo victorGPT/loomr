@@ -57,9 +57,32 @@ export function scopeChips(threads, picked = null) {
 
 export const receiptOf = (ok, text, now = Date.now()) => ({ ok, text, until: now + RECEIPT_MS });
 export const liveReceipt = (r, now = Date.now()) => (r && now < r.until ? r : null);
+// The Code State Machine: every light and status word of the web page and the Herdr panel comes from here, so two surfaces
+// showing one agent cannot disagree. A state is { label, tone }, and LED_COLOR names the light of a tone. Tone done has no
+// light: a verified thread shows its ✓.
+export const LED_COLOR = Object.freeze({ blocked: "red", working: "green", unverified: "amber", idle: "amber", offline: "hollow" });
+// What a runtime status means. Only an explicit "working" is work: a null, unauthenticated or unknown status is idle.
+const toneOf = (status) => (status === "blocked" || status === "error" ? "blocked" : status === "working" ? "working" : "idle");
+
+// A terminal shows one of four states.
+export const TERMINAL_STATES = Object.freeze({
+  blocked: Object.freeze({ label: "Blocked", tone: "blocked" }),
+  working: Object.freeze({ label: "Working", tone: "working" }),
+  idle: Object.freeze({ label: "Idle", tone: "idle" }),
+  offline: Object.freeze({ label: "Offline", tone: "offline" }),
+});
+// `term`: a live terminal with its runtime `status`, or null when it is gone; `thread`: the one it runs, whose open ask blocks it.
+export const terminalState = (term, thread = null) => TERMINAL_STATES[!term ? "offline" : thread && isPending(thread) ? "blocked" : toneOf(term.status)];
+// The Lead the Chat talks to: a Herdr terminal (mode "herdr"), else the direct session, whose link stands in for a status.
+export const leadState = ({ mode, status = null, waiting = false, link = "idle" }) => {
+  if (mode === "herdr") return terminalState({ status });
+  if (mode === "loading") return TERMINAL_STATES.idle;
+  return TERMINAL_STATES[waiting ? "working" : link === "error" ? "blocked" : link === "idle" ? "offline" : "idle"];
+};
+
 // A thread shows one of three states, all derived by loomr, none kept by an agent:
-// Live: a worker is working on it right now (Liveness). hc reports that as terminal_status "working". With no runtime
-//   status (rex, FEED_LIVE, hc before its first report) a live terminal counts until its worker hands in evidence or asks (blocked).
+// Live: a worker is working on it right now (Liveness): its terminal_status is "working", nothing less. A runtime that reports
+//   no status (rex, FEED_LIVE) never makes a thread Live.
 // Verified: a passing verify in the repo names its evidence head, or every child is verified (Attestation). Evidence alone never is.
 // Unverified: neither. A retired thread has no state: it is hidden.
 export const STATES = Object.freeze({
@@ -67,22 +90,22 @@ export const STATES = Object.freeze({
   unverified: Object.freeze({ label: "Unverified", tone: "unverified" }),
   verified: Object.freeze({ label: "Verified", tone: "done", mark: "✓" }),
 });
-export const isWorking = (t) => t.terminal_status === "working" || (t.terminal_status == null && isLive(t) && !t.delivered_at);
+export const isWorking = (t) => t?.terminal_status === "working";
 export const isVerified = (t) => t?.verified === true;
 export const threadState = (t) => (isWorking(t) ? "live" : isVerified(t) ? "verified" : "unverified");
-// Blocked is no state but a flag over one: the thread asks you (Inbox), or its terminal waits on a prompt (permission, trust).
-export const terminalBlocked = (t) => t.terminal_status === "blocked";
+// Blocked is no state but a flag over one: the thread asks you (Inbox), or its terminal is stuck on a prompt (permission, trust) or an error.
+export const terminalBlocked = (t) => toneOf(t?.terminal_status) === "blocked";
+export const terminalAlert = (t) => (t.terminal_status === "error" ? "Terminal error: @" + (t.terminal ?? "?") : "Terminal blocked: @" + (t.terminal ?? "?") + " waits on a prompt");
 // The badge: a flag outranks the state, so an ask reads loud, never a calm Live; terminal marks where to look.
 export function taskStatus(t) {
   if (isPending(t)) return { label: "Blocked", tone: "blocked" };
   if (terminalBlocked(t)) return { label: "Blocked", tone: "blocked", terminal: true };
   return STATES[threadState(t)];
 }
-export const statusLed = (t) => taskStatus(t).tone;
 // The badge a Threads card shows: the snooze countdown while snoozed, else the thread's own. Web and Herdr both draw from this.
 export function cardStatus(c, group = null, now = Date.now()) {
   const grp = group ?? c.group ?? null;
-  if (grp === "snoozed" && c.snoozedUntil) return { label: snoozeLeft(c.snoozedUntil, now), tone: "idle" };
+  if (grp === "snoozed" && c.snoozedUntil) return { label: snoozeLeft(c.snoozedUntil, now), tone: "offline" };
   return taskStatus(c.thread);
 }
 // A verified or retired thread's terminal is spent: show @terminal only while it may still be live (a runtime status says so).

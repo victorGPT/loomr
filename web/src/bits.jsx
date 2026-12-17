@@ -2,6 +2,7 @@ import { For, Show, createRenderEffect, createSignal, omit, untrack } from "soli
 import { compile, parse, postprocess, preprocess } from "micromark";
 import { gfm, gfmHtml } from "micromark-extension-gfm";
 import { ChevronDown, ChevronUp, CornerDownLeft, SquareTerminal } from "./icons.jsx";
+import { LED_COLOR } from "../../mods/spec01-panel/panel.js";
 import { cn } from "./ui.jsx";
 import { composing } from "./orch.js";
 import { addCopyButtons } from "./copy.jsx";
@@ -175,6 +176,5 @@ export const Empty = (props) => (
   </div>
 );
 
-// A strict traffic light: green is an agent at work and nothing else, amber any other live one, hollow a terminal that is gone.
-const STATUS = { blocked: "red", working: "green", busy: "green", idle: "amber", ok: "amber", done: "amber", offline: "hollow" };
-export const Dot = (props) => <span data-led={props.led} class={cn("dot", STATUS[props.led] ?? "", props.class)} />;
+// An agent's light; `led` is a tone of the Code State Machine (panel.js).
+export const Dot = (props) => <span data-led={props.led} class={cn("dot", LED_COLOR[props.led], props.class)} />;

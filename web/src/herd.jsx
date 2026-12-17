@@ -1,6 +1,6 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onSettled } from "solid-js";
 import { ArrowLeft, ChevronRight, Layers, PanelLeftClose, Pencil, LoomrMark, LoomrWordmark, SquareTerminal } from "./icons.jsx";
-import { plain, clip, taskStatus, age, handleOf } from "../../mods/spec01-panel/panel.js";
+import { plain, clip, isPending, taskStatus, terminalState, leadState, LED_COLOR, age, handleOf } from "../../mods/spec01-panel/panel.js";
 import { ScrollArea, cn } from "./ui.jsx";
 import { Bang, Body, ConfirmPick, DecisionOptions, Dot, createPick } from "./bits.jsx";
 import { Composer } from "./chat.jsx";
@@ -8,13 +8,11 @@ import { renameOrch } from "./data.js";
 import { chatMode, orchAgent, roleName } from "./orch.js";
 import { agentOf, countNeeds, foldKey, isShell, needKey, needsOf, rowLabel } from "./rail.js";
 import { LOCAL } from "./tree.js";
-import { Evidence } from "./work.jsx";
+import { Evidence, VerifiedMark } from "./work.jsx";
 
 const ASK = { awaiting_approval: "Approval", needs_input: "Needs input" };
-const LED_LABEL = { blocked: "Blocked", busy: "Running", idle: "Idle", offline: "Offline" };
 export const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export { agentOf, isShell };
-export const termLed = (t, byId) => (byId.get(t.thread)?.status?.startsWith("BLOCKED") || t.status === "blocked" ? "blocked" : t.status === "working" ? "busy" : "idle");
 
 export const Brand = (props) => (
   <div class={cn("flex h-9 min-w-0 shrink-0 items-center gap-[9px] px-2", props.class)}>
@@ -82,8 +80,8 @@ export function Sidebar(props) {
   const buried = () => (tree.orchMode() ? countNeeds(needs(), tree.spaces().keys()) : 0);
   const orchIds = createMemo(() => new Set([...tree.spaces().values()].flatMap((s) => s.orchs.map((o) => o.id))));
   const hidden = () => tree.terms().filter(isShell).length;
-  const herdr = () => chatMode(props.orch) === "herdr";
-  const chatLed = () => (herdr() ? termLed({ status: props.orch.status }, byId()) : props.chat.waiting ? "busy" : props.chat.link === "error" ? "blocked" : "idle");
+  const termLed = (t) => terminalState(t, byId().get(t.thread)).tone;
+  const chatLed = () => leadState({ mode: chatMode(props.orch), status: props.orch.status, waiting: props.chat.waiting, link: props.chat.link }).tone;
   const waiting = (rows) => new Set(rows.map((x) => needKey(x.t, byId())).filter(Boolean)).size;
   const on = (id) => tree.current() === id;
   const here = (id) => (on(id) ? "true" : undefined);
@@ -97,7 +95,7 @@ export function Sidebar(props) {
       <button type="button" data-terminal={id()} data-depth={p.x.depth} data-role={r().role} title={r().tip} aria-current={here(id())}
         onClick={() => { tree.pickAgent(p.repo, id()); props.onPicked?.(); }}
         class={cn("srow h-7 text-[12.5px] max-lg:h-10", on(id()) && "on")} style={{ "padding-left": `calc(${left()} + ${deep()})` }}>
-        <Dot led={termLed(p.x.t, byId())} />
+        <Dot led={termLed(p.x.t)} />
         <span data-row-label class={cn("min-w-0 truncate", !bare() && "flex-1")}>{r().label}</span>
         <span data-row-meta class={bare() ? "m min-w-0 flex-1 truncate" : "sr-only"}>{r().meta}</span>
         <Bang n={waiting([p.x])} />
@@ -112,7 +110,7 @@ export function Sidebar(props) {
   // keyboard or (on a touch screen) the row in use brings out, turns the name into a NameField.
   const Orch = (p) => {
     const id = () => p.o.id, active = () => tree.orchRow() === id(), key = () => foldKey.orch(id()), shut = () => tree.isShut(key());
-    const led = () => (active() ? chatLed() : termLed(p.o.t, byId()));
+    const led = () => (active() ? chatLed() : termLed(p.o.t));
     const engine = () => (p.o.local ? props.chat.agent : orchAgent(p.o.t.agent));
     const [edit, setEdit] = createSignal(null); // { text, error } while the name is being written
     const open = () => { tree.pickOrch(p.repo, p.o.local ? null : id()); props.onPicked?.(); };
@@ -189,7 +187,7 @@ export function Sidebar(props) {
   const Space = (p) => {
     const s = () => tree.spaces().get(p.r) ?? EMPTY, open = () => tree.isOpen(p.r), scoped = () => props.repo === p.r;
     const rows = createMemo(() => [...s().orchs.flatMap((o) => [{ t: o.t }, ...o.workers]), ...s().sessions]);
-    const running = () => rows().filter((x) => x.t.status === "working").length;
+    const running = () => rows().filter((x) => termLed(x.t) === "working").length;
     return (
       <>
         <div data-space-row={p.r} class={cn("srow srow-space h-8 text-[13.5px] max-lg:h-11", scoped() && "scoped font-[640] text-ink")}>
@@ -208,7 +206,7 @@ export function Sidebar(props) {
       </>
     );
   };
-  const Running = (p) => <Show when={p.n > 0}><span class="m inline-flex items-center gap-1.5 font-normal tabular-nums" title={p.n + " running"}><span class="dot green" />{p.n}</span></Show>;
+  const Running = (p) => <Show when={p.n > 0}><span class="m inline-flex items-center gap-1.5 font-normal tabular-nums" title={p.n + " running"}><span class={cn("dot", LED_COLOR.working)} />{p.n}</span></Show>;
 
   return (
     <aside aria-label="Projects and live terminals" class={cn("flex min-h-0 min-w-0 flex-col overflow-hidden", props.class)}>
@@ -224,7 +222,7 @@ export function Sidebar(props) {
             class={cn("srow h-8 text-[13.5px] max-lg:h-11", !props.repo && "font-[560] text-ink", on("*") && "on")}>
             <Layers class="size-3.5 shrink-0 text-ink-3" />
             <span class="min-w-0 flex-1 truncate">All Workspaces</span>
-            <Running n={tree.terms().filter((t) => !isShell(t) && t.status === "working").length} />
+            <Running n={tree.terms().filter((t) => !isShell(t) && termLed(t) === "working").length} />
             <Bang n={countNeeds(needs())} />
           </button>
           <div class="side-h mt-3">
@@ -315,8 +313,8 @@ export function WorkerView(props) {
   const th = createMemo(() => (offline() ? threads().find((t) => t.thread === props.thread) : threads().find((t) => t.thread === term().thread) ?? threads().find((t) => t.terminal === props.id)));
   const events = createMemo(() => (th() ? props.data.events[th().thread] ?? [] : []));
   const intent = createMemo(() => events().find((e) => e.kind === "intent"));
-  const open = createMemo(() => (th()?.status.startsWith("BLOCKED") ? events().findLast((e) => e.kind === "blocked") : null));
-  const led = () => (live() ? termLed({ ...live(), thread: th()?.thread }, new Map(threads().map((t) => [t.thread, t]))) : "offline");
+  const open = createMemo(() => (th() && isPending(th()) ? events().findLast((e) => e.kind === "blocked") : null));
+  const st = createMemo(() => terminalState(live(), th())), goal = createMemo(() => (th() ? taskStatus(th()) : null));
   let seen = { id: null, n: 0 };
   // Another worker opens at its goal; a new event on this one glides down to it.
   createEffect(() => [props.id, events().length], ([id, n]) => {
@@ -338,7 +336,7 @@ export function WorkerView(props) {
           <span class="min-w-0 truncate text-[13px] text-ink-3">{name()}</span>
           <Show when={term().agent}><span class="hidden shrink-0 text-[12px] text-ink-3 sm:inline">· {agentOf(term().agent)}</span></Show>
         </div>
-        <span class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[12px] font-[560] text-ink-2"><Dot led={led()} />{LED_LABEL[led()]}</span>
+        <span class="inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap text-[12px] font-[560] text-ink-2"><Dot led={st().tone} />{st().label}</span>
         <Show when={!offline()}><button type="button" onClick={() => props.act.term(props.id)} class="ghost h-8 max-lg:h-10"><SquareTerminal />Terminal</button></Show>
       </div>
 
@@ -347,7 +345,7 @@ export function WorkerView(props) {
           <Show when={th()} fallback={
             <div data-process class="flex min-w-0 flex-col gap-4">
               <div class="flex min-w-0 flex-col gap-1.5">
-                <div class="kick"><Dot led={led()} /><b>{live()?.state ?? "offline"}</b><span class="sep">·</span><span>Process</span></div>
+                <div class="kick"><Dot led={st().tone} /><b>{live()?.state ?? "offline"}</b><span class="sep">·</span><span>Process</span></div>
                 <h2 class="min-w-0 truncate text-[18px] leading-snug font-[640] tracking-[-0.01em] text-ink">{term().name || term().address}</h2>
               </div>
               <dl class="grid grid-cols-[auto_minmax(0,1fr)] gap-x-5 gap-y-2 rounded-xl bg-fill px-4 py-3.5 text-[13px]">
@@ -358,7 +356,7 @@ export function WorkerView(props) {
             </div>
           }>
             <div data-goal class="flex min-w-0 flex-col gap-2">
-              <div class="kick mb-0"><span data-thread-state={taskStatus(th()).label} class={cn("dot", { blocked: "red", working: "green", unverified: "amber" }[taskStatus(th()).tone] ?? "")} /><b>Goal</b><span class="sep">·</span><span>{taskStatus(th()).label}</span></div>
+              <div class="kick mb-0"><Show when={goal().mark} fallback={<span data-thread-state={goal().label} class={cn("dot", LED_COLOR[goal().tone])} />}><VerifiedMark mark={goal().mark} title={goal().label} status={goal().label} /></Show><b>Goal</b><span class="sep">·</span><span>{goal().label}</span></div>
               <h2 class="text-[18px] leading-snug font-[640] tracking-[-0.01em] text-ink break-words [overflow-wrap:anywhere]">{th().title ?? th().thread}</h2>
               <div class="flex min-w-0 flex-wrap items-center gap-x-1.5 text-[12px] text-ink-3">
                 <span class="font-mono text-ink-2">{th().thread}</span><span class="text-ink-4">·</span><span>#{th().repo}</span>

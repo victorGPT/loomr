@@ -2392,6 +2392,25 @@ scenes.offline = async () => {
     } finally { HC_ORCH.terminals = HC.terminals; await p.context().close(); }
   });
 
+  await step("left == right: the rail's LED, the worker view's head and Goal, and the Threads card of one agent turn colour together, whatever its terminal reports", async () => {
+    const p = await open({ url: baseOrch, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+    const rail = p.locator('aside[aria-label="Projects and live terminals"]'), w = p.locator('section[data-worker="t9"]');
+    const lit = (root, sel) => p.evaluate(([r, s, L]) => { const e = document.querySelector(r)?.querySelector(s); return e ? L.filter((c) => e.classList.contains(c)).join("+") : null; }, [root, sel, LIGHT]);
+    const read = async () => ({ rail: (await railLights(rail)).t9, head: await lit('section[data-worker="t9"]', "[data-led]"), goal: await lit('section[data-worker="t9"]', "[data-thread-state]"), thread: await lit('[data-stream-card="WEB-UI"]', ".dot") });
+    try {
+      await rail.locator('[data-terminal="t9"]').click();
+      await w.waitFor();
+      await p.getByRole("tab", { name: /Threads/ }).click();
+      for (const [status, color] of [["working", "green"], [null, "amber"], ["blocked", "red"], ["unauthenticated", "amber"], ["error", "red"], ["done", "amber"]]) {
+        HC_ORCH.terminals = HC.terminals.map((t) => (t.address === "t9" ? { ...t, status } : t));
+        const want = { rail: color, head: color, goal: color, thread: color }, end = Date.now() + 8000;
+        let got = await read();
+        while (JSON.stringify(got) !== JSON.stringify(want) && Date.now() < end) { await p.waitForTimeout(50); got = await read(); }
+        same(got, want, "the lights of a worker that is " + status);
+      }
+    } finally { HC_ORCH.terminals = HC.terminals; await p.context().close(); }
+  });
+
   const local = await open({ url: baseLocal, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
   await step("no live Herdr orchestrator: Chat falls back to the local /api/chat/* session (claude|agy + New, history, streamed echo)", async () => {
     await local.locator('[data-chat-mode="local"]').waitFor();
@@ -2816,6 +2835,7 @@ const outlineDesk = async (name) => {
   const execT = async (cmd) => { if (cmd[0] === "hc" && cmd[1] === "send") outlineSends.push([cmd[2], cmd[3]]); return exec(cmd); };
   copyFileSync(file, fileT);
   await feed(["post", "--repo", "alpha", "--thread", "tmxsmoke1", "--title", "Outline chip target"], "", tEnv, execT);
+  await feed(["dispatch", "tmxsmoke1", "--worker", "chip", "--terminal", "t2qm", "--accept", "x"], "", tEnv, exec);
   await feed(["reply", "tmxsmoke1", "--kind", "blocked", "--blocked-kind", "needs_input", "-"], "Which name?", tEnv, execT);
   setRole(fileT, "S-guard", true, { terminal: "t1", agent: "antigravity", repo: "alpha" });
   const srv = serve({ port: 0, env: { ...serveEnv, FEED_FILE: fileT }, exec: execT, chat, outlineFlushMs: 0 });
@@ -3002,6 +3022,7 @@ scenes.outline = async () => {
       const wv = page.locator('section[aria-label="Worker view"]');
       await wv.waitFor();
       await wv.getByText("Outline chip target").first().waitFor();
+      if ((await wv.getAttribute("data-worker")) !== "t2qm" || await wv.locator("[data-offline-note]").count() || !(await wv.getByRole("button", { name: "Terminal" }).count())) throw new Error("a chip whose worker is live should open that live worker, not its read-only record");
       await page.locator('[data-outline="rail"]').waitFor();
     });
 

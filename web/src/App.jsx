@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
 import { Check, FolderGit2, Layers, ListTree, Menu, Moon, PanelLeftOpen, Search, Sun, X } from "./icons.jsx";
-import { clip, quoteTextFor, taskStatus } from "../../mods/spec01-panel/panel.js";
+import { clip, isPending, quoteTextFor } from "../../mods/spec01-panel/panel.js";
 import { Drawer, ScrollArea, Select, Skeleton, TabsList, TabsTrigger, cn } from "./ui.jsx";
 import { Chat } from "./chat.jsx";
 import { Deliverables, Pending, TerminalSheet, livePending } from "./work.jsx";
@@ -262,13 +262,13 @@ export default function App() {
   const openThread = (t) => {
     if (!wide()) {
       closeOutline();
-      if (taskStatus(t).tone === "blocked") return act.toInbox(t);
+      if (isPending(t)) return act.toInbox(t);
       setFocus(null); setTab("deliverables"); setQ(t.thread);
       return;
     }
     if (expanded()) expandOutline(false);
     if (feed.repo() && feed.repo() !== t.repo) tree.scope(t.repo);
-    const live = t.terminal && (feed.all()?.terminals ?? []).some((x) => x.id === t.terminal && x.status !== "gone");
+    const live = t.terminal && (feed.all()?.terminals ?? []).some((x) => x.address === t.terminal);
     setFocus(live ? t.terminal : { id: t.terminal || t.thread, thread: t.thread });
   };
   const openLead = (repo, terminal) => {

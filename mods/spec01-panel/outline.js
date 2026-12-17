@@ -5,7 +5,7 @@
 // fold and be deleted. queued and promoted are the server's marks: a save never sends them, a read lends them back.
 // Every edit takes nodes and returns { nodes, focus } or null when it changes nothing. The I/O helpers take the host's exec, so a
 // test hands in a fake one; the panel never writes an outline file itself, only through loomr serve (its lock, its WORM rules).
-import { stateDir, firstLine, isPending, threadState } from "./panel.js";
+import { stateDir, firstLine, taskStatus } from "./panel.js";
 
 export const OUTLINE_BASE = "http://127.0.0.1:4200";
 // A read or a write that takes longer stops counting: the next one may start, and the late answer is dropped.
@@ -262,13 +262,11 @@ export const queuedCount = (nodes) => (nodes ?? []).filter((n) => n.queued && !n
 const REF_RE = /(^|[^\w#])#(tmx[a-z0-9]{3,40})(?![\w-])/gi;
 export const threadRefs = (text) => [...new Set([...String(text ?? "").matchAll(REF_RE)].map((m) => m[2]))];
 
-// A reference's live chip, from the panel's threads: Blocked (a question waits), Live (a worker is on it), Unverified,
-// Verified. tone names the color; a thread the feed does not hold is "missing".
-export const REF_LABEL = { blocked: "Blocked", live: "Live", unverified: "Unverified", verified: "Verified", missing: "Not found" };
+// A reference's live chip: the state the thread's own card shows (taskStatus). A thread the feed does not hold is "missing".
 export function refChip(id, threads) {
   const t = (threads ?? []).find((x) => x.thread === id);
-  const tone = !t ? "missing" : isPending(t) ? "blocked" : threadState(t);
-  return { thread: id, tone, label: REF_LABEL[tone], repo: t?.repo ?? null };
+  const { tone, label } = t ? taskStatus(t) : { tone: "missing", label: "Not found" };
+  return { thread: id, tone, label, repo: t?.repo ?? null };
 }
 export const refChips = (text, threads) => threadRefs(text).map((id) => refChip(id, threads));
 

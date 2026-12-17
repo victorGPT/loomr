@@ -5,7 +5,7 @@
 // deleted to tidy up. The outline operations are pure (outline-model.js); the store and its sync live in data.js.
 import { For, Show, createEffect, createMemo, createSignal, flush, onSettled } from "solid-js";
 import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronRight, Clock, CornerDownLeft, Dock, Expand, FolderGit2, IndentDecrease, IndentIncrease, ListTree, MoreHorizontal, RotateCcw, Send, Target, X } from "./icons.jsx";
-import { clip, taskStatus } from "../../mods/spec01-panel/panel.js";
+import { LED_COLOR, clip, taskStatus } from "../../mods/spec01-panel/panel.js";
 import { Modal, ScrollArea, Select, Skeleton, cn } from "./ui.jsx";
 import {
   addChild, ancestors, appendNode, contextCount, floorOf, indent, indexOf, insertPaste, isMultiPaste, isSent, merge, move, newId,
@@ -15,7 +15,6 @@ import {
 const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 export const OUTLINE_KEYS = MAC ? "\u2318\u21e7D" : "Ctrl\u21e7D";
 const SAVE_LABEL = { pending: "Editing", saving: "Saving\u2026", saved: "Saved", error: "Not saved" };
-const STATUS_TONE = { blocked: "blocked", working: "live", unverified: "unverified", done: "verified" };
 const ime = (e) => e.isComposing || e.keyCode === 229;
 const keep = (e) => e.preventDefault(); // a button that acts on the line being written never takes its focus
 // A touch keyboard: it may report Return only as text input, and iOS holds Shift on it while auto-capitalising.
@@ -41,11 +40,11 @@ function caretLines(el) {
 
 // A thread named in a line (#tmx...): its live status from the feed, a click away from the thread itself.
 function ThreadChip(props) {
-  const st = () => taskStatus(props.t), tone = () => STATUS_TONE[st().tone] ?? "unverified";
+  const st = () => taskStatus(props.t);
   return (
     <button type="button" data-thread-chip={props.t.thread} data-status={st().label} title={(props.t.title ?? props.t.thread) + " \u00b7 " + st().label}
       onMouseDown={keep} onClick={() => props.onOpen(props.t)} class="otl-chip">
-      <Show when={tone() === "blocked"} fallback={<Show when={tone() === "verified"} fallback={<span class={cn("dot", tone() === "live" ? "green" : "amber")} />}><Check class="size-3 text-ink-3" /></Show>}>
+      <Show when={st().tone === "blocked"} fallback={<Show when={st().mark} fallback={<span class={cn("dot", LED_COLOR[st().tone])} />}><Check class="size-3 text-ink-3" /></Show>}>
         <span class="bang !h-3.5 !min-w-3.5 !px-1 !text-[10px]">!</span>
       </Show>
       <span>{st().label}</span>

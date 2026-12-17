@@ -170,8 +170,9 @@ test("#tmx references: each once, in order, with a live chip from the panel's th
   expect(O.threadRefs("see #tmxabc12 and #tmxdef34, again #tmxabc12; not a#tmxzzz99 nor ##tmxyyy11")).toEqual(["tmxabc12", "tmxdef34"]);
   expect(O.threadRefs("no refs")).toEqual([]);
   const threads = [snap("tmxlive1", "LIVE:t1", { terminal_status: "working" }), snap("tmxblk1", "BLOCKED:needs_input"), snap("tmxunv1", "OPEN"), snap("tmxver1", "VERIFIED:abc")];
+  expect(O.refChip("K", [snap("K", "LIVE:t2", { terminal_status: "blocked" })])).toMatchObject({ tone: "blocked", label: "Blocked" });
   expect(O.refChips("#tmxlive1 #tmxblk1 #tmxunv1 #tmxver1 #tmxgone1", threads).map((c) => [c.thread, c.tone, c.label])).toEqual([
-    ["tmxlive1", "live", "Live"], ["tmxblk1", "blocked", "Blocked"], ["tmxunv1", "unverified", "Unverified"], ["tmxver1", "verified", "Verified"], ["tmxgone1", "missing", "Not found"],
+    ["tmxlive1", "working", "Live"], ["tmxblk1", "blocked", "Blocked"], ["tmxunv1", "unverified", "Unverified"], ["tmxver1", "done", "Verified"], ["tmxgone1", "missing", "Not found"],
   ]);
 });
 

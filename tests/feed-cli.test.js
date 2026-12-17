@@ -1438,7 +1438,7 @@ test("blocked survives orchestrator/worker progress and worker evidence; decisio
   expect(await status()).toMatch(/^VERIFIED:abc1234/);
 });
 
-test("Live is hc's working; an idle/done terminal is Unverified whatever it handed in; without hc status a live terminal counts until its worker hands in evidence", async () => {
+test("Live is hc's working; an idle/done terminal, or one without a status, is Unverified whatever it handed in", async () => {
   const file = tempFile();
   await seed(file);
   let hcStatus = "working";
@@ -1466,13 +1466,13 @@ test("Live is hc's working; an idle/done terminal is Unverified whatever it hand
   c = await snapC();
   expect(c.delivered_at).toBeNull();
   expect(groupOf(c)).toBe("unverified"); // a done terminal is not working, even with a fresh ask
-  expect(groupOf(await bareC())).toBe("live");
+  expect(groupOf(await bareC())).toBe("unverified"); // no status is no proof of work
   await feed(file, ["reply", "C", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234def", "fixed"], { author: "w1", terminal: "t9" });
   expect(groupOf(await bareC())).toBe("unverified");
   await feed(file, ["dispatch", "C", "--worker", "w1", "--terminal", "t9", "--force", "--accept", "redo"]);
   c = await bareC();
   expect(c.delivered_at).toBeNull();
-  expect(groupOf(c)).toBe("live");
+  expect(groupOf(c)).toBe("unverified");
   hcStatus = "working";
   expect(groupOf(await snapC())).toBe("live");
 });

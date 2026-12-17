@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Inbox, Link2, ListTree, Pencil, Quote, RotateCcw, RotateCw, SquareTerminal, X } from "./icons.jsx";
-import { pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, isCompactGroup, compactRow, freshCount, rowTerminal, pastWorker, eventBodyText, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, summaryOf, SUMMARY_CHARS, plain, ACTION, choicesOf, age, clip, hrefOf } from "../../mods/spec01-panel/panel.js";
+import { LED_COLOR, terminalAlert, pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, isCompactGroup, compactRow, freshCount, rowTerminal, pastWorker, eventBodyText, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, summaryOf, SUMMARY_CHARS, plain, ACTION, choicesOf, age, clip, hrefOf } from "../../mods/spec01-panel/panel.js";
 import { Button, buttonVariants, ScrollArea, Sheet, Skeleton, cn } from "./ui.jsx";
 import { CopyButton } from "./copy.jsx";
 import { Body, ConfirmPick, DecisionOptions, Empty, ExpandToggle, Markdown, Mono, ReplyBox, TermBadge, createPick } from "./bits.jsx";
@@ -11,7 +11,6 @@ const BLOCKED = { awaiting_approval: "Approval", needs_input: "Needs input" };
 const KIND_TONE = { blocked: "font-[560] text-ink", evidence: "font-[560] text-ink", decision: "font-[560] text-ink" };
 const TL_DOT = { blocked: "red", decision: "ink", evidence: "ink" };
 const GROUP_STEP = 25;
-const DOT_TONE = { blocked: "red", working: "green", unverified: "amber" };
 const OPTS_SHOWN = 4;
 
 // Quote answers on itself: "Quoted" for a moment, in the room both words share, so nothing beside it moves.
@@ -37,7 +36,7 @@ function QuoteButton(props) {
   );
 }
 // A settled thread's head carries the same quiet ✓ as its folded row, in place of the dot.
-const VerifiedMark = (props) => <span data-verified-mark data-task-status={props.status} title={props.title} class="w-1.5 shrink-0 text-center text-[11.5px] leading-none text-ink-3">{props.mark}</span>;
+export const VerifiedMark = (props) => <span data-verified-mark data-task-status={props.status} title={props.title} class="w-1.5 shrink-0 text-center text-[11.5px] leading-none text-ink-3">{props.mark}</span>;
 const Kick = (props) => (
   <div class={cn("kick", props.class)}>
     <Show when={props.mark} fallback={<span class={cn("dot", props.dot)} />}><VerifiedMark mark={props.mark} title={props.label} /></Show>
@@ -180,7 +179,7 @@ function PendingCard(props) {
   return (
     <article data-pending-card={props.chat ? undefined : props.t.thread} data-chat-card={props.chat ? props.t.thread : undefined}
       class={cn("card animate-in fade-in-0 duration-200", props.chat && "w-full shrink-0 snap-start snap-always")}>
-      <Kick dot="red" label={BLOCKED[props.t.blocked_kind] ?? BLOCKED.needs_input} age={age(props.t.updated, props.act.now)} repo={props.t.repo} />
+      <Kick dot={LED_COLOR.blocked} label={BLOCKED[props.t.blocked_kind] ?? BLOCKED.needs_input} age={age(props.t.updated, props.act.now)} repo={props.t.repo} />
       <h3 class="card-title clamp-2" title={props.t.title ?? ""}>{props.t.title ?? "(no intent)"}</h3>
       <div data-pending-body class="card-body flex min-w-0 flex-col items-start">
         <Show when={more()} fallback={<p ref={measure} class="clamp-2 w-full min-w-0 break-words">{plain(bodyText())}</p>}>
@@ -331,7 +330,7 @@ function CompactRow(props) {
   return (
     <article data-stream-card={props.c.thread.thread} data-compact="row" class="min-w-0">
       <button type="button" data-compact-row={props.c.thread.thread} aria-expanded="false" onClick={() => props.act.unfold(props.c.thread.thread)} title={r().title} class="trow">
-        <Show when={r().mark} fallback={<span data-task-status={r().label} data-tone={r().tone} title={r().label} class={cn("dot", DOT_TONE[r().tone] ?? "hollow")} />}>
+        <Show when={r().mark} fallback={<span data-task-status={r().label} data-tone={r().tone} title={r().label} class={cn("dot", LED_COLOR[r().tone])} />}>
           <VerifiedMark mark={r().mark} title={r().label} status={r().label} />
         </Show>
         <span data-row-title class="t">{r().title}</span>
@@ -367,7 +366,7 @@ function FullCard(props) {
   const term = () => tag().term, past = () => tag().past;
   const parked = () => props.grp === "snoozed" && Boolean(props.c.snoozedUntil);
   const st = () => cardStatus(props.c, props.grp, Date.now());
-  const dot = () => (st().terminal ? "red pulse" : DOT_TONE[st().tone] ?? "");
+  const dot = () => cn(LED_COLOR[st().tone], st().terminal && "pulse");
   const calm = () => st().tone === "working" && !st().terminal;
   const waits = () => !parked() && !st().terminal && st().tone === "blocked";
   const rawBody = () => (e() ? eventBodyText(e()) : (t().blocked_reason ? plain(t().blocked_reason) : ""));
@@ -381,7 +380,7 @@ function FullCard(props) {
   const head = () => (
     <>
       <Kick class={props.compact && "pr-8"} dot={dot()} mark={st().mark} label={st().label} status={st().label} blockedTerm={st().terminal ? t().terminal ?? "" : undefined}
-        title={st().terminal ? "Terminal blocked: @" + (t().terminal ?? "?") + " waits on a prompt" : undefined}
+        title={st().terminal ? terminalAlert(t()) : undefined}
         age={age(t().updated, props.act.now)} repo={props.showRepo ? t().repo : null} />
       <Show when={props.compact} fallback={<h3 class={cn("card-title clamp-2", calm() && "font-medium")} title={t().title ?? t().thread}>{t().title ?? t().thread}</h3>}>
         <span class={cn("card-title clamp-2", calm() && "font-medium")}>{t().title ?? t().thread}</span>
