@@ -13,6 +13,13 @@ export const DEFAULT_CLOSURES = {
   cli: ["cli/", "tests/", "scripts/", "mods/spec01-panel/panel.js", "package.json", ".loomr/contract.json"],
 };
 
+// What the browser smoke (web/smoke.js) reads, wider than `web`, which says which changes commute: the smoke runs the CLI and
+// the server in its own process, so a change to any module they load can break it. tests/cache.test.js walks its imports.
+export const ACTION_CLOSURES = {
+  ...DEFAULT_CLOSURES,
+  "web-smoke": ["web/", "cli/", "mods/", "tests/fake-agent.js", "scripts/harness.sh", "package.json", "bunfig.toml", ".loomr/contract.json"],
+};
+
 // A pattern is a path, a folder (with or without its slash: a pattern that covers nothing would hide an input), or a glob
 // where * stays in one segment and ** crosses them; "*" alone is everything. Every other character stands for itself.
 const covers = (pattern, path) => {
@@ -72,3 +79,40 @@ export function areClosuresDisjoint(filesA, filesB, closures = DEFAULT_CLOSURES)
   const a = touchedClosures(filesA, closures), b = touchedClosures(filesB, closures);
   return !a.some((name) => b.includes(name));
 }
+
+// --- CLI, for scripts/harness.sh ----------------------------------------------------------------------------------------------
+const USAGE = `usage: bun cli/cache.js key <action> --repo-dir <d> [--extra <v>]...   print the action's key for HEAD of <d>
+       bun cli/cache.js get <cacheDir> <action> <key>             print the receipt's summary; exit 1 on a miss
+       bun cli/cache.js put <cacheDir> <action> <key> <summary>   file a pass
+`;
+
+// {code, out, err}: 0 done, 1 a miss, 2 an error. Only 0 prints to stdout, so a caller cannot take a failure for a key or a hit.
+export async function cacheCommand([cmd, ...args]) {
+  const bad = (why) => ({ code: 2, out: "", err: why + "\n" + USAGE });
+  try {
+    if (cmd === "key") {
+      const [action, ...flags] = args, extra = [];
+      let repoDir = null;
+      if (!Object.hasOwn(ACTION_CLOSURES, action ?? "")) return bad("unknown action: " + (action ?? "(none)"));
+      for (let i = 0; i < flags.length; i += 2) {
+        if (!["--repo-dir", "--extra"].includes(flags[i])) return bad("unknown argument: " + flags[i]);
+        if (flags[i + 1] === undefined) return bad(flags[i] + " needs a value");
+        if (flags[i] === "--extra") extra.push(flags[i + 1]); else repoDir = flags[i + 1];
+      }
+      if (!repoDir) return bad("key needs --repo-dir <d>");
+      return { code: 0, out: (await closureKey({ repoDir, patterns: ACTION_CLOSURES[action], extra })) + "\n", err: "" };
+    }
+    if (cmd === "get" && args.length === 3) {
+      const hit = readActionCache(...args);
+      return hit ? { code: 0, out: (hit.summary ?? "") + "\n", err: "" } : { code: 1, out: "", err: "" };
+    }
+    if (cmd === "put" && args.length === 4) {
+      writeActionCache(args[0], args[1], args[2], { ok: true, summary: args[3] });
+      return { code: 0, out: "", err: "" };
+    }
+    return bad("unknown command: " + [cmd ?? "(none)", ...args].join(" "));
+  } catch (e) { return { code: 2, out: "", err: (e?.message ?? e) + "\n" }; }
+}
+
+// No top-level await: the --bytecode binary bundles this file (cli/reconciler.js imports it) and cannot hold one.
+if (import.meta.main) cacheCommand(process.argv.slice(2)).then(({ code, out, err }) => { process.stdout.write(out); process.stderr.write(err); process.exitCode = code; });

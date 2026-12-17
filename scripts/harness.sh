@@ -3,6 +3,7 @@
 # Slow path: the first broken contract stops the run with a RED diagnosis (<= 2 KB, stderr) naming the stage, the breach
 # and the log to open. On drift, stop the line: change the contract here and in tests/harness.test.js in one commit.
 #   check  read-only: builds go to a temp dir, and a run that changes the checkout is RED. GREEN names the commit it holds for.
+#          The browser smoke is skipped when it already passed on the same inputs (cli/cache.js); all else always runs.
 #   ship   main checkout only: policy -> [merge] -> gate -> install.sh -> restart -> live GET -> [retire] -> [push].
 #          policy is cli/policy.js as main has it before the merge, so a branch cannot reclassify itself. Its tier picks
 #          the gate: docs runs the fast gate, standard the full check, critical the full check after --ack-critical.
@@ -19,7 +20,8 @@ usage: harness.sh check
   --head          the evidence head to verify (default: tip of --merge, else HEAD)
   --push          publish main's tree as one commit on origin/main as LOOMR_PUSH_USER, then restore the gh account
   --message       that commit's message (default: HEAD's)
-env: LOOMR_ROOT LOOMR_LIVE_URL LOOMR_LIVE_WAIT LOOMR_SERVICE LOOMR_REPO LOOMR_PUSH_URL LOOMR_PUSH_USER LOOMR_LOG_BASE LOOMR_LAUNCHCTL
+env: LOOMR_NO_CACHE=1 runs the browser smoke even if it passed on the same inputs; its receipts are in LOOMR_CACHE_DIR
+     LOOMR_ROOT LOOMR_LIVE_URL LOOMR_LIVE_WAIT LOOMR_SERVICE LOOMR_REPO LOOMR_PUSH_URL LOOMR_PUSH_USER LOOMR_LOG_BASE LOOMR_LAUNCHCTL
 EOF
 }
 
@@ -126,9 +128,37 @@ unchanged() {
   if [ "$p" = 0 ]; then note "$(git_ rev-parse HEAD) clean"; else note "$(git_ rev-parse HEAD) + $p uncommitted path(s): not evidence for that commit"; fi
 }
 
+# A smoke that passed on these inputs has passed on them for ever, so its receipt stands in for the run. The key covers HEAD,
+# so a dirty tree has none, and the inputs git does not hold: bun, the system and the browser. Any doubt is a live run.
+cache() { bun "$ROOT/cli/cache.js" "$@" 2>> "$LOG"; }
+smoke_key() {
+  local dirty
+  [ -z "${LOOMR_NO_CACHE:-}" ] && dirty=$(git_ status --porcelain 2>> "$LOG") && [ -z "$dirty" ] || return 0
+  cache key web-smoke --repo-dir "$ROOT" --extra "$(bun --version)" --extra "$(uname -msr)" \
+    --extra "${SMOKE_ENGINE:-}" --extra "${CHROME_PATH:-}" --extra "${WEBKIT_PATH:-}" \
+    --extra "$(ls "${HOME:-}/Library/Caches/ms-playwright" "${HOME:-}/.cache/ms-playwright" 2> /dev/null)"
+}
+smoke() { # leaves SMOKE_KEY and SMOKE_PASS set when there is a pass to file
+  STAGE=smoke LOG="$LOGS/smoke.log"
+  SMOKE_KEY=$(smoke_key)
+  if [ -n "$SMOKE_KEY" ] && SMOKE_PASS=$(cache get "$CACHE_DIR" web-smoke "$SMOKE_KEY") && [ -n "$SMOKE_PASS" ]; then
+    note "cached ${SMOKE_KEY:0:12} ($SMOKE_PASS)"; SMOKE_KEY=''
+    return
+  fi
+  run "bun web/smoke.js failed" sealed bun web/smoke.js
+  SMOKE_PASS=$(grep -Eo '[1-9][0-9]*/[0-9]+ checks passed' "$LOG" | tail -1)
+  [ -n "$SMOKE_PASS" ] || fail "smoke exited 0 without reporting its checks" "$LOG"
+  note "$SMOKE_PASS"
+}
+file_smoke() { # only after unchanged: a pass on a tree that moved under it is no pass of HEAD
+  [ -n "$SMOKE_KEY" ] || return 0
+  STAGE=cache LOG="$LOGS/smoke.log"
+  cache put "$CACHE_DIR" web-smoke "$SMOKE_KEY" "$SMOKE_PASS" || note "smoke receipt not filed: see smoke.log"
+}
+
 # The full check: deps, two builds against the committed page, every suite, the browser smoke, an unchanged checkout.
 check() {
-  local p a b dist="$ROOT/web/dist/index.html"
+  local a b dist="$ROOT/web/dist/index.html"
   contract
 
   STAGE=deps
@@ -146,13 +176,9 @@ check() {
   STAGE='test'
   suites --parallel=8
 
-  STAGE=smoke
-  run "bun web/smoke.js failed" sealed bun web/smoke.js
-  p=$(grep -Eo '[1-9][0-9]*/[0-9]+ checks passed' "$LOG" | tail -1)
-  [ -n "$p" ] || fail "smoke exited 0 without reporting its checks" "$LOG"
-  note "$p"
-
+  smoke
   unchanged
+  file_smoke
 }
 
 # The docs gate: a docs-only change cannot touch the page, the code or its tests, so no build, full suite or smoke.
@@ -302,7 +328,7 @@ ship() {
 
 main() {
   MODE=${1:-} STAGE=arguments SUMMARY='' WORK='' LOG='' LOCK='' GH_ORIG='' MERGE_BASE=''
-  BRANCH='' HEAD_SHA='' RETIRE='' PUSH='' MESSAGE='' ACK='' TIER=''
+  BRANCH='' HEAD_SHA='' RETIRE='' PUSH='' MESSAGE='' ACK='' TIER='' SMOKE_KEY='' SMOKE_PASS=''
   case "$MODE" in
     check | ship) shift ;;
     -h | --help) usage; exit 0 ;;
@@ -328,6 +354,7 @@ main() {
   LIVE_URL=${LOOMR_LIVE_URL:-http://127.0.0.1:4200/} LIVE_WAIT=${LOOMR_LIVE_WAIT:-15}
   SERVICE=${LOOMR_SERVICE:-com.local.loomr-serve} LAUNCHCTL=${LOOMR_LAUNCHCTL:-launchctl} REPO=${LOOMR_REPO:-loomr}
   PUSH_URL=${LOOMR_PUSH_URL:-https://github.com/victorGPT/loomr.git} PUSH_USER=${LOOMR_PUSH_USER:-victorGPT}
+  CACHE_DIR=${LOOMR_CACHE_DIR:-${HOME:-}/.cache/loomr-harness}
   LOGS=$(mktemp -d "${LOOMR_LOG_BASE:-/tmp}/loomr-harness.XXXXXX") || fail "cannot create a log directory" "" 2
   WORK="$LOGS/work"; mkdir "$WORK"
   trap finish EXIT

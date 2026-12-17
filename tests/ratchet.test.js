@@ -61,7 +61,7 @@ test("the brief is a minimal worker prompt: executable check only, red-before-gr
   expect(brief).toStartWith("Ratchet T (feat: a thing): ");
   for (const s of ["Why: 1 dead end; cli/feed.js fixed 3 times in 14d.", "- tried A; failed because B", "Hot files (fixed again and again): cli/feed.js",
     "executable regression test or lint check ONLY", "Never add prose warnings to AGENTS.md", "red-before-green", "passes on the current HEAD",
-    "standard gate", "cli/guard.js, cli/policy.js, cli/kernel.js, cli/contract.js, scripts/harness.sh, install.sh, .loomr/contract.json", "--ack-critical"]) expect(brief).toContain(s);
+    "standard gate", "cli/guard.js, cli/policy.js, cli/kernel.js, cli/contract.js, cli/manifold.js, cli/cache.js, scripts/harness.sh, install.sh, .loomr/contract.json", "--ack-critical"]) expect(brief).toContain(s);
   expect(CRITICAL).toEqual(POLICY_CRITICAL); // the brief names the gate's real critical set
 });
 

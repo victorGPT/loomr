@@ -44,10 +44,14 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 | `cli/orch.js`, `cli/orch-bridge.js`, `cli/config.js` | `loomr lead`, the bridge to a live Lead, agent and model choice |
 | `cli/serve.js`, `cli/chat.js`, `cli/notify-queue.js` | `loomr serve` HTTP API and SSE, the web Chat process, queued Lead notices |
 | `cli/contract.js`, `.loomr/contract.json` | The per-repo contract is the SSOT for critical paths and the check, deliver and probe commands, read from `main`; `loomr init` writes it |
+| `cli/apply.js` | `loomr apply`: an approved multi-step plan posted as autonomous goals, all or none |
+| `cli/prompts.js` | The web page's named prompts, one library beside the log |
 | `cli/search.js` | `search` ranking, no I/O |
 | `cli/outline.js` | One outline per workspace, `outlines/<repo>.md`: read, add, queue |
 | `cli/policy.js`, `cli/decide.js` | Ship tier (docs, standard, critical) from the changed paths; the optional decision model |
 | `cli/kernel.js` | Autonomous merge verdict, the minimal TCB: critical paths, OWNS, weakened tests, optional decision-model brake. Reads only git and the declared scope |
+| `cli/manifold.js` | The kernel's health gate, pure: the repo's usual change shape, and which changes fall outside it |
+| `cli/cache.js` | Content-addressed receipts of passed actions and the closures they read: the harness skips a browser smoke that already passed, the reconciler batches changes that commute |
 | `cli/reconciler.js` | `loomr auto` and the `serve` auto loop: projection, pure planner, one step per tick |
 | `cli/ratchet.js` | 2-strike detector behind `ratchet` and `verify`, and its red-before-green worker brief |
 | `web/` | The served page. `bun run build` writes `web/dist/index.html`; `bun run smoke` drives it in a browser |

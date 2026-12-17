@@ -1,9 +1,9 @@
 // cli/cache.js: keys over real git trees, receipts in a temp folder, and which changes commute.
 import { test, expect } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
-import { DEFAULT_CLOSURES, areClosuresDisjoint, closureKey, readActionCache, touchedClosures, writeActionCache } from "../cli/cache.js";
+import { dirname, join, relative } from "node:path";
+import { ACTION_CLOSURES, DEFAULT_CLOSURES, areClosuresDisjoint, cacheCommand, closureKey, readActionCache, touchedClosures, writeActionCache } from "../cli/cache.js";
 
 const temp = () => mkdtempSync(join(tmpdir(), "cache-"));
 function repo(files) {
@@ -134,4 +134,37 @@ test("areClosuresDisjoint: strictly orthogonal edits commute, in either order", 
 
 test("areClosuresDisjoint: a file no closure reads, or a change with no known files, is never disjoint", () => {
   for (const unknown of [["install.sh"], ["web/a.js", "install.sh"], [], undefined, null]) for (const pair of [[unknown, ["cli/kernel.js"]], [["cli/kernel.js"], unknown], [unknown, unknown]]) expect([pair, areClosuresDisjoint(...pair)]).toEqual([pair, false]);
+});
+
+// --- the smoke's closure and the CLI ------------------------------------------------------------------------------------------
+test("web-smoke covers every file the browser smoke loads, so no change to one can hit an old receipt", () => {
+  const ROOT = join(import.meta.dir, ".."), js = new Bun.Transpiler({ loader: "jsx" }), seen = new Set();
+  const walk = (path) => {
+    if (seen.has(path)) return;
+    seen.add(path);
+    if (/\.(m?js|jsx)$/.test(path)) for (const i of js.scanImports(readFileSync(path, "utf8"))) if (i.path.startsWith(".")) walk(join(dirname(path), i.path));
+  };
+  for (const entry of ["web/smoke.js", "web/src/main.jsx", "tests/fake-agent.js"]) walk(join(ROOT, entry));
+  expect(readFileSync(join(ROOT, "web/smoke.js"), "utf8").match(/\.\.\/[\w./-]+\.js/g).filter((p) => !seen.has(join(ROOT, "web", p)))).toEqual([]);
+  const files = [...seen].map((p) => relative(ROOT, p)), smoke = { smoke: ACTION_CLOSURES["web-smoke"] };
+  for (const f of ["cli/runtime.js", "cli/guard.js", "mods/loomr-flockbook/pure.js"]) expect(files).toContain(f); // the walk does walk
+  expect(files.filter((f) => !touchedClosures([f], smoke).length)).toEqual([]);
+  expect(DEFAULT_CLOSURES.web.filter((p) => !touchedClosures([p.endsWith("/") ? p + "x" : p], smoke).length)).toEqual([]); // and all of web
+});
+
+test("CLI: key, get and put round trip; a miss is 1, an error is 2, and neither prints to stdout", async () => {
+  const r = repo(FILES), at = join(temp(), "cache");
+  const cli = (...args) => { const p = Bun.spawnSync([process.execPath, join(import.meta.dir, "../cli/cache.js"), ...args]); return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() }; };
+  const made = cli("key", "web", "--repo-dir", r.dir, "--extra", "1.3.0", "--extra", "");
+  expect(made).toEqual({ code: 0, out: (await closureKey({ repoDir: r.dir, patterns: DEFAULT_CLOSURES.web, extra: ["1.3.0", ""] })) + "\n", err: "" });
+  const key = made.out.trim();
+  expect(cli("get", at, "web", key)).toEqual({ code: 1, out: "", err: "" });
+  expect(cli("put", at, "web", key, "57/57 checks passed")).toEqual({ code: 0, out: "", err: "" });
+  expect(cli("get", at, "web", key)).toEqual({ code: 0, out: "57/57 checks passed\n", err: "" });
+  expect((await cacheCommand(["key", "web-smoke", "--repo-dir", r.dir])).out).toMatch(/^[0-9a-f]{64}\n$/);
+  for (const [args, why] of [
+    [[], "unknown command: (none)"], [["drop", at], "unknown command: drop"], [["get", at, "web"], "unknown command: get"], [["put", at, "web", key], "unknown command: put"],
+    [["key"], "unknown action: (none)"], [["key", "toString", "--repo-dir", r.dir], "unknown action: toString"], [["key", "web"], "--repo-dir"], [["key", "web", "--repo-dir"], "--repo-dir needs a value"],
+    [["key", "web", "--ref", "x"], "unknown argument: --ref"], [["key", "web", "--repo-dir", temp()], "cannot list HEAD"], [["get", at, "../web", key], "not a cache file name"],
+  ]) expect([args, await cacheCommand(args)]).toEqual([args, { code: 2, out: "", err: expect.stringContaining(why) }]);
 });

@@ -1,8 +1,8 @@
 // scripts/harness.sh in a sealed sandbox: a throwaway git repo with a bare origin, HOME and PATH of its own, shims for bun,
 // gh, loomr and launchctl, and a loopback server that answers GET only (HEAD / is 404, as cli/serve.js does). Nothing here
 // reaches the real repo, feed, service, GitHub or gh account. Each fault must stop the run at its own stage, in <= 2 KB,
-// with nothing after it having run. The bun shim hands cli/policy.js to the real bun and the real classifier, so the
-// tiers here are the ones a real ship gets. The last tests tie the script to the real files it names.
+// with nothing after it having run. The bun shim hands cli/policy.js and cli/cache.js to the real bun and the real files,
+// so the tiers and the cache keys here are the ones a real run gets. The last tests tie the script to the real files it names.
 import { test as bunTest, expect, afterAll } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -49,7 +49,7 @@ async function serve(root) {
 const SHIMS = {
   bun: '#!/bin/sh\n' +
     'echo "bun $*" >> "$BOX/calls"\n' +
-    'case "$1" in */cli/policy.js) [ "$FAULT" != policy ] || { echo "fatal: bad revision"; exit 1; }; shift; exec "$REAL_BUN" "$POLICY" "$@" ;; esac\n' +
+    'case "$1" in */cli/policy.js) [ "$FAULT" != policy ] || { echo "fatal: bad revision"; exit 1; }; shift; exec "$REAL_BUN" "$POLICY" "$@" ;; */cli/cache.js) shift; exec "$REAL_BUN" "$CACHE" "$@" ;; esac\n' +
     'case "$1 $2" in\n' +
     '"install --frozen-lockfile") mkdir -p node_modules/.bin; : > node_modules/.bin/vite ;;\n' +
     '"run build")\n' +
@@ -66,7 +66,11 @@ const SHIMS = {
     '  [ "$FAULT" != stray ] || echo stray >> web/src.txt\n' +
     '  [ "$FAULT" != commit ] || git commit -q --allow-empty -m stray\n' +
     '  printf " 12 pass\\n 0 fail\\nRan 12 tests\\n" ;;\n' +
-    '"web/smoke.js ") echo "57/57 checks passed" ;;\n' +
+    '"--version ") echo "${BUN_V:-1.0.0}" ;;\n' +
+    '"web/smoke.js ")\n' +
+    '  [ "$FAULT" != smoke ] || { echo "1 of 57 checks failed"; exit 1; }\n' +
+    '  [ "$FAULT" != smokestray ] || echo stray >> web/src.txt\n' +
+    '  echo "57/57 checks passed" ;;\n' +
     '*) echo "unexpected: bun $*"; exit 64 ;;\n' +
     'esac\n',
   gh: '#!/bin/sh\n' +
@@ -137,7 +141,7 @@ function sandbox() {
       writeFileSync(join(root, "calls"), "");
       b.server ??= await serve(root);
       const p = Bun.spawn([HARNESS, ...args], { cwd: root, stdout: "pipe", stderr: "pipe", env: {
-        ...env, REAL_BUN: process.execPath, POLICY: join(REPO, "cli/policy.js"), LOOMR_ROOT: repo, LOOMR_LIVE_URL: b.server.url, LOOMR_LIVE_WAIT: "1", LOOMR_LOG_BASE: root, LOOMR_PUSH_URL: origin, LOOMR_PUSH_USER: "publisher", ...extra,
+        ...env, REAL_BUN: process.execPath, POLICY: join(REPO, "cli/policy.js"), CACHE: join(REPO, "cli/cache.js"), LOOMR_CACHE_DIR: join(root, "cache"), LOOMR_ROOT: repo, LOOMR_LIVE_URL: b.server.url, LOOMR_LIVE_WAIT: "1", LOOMR_LOG_BASE: root, LOOMR_PUSH_URL: origin, LOOMR_PUSH_USER: "publisher", ...extra,
       } });
       const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
       return { code, out, err };
@@ -178,7 +182,7 @@ test("check: all green in <= 1 KB, installs missing deps, writes nothing tracked
   const b = sandbox(), before = b.state();
   const r = await b.run(["check"], { FEED_FILE: "/real/feed.jsonl", HC_TERMINAL_ID: "t1" });
   expectGreen(r, "check"); expectClean(b);
-  expect(b.calls().map((c) => c.split(" --outDir")[0])).toEqual(["bun install --frozen-lockfile", "bun run build", "bun run build", "bun test --timeout 30000 --parallel=8", "bun web/smoke.js"]);
+  expect(bunCalls(b)).toEqual(["bun install --frozen-lockfile", "bun run build", "bun run build", "bun test --timeout 30000 --parallel=8", "bun --version", "bun cache key", "bun cache get", "bun web/smoke.js", "bun cache put"]);
   expect(readFileSync(join(b.root, "test-env"), "utf8")).not.toMatch(/^(FEED_|HC_|LOOMR_)/m);
   expect(b.state()).toEqual(before);
   expect(r.out).toMatch(new RegExp("^tree +" + before.head + " clean$", "m"));
@@ -372,7 +376,7 @@ test("a second ship is refused while one runs; a lock left by a dead one is take
 
 // --- policy: the tier the real cli/policy.js gives picks the gate ----------------------------------------------------------
 const FULL = ["bun install --frozen-lockfile", "bun run build", "bun web/smoke.js"];
-const bunCalls = (b) => b.calls().filter((c) => c.startsWith("bun ")).map((c) => c.split(" --outDir")[0].replace(/^bun \S*\/cli\/policy\.js/, "bun policy"));
+const bunCalls = (b) => b.calls().filter((c) => c.startsWith("bun ")).map((c) => c.split(" --outDir")[0].replace(/^bun \S*\/cli\/policy\.js/, "bun policy").replace(/^bun \S*\/cli\/cache\.js (\w+).*/s, "bun cache $1"));
 
 test("policy docs: a docs-only branch ships through the fast gate, with no build, full suite or smoke, and still retires", async () => {
   const b = sandbox(), wt = b.branchWith("notes", { "README.md": "# hello\n", "docs/guide.md": "how\n", "preview.png": "png\n" });
@@ -421,6 +425,71 @@ test("policy: a classifier that fails stops ship at policy, before the merge", a
   expect(ran(b, "bun install")).toBe(false);
 }, 30000);
 
+// --- the smoke cache: a receipt stands in for a smoke only on the very inputs that passed -------------------------------------
+const smoked = (b) => ran(b, "bun web/smoke.js"), receipts = (b) => (existsSync(join(b.root, "cache")) ? readdirSync(join(b.root, "cache")) : []);
+const CACHED = /^smoke +cached [0-9a-f]{12} \(57\/57 checks passed\)$/m;
+async function expectRun(b, live, extra) {
+  const r = await b.run(["check"], extra);
+  expectGreen(r, "check"); expectClean(b);
+  expect([smoked(b), CACHED.test(r.out), /^smoke +57\/57 checks passed$/m.test(r.out)]).toEqual([live, !live, live]);
+  for (const c of ["bun run build", "bun test --timeout 30000 --parallel=8"]) expect(bunCalls(b)).toContain(c); // these always run
+  return r;
+}
+
+test("smoke cache: the first check runs the smoke and files it, the second skips it, and only a change to its inputs runs it again", async () => {
+  const b = sandbox(), save = (files) => { for (const [p, text] of Object.entries(files)) write(join(b.repo, p), text); b.git(b.repo, "add", "."); b.git(b.repo, "commit", "-qm", "edit"); };
+  await expectRun(b, true);
+  expect(receipts(b)).toEqual([expect.stringMatching(/^web-smoke-[0-9a-f]{64}\.json$/)]);
+  await expectRun(b, false);
+  save({ "README.md": "# hi\n", "tests/other.test.js": "\n" }); // another commit, the same inputs
+  await expectRun(b, false);
+  for (const files of [{ "web/src.txt": "onf\n", "web/dist/index.html": "page onf\n" }, { "web/smoke.js": " \n" }, { "web/bun.lock": "{} \n" }, { "cli/app.js": " \n" }, { "mods/loomr/pure.js": "\n" }, { "tests/fake-agent.js": "\n" }, { ".loomr/contract.json": "{}\n" }]) {
+    save(files);
+    await expectRun(b, true);
+    await expectRun(b, false);
+  }
+  expect(receipts(b)).toHaveLength(8);
+}, 120000);
+
+test("smoke cache: LOOMR_NO_CACHE=1, another bun or another browser runs the smoke", async () => {
+  const b = sandbox();
+  await expectRun(b, true, { LOOMR_NO_CACHE: "1" });
+  expect(receipts(b)).toEqual([]);
+  await expectRun(b, true);
+  await expectRun(b, true, { LOOMR_NO_CACHE: "1" });
+  for (const other of [{ BUN_V: "1.0.1" }, { SMOKE_ENGINE: "webkit" }, { CHROME_PATH: "/x/chrome" }, { WEBKIT_PATH: "/x/chrome" }]) await expectRun(b, true, other);
+  mkdirSync(join(b.root, "home/.cache/ms-playwright/chromium_headless_shell-9"), { recursive: true });
+  await expectRun(b, true);
+  await expectRun(b, false);
+}, 60000);
+
+test("smoke cache: a dirty tree neither hits nor files, and a smoke that fails or moves the tree files nothing", async () => {
+  const b = sandbox();
+  expectRed(b, await b.run(["check"], { FAULT: "smoke" }), "smoke", /bun web\/smoke\.js failed \(exit 1\)/);
+  expectRed(b, await b.run(["check"], { FAULT: "smokestray" }), "tree", /M web\/src\.txt/);
+  expect(receipts(b)).toEqual([]);
+  b.git(b.repo, "checkout", "-q", ".");
+  write(join(b.repo, "draft.txt"), "draft\n");
+  await expectRun(b, true);
+  expect(receipts(b)).toEqual([]);
+  rmSync(join(b.repo, "draft.txt"));
+  await expectRun(b, true);
+  write(join(b.repo, "draft.txt"), "draft\n"); // now there is a receipt for HEAD
+  await expectRun(b, true);
+}, 60000);
+
+test("smoke cache: a torn receipt is a miss, and a cache that cannot be written is said, not red", async () => {
+  const b = sandbox();
+  await expectRun(b, true);
+  const path = join(b.root, "cache", receipts(b)[0]);
+  writeFileSync(path, '{"ok":tr');
+  await expectRun(b, true);
+  await expectRun(b, false); // filed whole again
+  write(join(b.root, "flat"), "a file\n");
+  const r = await expectRun(b, true, { LOOMR_CACHE_DIR: join(b.root, "flat") });
+  expect(r.out).toMatch(/^cache +smoke receipt not filed: see smoke\.log$/m);
+}, 60000);
+
 // --- against the real repo: what the script names must still be there --------------------------------------------------
 const real = (p) => readFileSync(join(REPO, p), "utf8");
 
@@ -436,7 +505,8 @@ test("no rot: every path the script requires exists, and the repo still honours 
   expect(real("cli/feed.js")).toMatch(/loomr verify --repo <r> --head <h> \(--cmd <c> --exit <n> .*--summary <s>\] \[--retire\]/);
   expect(real("cli/retire.js")).toContain('kept: "kept", partial: "partial"');
   expect(script).toContain('bun "$ROOT/cli/policy.js"');
-  expect(existsSync(join(REPO, "cli/policy.js"))).toBe(true);
+  expect(script).toContain('bun "$ROOT/cli/cache.js"');
+  for (const p of ["cli/policy.js", "cli/cache.js"]) expect([p, existsSync(join(REPO, p))]).toEqual([p, true]);
 });
 
 test("no rot: it parses under macOS /bin/bash 3.2 and its help names every flag it takes", () => {

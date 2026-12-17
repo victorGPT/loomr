@@ -7,7 +7,7 @@
 
 // cli/policy.js's critical set, named in the brief. Not imported: policy.js has a top-level await, which the --bytecode
 // binary cannot bundle. tests/ratchet.test.js holds the two lists equal.
-export const CRITICAL = ["cli/guard.js", "cli/policy.js", "cli/kernel.js", "cli/contract.js", "scripts/harness.sh", "install.sh", ".loomr/contract.json"];
+export const CRITICAL = ["cli/guard.js", "cli/policy.js", "cli/kernel.js", "cli/contract.js", "cli/manifold.js", "cli/cache.js", "scripts/harness.sh", "install.sh", ".loomr/contract.json"];
 export const WINDOW_DAYS = 14, MIN_FIXES = 3, MIN_HEADS = 2, MIN_REJECTIONS = 2;
 const DAY_MS = 864e5, LEAD_ROLE = "orchestrator";
 // Not production code: tests, the smoke driver (its timing flakes must never ratchet), the built page, prose, the preview.

@@ -5,6 +5,8 @@
     "cli/policy.js",
     "cli/kernel.js",
     "cli/contract.js",
+    "cli/manifold.js",
+    "cli/cache.js",
     "scripts/harness.sh",
     "install.sh",
     ".loomr/contract.json"
