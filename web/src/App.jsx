@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
-import { Check, FolderGit2, Layers, ListTree, Menu, Moon, PanelLeftOpen, Search, Sun, X } from "./icons.jsx";
+import { Check, FolderGit2, Layers, ListTree, Menu, Moon, PanelLeftOpen, RotateCw, Search, Sun, X } from "./icons.jsx";
 import { clip, isPending, quoteTextFor } from "../../mods/spec01-panel/panel.js";
 import { Drawer, ScrollArea, Select, Skeleton, TabsList, TabsTrigger, cn } from "./ui.jsx";
 import { Chat } from "./chat.jsx";
@@ -51,6 +51,7 @@ export default function App() {
   const [open, setOpen] = createSignal(new Set()), [sending, setSending] = createSignal(new Set()), [toast, setToast] = createSignal(null);
   const [groups, setGroups] = createSignal(new Set()), [quote, setQuote] = createSignal(null), [unfolded, setUnfolded] = createSignal(new Set());
   const [answered, setAnswered] = createSignal(new Map()), [drawer, setDrawer] = createSignal(false);
+  const [refreshing, setRefreshing] = createSignal(false);
   let search, shell;
   const drafts = {};
   let started = false;
@@ -333,6 +334,16 @@ export default function App() {
 
   return (
     <div ref={(el) => (shell = el)} data-shell class="fixed inset-x-0 top-0 flex h-dvh w-full max-w-full min-w-0 flex-col overflow-hidden overflow-x-hidden bg-canvas pt-[env(safe-area-inset-top)]">
+      {/* The shell's own top row, over every layout and view: no sidebar, tab or Outline can hide it. */}
+      <Show when={feed.staleBuild()}>
+        <div class="shrink-0 px-2 pt-2">
+          <button type="button" data-refresh-build aria-busy={refreshing() ? "true" : "false"} disabled={refreshing()} onClick={() => { setRefreshing(true); feed.hardReload(); }}
+            class="flex h-11 w-full cursor-pointer items-center justify-center gap-2 rounded-[10px] bg-ink px-4 text-[14px] font-[620] whitespace-nowrap text-sheet outline-none transition-opacity hover:opacity-90 focus-visible:ring-2 focus-visible:ring-ring/40 disabled:cursor-default disabled:opacity-70 lg:h-9 lg:text-[13px]">
+            <RotateCw class={cn("size-4 shrink-0", refreshing() && "animate-spin")} />
+            <span aria-live="polite">{refreshing() ? "Refreshing…" : "New version \u00b7 Refresh"}</span>
+          </button>
+        </div>
+      </Show>
       <Show when={wide()} fallback={
         <>
         <Show when={phoneOutline()}><div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden overflow-x-hidden rounded-t-[16px] bg-sheet">{outlineView("phone")}</div></Show>

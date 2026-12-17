@@ -496,6 +496,27 @@ test("GET /api/state/stream sends the current etag on connect, then a new one wi
   s.stop();
 });
 
+test("a build names the page: GET / is web/dist/index.html to the byte, and its x-loomr-build is the one the lanes (a 304 too) and the stream report", async () => {
+  const dist = readFileSync(join(import.meta.dir, "../web/dist/index.html"));
+  const buildOf = async (base) => {
+    const page = await fetch(base + "/"), build = page.headers.get("x-loomr-build"), seen = [];
+    expect(Buffer.from(await page.arrayBuffer()).equals(dist)).toBe(true);
+    for (const path of ["/api/state", "/api/terminals"]) {
+      const r = await fetch(base + path), same = await fetch(base + path, { headers: { "if-none-match": r.headers.get("etag") } });
+      expect([r.status, same.status]).toEqual([200, 304]);
+      seen.push(r.headers.get("x-loomr-build"), same.headers.get("x-loomr-build"));
+    }
+    const s = await listen(base);
+    expect(await s.until(1)).toBe(1);
+    s.stop();
+    expect([...seen, s.events[0].build]).toEqual(Array(5).fill(build));
+    return build;
+  };
+  const builds = [];
+  for (const opts of [{ buildId: "one" }, { buildId: "two" }, {}]) builds.push(await buildOf((await setup(opts)).base));
+  expect(builds).toEqual(["one", "two", Bun.hash(dist.toString()).toString(36)]);
+});
+
 const TICK = { stateTickMs: 200 }, LOOK_MS = 2000; // past the server's 1.5 s hc cache and a tick
 test.concurrent("GET /api/state/stream never repeats a state: a touched feed, a write beside it and the ticks push nothing; a terminal's new status does", async () => {
   const { base, file, hc } = await setup(TICK);

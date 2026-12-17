@@ -123,8 +123,14 @@ export function createSnooze() {
   return { map, snooze: (thread, ms) => setMap(store.snooze(thread, ms)), unsnooze: (thread) => setMap(store.unsnooze(thread)) };
 }
 
+// Loads the page again past every cache. One reload however often it is asked for, and a server that does not answer cannot hold it.
+const RELOAD_WAIT_MS = 5000;
+let reloading = null;
+const hardReload = () => (reloading ??= fetch("/", { cache: "reload", signal: AbortSignal.timeout(RELOAD_WAIT_MS) }).catch(() => {}).finally(() => location.reload()));
+
 // One JSON lane behind an ETag: `land` gets a body only when it is a new one, and an older answer never lands on a newer.
-function createLane(path, land) {
+// `onBuild` gets the server's build from every answer, a 304 too.
+function createLane(path, land, onBuild) {
   const [error, setError] = createSignal(null);
   let etag = null, turn = 0, landed = 0;
   const load = async () => {
@@ -132,6 +138,7 @@ function createLane(path, land) {
     const late = () => my < landed || !(landed = my);
     try {
       const r = await fetch(path, { headers: etag ? { "if-none-match": etag } : {} });
+      onBuild(r.headers.get("x-loomr-build"));
       if (r.status === 304) { if (!late()) setError(null); return; }
       const body = await r.json();
       if (late()) return;
@@ -172,8 +179,12 @@ export function createFeed() {
   });
   let skew = 0, asked = 0;
   const tick = () => setNow(Date.now() + skew);
-  const state = createLane("/api/state", (body) => { skew = (Date.parse(body.now) || Date.now()) - Date.now(); setRows(body); tick(); });
-  const terms = createLane("/api/terminals", setLane);
+  // The build this page came with is the first one the server names; any other after it means the page is out of date, for good.
+  const [staleBuild, setStaleBuild] = createSignal(false);
+  let bootBuild = null;
+  const onBuild = (build) => { if (build && build !== (bootBuild ??= build)) setStaleBuild(true); };
+  const state = createLane("/api/state", (body) => { skew = (Date.parse(body.now) || Date.now()) - Date.now(); setRows(body); tick(); }, onBuild);
+  const terms = createLane("/api/terminals", setLane, onBuild);
   const load = () => { asked = Date.now(); return Promise.all([state.load(), terms.load()]); };
   // A scope nothing carries any more falls back to All.
   createEffect(all, (d) => {
@@ -192,7 +203,8 @@ export function createFeed() {
     src.onmessage = (ev) => {
       if (es !== src) return;
       live = true;
-      const { etag, termEtag } = JSON.parse(ev.data);
+      const { etag, termEtag, build } = JSON.parse(ev.data);
+      onBuild(build);
       state.pushed(etag); terms.pushed(termEtag);
     };
     src.onerror = () => { if (es === src) live = false; };
@@ -211,7 +223,7 @@ export function createFeed() {
     const still = every(CLOCK_MS, tick);
     return () => { dead = true; stop(); still(); document.removeEventListener("visibilitychange", hide); close(); };
   });
-  return { all, data, rows, lane, now, repo, setRepo, error: () => state.error() ?? terms.error(), reload: load };
+  return { all, data, rows, lane, now, repo, setRepo, error: () => state.error() ?? terms.error(), reload: load, staleBuild, hardReload };
 }
 
 // The events of the threads somebody is reading (an open history, a WorkerView), read when asked for and kept for the last

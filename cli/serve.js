@@ -14,6 +14,8 @@ import { outlineView, saveOutline, promoteOutlineNode, flushOutlineQueue, OUTLIN
 import { firstLine, isSettled, byActivity, compactThread, streamCards } from "../mods/spec01-panel/panel.js";
 import PAGE from "../web/dist/index.html" with { type: "text" };
 
+// Which page this process serves. A header and the stream carry it, never PAGE itself: GET / is web/dist/index.html to the byte.
+const BUILD_ID = Bun.hash(PAGE).toString(36);
 const HC_TTL_MS = 1500, MARKERS_TTL_MS = 60_000;
 export const ORCH_FEED_TTL_MS = 1500;
 const json = (v, status = 200, headers = {}) => Response.json(v, { status, headers });
@@ -188,9 +190,9 @@ async function readCapped(req, max) {
 }
 // A JSON answer and its ETag, which is over the answer itself: the same content is the same tag, however often it is read again.
 const packed = (view) => { const text = JSON.stringify(view); return { text, etag: '"' + Bun.hash(text).toString(36) + '"' }; };
-const tagged = (req, { text, etag }, body = () => text) => (req.headers.get("if-none-match") === etag
-  ? new Response(null, { status: 304, headers: { etag } })
-  : new Response(body(), { headers: { "content-type": "application/json", "cache-control": "no-store", etag } }));
+const tagged = (req, { text, etag }, { body = () => text, headers = {} } = {}) => (req.headers.get("if-none-match") === etag
+  ? new Response(null, { status: 304, headers: { ...headers, etag } })
+  : new Response(body(), { headers: { "content-type": "application/json", "cache-control": "no-store", ...headers, etag } }));
 const PIC_HEADERS = { "cache-control": "private, max-age=300", "x-content-type-options": "nosniff" };
 const sse = (chat, repo) => {
   const enc = new TextEncoder(); let off = () => {};
@@ -224,15 +226,16 @@ export function listSkills({ cwd, home }) {
   return [...all.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
-// GET /api/state/stream: SSE that says when a lane has something new, as `data: {"etag", "termEtag"}` (/api/state's and
-// /api/terminals'; null: the read failed), once on connect and then only when one of them changed. The page answers with a
+// GET /api/state/stream: SSE that says when a lane has something new, as `data: {"etag", "termEtag", "build"}` (/api/state's and
+// /api/terminals' tags, null: the read failed; build: the page this process serves, so a reader that reconnects after a restart
+// learns of a new one), once on connect and then only when a tag changed. The page answers with a
 // conditional GET of the lane that moved, so each has one reader and one contract, and a burst of writes costs a slow phone one
 // body, not one per write. A check runs on a change of the feed file
 // (its directory is watched, so a rename over it is seen too), on poke(), and every STATE_TICK_MS for what no file tells: a
 // terminal's status, a lost fs event. Nothing is watched and no timer runs while nobody listens.
 export const STATE_TICK_MS = 3000, STATE_BEAT_MS = 15_000;
 const STATE_DEBOUNCE_MS = 20;
-function stateHub({ file, etagsOf, onFeed, tickMs }) {
+function stateHub({ file, build, etagsOf, onFeed, tickMs }) {
   const enc = new TextEncoder(), clients = new Set();
   let watcher = null, timers = [], soon = null, running = false, again = false, closed = false;
   const send = (c, text) => { try { c.out.enqueue(enc.encode(text)); } catch { leave(c); } };
@@ -241,7 +244,7 @@ function stateHub({ file, etagsOf, onFeed, tickMs }) {
     running = true;
     do {
       again = false;
-      const tags = JSON.stringify(await etagsOf().catch(() => ({ etag: null, termEtag: null })));
+      const tags = JSON.stringify({ ...(await etagsOf().catch(() => ({ etag: null, termEtag: null }))), build });
       for (const c of [...clients]) if (c.tags !== tags) { c.tags = tags; send(c, "data: " + tags + "\n\n"); }
     } while (again && clients.size);
     running = false;
@@ -277,7 +280,8 @@ function stateHub({ file, etagsOf, onFeed, tickMs }) {
   };
 }
 
-export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, stateTickMs = STATE_TICK_MS } = {}) {
+export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, stateTickMs = STATE_TICK_MS, buildId = BUILD_ID } = {}) {
+  const buildHeader = { "x-loomr-build": buildId };
   const file = env.FEED_FILE || DEFAULT_FILE, runExec = exec ?? spawnExec, respCache = new Map();
   chat ??= defaultChat(file, env, exec);
   let hcBox = null, hcFlight = null;
@@ -313,7 +317,7 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
     return r;
   };
   // A feed write often comes with a new terminal (dispatch --launch), so the cached hc list goes with it.
-  const states = stateHub({ file, etagsOf: async () => ({ etag: (await stateOf(null)).etag, termEtag: (await terminalsOf()).etag }), onFeed: () => { hcBox = null; }, tickMs: stateTickMs });
+  const states = stateHub({ file, build: buildId, etagsOf: async () => ({ etag: (await stateOf(null)).etag, termEtag: (await terminalsOf()).etag }), onFeed: () => { hcBox = null; }, tickMs: stateTickMs });
   // /api/orch/feed: one modfeed run per terminal+limit per ORCH_FEED_TTL_MS, concurrent polls share it; ETag over the body.
   // Single-flight goes down to the process too: a modfeed that outlived readOrchFeed's timeout keeps running, so the next
   // 2s poll joins that same process (any limit) instead of stacking another flockbook-modfeed beside it.
@@ -390,14 +394,14 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
     const url = new URL(req.url), path = url.pathname;
     if (!hostOk(req.headers.get("host"))) return bad(403, "host not allowed");
     try {
-      if (req.method === "GET" && path === "/") return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" } });
+      if (req.method === "GET" && path === "/") return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...buildHeader } });
       if (req.method === "GET" && path === "/api/state") {
         const repo = url.searchParams.get("repo") || null, hit = await stateOf(repo);
         if (!hit) return bad(404, "unknown repo: " + repo);
         // `now` is the server's clock, for the page's ages; it is no part of what the ETag covers.
-        return tagged(req, hit, () => hit.text.slice(0, -1) + ',"now":' + JSON.stringify(new Date().toISOString()) + "}");
+        return tagged(req, hit, { headers: buildHeader, body: () => hit.text.slice(0, -1) + ',"now":' + JSON.stringify(new Date().toISOString()) + "}" });
       }
-      if (req.method === "GET" && path === "/api/terminals") return tagged(req, await terminalsOf());
+      if (req.method === "GET" && path === "/api/terminals") return tagged(req, await terminalsOf(), { headers: buildHeader });
       if (req.method === "GET" && path.startsWith("/api/thread/")) {
         let id = "";
         try { id = decodeURIComponent(path.slice("/api/thread/".length)); } catch {}
@@ -604,7 +608,7 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
 export const NOTIFY_FLUSH_MS = 2000, AUTO_TICK_MS = 10_000;
 // outlineFlushMs: how often the outline idle pull runs (0: never), one run at a time. autoTickMs: the same for the
 // autonomous goals (cli/reconciler.js), one step per repo and tick.
-export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue, outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, autoTickMs = AUTO_TICK_MS, autoTick = runReconcileTick, stateTickMs } = {}) => {
+export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue, outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, autoTickMs = AUTO_TICK_MS, autoTick = runReconcileTick, stateTickMs, buildId } = {}) => {
   const file = env.FEED_FILE || DEFAULT_FILE;
   chat ??= defaultChat(file, env, exec);
   const watch = () => readEvents(file).then(chat.watch, () => {}), nudgedMap = new Map();
@@ -629,7 +633,7 @@ export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec
     catch (e) { const why = String(e?.message ?? e); if (why !== autoError) console.error("loomr auto: " + why); autoError = why; }
   });
   for (const t of timers) t.unref?.();
-  const handle = handler({ env, exec, chat, stateTickMs }), server = Bun.serve({ hostname: host, port, idleTimeout: 0, fetch: handle }), stop = server.stop.bind(server);
+  const handle = handler({ env, exec, chat, stateTickMs, buildId }), server = Bun.serve({ hostname: host, port, idleTimeout: 0, fetch: handle }), stop = server.stop.bind(server);
   try { writeServePid(file); } catch {}
   server.stop = (...a) => { for (const t of timers) clearInterval(t); handle.close(); clearServePid(file); return stop(...a); };
   return server;

@@ -37,7 +37,7 @@ const out = process.argv[2] ?? "/tmp/loomr-web-deliv-shots";
 mkdirSync(out, { recursive: true });
 
 // Every scene runs at once, in a process with a feed, servers and a browser of its own. LOOMR_SMOKE_SCENE=<name> runs one alone.
-const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts"];
+const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts"];
 const only = process.env.LOOMR_SMOKE_SCENE;
 const report = (checks) => {
   const failed = checks.filter(([, ok]) => !ok).length;
@@ -312,14 +312,15 @@ const checks = [];
 const check = (name, ok) => { checks.push([name, ok]); console.log((ok ? "PASS " : "FAIL ") + name); };
 // theme: "dark" stores the header toggle's choice before load; the page is light-first and never follows a dark system.
 const feedStatus = [];
-// before(page) runs ahead of the first load (a fake clock, say).
-const open = async ({ theme, url = base, before, ...opts }) => {
+// before(page) runs ahead of the first load (a fake clock, say). restarts: the server goes away under the page on purpose, so a
+// connection it cuts is no error; an answer with an error status still is.
+const open = async ({ theme, url = base, before, restarts = false, ...opts }) => {
   const ctx = await browser.newContext({ deviceScaleFactor: 2, ...opts });
   if (theme) await ctx.addInitScript((m) => localStorage.setItem("loomr.theme", m), theme);
   const page = await ctx.newPage();
   if (before) await before(page);
   // The one 502 the smoke provokes on purpose (a send while Herdr is down, then Retry) is the only expected error.
-  page.on("console", (m) => { if (m.type() === "error" && !(expect502 && /status of 502/.test(m.text()))) errors.push("console: " + m.text()); else if (m.type() === "error") expect502 = false; });
+  page.on("console", (m) => { if (restarts && /^Failed to load resource: (?!the server responded)/.test(m.text())) return; if (m.type() === "error" && !(expect502 && /status of 502/.test(m.text()))) errors.push("console: " + m.text()); else if (m.type() === "error") expect502 = false; });
   page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
   page.on("response", (r) => { if (r.url().includes("/api/orch/feed")) feedStatus.push(r.status()); });
   await page.goto(url);
@@ -2204,6 +2205,59 @@ scenes.lanes = async () => {
       await page.getByText("No matching threads").waitFor();
     });
   } finally { await page.context().close(); srv.stop(true); }
+};
+
+// loomr serve restarts under open tabs: the same page stays quiet, a new one puts one Refresh button on top of every layout.
+scenes.build = async () => {
+  let srv = null;
+  const start = async (buildId) => { const port = srv?.port ?? 0; await srv?.stop(true); srv = serve({ port, env: serveEnv, exec, chat, buildId }); };
+  await start("one");
+  const url = "http://127.0.0.1:" + srv.port, button = (p) => p.locator("[data-refresh-build]");
+  const streams = { desk: 0, phone: 0 }, count = (name) => (p) => p.on("response", (r) => { if (r.url().endsWith(name === "desk" ? "/api/state/stream" : "/api/state")) streams[name]++; });
+  const desk = await open({ url, viewport: { width: 1440, height: 900 }, colorScheme: "light", restarts: true, before: count("desk") });
+  // The phone has no stream: the header of a polled answer alone must tell it.
+  const phone = await open({ url, viewport: { width: 320, height: 700 }, colorScheme: "light", isMobile: true, hasTouch: true, restarts: true, before: async (p) => {
+    count("phone")(p);
+    await p.addInitScript(() => { window.EventSource = class { static CLOSED = 2; readyState = 0; close() {} }; });
+  } });
+  const heard = async (name, n) => { const end = Date.now() + 12_000; while (streams[name] < n && Date.now() < end) await desk.waitForTimeout(50); if (streams[name] < n) throw new Error(name + " heard the server " + streams[name] + " times, want " + n); };
+  const onTop = async (p) => {
+    await button(p).getByText("New version · Refresh").waitFor({ timeout: 12_000 });
+    const m = await button(p).evaluate((el) => { const r = el.getBoundingClientRect(); return { top: r.top, left: r.left, right: r.right, h: r.height, vw: innerWidth, hit: el.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2)), cut: el.scrollWidth > el.clientWidth }; });
+    if (!(m.top >= 0 && m.top < 20 && m.left >= 0 && m.right <= m.vw && m.h >= 36 && m.hit) || m.cut) throw new Error("the button is not whole in the top bar: " + JSON.stringify(m));
+    await assertNoOverflow(p);
+  };
+  try {
+    await step("build: a restart that serves the same page shows no Refresh button", async () => {
+      await heard("desk", 1); await heard("phone", 1);
+      const before = { ...streams };
+      await start("one");
+      await heard("desk", before.desk + 1); await heard("phone", before.phone + 2);
+      await desk.waitForTimeout(300);
+      if ((await button(desk).count()) || (await button(phone).count())) throw new Error("a Refresh button although the build is the same");
+    });
+    await step("build: a new page puts one Refresh button in the top bar, with the sidebar collapsed, on a polling 320px phone and over its Outline", async () => {
+      await desk.getByRole("button", { name: "Collapse sidebar" }).click();
+      await start("two");
+      await onTop(desk); await onTop(phone);
+      await desk.screenshot({ path: join(out, "build-desk.png") });
+      await phone.screenshot({ path: join(out, "build-phone.png") });
+      await phone.locator("[data-outline-open]").click();
+      await onTop(phone);
+    });
+    await step("build: Refresh reads the page past the cache once, says Refreshing… meanwhile, and the new page has no button", async () => {
+      let reads = 0, loads = 0;
+      phone.on("load", () => loads++);
+      await phone.route(url + "/", async (route) => { if (route.request().resourceType() === "fetch") { reads++; await Bun.sleep(400); } await route.continue(); });
+      await button(phone).evaluate((el) => { el.click(); el.click(); });
+      await phone.locator("[data-refresh-build]:disabled").getByText("Refreshing…").waitFor();
+      const end = Date.now() + 8000, seen = streams.phone;
+      while (!loads && Date.now() < end) await phone.waitForTimeout(50);
+      if (loads !== 1 || reads !== 1) throw new Error(loads + " loads, " + reads + " reads of the page");
+      await heard("phone", seen + 2);
+      if (await button(phone).count()) throw new Error("the button outlived the refresh");
+    });
+  } finally { await desk.context().close(); await phone.context().close(); await srv.stop(true); }
 };
 
 scenes.phone = async () => {
