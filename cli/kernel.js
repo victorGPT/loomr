@@ -3,6 +3,7 @@
 // claim, and returns a proof bound to one commit. Keep this file small, and keep it free of state, the feed and the network (bar the optional brake).
 import { CONTRACT_PATH, loadContract } from "./contract.js";
 import { decide, decisionSettings, DEFAULT_TIMEOUT_MS } from "./decide.js";
+import { fitManifold, isTestFile, parseNumstat, scoreAnomaly } from "./manifold.js";
 import { spawnExec } from "./runtime.js";
 
 // A path pattern: "dir/" covers everything under it; "*" alone everything; inside a path * stays in one segment, ** crosses them.
@@ -44,7 +45,6 @@ export function checkOwns(changedFiles, owns) {
 }
 
 // --- Gate 3: Goodhart ---------------------------------------------------------------------------------------------------
-export const isTestFile = (f) => /(^|\/)(tests?|__tests__)\//.test(f) || /\.(test|spec)\.[^/]+$/.test(f) || /(^|\/)smoke\.js$/.test(f);
 const ASSERT = /\b(?:expect|assert(?:\.\w+)*)\s*\(/g;
 const TEST = /(?<![\w.$])(?:test|it)(?:\.(?:only|each|concurrent|serial|failing|if|skipIf|todoIf))*\s*\(/g;
 const EMPTY_TEST = /(?<![\w.$])(?:test|it)\s*\(\s*(["'`])\s*\1\s*,\s*(?:async\s*)?(?:\(\s*\w*\s*\)\s*=>|function\s*\w*\s*\(\s*\w*\s*\))\s*\{\s*\}\s*\)/g;
@@ -142,7 +142,11 @@ export function checkGoodhart(diffText) {
   return { ok: !reasons.length, reasons, stats: { tests, assertions } };
 }
 
-// --- Gate 4: the optional brake ----------------------------------------------------------------------------------------
+// --- Gate 4: the health manifold ---------------------------------------------------------------------------------------
+// A change far outside the repo's usual size, or large and untested, waits for a human (cli/manifold.js has the arithmetic).
+const HISTORY = ["log", "--no-merges", "-n", "80", "--format=%x00", "--numstat", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"];
+
+// --- Gate 5: the optional brake ----------------------------------------------------------------------------------------
 export const BRAKE_QUESTION = {
   type: "choice",
   instructions: "An autonomous worker's branch passed every deterministic gate. From the paths, the diff stat, the title and the declared scope alone: may it merge without a human?",
@@ -164,16 +168,19 @@ async function brake({ changedFiles, diffStat, title, owns }, { env, decideFn, t
 // {ok: true, proof: {branch, head, tier, changedFiles, stats, ts}} or {ok: false, gate, reason, ...}. contract: already read
 // from baseRef by the caller; without it, it is read here, and a repo that has none gets no proof. Gates run in order, and
 // the brake runs last, so it can turn a pass into a hold and never the reverse. Anything git cannot answer is a refusal.
-export async function verifyCandidate({ repoDir, baseRef = "main", branch, thread, contract = null, env = process.env, exec = spawnExec, decideFn, timeoutMs = DEFAULT_TIMEOUT_MS + 1000 }) {
+// The manifold's baseline is `baseline` (null: none), else fitted from historyNumstats (one numstat text per commit), else
+// from baseRef's own last commits, which the branch cannot shape. manifold: false turns that gate off.
+export async function verifyCandidate({ repoDir, baseRef = "main", branch, thread, contract = null, manifold = true, baseline, historyNumstats, env = process.env, exec = spawnExec, decideFn, timeoutMs = DEFAULT_TIMEOUT_MS + 1000 }) {
   const no = (gate, reason, more = {}) => ({ ok: false, gate, reason, ...more });
   const git = async (...args) => { const r = await exec(["git", "-C", repoDir, "--literal-pathspecs", "-c", "core.quotePath=false", ...args]); if (r.code !== 0) throw new Error("git " + args[0] + " failed: " + String(r.stderr || r.stdout).trim().split("\n")[0]); return r.stdout; };
   const commit = async (ref) => (await git("rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}")).trim();
   // The candidate controls attributes, so nothing it sets may hide a file from the diff.
   const diff = (...args) => git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--text", "--src-prefix=a/", "--dst-prefix=b/", ...args);
-  let head, changedFiles, diffStat, diffText;
+  let head, base, changedFiles, diffStat, diffText;
   try {
     head = await commit("refs/heads/" + branch);
-    const base = await commit("refs/heads/" + baseRef).catch(() => commit(baseRef)), from = (await git("merge-base", base, head)).trim();
+    base = await commit("refs/heads/" + baseRef).catch(() => commit(baseRef));
+    const from = (await git("merge-base", base, head)).trim();
     changedFiles = (await diff("--name-only", "-z", from, head)).split("\0").filter(Boolean);
     diffStat = (await diff("--numstat", from, head)).trim();
     const tests = changedFiles.filter(isTestFile);
@@ -192,6 +199,13 @@ export async function verifyCandidate({ repoDir, baseRef = "main", branch, threa
   if (!scope.ok) return no("owns", (owns ? "changed outside OWNS: " : "the thread declares no OWNS, so nothing may change: ") + scope.violations.join(", "), { violations: scope.violations });
   const tested = checkGoodhart(diffText);
   if (!tested.ok) return no("goodhart", tested.reasons.join("; "), { reasons: tested.reasons });
+  if (manifold !== false) {
+    try {
+      if (baseline === undefined) baseline = fitManifold((historyNumstats ?? (await git(...HISTORY, base)).split("\0")).map(parseNumstat));
+    } catch (e) { return no("git", e.message); }
+    const { ok, reasons, metrics } = scoreAnomaly(parseNumstat(diffStat), baseline);
+    if (!ok) return no("manifold", reasons.join("; "), { reasons, metrics });
+  }
   const held = await brake({ changedFiles, diffStat, title: thread?.title ?? null, owns }, { env, decideFn, timeoutMs });
   if (held) return no("decision", held);
 

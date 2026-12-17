@@ -1,14 +1,14 @@
 // cli/reconciler.js: the projection, the pure planner, and whole ticks over a real git repo with a fake hc, its own
 // .loomr/contract.json and, for the repo "app", a fake scripts/harness.sh that the contract names. Nothing here starts an agent, reaches the network or touches the real feed.
 import { test, expect } from "bun:test";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { run, makeEvent, readEvents, foldThreads, tryLock } from "../cli/feed.js";
 import { spawnExec } from "../cli/runtime.js";
 import { AUTO_DEFAULTS, autoSettings } from "../cli/config.js";
 import { parseContract } from "../cli/contract.js";
-import { foldAutoState, planReconcile, resolvePortfolio, runReconcileTick, autoStatus, energyOf, shipCommand, selfArgv } from "../cli/reconciler.js";
+import { foldAutoState, orthogonalBatch, planReconcile, resolvePortfolio, runReconcileTick, autoStatus, energyOf, shipCommand, selfArgv } from "../cli/reconciler.js";
 
 // --- rig -------------------------------------------------------------------------------------------------------------------
 // The repo "app" with main checked out; hc: a table of live terminals; harness.sh logs its arguments, merges, and turns RED
@@ -577,6 +577,47 @@ test("plan order: reap before ship before verify before launch", () => {
   const left = [...shipped, ev({ kind: "withdraw", thread: "cand" })];
   expect(plan(left, { wipLimit: 2 })).toEqual({ action: "launch", thread: "new", models: AUTO_DEFAULTS.l0 });
   expect(plan(left, { wipLimit: 1 })).toEqual({ action: "noop" });
+});
+
+const item = (id, ...changedFiles) => ({ id, changedFiles }), PANEL = "mods/spec01-panel/panel.js";
+test("orthogonalBatch: disjoint proofs batch, a shared closure forces serial, and the split keeps every item in order", () => {
+  const split = (items, closures) => { const r = orthogonalBatch(items, closures); return [r.batch, r.serial].map((l) => l.map((x) => x.id).join("")); };
+  const web = item("w", "web/src/app.js"), mods = item("m", "mods/loomr/pure.js"), cli = item("c", "cli/kernel.js", "tests/kernel.test.js"), panel = item("p", PANEL), feed = item("f", "cli/feed.js");
+  for (const [items, want] of [
+    [[], ["", ""]], [[feed], ["f", ""]], [[web, mods], ["wm", ""]], [[cli, web, mods], ["cwm", ""]],
+    [[web, item("x", "web/index.html")], ["w", "x"]], [[web, item("x", "web/src/app.js")], ["w", "x"]],
+    [[web, panel], ["w", "p"]], [[feed, mods], ["f", "m"]], [[panel, feed], ["p", "f"]], [[web, mods, feed, cli], ["wmc", "f"]],
+    [[feed, web, mods], ["wm", "f"]], // the largest set, not the first that fits
+    [[item("i", "install.sh"), web, cli], ["wc", "i"]], [[item("i", "install.sh"), web], ["i", "w"]], [[{ id: "u" }, web], ["u", "w"]],
+  ]) expect([items.map((x) => x.id).join(""), split(items)]).toEqual([items.map((x) => x.id).join(""), want]);
+  expect(split([item("a", "api/x.go"), item("b", "ui/y.ts"), item("s", "shared/z.ts")], { api: ["api/", "shared/"], ui: ["ui/", "shared/"] })).toEqual(["ab", "s"]);
+});
+
+// A goal of repo that is proven and waits to ship, with the files its proof names.
+const waiting = (repo, thread, files, o = {}) => [intent(thread, "L0", { repo, ...o }), ev({ kind: "dispatch", repo, thread, attempt: "a1", branch: "wt/" + thread, assignee: { worker: "w", terminal: "t" + thread, runtime: "hc" } }), ev({ kind: "proof", role: "system", repo, thread, attempt: "a1", proof: { branch: "wt/" + thread, head: "abcdef1", changedFiles: files } })];
+test("orthogonal_batch: a ship step names the goals whose proofs commute; the step itself is unchanged", () => {
+  const W = waiting("loomr", "W", ["web/a.js"]), C = waiting("loomr", "C", ["cli/kernel.js"]), P = waiting("loomr", "P", [PANEL]), F = waiting("loomr", "F", ["cli/feed.js"]), at = (...events) => plan(events.flat(), { repo: "loomr" });
+  expect(at(W, P, C)).toEqual({ action: "ship", thread: "W", attempt: "a1", proof: { branch: "wt/W", head: "abcdef1", changedFiles: ["web/a.js"] }, orthogonal_batch: { batch: ["W", "C"], serial: ["P"] } });
+  expect(at(P, F).orthogonal_batch).toEqual({ batch: ["P"], serial: ["F"] });
+  expect(at(W)).not.toHaveProperty("orthogonal_batch"); // nothing to compose with
+  expect(at(W, C, ev({ kind: "auto_hold", thread: "C", repo: "loomr", body: "no" }))).not.toHaveProperty("orthogonal_batch"); // a held goal does not wait to ship
+  // closures are Loomr's own: the same paths in another repo prove nothing, and repos never mix
+  const X = waiting("app", "X", ["web/a.js"]), Y = waiting("app", "Y", ["cli/kernel.js"]);
+  expect(plan([X, Y].flat()).orthogonal_batch).toEqual({ batch: ["X"], serial: ["Y"] });
+  expect(plan([W, X, C].flat(), { repo: null })).toMatchObject({ thread: "W", orthogonal_batch: { batch: ["W", "C"], serial: [] } });
+});
+
+test("loomr auto status --json has orthogonal_batch per repo: null with nothing proven or the repo stopped, and reading it writes nothing", async () => {
+  const r = rig({ repo: "loomr" }), put = (...events) => { mkdirSync(dirname(r.file), { recursive: true }); appendFileSync(r.file, events.flat().map((e) => JSON.stringify(e) + "\n").join("")); };
+  const status = async () => JSON.parse(await r.cli(["auto", "status", "--repo", "loomr", "--json"]))[0], goals = [waiting("loomr", "W", ["web/a.js"]), waiting("loomr", "F", ["cli/feed.js"]), waiting("loomr", "M", ["mods/loomr/pure.js"])];
+  put(intent("N", "L0", { repo: "loomr" }));
+  expect((await status()).orthogonal_batch).toBeNull();
+  put(...goals);
+  const before = readFileSync(r.file, "utf8"), row = await status();
+  expect(row).toMatchObject({ orthogonal_batch: { batch: ["W", "M"], serial: ["F"] }, next: { action: "ship", thread: "W", orthogonal_batch: { batch: ["W", "M"], serial: ["F"] } } });
+  expect(readFileSync(r.file, "utf8")).toBe(before);
+  put(ev({ kind: "auto_pause", thread: null, repo: "loomr", body: "freeze" }));
+  expect(await status()).toMatchObject({ stopped: "paused: freeze", orthogonal_batch: null });
 });
 
 test("energyOf: the thread, its attempts and the contract's probe decide it", () => {

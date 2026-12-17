@@ -10,6 +10,7 @@ import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { readEvents, appendEvent, makeEvent, externalize, fullBody, foldThreads, sameHead, tryLock, decisionOf, oneLine, clip, Exit, LEAD_ROLE, DEFAULT_FILE } from "./feed.js";
+import { DEFAULT_CLOSURES, areClosuresDisjoint } from "./cache.js";
 import { AUTO_DEFAULTS, readAutoSettings } from "./config.js";
 import { contractCommand, loadContract, runContract } from "./contract.js";
 import { verifyCandidate } from "./kernel.js";
@@ -104,14 +105,40 @@ export function stopReason(repo, threads, autoState) {
     : stuck ? "blocked: " + stuck.thread + " waits for an answer" : null;
 }
 
+// The goals of repo (null: of every repo) that may move now, oldest first: open, not held, in a repo that is not stopped.
+function movable({ threads, autoState, repo }) {
+  const byId = new Map(threads.map((t) => [t.thread, t])), stops = new Map(), stop = (r) => { if (!stops.has(r)) stops.set(r, stopReason(r, threads, autoState)); return stops.get(r); };
+  return [...autoState.threads.values()].filter((g) => { const t = byId.get(g.thread); return t && (!repo || g.repo === repo) && !t.retired && !confirmed(t, g) && !g.held && !stop(g.repo); })
+    .sort((a, b) => (a.created < b.created ? -1 : a.created > b.created ? 1 : a.seq - b.seq));
+}
+const provenOf = (goal) => goal.attempts.filter((a) => a.status === "proven").sort((a, b) => a.seq - b.seq)[0];
+
+// Pure: which proofs commute. provenItems: [{changedFiles, ...}], oldest first. {batch, serial} splits them, order kept: batch
+// is the largest set whose changes are pairwise disjoint (areClosuresDisjoint), the older items on a tie, so each proof in it
+// holds whatever else of it lands first; a serial item has to be checked again on top of what landed before it.
+export function orthogonalBatch(provenItems, closures = DEFAULT_CLOSURES) {
+  const largest = ([first, ...rest]) => {
+    if (!first) return [];
+    const taken = [first, ...largest(rest.filter((x) => areClosuresDisjoint(first.changedFiles, x.changedFiles, closures)))], left = largest(rest);
+    return left.length > taken.length ? left : taken;
+  };
+  const batch = largest(provenItems);
+  return { batch, serial: provenItems.filter((x) => !batch.includes(x)) };
+}
+// The same split over the goals of one repo that wait for their ship, as thread ids; null with none. A fact for the reader: the
+// planner still ships one goal at a time. Only Loomr's closures are known, so elsewhere no two goals are said to commute.
+function orthogonalGoals(goals, repo) {
+  const items = goals.filter((g) => g.repo === repo && g.tier !== "L2" && provenOf(g)).map((g) => ({ thread: g.thread, changedFiles: provenOf(g).proof.changedFiles }));
+  const { batch, serial } = orthogonalBatch(items, repo === "loomr" ? DEFAULT_CLOSURES : {}), ids = (list) => list.map((x) => x.thread);
+  return items.length ? { batch: ids(batch), serial: ids(serial) } : null;
+}
+
 // Pure: the one next step, {action, thread?, ...}. thread and attempt are ids. liveTerminals: Set, Map or array of terminal
-// ids; null means the runtime did not answer, and then nothing is declared dead and nothing launches.
+// ids; null means the runtime did not answer, and then nothing is declared dead and nothing launches. A ship step carries
+// orthogonal_batch when other goals wait to ship too.
 export function planReconcile({ threads, autoState, liveTerminals, wipLimit = 2, repo = null, config }) {
   const byId = new Map(threads.map((t) => [t.thread, t])), live = liveTerminals === null ? null : liveTerminals instanceof Map ? liveTerminals : new Set(liveTerminals ?? []);
-  const stops = new Map(), stop = (r) => { if (!stops.has(r)) stops.set(r, stopReason(r, threads, autoState)); return stops.get(r); };
-  const open = [...autoState.threads.values()].filter((g) => { const t = byId.get(g.thread); return t && (!repo || g.repo === repo) && !t.retired && !confirmed(t, g) && !g.held; });
-  const goals = open.filter((g) => !stop(g.repo)).sort((a, b) => (a.created < b.created ? -1 : a.created > b.created ? 1 : a.seq - b.seq));
-  const auto = goals.filter((g) => g.tier !== "L2");
+  const goals = movable({ threads, autoState, repo }), auto = goals.filter((g) => g.tier !== "L2");
 
   for (const g of auto) {
     const dead = live && g.attempts.find((a) => a.status === "running" && a.terminal && !live.has(a.terminal));
@@ -125,8 +152,10 @@ export function planReconcile({ threads, autoState, liveTerminals, wipLimit = 2,
     if (out) return { action: "probe", thread: g.thread, attempt: out.id, proof: out.proof };
   }
   for (const g of auto) {
-    const won = g.attempts.filter((a) => a.status === "proven").sort((a, b) => a.seq - b.seq)[0];
-    if (won) return { action: "ship", thread: g.thread, attempt: won.id, proof: won.proof };
+    const won = provenOf(g);
+    if (!won) continue;
+    const split = orthogonalGoals(goals, g.repo);
+    return { action: "ship", thread: g.thread, attempt: won.id, proof: won.proof, ...(split.batch.length + split.serial.length > 1 ? { orthogonal_batch: split } : {}) };
   }
   for (const g of auto) {
     const next = g.attempts.filter((a) => a.status === "candidate").sort((a, b) => a.seq - b.seq)[0];
@@ -141,7 +170,7 @@ export function planReconcile({ threads, autoState, liveTerminals, wipLimit = 2,
     const stuck = g.tier === "L0" && (t.dead_ends?.length > 0 || has(g, "failed") || has(g, "rejected"));
     if (live) return { action: "launch", thread: g.thread, models: resolvePortfolio(config, stuck ? "L1" : g.tier), ...(stuck ? { phase: "L0->L1" } : {}) };
   }
-  const why = repo ? stop(repo) : null;
+  const why = repo ? stopReason(repo, threads, autoState) : null;
   return { action: "noop", ...(why ? { reason: why } : live ? {} : { reason: "the runtime did not list its terminals" }) };
 }
 
@@ -407,8 +436,9 @@ async function retireWinner(c) {
 
 // --- Status --------------------------------------------------------------------------------------------------------------
 const openGoals = (threads, autoState) => { const byId = new Map(threads.map((t) => [t.thread, t])); return [...autoState.threads.values()].filter((g) => { const t = byId.get(g.thread); return !t.retired && !confirmed(t, g); }); };
-// [{repo, stopped, paused, consecFailures, contract, wip, limit, next, goals}] for one repo, or every repo with a goal. Each goal
-// has its energy; a verified one is listed at 0. contract: {ok, ...} as main has it, or null with no open goal or no checkout.
+// [{repo, stopped, paused, consecFailures, contract, wip, limit, next, orthogonal_batch, goals}] for one repo, or every repo with
+// a goal. Each goal has its energy; a verified one is listed at 0. contract: {ok, ...} as main has it, or null with no open goal
+// or no checkout. orthogonal_batch: {batch, serial} over the goals that wait to ship, or null.
 export async function autoStatus({ file = DEFAULT_FILE, repo = null, env = process.env, exec = spawnExec } = {}) {
   const config = readAutoSettings(env), events = await readEvents(file), threads = foldThreads(events), autoState = foldAutoState(events), liveTerminals = await liveOf(autoState, env, exec);
   const byId = new Map(threads.map((t) => [t.thread, t])), open = new Set(openGoals(threads, autoState)), goals = [...autoState.threads.values()].filter((g) => !byId.get(g.thread).retired);
@@ -420,6 +450,7 @@ export async function autoStatus({ file = DEFAULT_FILE, repo = null, env = proce
     return {
       repo: r, stopped: stopReason(r, threads, autoState), ...state, contract, wip: own.filter((g) => open.has(g) && g.tier !== "L2" && !g.held && aliveOf(g).length).length, limit: config.wip,
       next: planReconcile({ threads, autoState, liveTerminals, wipLimit: config.wip, repo: r, config }),
+      orthogonal_batch: orthogonalGoals(movable({ threads, autoState, repo: r }), r),
       goals: own.map((g) => ({ thread: g.thread, title: g.title, tier: g.tier, owns: g.owns, energy: energyOf(byId.get(g.thread), g, contract?.contract), state: stateOf(g), held: g.held, needs_open: byId.get(g.thread).needs.filter((id) => !met(id)), attempts: g.attempts.map(({ seq, ...a }) => a) })),
     };
   }));

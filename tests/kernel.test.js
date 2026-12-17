@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DOCS, checkGoodhart, checkOwns, classifyPaths, parseOwns, verifyCandidate } from "../cli/kernel.js";
 import { CONTRACT_PATH } from "../cli/contract.js";
+import { fitManifold, parseNumstat } from "../cli/manifold.js";
 import * as policy from "../cli/policy.js";
 
 const OWN = readFileSync(join(import.meta.dir, "..", CONTRACT_PATH), "utf8"), CRITICAL = JSON.parse(OWN).critical;
@@ -121,7 +122,7 @@ test("the contract that judges a branch is main's: a branch cannot relax it, and
 test("kernel.js stays small and imports nothing from outside the repo", () => {
   const src = readFileSync(join(import.meta.dir, "../cli/kernel.js"), "utf8");
   expect(src.split("\n").length).toBeLessThan(260);
-  expect([...src.matchAll(/^import .* from "([^"]+)"/gm)].map((m) => m[1])).toEqual(["./contract.js", "./decide.js", "./runtime.js"]);
+  expect([...src.matchAll(/^import .* from "([^"]+)"/gm)].map((m) => m[1])).toEqual(["./contract.js", "./decide.js", "./manifold.js", "./runtime.js"]);
 });
 
 // --- scope ---------------------------------------------------------------------------------------------------------------
@@ -165,6 +166,61 @@ test("what git cannot answer, or an empty branch, is a refusal and never a throw
   expect(await candidate({}).verify()).toMatchObject({ ok: false, gate: "git", reason: "wt/t changes nothing against main" });
   expect(await candidate({}).verify({ branch: "nope" })).toMatchObject({ ok: false, gate: "git" });
   expect(await candidate({ "a.js": "1\n" }).verify({ baseRef: "nope" })).toMatchObject({ ok: false, gate: "git" });
+});
+
+// --- the manifold ----------------------------------------------------------------------------------------------------------
+const lines = (n, tag = "x") => Array.from({ length: n }, (_, i) => "export const " + tag + i + " = " + i + ";\n").join("");
+const many = (n, tag = "m") => Object.fromEntries(Array.from({ length: n }, (_, i) => ["src/" + tag + i + ".js", "export const a = " + i + ";\n"]));
+// Puts one commit per {path: text} on a branch, all in one git process.
+function grow(dir, branch, commits) {
+  const data = (s) => "data " + Buffer.byteLength(s) + "\n" + s + "\n", ref = "refs/heads/" + branch;
+  const stream = commits.map((files, i) => "commit " + ref + "\ncommitter t <t@t> " + (1700000000 + i) + " +0000\n" + data("c" + i) + (i ? "" : "from " + ref + "^0\n") + Object.entries(files).map(([p, text]) => "M 100644 inline " + p + "\n" + data(text)).join("")).join("");
+  const r = Bun.spawnSync(["git", "-C", dir, "fast-import", "--quiet"], { stdin: Buffer.from(stream) });
+  if (r.exitCode) throw new Error(r.stderr.toString());
+}
+// The same branch on a main that has n small commits behind it.
+function aged(n, edits) {
+  const c = candidate(edits);
+  grow(c.dir, "main", Array.from({ length: n }, (_, i) => ({ "a.js": lines(3, "v" + i + "_"), ...(i % 2 ? { "b.js": lines(3, "w" + i + "_") } : {}) })));
+  return c;
+}
+
+test("untested bulk and a massive rewrite wait for a human, even in a repo too young for a baseline", async () => {
+  const untested = await candidate({ "src/big.js": lines(150) }).verify();
+  expect(untested).toEqual({ ok: false, gate: "manifold", reason: "untested_prod: 150 production lines changed and no test line (limit 150)", reasons: [untested.reason], metrics: { files: 1, rawLines: 150, prodLines: 150, testLines: 0, dirCount: 1, entropy: 0 } });
+  const suite = SUITE + 'test("big", () => { expect(big).toBe(1); });\n';
+  expect(await candidate({ "src/big.js": lines(150), "tests/add.test.js": suite }).verify()).toMatchObject({ ok: true });
+  expect(await candidate({ "src/big.js": lines(1500), "tests/add.test.js": suite }).verify()).toMatchObject({ ok: false, gate: "manifold", reasons: [expect.stringMatching(/^massive_rewrite: 1501 /)] });
+  expect(await candidate({ "docs/guide.md": lines(400) }).verify()).toMatchObject({ ok: true, proof: { tier: "docs" } });
+  expect(await candidate(many(30)).verify()).toMatchObject({ ok: true }); // no usual yet to be far from
+});
+
+test("the usual is main's own history: a wide change is held, a normal one passes, and the branch's commits do not count", async () => {
+  const wide = aged(12, many(30));
+  expect(await wide.verify()).toMatchObject({ ok: false, gate: "manifold", reasons: [expect.stringMatching(/^files: 30 against a usual /)], metrics: { files: 30 } });
+  // a branch made of many wide commits cannot make width look usual
+  grow(wide.dir, "wt/t", Array.from({ length: 14 }, (_, i) => Object.fromEntries(Object.entries(many(30)).map(([p, t]) => [p, t + "// " + i + "\n"]))));
+  expect(wide.git("rev-list", "--count", "main..wt/t")).toBe("15");
+  expect(await wide.verify()).toMatchObject({ ok: false, gate: "manifold" });
+  expect(await aged(12, { "src/add.js": "export const add = (a, b) => b + a;\n", "tests/more.test.js": SUITE }).verify()).toMatchObject({ ok: true });
+  expect(await aged(6, many(30)).verify()).toMatchObject({ ok: true }); // under 10 commits: no baseline
+});
+
+test("a caller may hand over the baseline or the history, or turn the gate off", async () => {
+  const c = candidate(many(30)), historyNumstats = Array.from({ length: 12 }, (_, i) => "5\t1\tsrc/a.js\n" + (i % 2 ? "3\t0\ttests/a.test.js\n" : ""));
+  expect(await c.verify({ historyNumstats })).toMatchObject({ gate: "manifold" });
+  expect(await c.verify({ baseline: fitManifold(historyNumstats.map(parseNumstat)) })).toMatchObject({ gate: "manifold" });
+  expect(await aged(12, many(30)).verify({ baseline: null })).toMatchObject({ ok: true });
+  expect(await candidate({ "src/big.js": lines(150) }).verify({ manifold: false })).toMatchObject({ ok: true });
+});
+
+test("the manifold runs after scope and the test checks, and before the model is asked", async () => {
+  const asked = say("proceed"), big = { "src/big.js": lines(200) };
+  expect(await candidate(big).verify({ decideFn: asked })).toMatchObject({ gate: "manifold" });
+  expect(await candidate(big).verify({ decideFn: asked, thread: { owns: ["b.js"] } })).toMatchObject({ gate: "owns" });
+  expect(await candidate({ ...big, "tests/add.test.js": null }).verify({ decideFn: asked })).toMatchObject({ gate: "goodhart" });
+  expect(await candidate({ ...big, "install.sh": "x\n" }).verify({ decideFn: asked })).toMatchObject({ gate: "policy" });
+  expect(asked.calls).toEqual([]);
 });
 
 // --- the brake -------------------------------------------------------------------------------------------------------------
