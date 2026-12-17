@@ -19,14 +19,14 @@ export async function worktreeGuard(exec, worktree, force = false) {
   if (real(main) === path) return refuse("refusing to remove the main checkout " + main);
   const listed = (await git(main, ["worktree", "list", "--porcelain"])).stdout.split("\n").filter((l) => l.startsWith("worktree ")).map((l) => real(l.slice(9)));
   if (!listed.includes(path)) return refuse("not listed by git worktree list of " + main);
-  const branch = (await git(worktree, ["symbolic-ref", "-q", "--short", "HEAD"])).stdout.trim();
+  const branch = (await git(worktree, ["symbolic-ref", "-q", "HEAD"])).stdout.trim().replace(/^refs\/heads\//, "");
   const dirty = (await git(worktree, ["status", "--porcelain"])).stdout.trim();
   if (dirty && !force) return refuse("dirty: " + dirty.split("\n").length + " uncommitted path(s); --force removes them");
-  const others = (await git(worktree, ["for-each-ref", "--format=%(refname)", "refs/heads"])).stdout.split("\n").filter((r) => r && r !== "refs/heads/" + branch);
-  const unmerged = await git(worktree, ["rev-list", "--count", "HEAD", ...(others.length ? ["--not", ...others] : [])]);
+  // Each --exclude holds for the next glob only. A remote's HEAD is an alias, so it backs nothing up by itself.
+  const unmerged = await git(worktree, ["rev-list", "--count", "HEAD", "--not", ...(branch ? ["--exclude=" + branch] : []), "--branches", "--exclude=*/HEAD", "--remotes"]);
   if (unmerged.code !== 0) return refuse("cannot count unmerged commits: " + gitErr(unmerged));
   const n = Number(unmerged.stdout.trim());
-  if (n > 0 && !force) return refuse(n + " commit(s) on " + (branch || "HEAD") + " not on any other branch; merge them or --force");
+  if (n > 0 && !force) return refuse(n + " commit(s) on " + (branch || "HEAD") + " not on any other branch or remote; merge, push, or --force");
   return { ok: true, remove: true, main, worktree, note: null };
 }
 

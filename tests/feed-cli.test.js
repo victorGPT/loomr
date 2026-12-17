@@ -741,6 +741,57 @@ test("retire refuses unmerged commits on the worktree branch unless --force", as
   expect(existsSync(ctx.worktree)).toBe(false);
 });
 
+// One commit on the worktree branch that local main never gets, verified; origin is a bare clone whose origin/HEAD is set.
+async function repoWithOrigin({ push }) {
+  const ctx = await repoWithThread(), origin = ctx.repo + "-origin.git";
+  const ok = async (args) => { const r = await git(args); expect(r.code, args.join(" ") + "\n" + r.stderr).toBe(0); return r.stdout.trim(); };
+  await ok(["clone", "-q", "--bare", ctx.repo, origin]);
+  await ok(["-C", ctx.repo, "remote", "add", "origin", origin]);
+  await ok(["-C", ctx.repo, "fetch", "-q", "origin"]);
+  await ok(["-C", ctx.repo, "remote", "set-head", "origin", "main"]);
+  await ok(["-C", ctx.worktree, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "work"]);
+  if (push) await ok(["-C", ctx.worktree, "push", "-q", "origin", "HEAD:refs/heads/pr-1"]);
+  await ok(["-C", ctx.repo, "fetch", "-q", "origin"]);
+  expect(await ok(["-C", ctx.repo, "symbolic-ref", "refs/remotes/origin/HEAD"])).toBe("refs/remotes/origin/main");
+  expect(await ok(["-C", ctx.repo, "rev-list", "--count", "main..wt/t1"])).toBe("1");
+  return { ...ctx, ok, head: await verifyThread(ctx) };
+}
+
+test("retire reclaims a worktree whose commits are on a remote but not in local main, and keeps the branch", async () => {
+  const ctx = await repoWithOrigin({ push: true });
+  const done = await ctx.r(["retire", "T1"]);
+  expect(done.out).toContain("retired T1 · closed " + ctx.terminal + " · removed " + ctx.worktree);
+  expect(done.code).toBe(0);
+  expect(ctx.fake.live.has(ctx.terminal)).toBe(false);
+  expect(existsSync(ctx.worktree)).toBe(false);
+  expect(await ctx.ok(["-C", ctx.repo, "rev-parse", "refs/heads/wt/t1"])).toBe(ctx.head);
+});
+
+test("retire refuses a dirty worktree even when its commits are on a remote", async () => {
+  const ctx = await repoWithOrigin({ push: true });
+  writeFileSync(ctx.worktree + "/notes.txt", "unsaved");
+  const kept = await ctx.r(["retire", "T1"]);
+  expect(kept.code).toBe(1);
+  expect(kept.out).toContain("kept T1 · dirty: 1 uncommitted");
+  expect(ctx.fake.live.has(ctx.terminal)).toBe(true);
+  expect(existsSync(ctx.worktree + "/notes.txt")).toBe(true);
+});
+
+test("retire refuses a commit no remote holds, whatever origin/HEAD points at", async () => {
+  const ctx = await repoWithOrigin({ push: false });
+  // A tag of the same name makes git's short branch name ambiguous.
+  await ctx.ok(["-C", ctx.repo, "tag", "wt/t1", "main"]);
+  // Set to main, dangling, then an alias of the worktree's own branch, which backs nothing up.
+  for (const target of ["refs/remotes/origin/main", "refs/remotes/origin/gone", "refs/heads/wt/t1"]) {
+    await ctx.ok(["-C", ctx.repo, "symbolic-ref", "refs/remotes/origin/HEAD", target]);
+    const kept = await ctx.r(["retire", "T1"]);
+    expect(kept.code).toBe(1);
+    expect(kept.out).toContain("kept T1 · 1 commit(s) on wt/t1 not on any other branch or remote; merge, push, or --force");
+    expect(ctx.fake.live.has(ctx.terminal)).toBe(true);
+    expect(existsSync(ctx.worktree)).toBe(true);
+  }
+});
+
 test("retire refuses an unfinished live thread and touches nothing", async () => {
   const ctx = await repoWithThread();
   const r = await ctx.r(["retire", "T1"]);
