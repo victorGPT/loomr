@@ -178,7 +178,7 @@ EOF
 | --- | --- | --- |
 | **`docs`** | 仅根目录 `*.md`、`docs/` 或 `preview.png` | 快速门禁（`tests/public-surface.test.js`） |
 | **`standard`** | 其他代码改动 | 完整 `check` |
-| **`critical`** | `cli/guard.js`、`cli/policy.js`、`cli/kernel.js`、`cli/contract.js`、`scripts/harness.sh`、`install.sh`、`.loomr/contract.json` | 完整 `check` + 人工签批（`--ack-critical`）；**自主合并一律硬拒** |
+| **`critical`** | `cli/guard.js`、`cli/policy.js`、`cli/kernel.js`、`cli/contract.js`、`cli/manifold.js`、`cli/cache.js`、`scripts/harness.sh`、`install.sh`、`.loomr/contract.json` | 完整 `check` + 人工签批（`--ack-critical`）；**自主合并一律硬拒** |
 
 2. **默认拒绝（Fail-Closed）的 `OWNS` 能力边界：** 每一个改动文件都必须落在 `--owns`（或 intent 正文的 `OWNS:` 列表）之内。漏写或留空 `OWNS`？默认拒绝全部文件，一个不放。
 3. **Goodhart V2 数学不变量（`checkGoodhart`）：** 剥离测试 diff 两侧的全部注释与字符串字面量，专杀 AI 糊弄 CI 的全部老伎俩：
@@ -203,7 +203,7 @@ EOF
 ```json
 {
   "version": 1,
-  "critical": ["cli/guard.js", "cli/policy.js", "cli/kernel.js", "cli/contract.js", "scripts/harness.sh", "install.sh", ".loomr/contract.json"],
+  "critical": ["cli/guard.js", "cli/policy.js", "cli/kernel.js", "cli/contract.js", "cli/manifold.js", "cli/cache.js", "scripts/harness.sh", "install.sh", ".loomr/contract.json"],
   "check": "./scripts/harness.sh check",
   "deliver": "./scripts/harness.sh ship --merge \"$LOOMR_BRANCH\" --retire",
   "probe": null

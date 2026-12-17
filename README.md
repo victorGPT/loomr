@@ -178,7 +178,7 @@ Every candidate branch runs a four-gate gauntlet before a `proof` event can exis
 | --- | --- | --- |
 | **`docs`** | Only root `*.md`, `docs/`, or `preview.png` | Fast gate (`tests/public-surface.test.js`) |
 | **`standard`** | Anything else | Full `check` |
-| **`critical`** | `cli/guard.js`, `cli/policy.js`, `cli/kernel.js`, `cli/contract.js`, `scripts/harness.sh`, `install.sh`, `.loomr/contract.json` | Full `check` + human sign-off (`--ack-critical`); **hard-refused for autonomous merge** |
+| **`critical`** | `cli/guard.js`, `cli/policy.js`, `cli/kernel.js`, `cli/contract.js`, `cli/manifold.js`, `cli/cache.js`, `scripts/harness.sh`, `install.sh`, `.loomr/contract.json` | Full `check` + human sign-off (`--ack-critical`); **hard-refused for autonomous merge** |
 
 2. **Fail-Closed `OWNS` Capability Boundaries:** Every touched file must sit inside `--owns` (or the intent's `OWNS:` list). Undeclared or empty `OWNS` fails closed and rejects every file on sight.
 3. **Goodhart V2 Math Invariants (`checkGoodhart`):** Strips comments and string literals across both sides of the test diff and shoots down every classic AI shortcut:
@@ -203,7 +203,7 @@ Zero legacy baggage. Zero compatibility shims. Any repository on Earth opts into
 ```json
 {
   "version": 1,
-  "critical": ["cli/guard.js", "cli/policy.js", "cli/kernel.js", "cli/contract.js", "scripts/harness.sh", "install.sh", ".loomr/contract.json"],
+  "critical": ["cli/guard.js", "cli/policy.js", "cli/kernel.js", "cli/contract.js", "cli/manifold.js", "cli/cache.js", "scripts/harness.sh", "install.sh", ".loomr/contract.json"],
   "check": "./scripts/harness.sh check",
   "deliver": "./scripts/harness.sh ship --merge \"$LOOMR_BRANCH\" --retire",
   "probe": null
