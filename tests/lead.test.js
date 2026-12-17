@@ -3,7 +3,7 @@
 import { test, expect } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { run, parseEvents } from "../cli/feed.js";
 import { customNames, guardedTerminals, isOrchestrator, markerOf, setRole } from "../cli/guard.js";
 
@@ -108,7 +108,7 @@ function launch(cmd, agent, { env = {}, stub = STUB } = {}) {
 
 test("loomr lead becomes the agent: same pid, no loomr left above it, the marker written first and ending with it", async () => {
   const bin = join(tmp(), "loomr");
-  expect(Bun.spawnSync(["bun", "build", "--compile", "--minify", "--bytecode", SRC, "--outfile", bin]).exitCode).toBe(0);
+  expect(Bun.spawnSync(["bun", "build", "--compile", "--minify", "--bytecode", SRC, "--outfile", bin], { cwd: dirname(bin) }).exitCode).toBe(0);
   for (const [cmd, agent] of [[[process.execPath, SRC], "agy"], ...["agy", "claude", "codex", "pi"].map((a) => [[bin], a])]) {
     const l = launch(cmd, agent, { env: { HC_TERMINAL_ID: "t42" } });
     expect(await l.done).toEqual({ code: 7, stdout: "agent got hello\n", stderr: "" });
@@ -152,7 +152,7 @@ test("a marker with a pid holds while that process lives, over guard on and a re
 
 test("agy and codex leads start disarmed for this session only: source and compiled binary print the same flags", async () => {
   const dir = tmp(), home = tmp(), bin = join(tmp(), "loomr");
-  expect(Bun.spawnSync(["bun", "build", "--compile", "--minify", "--bytecode", SRC, "--outfile", bin]).exitCode).toBe(0);
+  expect(Bun.spawnSync(["bun", "build", "--compile", "--minify", "--bytecode", SRC, "--outfile", bin], { cwd: dirname(bin) }).exitCode).toBe(0);
   const env = { PATH: process.env.PATH, HOME: home, FEED_FILE: join(dir, "feed-v2.jsonl"), FEED_LIVE: "", HC_TERMINAL_ID: "t42" };
   const plans = (agent, extra = {}) => [[process.execPath, SRC], [bin]].map((cmd) => JSON.parse(Bun.spawnSync([...cmd, "lead", "--agent", agent, "--dir", dir, "--repo", "alpha", "--print-cmd"], { env: { ...env, ...extra } }).stdout.toString()));
   for (const { cmd, args } of plans("agy")) {

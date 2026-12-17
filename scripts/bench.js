@@ -8,7 +8,7 @@ const RUNS = Number(process.argv[3] ?? 100);
 const dir = mkdtempSync(join(tmpdir(), "feed-bench-"));
 
 Bun.spawnSync(["sh", "-c", "git -C \"$0\" archive \"$1\" cli bin | tar -x -C \"$2\"", ROOT, BASE, dir]);
-Bun.spawnSync(["bun", "build", "--compile", "--minify", "--bytecode", join(ROOT, "cli/feed.js"), "--outfile", join(ROOT, "bin/feed")], { stdout: "ignore" });
+Bun.spawnSync(["bun", "build", "--compile", "--minify", "--bytecode", join(ROOT, "cli/feed.js"), "--outfile", join(ROOT, "bin/feed")], { stdout: "ignore", cwd: dir });
 
 const legacy = (e) => JSON.stringify({ ...e, resolution: null });
 const real = readFileSync(join(ROOT, ".state/feed-v2.jsonl"), "utf8").trim().split("\n").map((l) => legacy(JSON.parse(l))).join("\n") + "\n";

@@ -302,7 +302,8 @@ const PASS_MS = process.env.LOOMR_BENCH === "1" ? 15 : 80;
 test("compiled binary: the non-lead pass path lets the call through, its median under " + PASS_MS + "ms", async () => {
   const b = box();
   const bin = join(b.home, "loomr");
-  const built = Bun.spawnSync(["bun", "build", "--compile", "--minify", "--bytecode", join(import.meta.dir, "../cli/feed.js"), "--outfile", bin]);
+  // cwd: with a read-only bun (Homebrew), --compile leaves a clone of bun in its cwd.
+  const built = Bun.spawnSync(["bun", "build", "--compile", "--minify", "--bytecode", join(import.meta.dir, "../cli/feed.js"), "--outfile", bin], { cwd: b.home });
   expect(built.exitCode).toBe(0);
   const input = Buffer.from(call(b, ...edits(b)[0]));
   const env = { HOME: b.home, FEED_FILE: b.feed, PATH: process.env.PATH };

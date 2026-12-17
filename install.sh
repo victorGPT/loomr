@@ -10,8 +10,8 @@ command -v bun >/dev/null || { echo "refuse: bun is required to build bin/loomr"
 #   LOOMR_SKIP_MODFEED=1    install without it (offline)
 #   FLOCKBOOK_RELEASE_URL   another place that holds SHA256SUMS and flockbook-modfeed-<target>, file:// included
 modfeed="$dst/flockbook/bin/flockbook-modfeed"
-tmp="" dl="" new=""
-trap 'rm -f "$tmp" "$new"; [ -z "$dl" ] || rm -rf "$dl"' EXIT
+tmp="" dl="" new="" cwd=""
+trap 'rm -f "$tmp" "$new"; [ -z "$dl" ] || rm -rf "$dl"; [ -z "$cwd" ] || rm -rf "$cwd"' EXIT
 no_modfeed() {
   echo "refuse: $1" >&2
   echo "  Chat in the Herdr desktop app and in loomr serve reads agent sessions through flockbook-modfeed. Nothing was installed." >&2
@@ -59,7 +59,9 @@ fi
 mkdir -p "$dst/layouts" "$dst/mods"
 # Build to a temp name, then rename over bin/loomr: rename(2) is atomic, so a running or just-launched loomr never sees a half-written binary.
 tmp="$src/bin/loomr.tmp.$$"
-bun build --compile --minify --bytecode "$src/cli/feed.js" --outfile "$tmp" >/dev/null
+# Its own cwd: with a read-only bun (Homebrew), --compile leaves a clone of bun in its cwd.
+cwd=$(mktemp -d)
+(cd "$cwd" && bun build --compile --minify --bytecode "$src/cli/feed.js" --outfile "$tmp" >/dev/null)
 "$tmp" --help >/dev/null
 mv -f "$tmp" "$src/bin/loomr"
 echo "built  $src/bin/loomr"

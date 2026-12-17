@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "bun build --compile --minify --bytecode cli/feed.js --outfile bin/feed",
+    "build": "mkdir -p bin && cd bin && bun build --compile --minify --bytecode ../cli/feed.js --outfile feed && rm -f .*.bun-build",
     "test": "bun test",
     "bench": "bun scripts/bench.js",
     "e2e": "bun scripts/e2e.js"

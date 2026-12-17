@@ -351,7 +351,7 @@ test("the command a ship is handed to: bun with cli/feed.js from source, the bin
   expect(selfArgv()).toEqual([process.execPath, join(import.meta.dir, "../cli/feed.js")]);
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "self-"))), entry = join(dir, "entry.js"), bin = join(dir, "loomr");
   writeFileSync(entry, "import { selfArgv } from " + JSON.stringify(join(import.meta.dir, "../cli/reconciler.js")) + ";\nconsole.log(JSON.stringify(selfArgv()));\n");
-  const built = Bun.spawnSync([process.execPath, "build", "--compile", "--minify", "--bytecode", entry, "--outfile", bin]); // install.sh's flags
+  const built = Bun.spawnSync([process.execPath, "build", "--compile", "--minify", "--bytecode", entry, "--outfile", bin], { cwd: dir }); // install.sh's flags
   expect([built.exitCode, built.stderr.toString()]).toEqual([0, expect.any(String)]);
   expect(JSON.parse(Bun.spawnSync([bin]).stdout.toString())).toEqual([bin]);
 }, 30000);
