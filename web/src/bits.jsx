@@ -2,7 +2,7 @@ import { For, Show, createRenderEffect, createSignal, omit, untrack } from "soli
 import { compile, parse, postprocess, preprocess } from "micromark";
 import { gfm, gfmHtml } from "micromark-extension-gfm";
 import { ChevronDown, ChevronUp, CornerDownLeft, SquareTerminal } from "./icons.jsx";
-import { LED_COLOR } from "../../mods/spec01-panel/panel.js";
+import { LED_COLOR, lru } from "../../mods/spec01-panel/panel.js";
 import { cn } from "./ui.jsx";
 import { composing } from "./orch.js";
 import { addCopyButtons } from "./copy.jsx";
@@ -11,8 +11,9 @@ const TERM_RE = /^[a-zA-Z0-9_-]{1,32}$/;
 const displayLen = (s) => [...String(s ?? "")].reduce((n, ch) => n + (ch.charCodeAt(0) > 0x2ff ? 2 : 1), 0);
 
 // Markdown → HTML with micromark + GFM: safe by default (raw HTML is escaped, javascript:/data: links are dropped),
-// every link opens in a new tab. Cached per text, so a re-poll that keeps a message never re-parses it.
-const MD_CACHE = new Map();
+// every link opens in a new tab. Cached per text, so a re-poll that keeps a message never re-parses it; the cache holds the
+// texts used last, within its budget.
+const MD_CACHE = lru({ entries: 64, bytes: 256 * 1024, weigh: (src, html) => 2 * (src.length + html.length) });
 // As in the TUI, every newline of a reply is a line break: a soft line ending in text is retyped and compiled to <br>.
 // A "•" line also keeps its indent, which micromark drops, so 4+ spaces before one must not start a code block.
 const toHtml = (src) => {
@@ -42,7 +43,6 @@ export const renderMarkdown = (text) => {
   let html = MD_CACHE.get(src);
   if (html == null) {
     html = toHtml(src).replace(/<a href=/g, '<a target="_blank" rel="noopener noreferrer" href=');
-    if (MD_CACHE.size > 400) MD_CACHE.delete(MD_CACHE.keys().next().value);
     MD_CACHE.set(src, html);
   }
   return html;

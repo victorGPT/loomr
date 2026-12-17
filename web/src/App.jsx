@@ -5,10 +5,11 @@ import { Drawer, ScrollArea, Select, Skeleton, TabsList, TabsTrigger, cn } from 
 import { Chat } from "./chat.jsx";
 import { Deliverables, Pending, TerminalSheet, livePending } from "./work.jsx";
 import { REPO_RE, Sidebar, WorkerView } from "./herd.jsx";
-import { api, copyText, createChat, createFeed, createMedia, createOrch, createOrchs, createOutline, createSnooze, createTheme } from "./data.js";
+import { api, copyText, createChat, createFeed, createMedia, createOrch, createOrchs, createOutline, createSnooze, createTheme, createThreadEvents, createThreadRows } from "./data.js";
 import { OUTLINE_KEYS, Outline } from "./outline.jsx";
 import { leadsOf, readSide, writeSide } from "./rail.js";
 import { createTree } from "./tree.js";
+import { threadRefs } from "./outline-model.js";
 import { createScroller } from "./scroll.js";
 
 // Same mental model as Herdr's right column: Inbox | Threads | Outline on a desk; on a phone Chat joins Inbox | Threads, and
@@ -19,6 +20,8 @@ const TAB_LABEL = { chat: "Chat", pending: "Inbox", deliverables: "Threads", out
 const ALL = "__all__";
 // An answered card stays out of Inbox until the feed stops listing it as blocked (or this long has passed).
 const ANSWER_HOLD_MS = 60_000;
+// The expanded texts kept: past that many, the one opened longest ago folds again.
+const BODIES_KEPT = 32;
 
 const ScopeSelect = (props) => (
   <Select label="Project scope" value={props.feed.repo() || ALL} onChange={(v) => props.onPick(v === ALL ? "" : v)} mono={Boolean(props.feed.repo()) && props.label(props.feed.repo()) === props.feed.repo()}
@@ -27,6 +30,7 @@ const ScopeSelect = (props) => (
     class={cn("h-8 rounded-[10px] bg-transparent px-2.5 text-[12.5px] font-[560] text-ink-2 hover:bg-soft hover:text-ink", props.class)} />
 );
 
+const without = (s, k) => { if (!s.has(k)) return s; const n = new Set(s); n.delete(k); return n; };
 const toggled = (s, k) => { const n = new Set(s); n.has(k) ? n.delete(k) : n.add(k); return n; };
 
 export default function App() {
@@ -54,7 +58,8 @@ export default function App() {
 
   // The Outline: on a desk a right-rail tab, or expanded into the middle column (720px; the Chat stays mounted behind it); on a
   // phone a view of its own. One per workspace: it follows the active one (the scope; under All the Chat's project; else the
-  // first repo), as Inbox and Threads do. Every feed update re-reads it, so a line the idle pull sent shows as sent.
+  // first repo), as Inbox and Threads do. A feed write re-reads it; while a line waits for the idle pull, so does a terminal that
+  // changed and the minute, so the line shows as sent once it is.
   const outline = createOutline(() => feed.repo() || chat.repo || feed.all()?.repos?.[0]?.repo || "");
   const [expanded, setExpandedState] = createSignal(localStorage.getItem("loomr.outline.expand") === "1");
   const setExpanded = (on) => { localStorage.setItem("loomr.outline.expand", on ? "1" : "0"); setExpandedState(on); };
@@ -75,7 +80,18 @@ export default function App() {
     if (!expanded() && tab() !== "outline") return setTab("outline");
     outlineHandle?.focus();
   };
-  createEffect(() => feed.all(), (all) => { if (all) outline.refresh(); });
+  let read = null;
+  createEffect(() => [feed.rows(), feed.lane(), feed.now()], ([rows]) => {
+    if (!rows || (rows === read && !untrack(outline.queued))) return;
+    read = rows;
+    outline.refresh();
+  });
+  // The threads its lines name, also the settled ones the feed does not carry.
+  const refRows = createThreadRows(feed, () => {
+    const here = new Set((feed.all()?.threads ?? []).map((t) => t.thread));
+    return feed.all() ? threadRefs((outline.tree() ?? []).map((n) => n.text).join("\n")).filter((id) => !here.has(id)) : [];
+  });
+  const refThreads = createMemo(() => [...(feed.all()?.threads ?? []), ...refRows()]);
 
   // First Chat project: the remembered one, else the scoped repo; under All, the first repo with a live Herdr agent, a real Lead first.
   createEffect(d, (data) => {
@@ -160,8 +176,11 @@ export default function App() {
     finally { hold(to, false); feed.reload(); }
   }
   const replied = (thread) => (j) => "Delivered → " + (j.sent || thread) + " · logged as your reply";
+  // A history that fell out of the kept ones closes: opening it again reads it again.
+  const history = createThreadEvents((id) => setOpen((s) => without(s, id)));
   const act = {
-    get now() { return Date.parse(d()?.now ?? "") || Date.now(); },
+    get now() { return feed.now(); },
+    history,
     get bodies() { return bodies(); }, drafts, sending: (to) => sending().has(to), get open() { return open(); },
     peek: (id) => (wide() ? setFocus(id) : setPeek(id)), term: setPeek,
     get wide() { return wide(); },
@@ -172,7 +191,7 @@ export default function App() {
     unfold: (id) => {
       const folding = unfolded().has(id);
       setUnfolded((s) => toggled(s, id));
-      if (folding) setOpen((o) => { const m = new Set(o); m.delete(id); return m; });
+      if (folding) setOpen((o) => without(o, id));
     },
     toggleGroup: (k) => setGroups((s) => toggled(s, k)),
     showSnoozed: () => { setGroups((s) => new Set(s).add("snoozed")); setQ(""); setTab("deliverables"); },
@@ -187,7 +206,7 @@ export default function App() {
     },
     async expand(id) {
       if (id in bodies()) return setBodies(({ [id]: _, ...rest }) => rest);
-      try { const j = await api("/api/body?id=" + encodeURIComponent(id)); setBodies((b) => ({ ...b, [id]: j.body })); }
+      try { const j = await api("/api/body?id=" + encodeURIComponent(id)); setBodies((b) => Object.fromEntries([...Object.entries(b), [id, j.body]].slice(-BODIES_KEPT))); }
       catch (err) { notify(false, "Expand failed " + id + " · " + err.message); }
     },
     send: (thread, text) => deliver(thread, "/api/reply", { thread, text }, replied(thread)),
@@ -217,7 +236,7 @@ export default function App() {
     copy: (text) => copyText(text).then(() => notify(true, "Copied " + text), (err) => notify(false, "Copy failed · " + err.message)),
   };
 
-  const threads = () => d()?.threads ?? [], events = () => d()?.events ?? {};
+  const threads = () => d()?.threads ?? [];
   const pending = createMemo(() => livePending(threads(), snz.map(), Date.now(), answered()).length);
   const away = () => (d()?.repos ?? []).filter((r) => r.repo !== feed.repo()).reduce((n, r) => n + r.blocked, 0);
   // rail: the desk's right-rail tab (Chat lives in the middle; an expanded Outline too). wtab: the board shown, Inbox or Threads.
@@ -242,7 +261,7 @@ export default function App() {
   const cols = () => (sideOpen() ? 3 : 2);
   const grid = () => (sideOpen() ? "grid-cols-[clamp(224px,17.5vw,252px)_minmax(0,1fr)_clamp(360px,30vw,428px)]" : "grid-cols-[minmax(0,1fr)_clamp(360px,36vw,420px)]");
   const chatThreads = createMemo(() => (feed.all()?.threads ?? []).filter((t) => t.repo === chat.repo));
-  const chatView = () => <Chat chat={chat} orch={orch} threads={chatThreads()} events={feed.all()?.events ?? {}} act={act} repos={d()?.repos ?? []} label={tree.label} quote={quote()} onQuoted={() => setQuote(null)} lead={expandBtn()} phone={!wide()} picker={wide() && !sideOpen()} />;
+  const chatView = () => <Chat chat={chat} orch={orch} threads={chatThreads()} act={act} repos={d()?.repos ?? []} label={tree.label} quote={quote()} onQuoted={() => setQuote(null)} lead={expandBtn()} phone={!wide()} picker={wide() && !sideOpen()} />;
   const center = () => <Show when={focus()} keyed fallback={chatView()}>{(f) => <WorkerView id={f.id ?? f} thread={f.thread} data={feed.all()} onBack={() => setFocus(null)} act={act} lead={expandBtn()} />}</Show>;
   // The phone's one project label: over the Chat the project it talks to (the scope may be All), elsewhere the scope.
   const here = () => { const r = (tab() === "chat" && !focus() && chat.repo) || feed.repo(); return r ? tree.label(r) : "All"; };
@@ -280,7 +299,7 @@ export default function App() {
   };
   const outlineRepos = () => (feed.all()?.repos ?? []).map((r) => ({ value: r.repo, label: tree.label(r.repo) }));
   const outlineView = (mode, lead) => (
-    <Outline store={outline} threads={feed.all()?.threads ?? []} repos={outlineRepos()} label={tree.label} mode={mode} onExpand={expandOutline} onClose={closeOutline}
+    <Outline store={outline} threads={refThreads()} repos={outlineRepos()} label={tree.label} mode={mode} onExpand={expandOutline} onClose={closeOutline}
       onOpenThread={openThread} onOpenLead={openLead} lead={lead} autofocus={autofocus()} handle={(h) => (outlineHandle = h)} />
   );
 
@@ -303,8 +322,8 @@ export default function App() {
         <div ref={(el) => board.content(el)} role="tabpanel" data-panel={wtab()} class="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-3.5 px-3 pt-2.5 pb-[max(1.75rem,env(safe-area-inset-bottom))]">
           <Show when={feed.error()}><div class="flex min-w-0 items-center gap-2 rounded-xl bg-sheet px-3.5 py-2.5 text-[12.5px] text-ink-2 shadow-[var(--shadow-card)]"><span class="dot red" /><span class="min-w-0 break-words">Feed read failed · {feed.error()}</span></div></Show>
           <Show when={d()} fallback={<For each={[0, 1, 2]}>{() => <div class="card gap-3"><div class="flex gap-2"><Skeleton class="h-4 w-16" /><Skeleton class="h-4 w-24" /></div><Skeleton class="h-4 w-3/4" /><Skeleton class="h-10 w-full" /></div>}</For>}>
-            <Show when={wtab() === "pending"} fallback={<Deliverables threads={threads()} events={events()} repo={feed.repo()} q={q()} act={act} />}>
-              <Pending threads={threads()} events={events()} act={act} away={away()} />
+            <Show when={wtab() === "pending"} fallback={<Deliverables feed={feed} threads={threads()} verified={d().verified_total} repo={feed.repo()} q={q()} act={act} />}>
+              <Pending threads={threads()} act={act} away={away()} />
             </Show>
           </Show>
         </div>

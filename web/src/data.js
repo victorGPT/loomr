@@ -1,14 +1,15 @@
 import { createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
-import { nextSnoozeExpiry } from "../../mods/spec01-panel/panel.js";
+import { isSettled, lru, nextSnoozeExpiry, withLive } from "../../mods/spec01-panel/panel.js";
 import { SNOOZE_KEY, snoozeStore } from "./snooze.js";
 import { leadsOf } from "./rail.js";
 import { ORCH_FEED_LIMIT, ORCH_LIST_MS, ORCH_POLL_MS, orchKey, pendingOf, pickOrch, prunePending } from "./orch.js";
 import { cardWanted, doneNote } from "./leadcard.js";
 import { adoptMarks, blank, createHistory, fromServer, newId, promoteError, queuedCount, record, redo, toSave, undo } from "./outline-model.js";
 
-// /api/state is pushed (/api/state/stream); it is polled every POLL_MS only while no stream is live. A live one is still
-// checked every SAFETY_MS: a phone that changed networks can hold a dead stream that never reports an error.
-const POLL_MS = 3000, SAFETY_MS = 30_000;
+// The feed is pushed (/api/state/stream); it is polled every POLL_MS only while no stream is live. A live one is still
+// checked every SAFETY_MS: a phone that changed networks can hold a dead stream that never reports an error. CLOCK_MS: how
+// often the ages on screen move.
+const POLL_MS = 3000, SAFETY_MS = 30_000, CLOCK_MS = 60_000;
 
 // keepalive: the request outlives the page (a save as the tab closes).
 export async function api(path, body, { keepalive = false } = {}) {
@@ -122,28 +123,21 @@ export function createSnooze() {
   return { map, snooze: (thread, ms) => setMap(store.snooze(thread, ms)), unsnooze: (thread) => setMap(store.unsnooze(thread)) };
 }
 
-export function createFeed() {
-  const [repo, setRepoState] = createSignal(localStorage.getItem("loomr.repo") || "");
-  const [all, setAll] = createSignal(null), [error, setError] = createSignal(null);
-  const setRepo = (r) => { localStorage.setItem("loomr.repo", r); setRepoState(r); };
-  // The scope only narrows the threads: the rail and a WorkerView always read `all`.
-  const data = createMemo(() => { const d = all(), r = repo(); return d && r ? { ...d, repo: r, threads: d.threads.filter((t) => t.repo === r) } : d; });
-  let etag = null, turn = 0, landed = 0, asked = 0;
-  const load = async (force = false) => {
-    if (!force && document.hidden) return;
-    const my = ++turn; // a push and a reload may overlap: an older answer never lands on a newer one
+// One JSON lane behind an ETag: `land` gets a body only when it is a new one, and an older answer never lands on a newer.
+function createLane(path, land) {
+  const [error, setError] = createSignal(null);
+  let etag = null, turn = 0, landed = 0;
+  const load = async () => {
+    const my = ++turn; // a push and a reload may overlap
     const late = () => my < landed || !(landed = my);
-    asked = Date.now();
     try {
-      const r = await fetch("/api/state", { headers: etag && !force ? { "if-none-match": etag } : {} });
+      const r = await fetch(path, { headers: etag ? { "if-none-match": etag } : {} });
       if (r.status === 304) { if (!late()) setError(null); return; }
       const body = await r.json();
       if (late()) return;
       if (!r.ok) throw new Error(body.error || "HTTP " + r.status);
       etag = r.headers.get("etag");
-      const scope = untrack(repo);
-      if (scope && !body.repos.some((x) => x.repo === scope) && !body.terminals.some((t) => t.repo === scope)) setRepo("");
-      setAll(body); setError(null);
+      land(body); setError(null);
     } catch (err) { if (!late()) setError(err.message); }
   };
   // One read at a time for the pushes: those that arrive meanwhile are one more read after it.
@@ -159,6 +153,33 @@ export function createFeed() {
     }
     pulling = false;
   };
+  return { error, load, pushed };
+}
+
+// The feed, in two lanes. `rows`: /api/state, every thread at rest and the newest verified ones, which only a feed write moves.
+// `lane`: /api/terminals, hc's terminals and which of them are alive. `all` lays the second over the first, so a terminal that
+// turns idle costs its own few KB and leaves every other row the object it was. `now` is the server's clock, a minute at a time.
+export function createFeed() {
+  const [repo, setRepoState] = createSignal(localStorage.getItem("loomr.repo") || "");
+  const [rows, setRows] = createSignal(null), [lane, setLane] = createSignal(null), [now, setNow] = createSignal(Date.now());
+  const setRepo = (r) => { localStorage.setItem("loomr.repo", r); setRepoState(r); };
+  const sized = (d) => ({ ...d, total: d.threads.filter((t) => !isSettled(t)).length + d.verified_total });
+  const all = createMemo(() => { const r = rows(), l = lane(); return r && l && sized({ ...r, ...l, threads: withLive(r.threads, l.live) }); });
+  // The scope only narrows the threads: the rail and a WorkerView always read `all`.
+  const data = createMemo(() => {
+    const d = all(), r = repo();
+    return d && r ? sized({ ...d, repo: r, threads: d.threads.filter((t) => t.repo === r), verified_total: d.repos.find((x) => x.repo === r)?.verified ?? 0 }) : d;
+  });
+  let skew = 0, asked = 0;
+  const tick = () => setNow(Date.now() + skew);
+  const state = createLane("/api/state", (body) => { skew = (Date.parse(body.now) || Date.now()) - Date.now(); setRows(body); tick(); });
+  const terms = createLane("/api/terminals", setLane);
+  const load = () => { asked = Date.now(); return Promise.all([state.load(), terms.load()]); };
+  // A scope nothing carries any more falls back to All.
+  createEffect(all, (d) => {
+    const scope = untrack(repo);
+    if (d && scope && !d.repos.some((x) => x.repo === scope) && !d.terminals.some((t) => t.repo === scope)) setRepo("");
+  });
   // The stream, only while the page is visible: a hidden tab would hold one of the browser's 6 connections to this host.
   // It is live from its first message, not from its opening: a proxy that buffers it must not stop the polling.
   // The browser reconnects by itself, and the next tick reopens a stream it gave up on.
@@ -168,12 +189,17 @@ export function createFeed() {
     if (document.hidden || typeof EventSource === "undefined" || (es && es.readyState !== EventSource.CLOSED)) return;
     close();
     const src = (es = new EventSource("/api/state/stream"));
-    src.onmessage = (ev) => { if (es === src) { live = true; pushed(JSON.parse(ev.data).etag); } };
+    src.onmessage = (ev) => {
+      if (es !== src) return;
+      live = true;
+      const { etag, termEtag } = JSON.parse(ev.data);
+      state.pushed(etag); terms.pushed(termEtag);
+    };
     src.onerror = () => { if (es === src) live = false; };
   };
   onSettled(() => {
     let dead = false;
-    const begin = () => load(true).then(() => { if (!dead) connect(); });
+    const begin = () => load().then(() => { if (!dead) connect(); });
     const hide = () => { if (document.hidden) close(); };
     begin();
     document.addEventListener("visibilitychange", hide);
@@ -182,12 +208,94 @@ export function createFeed() {
       connect();
       if (!live || Date.now() - asked >= SAFETY_MS) load();
     });
-    return () => { dead = true; stop(); document.removeEventListener("visibilitychange", hide); close(); };
+    const still = every(CLOCK_MS, tick);
+    return () => { dead = true; stop(); still(); document.removeEventListener("visibilitychange", hide); close(); };
   });
+  return { all, data, rows, lane, now, repo, setRepo, error: () => state.error() ?? terms.error(), reload: load };
+}
+
+// The events of the threads somebody is reading (an open history, a WorkerView), read when asked for and kept for the last
+// HISTORY_THREADS of them. `stamp` (stampOf) is the version its row shows: a kept thread is read again only when that moved.
+const HISTORY_THREADS = 16;
+export const stampOf = (t) => t.updated + "|" + t.event_count;
+export function createThreadEvents(onDrop) {
+  const [box, setBox] = createSignal(new Map()), kept = lru({ entries: HISTORY_THREADS, onDrop }), asking = new Map();
+  const put = (id, entry) => { kept.set(id, entry); setBox(new Map(kept.all())); };
   return {
-    all, data, error, repo, setRepo,
-    reload: () => load(true),
+    // { thread, events, error } or undefined while nothing has come yet
+    get: (id) => box().get(id),
+    async load(id, stamp) {
+      const have = kept.get(id);
+      if ((have && !have.error && (!stamp || have.stamp === stamp)) || asking.get(id)?.stamp === (stamp ?? null)) return;
+      const mine = { stamp: stamp ?? null };
+      asking.set(id, mine);
+      const newest = () => asking.get(id) === mine;
+      try {
+        const r = await fetch("/api/thread/" + encodeURIComponent(id), { headers: have?.etag ? { "if-none-match": have.etag } : {} });
+        if (r.status === 304) { if (newest() && have.error) put(id, { ...have, error: null }); return; }
+        const j = await r.json();
+        if (!r.ok) throw new Error(j.error || "HTTP " + r.status);
+        if (newest()) put(id, { thread: j.thread, events: j.events, stamp: stampOf(j.thread), etag: r.headers.get("etag"), error: null });
+      } catch (err) { if (newest()) put(id, { thread: null, events: [], ...have, error: err.message }); }
+      finally { if (newest()) asking.delete(id); }
+    },
   };
+}
+
+// The rows /api/state leaves out, read on demand (GET /api/threads). `ask()`: null for none, else { repo, want } with `q` (a
+// search over every event) or `group`. The first `want` rows are held, a page added as it grows; a feed write reads them again,
+// for it may have moved any of them. While a new search is on its way the last one's rows stand.
+const PAGE_ROWS = 100, TYPING_MS = 120;
+export function createThreadPages(feed, ask) {
+  const [page, setPage] = createSignal(null), [error, setError] = createSignal(null), [busy, setBusy] = createSignal(false);
+  const spec = createMemo(() => { const a = ask(); return a ? JSON.stringify(a) : ""; });
+  const kindOf = ({ q, repo }) => (q ? "search:" : "list:") + repo;
+  let turn = 0;
+  createEffect(() => [spec(), feed.rows()], ([s, version]) => {
+    const my = ++turn;
+    if (!s) { setPage(null); setError(null); setBusy(false); return; }
+    const { want, ...query } = JSON.parse(s), key = JSON.stringify(query), had = untrack(page), same = had?.key === key;
+    const grows = same && had.version === version, need = same ? Math.max(want, had.rows.length) : want;
+    if (grows && (had.rows.length >= want || had.rows.length >= had.total)) { setBusy(false); return; }
+    const read = async () => {
+      let rows = grows ? had.rows : [], total = 0, got;
+      try {
+        do {
+          const params = new URLSearchParams({ offset: rows.length, limit: Math.min(PAGE_ROWS, need - rows.length) });
+          for (const [k, v] of Object.entries(query)) if (v) params.set(k, v);
+          const j = await api("/api/threads?" + params);
+          if (my !== turn) return;
+          rows = [...rows, ...j.threads]; total = j.total; got = j.threads.length;
+        } while (got && rows.length < Math.min(need, total));
+        setPage({ key, kind: kindOf(query), version, rows, total }); setError(null);
+      } catch (err) { if (my === turn) setError(err.message); }
+      finally { if (my === turn) setBusy(false); }
+    };
+    setBusy(true);
+    const t = setTimeout(read, query.q && !same ? TYPING_MS : 0);
+    return () => clearTimeout(t);
+  });
+  // { rows, total } of what is asked for now, with the terminals laid over; null until it came.
+  const found = createMemo(() => {
+    const p = page(), s = spec(), l = feed.lane();
+    return p && s && p.kind === kindOf(JSON.parse(s)) ? { rows: l ? withLive(p.rows, l.live) : p.rows, total: p.total } : null;
+  });
+  return { found, busy, error };
+}
+
+// The rows of threads named somewhere on the page (an Outline's #refs) that /api/state leaves out.
+export function createThreadRows(feed, ids) {
+  const [rows, setRows] = createSignal([]), list = createMemo(() => ids().join(","));
+  let turn = 0;
+  createEffect(() => [list(), feed.rows()], ([s]) => {
+    const my = ++turn;
+    if (!s) { setRows((o) => (o.length ? [] : o)); return; }
+    const all = s.split(","), parts = [];
+    for (let i = 0; i < all.length; i += PAGE_ROWS) parts.push(all.slice(i, i + PAGE_ROWS));
+    Promise.all(parts.map((p) => api("/api/threads?ids=" + encodeURIComponent(p.join(",")))))
+      .then((js) => { if (my === turn) setRows(js.flatMap((j) => j.threads)); }, () => {}); // the next feed write asks again
+  });
+  return createMemo(() => { const l = feed.lane(); return l ? withLive(rows(), l.live) : rows(); });
 }
 
 // The local /api/chat/* Lead session (the fallback when no Herdr lead is live): SSE stream + history.

@@ -11,10 +11,10 @@ import { scanSkills } from "./skills.js";
 import { readPrompts, writePrompts } from "./prompts.js";
 import { runReconcileTick, autoStatus } from "./reconciler.js";
 import { outlineView, saveOutline, promoteOutlineNode, flushOutlineQueue, OUTLINE_FLUSH_MS } from "./outline.js";
-import { firstLine } from "../mods/spec01-panel/panel.js";
+import { firstLine, isSettled, byActivity, compactThread, streamCards } from "../mods/spec01-panel/panel.js";
 import PAGE from "../web/dist/index.html" with { type: "text" };
 
-const HC_TTL_MS = 1500;
+const HC_TTL_MS = 1500, MARKERS_TTL_MS = 60_000;
 export const ORCH_FEED_TTL_MS = 1500;
 const json = (v, status = 200, headers = {}) => Response.json(v, { status, headers });
 const bad = (status, error) => json({ ok: false, error }, status);
@@ -37,31 +37,68 @@ function mapTerminals(list, identity) {
   return out;
 }
 
-export async function state(file, { repo = null, env = process.env, exec = spawnExec, hcData = null } = {}) {
-  const [events, hc] = await Promise.all([readEvents(file), hcData ? Promise.resolve(hcData) : queryHc(exec)]);
-  const snapshots = foldThreads(events);
-  const live = env.FEED_LIVE !== undefined
-    ? env.FEED_LIVE.split(",").map((t) => t.trim()).filter(Boolean)
+// One version of the feed, read once: every thread, the current ones each with its events, and the settled ones newest first.
+const INDEX = new WeakMap();
+async function feedIndex(file) {
+  const events = await readEvents(file);
+  let ix = INDEX.get(events);
+  if (!ix) {
+    const snapshots = foldThreads(events), current = snapshots.filter((t) => !t.retired), eventsOf = new Map(current.map((t) => [t.thread, []]));
+    for (const e of events) eventsOf.get(e.thread)?.push(e);
+    ix = { snapshots, current, eventsOf, byId: new Map(current.map((t) => [t.thread, t])), settled: current.filter(isSettled).sort(byActivity), open: sortThreads(current.filter((t) => !isSettled(t))) };
+    INDEX.set(events, ix);
+  }
+  return ix;
+}
+const rowOf = (ix, t, hit = null) => compactThread(t, ix.eventsOf.get(t.thread), hit);
+const inRepo = (list, repo) => (repo ? list.filter((t) => t.repo === repo) : list);
+
+// GET /api/terminals, the fast lane: hc's live terminals, and `live`, the runtime status of each live terminal a current thread
+// owns, from whichever runtime (hc, rex, FEED_LIVE) says so. The page lays it over the state's rows (panel.js withLive), so a
+// terminal that starts or stops working never touches /api/state.
+export async function terminalsView(file, { env = process.env, exec = spawnExec, hcData = null } = {}) {
+  const [ix, hc] = await Promise.all([feedIndex(file), hcData ? Promise.resolve(hcData) : queryHc(exec)]);
+  const all = env.FEED_LIVE !== undefined
+    ? new Map(env.FEED_LIVE.split(",").map((t) => t.trim()).filter(Boolean).map((id) => [id, null]))
     : new Map([...hc.list.filter((t) => t?.state === "live").flatMap((t) => [t.address, t.name].filter(Boolean).map((id) => [id, t.status ?? null])),
-      ...(liveCandidates(snapshots).some((t) => t.runtime === "rex") ? await makeRuntime("rex", { env, exec }).liveStatus() : [])]);
-  withStatus(snapshots, live);
-  const inRepo = [], known = new Set(), stats = new Map();
-  for (const t of snapshots) {
-    known.add(t.repo);
-    if (t.retired) continue;
-    if (!repo || t.repo === repo) inRepo.push(t);
-    const s = stats.get(t.repo) ?? stats.set(t.repo, { blocked: 0, latest: "" }).get(t.repo);
+      ...(hasRex(ix) ? await makeRuntime("rex", { env, exec }).liveStatus() : [])]);
+  const live = {};
+  for (const t of ix.current) if (t.terminal && all.has(t.terminal)) live[t.terminal] = all.get(t.terminal) ?? null;
+  return { terminals: mapTerminals(hc.list, terminalRepos({ file, threads: ix.snapshots, terminals: hc.list })), live };
+}
+const hasRex = (ix) => liveCandidates(ix.snapshots).some((t) => t.runtime === "rex");
+
+// GET /api/state, the slow lane: only the feed moves it. Every thread that is not settled, and the VERIFIED_WINDOW settled ones
+// that moved last; `verified_total` counts them all and GET /api/threads pages through the rest. `held`: terminals still live,
+// whose settled threads stay in too, for the rail and the WorkerView show them. No event and no liveness is in it.
+export const VERIFIED_WINDOW = 20;
+export async function state(file, { repo = null, held = new Set() } = {}) {
+  const ix = await feedIndex(file), stats = new Map();
+  for (const t of ix.current) {
+    const s = stats.get(t.repo) ?? stats.set(t.repo, { blocked: 0, verified: 0, latest: "" }).get(t.repo);
     if (t.status.startsWith("BLOCKED")) s.blocked++;
+    if (isSettled(t)) s.verified++;
     if ((t.updated ?? "") > s.latest) s.latest = t.updated ?? "";
   }
-  const threads = sortThreads(inRepo), ids = new Set(threads.map((t) => t.thread)), byThread = {};
-  for (const e of events) if (ids.has(e.thread)) (byThread[e.thread] ??= []).push(e);
-  const repos = [...stats.keys()].sort().map((r) => ({ repo: r, blocked: stats.get(r).blocked }));
+  const settled = inRepo(ix.settled, repo), threads = [...inRepo(ix.open, repo), ...settled.filter((t, i) => i < VERIFIED_WINDOW || held.has(t.terminal))];
+  const repos = [...stats.keys()].sort().map((r) => ({ repo: r, blocked: stats.get(r).blocked, verified: stats.get(r).verified }));
   let chat_repo = null, best = "";
   for (const { repo: r } of repos) { const { latest } = stats.get(r); if (latest > best) { best = latest; chat_repo = r; } }
-  const terminals = mapTerminals(hc.list, terminalRepos({ file, threads: snapshots, terminals: hc.list }));
-  for (const t of terminals) if (t.repo) known.add(t.repo);
-  return { repo, threads, events: byThread, repos, chat_repo, terminals, known };
+  return { repo, threads: threads.map((t) => rowOf(ix, t)), verified_total: settled.length, repos, chat_repo };
+}
+
+// GET /api/threads: the rows /api/state leaves out. `ids` names them; else one `group` (verified: the settled, newest first;
+// active: the rest; null: both), narrowed by `q` over every event's text, one page at a time.
+export const PAGE_ROWS = 20, PAGE_MAX = 100;
+export async function threadsPage(file, { repo = null, group = null, q = "", offset = 0, limit = PAGE_ROWS, ids = null } = {}) {
+  const ix = await feedIndex(file);
+  if (ids) { const threads = ids.slice(0, PAGE_MAX).map((id) => ix.byId.get(id)).filter(Boolean).map((t) => rowOf(ix, t)); return { threads, total: threads.length, offset: 0, limit: PAGE_MAX }; }
+  let list = inRepo(group === "verified" ? ix.settled : group === "active" ? ix.open : [...ix.open, ...ix.settled], repo), hits = new Map();
+  if (q.trim()) {
+    hits = new Map(streamCards(list, ix.eventsOf, q).map((c) => [c.thread.thread, c.matchedHistory ? c.event : null]));
+    list = list.filter((t) => hits.has(t.thread));
+  }
+  return { threads: list.slice(offset, offset + limit).map((t) => rowOf(ix, t, hits.get(t.thread))), total: list.length, offset, limit };
 }
 
 // Idle nudge: a top-level unfinished thread whose whole subtree has nothing LIVE or BLOCKED and no event for minIdleMs
@@ -149,6 +186,11 @@ async function readCapped(req, max) {
   for (const p of parts) { out.set(p, at); at += p.byteLength; }
   return out;
 }
+// A JSON answer and its ETag, which is over the answer itself: the same content is the same tag, however often it is read again.
+const packed = (view) => { const text = JSON.stringify(view); return { text, etag: '"' + Bun.hash(text).toString(36) + '"' }; };
+const tagged = (req, { text, etag }, body = () => text) => (req.headers.get("if-none-match") === etag
+  ? new Response(null, { status: 304, headers: { etag } })
+  : new Response(body(), { headers: { "content-type": "application/json", "cache-control": "no-store", etag } }));
 const PIC_HEADERS = { "cache-control": "private, max-age=300", "x-content-type-options": "nosniff" };
 const sse = (chat, repo) => {
   const enc = new TextEncoder(); let off = () => {};
@@ -182,14 +224,15 @@ export function listSkills({ cwd, home }) {
   return [...all.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
-// GET /api/state/stream: SSE that says when /api/state has something new, as `data: {"etag"}` (null: the read failed), once on
-// connect and then only when the etag changed. The page answers with a conditional GET, so the state has one reader and one
-// contract, and a burst of writes costs a slow phone one body, not one per write. A check runs on a change of the feed file
+// GET /api/state/stream: SSE that says when a lane has something new, as `data: {"etag", "termEtag"}` (/api/state's and
+// /api/terminals'; null: the read failed), once on connect and then only when one of them changed. The page answers with a
+// conditional GET of the lane that moved, so each has one reader and one contract, and a burst of writes costs a slow phone one
+// body, not one per write. A check runs on a change of the feed file
 // (its directory is watched, so a rename over it is seen too), on poke(), and every STATE_TICK_MS for what no file tells: a
 // terminal's status, a lost fs event. Nothing is watched and no timer runs while nobody listens.
 export const STATE_TICK_MS = 3000, STATE_BEAT_MS = 15_000;
 const STATE_DEBOUNCE_MS = 20;
-function stateHub({ file, etagOf, onFeed, tickMs }) {
+function stateHub({ file, etagsOf, onFeed, tickMs }) {
   const enc = new TextEncoder(), clients = new Set();
   let watcher = null, timers = [], soon = null, running = false, again = false, closed = false;
   const send = (c, text) => { try { c.out.enqueue(enc.encode(text)); } catch { leave(c); } };
@@ -198,8 +241,8 @@ function stateHub({ file, etagOf, onFeed, tickMs }) {
     running = true;
     do {
       again = false;
-      const etag = await etagOf().catch(() => null);
-      for (const c of [...clients]) if (c.etag !== etag) { c.etag = etag; send(c, "data: " + JSON.stringify({ etag }) + "\n\n"); }
+      const tags = JSON.stringify(await etagsOf().catch(() => ({ etag: null, termEtag: null })));
+      for (const c of [...clients]) if (c.tags !== tags) { c.tags = tags; send(c, "data: " + tags + "\n\n"); }
     } while (again && clients.size);
     running = false;
   };
@@ -226,7 +269,7 @@ function stateHub({ file, etagOf, onFeed, tickMs }) {
     poke,
     response: () => {
       if (closed) return bad(503, "server is closing");
-      const c = { out: null, etag: undefined };
+      const c = { out: null, tags: undefined };
       return new Response(new ReadableStream({ start(out) { c.out = out; join(c); }, cancel() { leave(c); } }),
         { headers: { "content-type": "text/event-stream", "cache-control": "no-store, no-transform", "x-accel-buffering": "no" } });
     },
@@ -239,22 +282,29 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
   chat ??= defaultChat(file, env, exec);
   let hcBox = null, hcFlight = null;
   const getHc = () => (hcBox && Date.now() - hcBox.at < HC_TTL_MS ? Promise.resolve(hcBox.data) : (hcFlight ??= queryHc(runExec).then((data) => { hcBox = { at: Date.now(), data }; hcFlight = null; return data; })));
-  // What /api/state answers for a repo (null: all), cached until the feed, the terminals or the minute change; null: unknown repo.
+  // The terminals lane, kept until the feed or hc's answer changes. What neither tells is looked at again after a while: rex's
+  // terminals, and the markers that say which repo a Lead works in.
+  let termBox = null;
+  const terminalsOf = async () => {
+    const hcData = await getHc(), sig = feedStamp(file) + "|" + hcData.sig;
+    if (!termBox || termBox.sig !== sig || Date.now() - termBox.at >= (termBox.rex ? HC_TTL_MS : MARKERS_TTL_MS)) {
+      const at = Date.now(), view = await terminalsView(file, { env, exec: runExec, hcData });
+      termBox = { ...packed(view), sig, at, rex: hasRex(await feedIndex(file)), held: new Set(Object.keys(view.live)), repos: new Set(view.terminals.map((t) => t.repo)) };
+    }
+    return termBox;
+  };
+  // What /api/state answers for a repo (null: all), kept until the feed changes, or the set of live terminals threads own; null: unknown repo.
   const stateOf = async (repo) => {
-    const hcData = await getHc(), nowMs = Date.now();
-    const sig = `${feedStamp(file)}|${hcData.sig}|${env.FEED_LIVE ?? ""}|${Math.floor(nowMs / 60000)}`;
+    const { held, repos } = await terminalsOf(), sig = feedStamp(file) + "|" + [...held].sort();
     let hit = respCache.get(repo ?? "");
-    if (!hit || hit.sig !== sig || (hit.hasRex && nowMs - hit.at >= HC_TTL_MS)) {
-      const { known, ...view } = await state(file, { repo, env, exec: runExec, hcData });
-      if (repo && !known.has(repo)) return null;
-      const text = JSON.stringify(view);
-      hit = { sig, at: nowMs, hasRex: view.threads.some((t) => t.runtime === "rex"), etag: '"' + Bun.hash(text).toString(36) + '"', prefix: text.slice(0, -1) };
+    if (!hit || hit.sig !== sig) {
+      if (repo && !repos.has(repo) && !(await feedIndex(file)).snapshots.some((t) => t.repo === repo)) return null;
+      hit = { ...packed(await state(file, { repo, held })), sig };
       if (respCache.size >= 32) respCache.clear();
       respCache.set(repo ?? "", hit);
     }
     return hit;
   };
-  // A feed write often comes with a new terminal (dispatch --launch), so the cached hc list goes with it.
   // A person's raw text into a terminal, as `loomr send --raw` does it (the runtime's send, then the receipt notify-queue reads
   // so it does not relay the same answer again), but with the runtime's outcome whole: { ok, note, kind? }.
   const sendRaw = async (id, text, runtime = runtimeOf(id)) => {
@@ -262,7 +312,8 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
     if (r.ok) recordRawSend(file, id, text);
     return r;
   };
-  const states = stateHub({ file, etagOf: async () => (await stateOf(null)).etag, onFeed: () => { hcBox = null; }, tickMs: stateTickMs });
+  // A feed write often comes with a new terminal (dispatch --launch), so the cached hc list goes with it.
+  const states = stateHub({ file, etagsOf: async () => ({ etag: (await stateOf(null)).etag, termEtag: (await terminalsOf()).etag }), onFeed: () => { hcBox = null; }, tickMs: stateTickMs });
   // /api/orch/feed: one modfeed run per terminal+limit per ORCH_FEED_TTL_MS, concurrent polls share it; ETag over the body.
   // Single-flight goes down to the process too: a modfeed that outlived readOrchFeed's timeout keeps running, so the next
   // 2s poll joins that same process (any limit) instead of stacking another flockbook-modfeed beside it.
@@ -343,8 +394,23 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
       if (req.method === "GET" && path === "/api/state") {
         const repo = url.searchParams.get("repo") || null, hit = await stateOf(repo);
         if (!hit) return bad(404, "unknown repo: " + repo);
-        if (req.headers.get("if-none-match") === hit.etag) return new Response(null, { status: 304, headers: { etag: hit.etag } });
-        return new Response(`${hit.prefix},"now":${JSON.stringify(new Date().toISOString())}}`, { headers: { "content-type": "application/json", "cache-control": "no-store", etag: hit.etag } });
+        // `now` is the server's clock, for the page's ages; it is no part of what the ETag covers.
+        return tagged(req, hit, () => hit.text.slice(0, -1) + ',"now":' + JSON.stringify(new Date().toISOString()) + "}");
+      }
+      if (req.method === "GET" && path === "/api/terminals") return tagged(req, await terminalsOf());
+      if (req.method === "GET" && path.startsWith("/api/thread/")) {
+        let id = "";
+        try { id = decodeURIComponent(path.slice("/api/thread/".length)); } catch {}
+        const ix = await feedIndex(file), t = ix.byId.get(id);
+        return t ? tagged(req, packed({ ok: true, thread: rowOf(ix, t), events: ix.eventsOf.get(id) })) : bad(404, "unknown thread: " + id);
+      }
+      if (req.method === "GET" && path === "/api/threads") {
+        const get = (k) => url.searchParams.get(k), group = get("group") || null, int = (k, d) => (get(k) === null ? d : /^\d{1,9}$/.test(get(k)) ? Number(get(k)) : null);
+        const offset = int("offset", 0), limit = int("limit", PAGE_ROWS);
+        if (group && group !== "verified" && group !== "active") return bad(400, "group must be verified or active");
+        if (offset === null || !limit) return bad(400, "offset and limit must be whole numbers, limit at least 1");
+        const page = await threadsPage(file, { repo: get("repo") || null, group, q: get("q") ?? "", offset, limit: Math.min(limit, PAGE_MAX), ids: get("ids")?.split(",").filter(Boolean) ?? null });
+        return tagged(req, packed({ ok: true, ...page }));
       }
       if (req.method === "GET" && path === "/api/state/stream") return states.response();
       if (req.method === "GET" && path === "/api/skills") {

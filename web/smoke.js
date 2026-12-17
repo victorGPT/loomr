@@ -37,7 +37,7 @@ const out = process.argv[2] ?? "/tmp/loomr-web-deliv-shots";
 mkdirSync(out, { recursive: true });
 
 // Every scene runs at once, in a process with a feed, servers and a browser of its own. LOOMR_SMOKE_SCENE=<name> runs one alone.
-const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts"];
+const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts"];
 const only = process.env.LOOMR_SMOKE_SCENE;
 const report = (checks) => {
   const failed = checks.filter(([, ok]) => !ok).length;
@@ -334,6 +334,13 @@ const valueOf = async (loc, want) => {
 };
 // Screenshots wait for the 4s toast to leave, so it never covers the content being shown.
 const settle = (p) => p.locator('[role="status"]').waitFor({ state: "detached", timeout: 6000 }).catch(() => {});
+// The Threads a search leaves: the server answers it, so the cards are waited for.
+const foundAre = async (p, ids) => {
+  const now = () => p.locator("[data-stream-card]").evaluateAll((els) => els.map((e) => e.getAttribute("data-stream-card")).join(","));
+  const end = Date.now() + 4000;
+  while ((await now()) !== ids && Date.now() < end) await p.waitForTimeout(50);
+  if ((await now()) !== ids) throw new Error("the search shows " + (await now()) + ", want " + ids);
+};
 const step = async (name, fn) => { try { await fn(); check(name, true); } catch (err) { check(name + " · " + err.message.split("\n").filter((l) => l.trim()).slice(0, 3).join(" | "), false); } };
 
 // Geometric regression checks: zero horizontal overflow, zero right-edge clipping, single-line status chrome,
@@ -714,7 +721,7 @@ scenes.desk = async () => {
     const label = (await row.locator("span").first().innerText()).replace(/\s+/g, " ").trim(), repo = (await row.locator("[data-space-repo]").innerText()).trim();
     if (!label.startsWith("Software factory") || repo !== "alpha") throw new Error("alpha's row reads: " + label + " / " + repo);
     if (await page.locator('[data-space="Software factory"], [data-space="Software-factory"]').count()) throw new Error("the workspace name became a repo of its own");
-    const s = await page.evaluate(() => fetch("/api/state").then((r) => r.json()));
+    const s = await page.evaluate(() => fetch("/api/terminals").then((r) => r.json()));
     const t1 = s.terminals.find((t) => t.address === "t1");
     if (t1?.repo !== "alpha" || t1.workspace !== "Software factory") throw new Error("t1 is " + JSON.stringify(t1));
     const codes = await page.evaluate(() => Promise.all(["/api/orch/list?repo=alpha", "/api/chat/history?repo=alpha"].map((u) => fetch(u).then((r) => r.status))));
@@ -1918,9 +1925,7 @@ scenes.threads = async () => {
     // Search hits an old historical event and automatically surfaces its summary on the task card.
     const searchBox = page.getByLabel("Search threads");
     await searchBox.fill("Safari 封面黑屏");
-    await page.waitForTimeout(100);
-    const hitIds = await page.locator("[data-stream-card]").evaluateAll((els) => els.map((e) => e.getAttribute("data-stream-card")));
-    if (hitIds.length !== 1 || hitIds[0] !== "WEB-HIST") throw new Error("expected only WEB-HIST on history search, got " + hitIds.join(","));
+    await foundAre(page, "WEB-HIST");
     const pill = await searchBox.evaluate((el) => {
       const r = el.getBoundingClientRect(), cs = getComputedStyle(el), x = el.parentElement.querySelector('[aria-label="Clear search"]').getBoundingClientRect();
       return { full: parseFloat(cs.borderTopLeftRadius) >= r.height / 2 && parseFloat(cs.borderBottomRightRadius) >= r.height / 2, pads: [cs.paddingLeft, cs.paddingRight], clear: [x.top - r.top, r.bottom - x.bottom, r.right - x.right].map(Math.round) };
@@ -1931,7 +1936,7 @@ scenes.threads = async () => {
     await histCard.locator("[data-stream-latest]").getByText("Safari 封面黑屏").waitFor();
     // Cross-group search also reveals folded groups without needing manual expand.
     await searchBox.fill("整理 README");
-    await page.waitForTimeout(100);
+    await foundAre(page, "BETA-DOCS");
     await page.locator('[data-stream-card="BETA-DOCS"]').getByText("整理 README 的安装段落").waitFor();
     await page.getByLabel("Clear search").click();
     await histCard.locator("[data-stream-latest]").getByText("前十明星候选页做完了").waitFor();
@@ -2024,8 +2029,7 @@ scenes.sizes = async () => {
     await lapDark.mouse.move(0, 0);
     await lapDark.screenshot({ path: join(out, "laptop-1080-dark-deliverables.png") });
     await lapDark.getByLabel("Search threads").fill("整理 README");
-    await lapDark.locator('[data-stream-card="BETA-DOCS"]').waitFor();
-    if ((await lapDark.locator("[data-stream-card]").count()) !== 1) throw new Error("search should leave only BETA-DOCS");
+    await foundAre(lapDark, "BETA-DOCS");
     await assertNoOverflow(lapDark);
     await lapDark.getByLabel("Clear search").click();
   });
@@ -2137,6 +2141,69 @@ scenes.sizes = async () => {
       await p.close();
     });
   }
+};
+
+// What an open tab holds: the feed's rows and no events, the newest 20 verified threads, the rest of them and a thread's events
+// when somebody opens them, and nothing new in /api/state when only a terminal moved.
+scenes.lanes = async () => {
+  mkdirSync(join(dir, "lanes"));
+  const fileL = join(dir, "lanes", "feed-v2.jsonl"), lEnv = { FEED_FILE: fileL }, hcL = { terminals: HC.terminals }, execL = hcExec(hcL), OLD = 45;
+  await feed(["post", "--repo", "alpha", "--thread", "LIVE-1", "--title", "A thread at work"], "", lEnv, execL);
+  await feed(["dispatch", "LIVE-1", "--worker", "w", "--terminal", "t9", "--accept", "x"], "", lEnv, execL);
+  for (let i = 1; i <= OLD; i++) {
+    await feed(["post", "--repo", "alpha", "--thread", "OLD-" + i, "--title", "Settled thread " + i], "", lEnv, execL);
+    await feed(["reply", "OLD-" + i, "--kind", "progress", "-"], i === 1 ? "The forgotten needle is here" : "step of " + i, { ...lEnv, ...worker("t3") }, execL);
+    await feed(["reply", "OLD-" + i, "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "fee1dead0000", "-"], "done " + i, { ...lEnv, ...worker("t3") }, execL);
+  }
+  await feed(["verify", "--repo", "alpha", "--head", "fee1dead0000", "--cmd", "bun test", "--exit", "0"], "", lEnv, execL);
+  const srv = serve({ port: 0, env: { ...serveEnv, FEED_FILE: fileL }, exec: execL, chat });
+  const got = [], bodies = (path) => got.filter((u) => { const p = u.split("?")[0]; return path.endsWith("/") ? p.startsWith(path) : p === path; }).length;
+  const page = await open({ url: "http://127.0.0.1:" + srv.port, viewport: { width: 1440, height: 900 }, colorScheme: "light",
+    before: (p) => p.on("response", (r) => { const u = new URL(r.url()); if (r.status() === 200) got.push(u.pathname + u.search); }) });
+  const rows = page.locator('[data-stream-list="verified"] [data-stream-card]'), more = page.locator('[data-group-more="verified"]');
+  try {
+    await step("lanes: Verified counts all 45, its first rows ask the server nothing, Show more pages through the rest", async () => {
+      await page.getByRole("tab", { name: /Threads/ }).click();
+      const head = page.locator('[data-group-toggle="verified"]');
+      await head.getByText("(" + OLD + ")").waitFor();
+      await head.click();
+      await rows.nth(4).waitFor();
+      if ((await rows.count()) !== 5 || bodies("/api/threads")) throw new Error((await rows.count()) + " rows, " + bodies("/api/threads") + " pages read");
+      await more.click();
+      await rows.nth(29).waitFor();
+      await more.click();
+      await rows.nth(OLD - 1).waitFor();
+      await more.waitFor({ state: "detached" });
+      const ids = await rows.evaluateAll((els) => els.map((e) => e.dataset.streamCard));
+      if (ids.length !== OLD || new Set(ids).size !== OLD) throw new Error("rows " + ids);
+      await assertNoOverflow(page);
+    });
+    await step("lanes: a thread's events are read when its history opens, once", async () => {
+      if (bodies("/api/thread/")) throw new Error("events read before anybody asked");
+      await page.locator('[data-compact-row="OLD-1"]').click();
+      await page.locator('[data-history-toggle="OLD-1"]').click();
+      await page.locator('[data-history-list="OLD-1"]').getByText("The forgotten needle is here").waitFor();
+      await page.locator('[data-history-toggle="OLD-1"]').click();
+      await page.locator('[data-history-panel="OLD-1"]').waitFor({ state: "detached" });
+      await page.locator('[data-history-toggle="OLD-1"]').click();
+      await page.locator('[data-history-list="OLD-1"]').waitFor();
+      if (bodies("/api/thread/") !== 1) throw new Error(bodies("/api/thread/") + " reads of the events");
+    });
+    await step("lanes: a terminal that turns idle moves /api/terminals alone; the live thread leaves Live", async () => {
+      await page.locator('[data-deliverable-group="live"] [data-stream-card="LIVE-1"]').waitFor();
+      const before = bodies("/api/state");
+      hcL.terminals = HC.terminals.map((t) => (t.address === "t9" ? { ...t, status: "blocked" } : t));
+      await page.locator('[data-deliverable-group="unverified"] [data-stream-card="LIVE-1"]').waitFor({ timeout: 8000 });
+      if (bodies("/api/terminals") < 2 || bodies("/api/state") !== before) throw new Error("state bodies " + before + " then " + bodies("/api/state") + ", terminals " + bodies("/api/terminals"));
+    });
+    await step("lanes: a search finds an old event in a thread the page does not hold", async () => {
+      await page.getByLabel("Search threads").fill("forgotten needle");
+      await foundAre(page, "OLD-1");
+      await page.locator('[data-stream-card="OLD-1"]').getByText("The forgotten needle is here").first().waitFor();
+      await page.getByLabel("Search threads").fill("no such words anywhere");
+      await page.getByText("No matching threads").waitFor();
+    });
+  } finally { await page.context().close(); srv.stop(true); }
 };
 
 scenes.phone = async () => {
@@ -2620,7 +2687,7 @@ scenes.deckConfirm = async () => {
     if ((await deckInbox(deck)) !== "BETA-ASK WEB-GPU") throw new Error("the Inbox after the answer lists " + (await deckInbox(deck)));
     // A pick outlives a new state, but never the question it was made for: the same options asked again start unpicked.
     // `arrives` is the state that carries the event itself, so an earlier one still on its way cannot pass for it.
-    const arrives = (body) => deck.waitForResponse(async (r) => new URL(r.url()).pathname === "/api/state" && r.status() === 200 && (await r.json()).events["WEB-GPU"]?.at(-1).body === body);
+    const arrives = (body) => deck.waitForResponse(async (r) => new URL(r.url()).pathname === "/api/state" && r.status() === 200 && (await r.json()).threads.find((t) => t.thread === "WEB-GPU")?.latest.summary === body);
     await card("WEB-GPU").locator('[data-recommended="true"]').click();
     let next = arrives("still waiting");
     await feed(["reply", "WEB-GPU", "--kind", "progress", "-"], "still waiting", deckEnv, execDeck);

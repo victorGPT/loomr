@@ -1,10 +1,10 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onSettled } from "solid-js";
 import { ArrowLeft, ChevronRight, Layers, PanelLeftClose, Pencil, LoomrMark, LoomrWordmark, SquareTerminal } from "./icons.jsx";
-import { plain, clip, isPending, taskStatus, terminalState, leadState, LED_COLOR, age, handleOf } from "../../mods/spec01-panel/panel.js";
-import { ScrollArea, cn } from "./ui.jsx";
+import { plain, clip, isPending, taskStatus, terminalState, leadState, LED_COLOR, age, handleOf, withLive } from "../../mods/spec01-panel/panel.js";
+import { ScrollArea, Skeleton, cn } from "./ui.jsx";
 import { Bang, Body, ConfirmPick, DecisionOptions, Dot, createPick } from "./bits.jsx";
 import { Composer } from "./chat.jsx";
-import { renameOrch } from "./data.js";
+import { renameOrch, stampOf } from "./data.js";
 import { chatMode, orchAgent, roleName } from "./orch.js";
 import { agentOf, countNeeds, foldKey, isShell, needKey, needsOf, rowLabel } from "./rail.js";
 import { LOCAL } from "./tree.js";
@@ -28,7 +28,7 @@ export function SyncState(props) {
   return (
     <span id="count" class="inline-flex min-w-0 items-center gap-2 whitespace-nowrap text-[12px] tabular-nums text-ink-3">
       <span class={cn("dot", props.error ? "red" : props.data ? "green" : "pulse")} />
-      {props.error ? "Feed error" : props.data ? (props.data.threads?.length ?? 0) + " threads · synced" : "Syncing…"}
+      {props.error ? "Feed error" : props.data ? props.data.total + " threads · synced" : "Syncing…"}
     </span>
   );
 }
@@ -303,6 +303,8 @@ function Step(props) {
   );
 }
 
+const Waiting = () => <div data-reading class="flex flex-col gap-2.5"><For each={[60, 90, 75]}>{(w) => <Skeleton class="h-3.5" style={{ width: w + "%" }} />}</For></div>;
+
 // props.thread pins a settled thread whose terminal is gone: its record only, read-only, never a live terminal that reuses the id.
 export function WorkerView(props) {
   let view;
@@ -310,16 +312,22 @@ export function WorkerView(props) {
   const offline = () => Boolean(props.thread);
   const live = createMemo(() => (offline() ? null : (props.data?.terminals ?? []).find((t) => t.address === props.id)));
   const term = createMemo(() => live() ?? { address: props.id });
-  const th = createMemo(() => (offline() ? threads().find((t) => t.thread === props.thread) : threads().find((t) => t.thread === term().thread) ?? threads().find((t) => t.terminal === props.id)));
-  const events = createMemo(() => (th() ? props.data.events[th().thread] ?? [] : []));
+  // The thread, by the feed's row; a settled one the feed no longer carries comes with its own events.
+  const named = () => (offline() ? props.thread : term().thread);
+  const row = createMemo(() => threads().find((t) => t.thread === named()) ?? (offline() ? undefined : threads().find((t) => t.terminal === props.id)));
+  const record = createMemo(() => { const id = row()?.thread ?? named(); return id ? props.act.history.get(id) : undefined; });
+  const th = createMemo(() => row() ?? (record()?.thread ? withLive([record().thread], props.data?.live ?? {})[0] : undefined));
+  const reading = () => Boolean(row()?.thread ?? named()) && !record();
+  createEffect(() => { const id = row()?.thread ?? named(); return id ? JSON.stringify([id, row() ? stampOf(row()) : null, Boolean(record())]) : ""; }, (want) => { if (want) props.act.history.load(...JSON.parse(want)); });
+  const events = createMemo(() => record()?.events ?? []);
   const intent = createMemo(() => events().find((e) => e.kind === "intent"));
   const open = createMemo(() => (th() && isPending(th()) ? events().findLast((e) => e.kind === "blocked") : null));
   const st = createMemo(() => terminalState(live(), th())), goal = createMemo(() => (th() ? taskStatus(th()) : null));
   let seen = { id: null, n: 0 };
-  // Another worker opens at its goal; a new event on this one glides down to it.
+  // Another worker opens at its goal, also once its events come; a new event on this one glides down to it.
   createEffect(() => [props.id, events().length], ([id, n]) => {
     if (view && seen.id !== id) view.scrollTop = 0;
-    else if (view && n > seen.n) view.scrollTo({ top: view.scrollHeight, behavior: "smooth" });
+    else if (view && seen.n && n > seen.n) view.scrollTo({ top: view.scrollHeight, behavior: "smooth" });
     seen = { id, n };
   });
   const procRows = () => [["address", term().address], ["agent", agentOf(term().agent)], ["status", term().status], ["cwd", term().cwd], ["turn", term().turn], ["where", term().where]].filter(([, v]) => v != null && v !== "");
@@ -343,6 +351,7 @@ export function WorkerView(props) {
       <ScrollArea ref={(el) => (view = el)} class="fade-y min-h-0 flex-1">
         <div class="mx-auto flex w-full max-w-[720px] min-w-0 flex-col gap-6 px-5 pt-4 pb-6 lg:px-8">
           <Show when={th()} fallback={
+            <Show when={!reading()} fallback={<Waiting />}>
             <div data-process class="flex min-w-0 flex-col gap-4">
               <div class="flex min-w-0 flex-col gap-1.5">
                 <div class="kick"><Dot led={st().tone} /><b>{live()?.state ?? "offline"}</b><span class="sep">·</span><span>Process</span></div>
@@ -354,6 +363,7 @@ export function WorkerView(props) {
               <p class="text-[12.5px] leading-relaxed text-ink-3">Runs on its own in Herdr Core, not bound to a Loomr thread. The box below types straight into its terminal; open Terminal for the raw screen.</p>
               <Show when={!offline()}><button type="button" class="btn-soft w-fit" onClick={() => props.act.term(term().address)}><SquareTerminal />Terminal</button></Show>
             </div>
+            </Show>
           }>
             <div data-goal class="flex min-w-0 flex-col gap-2">
               <div class="kick mb-0"><Show when={goal().mark} fallback={<span data-thread-state={goal().label} class={cn("dot", LED_COLOR[goal().tone])} />}><VerifiedMark mark={goal().mark} title={goal().label} status={goal().label} /></Show><b>Goal</b><span class="sep">·</span><span>{goal().label}</span></div>
@@ -367,6 +377,8 @@ export function WorkerView(props) {
             </div>
             <section class="flex min-w-0 flex-col gap-3">
               <div class="text-[12px] font-[560] text-ink-3">Timeline</div>
+              <Show when={reading()}><Waiting /></Show>
+              <Show when={record()?.error}><p class="text-[12.5px] break-words text-ink-3">Could not read the events · {record().error}</p></Show>
               <ol aria-label="Timeline" class="tl">
                 <For each={events().filter((e) => e !== intent())} keyed={(e) => e.id}>{(e) => <Step e={e()} th={th()} open={e() === open()} act={props.act} />}</For>
               </ol>

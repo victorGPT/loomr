@@ -1,11 +1,11 @@
-import { test, expect, afterAll } from "bun:test";
+import { test, expect, afterAll, setSystemTime } from "bun:test";
 import { mkdtempSync, mkdirSync, existsSync, readFileSync, renameSync, rmdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { run, readEvents, reduceThreads } from "../cli/feed.js";
-import { serve, hostOk, state } from "../cli/serve.js";
+import { serve, handler, hostOk, state, terminalsView } from "../cli/serve.js";
 import { chatHub, spawnAgent } from "../cli/chat.js";
-import { deliverableGroups, quoteTextFor, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, compactRow, isCompactGroup } from "../mods/spec01-panel/panel.js";
+import { deliverableGroups, quoteTextFor, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, compactRow, isCompactGroup, withLive } from "../mods/spec01-panel/panel.js";
 import { mergeQuoteText } from "../mods/loomr-flockbook/pure.js";
 import { SNOOZE_KEY, snoozeStore } from "../web/src/snooze.js";
 import { chatMode, orchLabel, pickOrch, quietText, quietDetail, pendingOf, settled, prunePending, withPending, orchKey, orchNote, orchStale, composing, NO_ECHO, PENDING_TTL_MS } from "../web/src/orch.js";
@@ -68,27 +68,35 @@ test("GET / serves the built web/dist page whole: scripts, styles and fonts inli
   expect((await fetch(base + "/panel.js")).status).toBe(404);
 });
 
-test("GET /api/state returns non-retired threads, events and repos, with no okr, and ?repo= scopes them", async () => {
+test("GET /api/state returns non-retired threads, each with its latest event only, and repos, with no okr, and ?repo= scopes them", async () => {
   const { base } = await setup();
   const r = await fetch(base + "/api/state");
   expect(r.status).toBe(200);
   const s = await r.json();
   expect(s.threads.map((t) => t.thread).sort()).toEqual(["B1", "L1", "O1"]);
   expect(s.threads[0]).toMatchObject({ thread: "B1", status: "BLOCKED:awaiting_approval", blocked_options: [{ label: "A", recommended: true }, { label: "B", recommended: false }] });
-  expect(Object.keys(s.events).sort()).toEqual(["B1", "L1", "O1"]);
-  expect(s.events.B1[0].body_ref.bytes).toBeGreaterThan(1024);
-  expect(Object.keys(s).sort()).toEqual(["chat_repo", "events", "now", "repo", "repos", "terminals", "threads"]);
-  expect(s.repos).toEqual([{ repo: "alpha", blocked: 1 }, { repo: "beta", blocked: 0 }]);
+  expect(s.threads[0]).toMatchObject({ event_count: 3, latest: { kind: "blocked", summary: "A or B? <script>alert(1)</script>" }, ask: { body: "A or B? <script>alert(1)</script>" } });
+  expect(Object.keys(s).sort()).toEqual(["chat_repo", "now", "repo", "repos", "threads", "verified_total"]);
+  expect(s.repos).toEqual([{ repo: "alpha", blocked: 1, verified: 0 }, { repo: "beta", blocked: 0, verified: 0 }]);
   expect(s.chat_repo).toBe("beta");
   expect(Number.isNaN(Date.parse(s.now))).toBe(false);
 
   const beta = await (await fetch(base + "/api/state?repo=beta")).json();
   expect(beta.threads.map((t) => t.thread)).toEqual(["L1"]);
-  expect(Object.keys(beta.events)).toEqual(["L1"]);
   expect(beta.repos).toEqual(s.repos);
 
   const etag = r.headers.get("etag");
   expect((await fetch(base + "/api/state", { headers: { "if-none-match": etag } })).status).toBe(304);
+});
+
+test("GET /api/thread/:id returns the thread with all of its events behind an ETag, and 404 for an unknown or withdrawn one", async () => {
+  const { base } = await setup();
+  const r = await fetch(base + "/api/thread/B1"), j = await r.json();
+  expect([r.status, j.ok, j.thread.thread, j.thread.event_count]).toEqual([200, true, "B1", 3]);
+  expect(j.events.map((e) => e.kind)).toEqual(["intent", "dispatch", "blocked"]);
+  expect(j.events[0].body_ref.bytes).toBeGreaterThan(1024);
+  expect((await fetch(base + "/api/thread/B1", { headers: { "if-none-match": r.headers.get("etag") } })).status).toBe(304);
+  for (const id of ["nope", "G1", "%E0%A4%A"]) expect((await fetch(base + "/api/thread/" + id)).status).toBe(404);
 });
 
 test("chat_repo is the repo with the most recently updated non-retired thread", async () => {
@@ -205,7 +213,9 @@ test("GET /api/state carries each thread's pinned artifacts, and the page render
   await Bun.sleep(3);
   expect((await feed(["reply", "B1", "--kind", "evidence", "--summary", "<img src=x onerror=alert(1)>", "--url", "javascript:alert(1)", "xss"])).code).toBe(0);
   const s = await (await fetch(base + "/api/state")).json();
-  expect(s.threads.find((t) => t.thread === "B1").artifacts.map((a) => [a.url, a.thread])).toEqual([["javascript:alert(1)", "B1"], ["https://ok.example/", "B1"]]);
+  expect(s.threads.find((t) => t.thread === "B1").artifacts.map((a) => a.url)).toEqual(["https://ok.example/"]);
+  // The latest event's own link is in its evidence, so the row does not say it twice; the card pins both.
+  expect(deliverableGroups(s.threads, {}).needsYou[0].artifacts.map((a) => a.url)).toEqual(["javascript:alert(1)", "https://ok.example/"]);
   expect(await (await fetch(base + "/")).text()).toContain("noopener noreferrer");
 });
 
@@ -284,7 +294,7 @@ test("web/src/orch.js: composing() holds Enter while an IME is composing, Safari
   expect([composing({ isComposing: true, keyCode: 13 }), composing({ isComposing: false, keyCode: 229 }), composing({ isComposing: false, keyCode: 13 }), composing({}), composing(null)]).toEqual([true, true, false, false, false]);
 });
 
-test("GET /api/state lists hc's live terminals tied to threads and repos, and degrades to [] when hc fails", async () => {
+test("GET /api/terminals lists hc's live terminals tied to threads and repos, and degrades to [] when hc fails", async () => {
   const { base, file } = await setup();
   const hcOut = { terminals: [
     { address: "t9", name: "w1", agent: "claude-code", state: "live", status: "working", parent: "t1", cwd: "/x/alpha-wt", where: "other / 1", turn: 3, extra: "dropped" },
@@ -294,24 +304,28 @@ test("GET /api/state lists hc's live terminals tied to threads and repos, and de
     { address: "t3", agent: "claude-code", state: "exited", where: "gone / 1" },
   ] };
   const env = { FEED_FILE: file };
-  const view = (stdout, code = 0) => state(file, { env, exec: async (cmd) => (cmd[1] === "ls" && cmd[2] === "--json" ? { code, stdout, stderr: "" } : { code: 1, stdout: "", stderr: "" }) });
-  const { terminals, known } = await view(JSON.stringify(hcOut));
+  const view = (stdout, code = 0) => terminalsView(file, { env, exec: async (cmd) => (cmd[1] === "ls" && cmd[2] === "--json" ? { code, stdout, stderr: "" } : { code: 1, stdout: "", stderr: "" }) });
+  const { terminals, live } = await view(JSON.stringify(hcOut));
   expect(terminals).toEqual([
     { address: "t9", name: "w1", agent: "claude-code", state: "live", status: "working", parent: "t1", cwd: "/x/alpha-wt", where: "other / 1", turn: 3, repo: "alpha", workspace: "other", thread: "B1" },
     { address: "t1", name: null, agent: "antigravity", state: "live", status: "done", parent: null, cwd: "/x/nawaban", where: "nawaban / 5", turn: null, repo: "nawaban", workspace: "nawaban", thread: null },
     { address: "t5", name: null, agent: "zsh", state: "live", status: null, parent: null, cwd: "/Users/me/商务中心/roubao", where: null, turn: null, repo: "roubao", workspace: null, thread: null },
     { address: "t6", name: null, agent: "zsh", state: "live", status: null, parent: null, cwd: "/x/beta", where: "", turn: null, repo: "beta", workspace: null, thread: null },
   ]);
-  expect(known.has("nawaban")).toBe(true);
+  expect(live).toEqual({ t9: "working" }); // only what a thread owns
   // A withdrawn thread no longer owns its terminal.
   await run(["dispatch", "L1", "--worker", "w2", "--terminal", "t6", "--accept", "go"], { env, exec: async () => ({ code: 0, stdout: "{}", stderr: "" }), stdin: () => "" });
   expect((await view(JSON.stringify(hcOut))).terminals.find((t) => t.address === "t6").thread).toBe("L1");
   await run(["withdraw", "L1"], { env, stdin: () => "" });
   expect((await view(JSON.stringify(hcOut))).terminals.find((t) => t.address === "t6").thread).toBe(null);
   for (const [out, code] of [["not json", 0], [JSON.stringify(hcOut), 1], ["{}", 0], ['{"terminals":{}}', 0]]) expect((await view(out, code)).terminals).toEqual([]);
-  expect((await state(file, { env, exec: async () => { throw new Error("spawn hc ENOENT"); } })).terminals).toEqual([]);
-  // Over HTTP the field is there, and a repo known only from hc is a valid scope, not a 404.
-  const s = await (await fetch(base + "/api/state")).json();
+  expect((await terminalsView(file, { env, exec: async () => { throw new Error("spawn hc ENOENT"); } })).terminals).toEqual([]);
+  // Over HTTP it has an ETag of its own, and a repo known only from hc is a valid scope, not a 404.
+  const r = await fetch(base + "/api/terminals"), s = await r.json();
+  expect((await fetch(base + "/api/terminals", { headers: { "if-none-match": r.headers.get("etag") } })).status).toBe(304);
+  const h = handler({ env: { ...env, HOME: "/h" }, exec: async () => ({ code: 0, stdout: JSON.stringify(hcOut), stderr: "" }), chat: { watch: () => {}, close: async () => {} } });
+  const scope = async (repo) => (await h(new Request("http://127.0.0.1:4200/api/state?repo=" + repo, { headers: { host: "127.0.0.1:4200" } }))).status;
+  expect([await scope("nawaban"), await scope("nowhere")]).toEqual([200, 404]);
   expect(s.terminals.map((t) => [t.address, t.repo, t.thread])).toEqual([["t9", "alpha", "B1"]]);
 });
 
@@ -420,7 +434,8 @@ test("GET /api/state caches steady 304 polls, deduplicates hc ls within TTL, iso
   expect(r3.status).toBe(200);
   expect(r3.headers.get("etag")).not.toBe(etag);
   const d3 = await r3.json();
-  expect(d3.events.B1.length).toBe(d1.events.B1.length + 1);
+  const count = (d) => d.threads.find((t) => t.thread === "B1").event_count;
+  expect(count(d3)).toBe(count(d1) + 1);
 });
 
 // One /api/state/stream reader: `events` are its data messages, stamped on arrival; `ended` is true once the server closed it.
@@ -458,7 +473,7 @@ test("GET /api/state/stream sends the current etag on connect, then a new one wi
   expect(await s.until(2)).toBe(2);
   expect(s.events[1].at - t0).toBeLessThan(500);
   const outside = await now();
-  expect(outside.state.events.B1.at(-1).body).toBe("from outside");
+  expect(outside.state.threads.find((t) => t.thread === "B1").latest.summary).toBe("from outside");
   expect(s.events[1].etag).toBe(outside.etag);
 
   // A whole new file renamed over the feed, then an append to that one.
@@ -499,7 +514,8 @@ test.concurrent("GET /api/state/stream never repeats a state: a touched feed, a 
   // No file tells this one: the tick finds it.
   hc.status = "working";
   expect(await s.until(2, LOOK_MS)).toBe(2);
-  expect(s.events[1].etag).not.toBe(s.events[0].etag);
+  expect(s.events[1].termEtag).not.toBe(s.events[0].termEtag);
+  expect(s.events[1].etag).toBe(s.events[0].etag); // the threads did not move
   s.stop(); other.stop();
 }, 15_000);
 
@@ -567,16 +583,21 @@ test('Quote quotes a thread as Re: "title" (@terminal|thread): and merges into a
   expect(mergeQuoteText("先看这个", q2)).toBe("先看这个\n" + q2);
 });
 
-test("state() carries hc terminal status, so the Web Threads tab files an idle terminal with handed-in evidence under Unverified", async () => {
+// The rows as the page has them while hc says `status` of t9: the state with the terminals laid over.
+const liveRows = async (file, status) => {
+  const [s, t] = await Promise.all([state(file), terminalsView(file, { env: {}, hcData: { list: [{ address: "t9", state: "live", status }], sig: status } })]);
+  return withLive(s.threads, t.live);
+};
+
+test("terminalsView() carries hc terminal status, so the Web Threads tab files an idle terminal with handed-in evidence under Unverified", async () => {
   const file = join(mkdtempSync(join(tmpdir(), "serve-idle-")), "feed-v2.jsonl");
   const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t0" };
   await run(["post", "--repo", "r", "--title", "Ship", "--thread", "S"], { env });
   await run(["dispatch", "S", "--worker", "w", "--terminal", "t9", "--accept", "x"], { env, exec: async () => ({ code: 0, stdout: "{}", stderr: "" }) });
   await run(["reply", "S", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234", "done"], { env: { ...env, FEED_AUTHOR: "w", FEED_TERMINAL: "t9" } });
   const at = async (status) => {
-    const s = await state(file, { env: {}, hcData: { list: [{ address: "t9", state: "live", status }], sig: status } });
-    const t = s.threads.find((x) => x.thread === "S");
-    return { t, group: Object.entries(deliverableGroups(s.threads, s.events, {})).find(([, v]) => Array.isArray(v) && v.some((c) => c.thread.thread === "S"))?.[0] };
+    const threads = await liveRows(file, status), t = threads.find((x) => x.thread === "S");
+    return { t, group: Object.entries(deliverableGroups(threads, {})).find(([, v]) => Array.isArray(v) && v.some((c) => c.thread.thread === "S"))?.[0] };
   };
   const idle = await at("idle");
   expect(idle.t).toMatchObject({ status: "LIVE:t9", terminal_status: "idle" });
@@ -584,15 +605,14 @@ test("state() carries hc terminal status, so the Web Threads tab files an idle t
   expect((await at("working")).group).toBe("live");
 });
 
-test("state() carries hc terminal_status blocked: the thread leaves Live for Unverified and badges a loud Blocked; the built page folds non-Live rows", async () => {
+test("terminalsView() carries hc terminal_status blocked: the thread leaves Live for Unverified and badges a loud Blocked; the built page folds non-Live rows", async () => {
   const file = join(mkdtempSync(join(tmpdir(), "serve-tblocked-")), "feed-v2.jsonl");
   const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t0" };
   await run(["post", "--repo", "r", "--title", "Stuck on trust prompt", "--thread", "K"], { env });
   await run(["dispatch", "K", "--worker", "w", "--terminal", "t9", "--accept", "x"], { env, exec: async () => ({ code: 0, stdout: "{}", stderr: "" }) });
   await run(["reply", "K", "--kind", "progress", "editing"], { env: { ...env, FEED_AUTHOR: "w", FEED_TERMINAL: "t9" } });
   const at = async (status) => {
-    const s = await state(file, { env: {}, hcData: { list: [{ address: "t9", state: "live", status }], sig: status } });
-    const t = s.threads.find((x) => x.thread === "K"), g = deliverableGroups(s.threads, s.events, {});
+    const threads = await liveRows(file, status), t = threads.find((x) => x.thread === "K"), g = deliverableGroups(threads, {});
     return { t, card: [...g.live, ...g.unverified].find((c) => c.thread.thread === "K"), group: g.live.some((c) => c.thread.thread === "K") ? "live" : "unverified" };
   };
   const stuck = await at("blocked");
@@ -608,3 +628,80 @@ test("state() carries hc terminal_status blocked: the thread leaves Live for Unv
   const html = readFileSync(join(import.meta.dir, "../web/dist/index.html"), "utf8");
   for (const s of ["data-compact-row", "data-row-time", "data-terminal-blocked", "Terminal blocked: @"]) expect(html).toContain(s);
 });
+
+// The memory budget of an open tab: 320 threads (310 verified, 10 active) and 2,560 events, with texts as long as real ones.
+async function bigFeed() {
+  const file = join(mkdtempSync(join(tmpdir(), "serve-big-")), "feed-v2.jsonl"), events = [];
+  let at = Date.parse("2026-11-01T00:00:00.000Z");
+  const base = { parent_thread: null, needs: [], author: "orch", role: "orchestrator", terminal: "t1", blocked_kind: null, idempotency_key: null, title: null, body: null, body_ref: null, evidence: null, assignee: null, successor: null, options: null };
+  const add = (e) => { const n = events.length; events.push({ id: "em" + String(n).padStart(6, "0"), ts: new Date((at += 60_000)).toISOString(), ...base, ...e }); };
+  for (let i = 0; i < 320; i++) {
+    const active = i >= 310, repo = i % 3 ? "alpha" : "beta", thread = "tmx" + String(i).padStart(4, "0"), terminal = "t" + (100 + i), head = (0x1000000 + i).toString(16), worker = { thread, repo, role: "worker", author: "claude:" + thread, terminal };
+    add({ thread, repo, kind: "intent", title: "fix(module-" + i + "): keep the list stable while a page of it loads", body: "Goal and acceptance of " + thread + ". " + "Why it matters, in a few sentences. ".repeat(20) });
+    add({ thread, repo, kind: "dispatch", body: "The tests pass. " + "One more criterion. ".repeat(10), assignee: { worker: "claude:" + thread, terminal, runtime: "hc" } });
+    for (let k = 0; k < 4; k++) add({ ...worker, kind: "progress", body: (i === 7 && k === 1 ? "The needle-in-old-history cause is found. " : "") + "Step " + k + " of " + thread + ": read the code, changed the fold, ran the tests. ".repeat(8) });
+    add({ ...worker, kind: "evidence", body: "Done: " + "the list keeps its rows, checked at three widths. ".repeat(8), evidence: { cmd: "bun test tests/module-" + i + ".test.js", exit: 0, head, summary: "All green, 0 fail" } });
+    if (active) add({ ...worker, kind: "progress", body: "Still at it. " + "Looking at the next case. ".repeat(10) });
+    else add({ thread: null, repo, kind: "verify", role: "system", evidence: { cmd: "./scripts/harness.sh check", exit: 0, head, summary: "ok" } });
+  }
+  writeFileSync(file, events.map((e) => JSON.stringify(e) + "\n").join(""));
+  return { file, events };
+}
+
+test("memory budget with 320 threads and 2,560 events: a 25 KB state, a 4 KB terminals lane that alone moves with a terminal, no minute in an ETag, history on demand", async () => {
+  const { file, events } = await bigFeed();
+  expect(events).toHaveLength(2560);
+  const hc = { status: "working", turn: 1 }, terms = () => Array.from({ length: 10 }, (_, i) => ({ address: "t" + (410 + i), name: "w" + i, agent: "claude-code", state: "live", status: i ? "working" : hc.status, parent: "t1", cwd: "/w/alpha-tmx0" + (310 + i), where: "alpha / " + i, turn: hc.turn }));
+  const server = serve({ port: 0, env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" }, exec: async (cmd) => ({ code: 0, stdout: cmd[1] === "ls" ? JSON.stringify({ terminals: terms() }) : "", stderr: "" }), chat: { watch() {}, close: async () => {} } });
+  servers.push(server);
+  const get = async (path, etag) => {
+    const r = await fetch("http://127.0.0.1:" + server.port + path, { headers: etag ? { "if-none-match": etag } : {} }), text = await r.text();
+    return { status: r.status, etag: r.headers.get("etag"), bytes: Buffer.byteLength(text), body: text ? JSON.parse(text) : null };
+  };
+  const [s0, t0] = [await get("/api/state"), await get("/api/terminals")];
+
+  // (a) the state: every active thread, the newest 20 verified ones, and how many there are.
+  expect(s0.bytes).toBeLessThanOrEqual(25_000);
+  expect([s0.body.threads.length, s0.body.threads.filter((t) => t.verified).length, s0.body.verified_total]).toEqual([30, 20, 310]);
+  expect(s0.body.threads.filter((t) => t.verified).map((t) => t.thread)).toEqual(Array.from({ length: 20 }, (_, i) => "tmx0" + (309 - i)));
+  expect("events" in s0.body).toBe(false);
+  for (const t of s0.body.threads) expect(t.latest.summary.length).toBeLessThanOrEqual(240);
+
+  // (b) a terminal turns idle: its own lane says so, in a few KB, and the state is the one the page has.
+  expect(t0.bytes).toBeLessThanOrEqual(4096);
+  hc.status = "idle"; hc.turn = 2;
+  try {
+    setSystemTime(new Date(Date.now() + 2000)); // past the hc cache
+    const t1 = await get("/api/terminals", t0.etag);
+    expect([t1.status, t1.body.live.t410]).toEqual([200, "idle"]);
+    expect(t1.bytes).toBeLessThanOrEqual(4096);
+    expect((await get("/api/state", s0.etag)).status).toBe(304);
+
+    // (c) a minute, then an hour, in which nothing happened.
+    for (const ms of [60_000, 3600_000]) {
+      setSystemTime(new Date(Date.now() + ms));
+      expect([(await get("/api/state", s0.etag)).status, (await get("/api/terminals", t1.etag)).status]).toEqual([304, 304]);
+    }
+  } finally { setSystemTime(); }
+
+  // (d) a thread's events whole, and the verified history by page and by search.
+  const own = events.filter((e) => e.thread === "tmx0007");
+  expect((await get("/api/thread/tmx0007")).body).toMatchObject({ ok: true, thread: { thread: "tmx0007", event_count: 7 }, events: own });
+  const seen = [];
+  for (let offset = 0; ; offset += 100) {
+    const { body } = await get("/api/threads?group=verified&limit=100&offset=" + offset);
+    expect(body.total).toBe(310);
+    if (!body.threads.length) break;
+    seen.push(...body.threads.map((t) => t.thread));
+  }
+  expect(seen).toEqual(Array.from({ length: 310 }, (_, i) => "tmx" + String(309 - i).padStart(4, "0")));
+  const beta = (await get("/api/threads?group=verified&repo=beta&limit=5&offset=5")).body;
+  expect([beta.total, beta.threads.map((t) => t.thread)]).toEqual([104, [294, 291, 288, 285, 282].map((i) => "tmx0" + i)]);
+  expect((await get("/api/state")).body.repos.find((r) => r.repo === "beta").verified).toBe(104);
+  const found = (await get("/api/threads?group=verified&q=" + encodeURIComponent("NEEDLE-in-old-history cause"))).body;
+  expect([found.total, found.threads[0].thread, found.threads[0].hit.id]).toEqual([1, "tmx0007", own[3].id]);
+  expect((await get("/api/threads?q=tmx0315")).body.threads.map((t) => t.thread)).toEqual(["tmx0315"]);
+  expect((await get("/api/threads?group=verified&q=tmx0315")).body.total).toBe(0);
+  expect((await get("/api/threads?ids=tmx0003,nope,tmx0312")).body.threads.map((t) => t.thread)).toEqual(["tmx0003", "tmx0312"]);
+  for (const bad of ["group=old", "limit=0", "limit=x", "offset=-1"]) expect((await get("/api/threads?" + bad)).status).toBe(400);
+}, 20_000);

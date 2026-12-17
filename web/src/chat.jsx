@@ -696,7 +696,7 @@ export function Chat(props) {
               <Match when={mode() === "loading"}><div class="flex h-24 items-center justify-center text-xs text-dim">Looking for a live lead…</div></Match>
             </Switch>
             <Show when={note()}><div class="mx-auto max-w-full rounded-full bg-fill px-3 py-1 text-[12px] break-words text-ink-3">{note()}</div></Show>
-            <Show when={chat.repo} keyed>{(_) => <ChatPending threads={props.threads} events={props.events} act={props.act} />}</Show>
+            <Show when={chat.repo} keyed>{(_) => <ChatPending threads={props.threads} act={props.act} />}</Show>
           </div>
         </ScrollArea>
         {/* Reading back up: the feed never pulls you down; this takes you to the latest. */}

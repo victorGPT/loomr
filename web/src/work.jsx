@@ -1,16 +1,17 @@
 import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Inbox, Link2, ListTree, Pencil, Quote, RotateCcw, RotateCw, SquareTerminal, X } from "./icons.jsx";
-import { LED_COLOR, terminalAlert, pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, isCompactGroup, compactRow, freshCount, rowTerminal, pastWorker, eventBodyText, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, summaryOf, SUMMARY_CHARS, plain, ACTION, choicesOf, age, clip, hrefOf } from "../../mods/spec01-panel/panel.js";
+import { LED_COLOR, terminalAlert, pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, isCompactGroup, compactRow, freshCount, rowTerminal, pastWorker, eventBodyText, eventSummary, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, isSettled, threadState, plain, ACTION, choicesOf, age, clip, hrefOf } from "../../mods/spec01-panel/panel.js";
 import { Button, buttonVariants, ScrollArea, Sheet, Skeleton, cn } from "./ui.jsx";
 import { CopyButton } from "./copy.jsx";
 import { Body, ConfirmPick, DecisionOptions, Empty, ExpandToggle, Markdown, Mono, ReplyBox, TermBadge, createPick } from "./bits.jsx";
-import { createTerminal } from "./data.js";
+import { createTerminal, createThreadPages, stampOf } from "./data.js";
 import { byline } from "./orch.js";
 
 const BLOCKED = { awaiting_approval: "Approval", needs_input: "Needs input" };
 const KIND_TONE = { blocked: "font-[560] text-ink", evidence: "font-[560] text-ink", decision: "font-[560] text-ink" };
 const TL_DOT = { blocked: "red", decision: "ink", evidence: "ink" };
 const GROUP_STEP = 25;
+const SEARCH_ROWS = 50; // what a search reads at first
 const OPTS_SHOWN = 4;
 
 // Quote answers on itself: "Quoted" for a moment, in the room both words share, so nothing beside it moves.
@@ -74,7 +75,7 @@ export function Pending(props) {
       </div>
     }>
       <div class="flex min-w-0 flex-col gap-3.5">
-        <For each={shown()} keyed={(t) => t.thread}>{(t) => <PendingCard t={t()} events={props.events[t().thread] ?? []} act={props.act} />}</For>
+        <For each={shown()} keyed={(t) => t.thread}>{(t) => <PendingCard t={t()} act={props.act} />}</For>
       </div>
     </Show>
   );
@@ -114,7 +115,7 @@ export function ChatPending(props) {
       <section data-chat-pending={shown().length} aria-label="Pending decisions" class="-mx-5 flex min-w-0 flex-col lg:-mx-8">
         <div ref={(el) => { ro.disconnect(); track = el; if (el) ro.observe(el); }} data-chat-track onScroll={onScroll}
           class="no-scrollbar -mt-1 -mb-5 flex min-w-0 items-end snap-x snap-mandatory scroll-px-5 gap-3 overflow-x-auto overflow-y-hidden overscroll-x-contain px-5 pt-1 pb-7 lg:scroll-px-8 lg:px-8">
-          <For each={shown()} keyed={(t) => t.thread}>{(t) => <PendingCard t={t()} events={props.events[t().thread] ?? []} act={props.act} chat />}</For>
+          <For each={shown()} keyed={(t) => t.thread}>{(t) => <PendingCard t={t()} act={props.act} chat />}</For>
         </div>
         <Show when={shown().length > 1}>
           <div class="relative flex items-center justify-center gap-1 text-[12px] text-ink-3">
@@ -157,7 +158,7 @@ function SnoozeMenu(props) {
 
 // chat: a slide of the Chat lane. Its own attribute keeps it apart from its Inbox twin on a desk, where both are on screen.
 function PendingCard(props) {
-  const ask = () => props.events.findLast((e) => e.kind === "blocked");
+  const ask = () => props.t.ask;
   const answer = (text) => props.act.answer(props.t.thread, text);
   const choices = () => choicesOf(props.t);
   const pick = createPick(() => props.t.blocked_at, choices, answer);
@@ -168,7 +169,7 @@ function PendingCard(props) {
   const shownOpts = () => (allOpts() || choices().length <= OPTS_SHOWN ? choices() : choices().slice(0, OPTS_SHOWN - 1));
   const hidden = () => choices().length - shownOpts().length;
   const loaded = () => (ask() ? props.act.bodies[ask().id] != null : false);
-  const bodyText = () => (ask() ? props.act.bodies[ask().id] ?? ask().body ?? "" : props.t.blocked_reason ?? "");
+  const bodyText = () => (ask() ? props.act.bodies[ask().id] ?? ask().body ?? "" : "");
   const canMore = () => over() || more() || Boolean(ask()?.body_ref);
   const toggleMore = () => {
     const a = ask();
@@ -233,6 +234,7 @@ function Pin(props) {
   );
 }
 
+// A row's evidence may be cut short (`cut`): it copies nothing, the whole of it is in the thread's events.
 export function Evidence(props) {
   const url = () => evidenceUrl(props.ev);
   return (
@@ -241,7 +243,7 @@ export function Evidence(props) {
         <Show when={props.ev.cmd}>
           <span data-cmd class="flex min-w-0 flex-1 items-center gap-1.5">
             <span class="min-w-0 break-all"><span class="select-none text-ink-4">$ </span>{props.ev.cmd}</span>
-            <CopyButton what="command" text={() => props.ev.cmd} />
+            <Show when={!props.ev.cut}><CopyButton what="command" text={() => props.ev.cmd} /></Show>
           </span>
         </Show>
         <span class="ml-auto flex shrink-0 items-center gap-2.5">
@@ -259,22 +261,45 @@ const SEARCH_ORDER = [["needsYou", "Inbox"], ["live", "Live"], ["unverified", "U
 const FOLDED = [["verified", "Verified"], ["snoozed", "Snoozed"]];
 
 // The Threads tab: Herdr's deliverableGroups projection, one group per state. Live and Unverified open (Unverified up to its fresh rows,
-// then one "+N older" row); Verified and Snoozed fold to a header row, 5 rows at a time until Show more.
+// then one "+N older" row); Verified and Snoozed fold to a header row, 5 rows at a time until Show more. The feed holds the newest
+// Verified rows only: older ones, and what a search finds in any event, come from the server as they are asked for.
 export function Deliverables(props) {
-  const groups = createMemo(() => deliverableGroups(props.threads, props.events, { now: props.act.now, snoozed: props.act.snoozed, query: props.q }));
   const [limits, setLimits] = createSignal({});
   createEffect(() => [props.repo, props.q], () => { setLimits({}); }, { defer: true });
   const searching = () => Boolean(props.q?.trim());
-  const rest = () => groups().unverified.length + FOLDED.reduce((n, [k]) => n + groups()[k].length, 0);
+  const held = createMemo(() => props.threads.filter(isSettled));
+  const pages = createThreadPages(props.feed, () => {
+    if (searching()) return { q: props.q.trim(), repo: props.repo, want: SEARCH_ROWS + (limits().verified ?? 0) };
+    const want = limits().verified ?? GROUP_ROWS;
+    return props.act.groups.has("verified") && Math.min(want, props.verified) > held().length ? { group: "verified", repo: props.repo, want } : null;
+  });
+  // Until a first search answers, the rows at hand are searched; a snooze that ends changes the map, so no clock is read here.
+  const groups = createMemo(() => {
+    const found = pages.found(), by = { now: Date.now(), snoozed: props.act.snoozed };
+    if (searching()) return found ? deliverableGroups(found.rows, {}, by) : deliverableGroups(props.threads, {}, { ...by, query: props.q });
+    const here = new Set(props.threads.map((t) => t.thread));
+    return deliverableGroups([...props.threads, ...(found?.rows ?? []).filter((t) => !here.has(t.thread))], {}, by);
+  });
+  // How many each group has, which for Verified is more than it holds. A settled thread whose terminal works again counts as Live.
+  const count = (key) => {
+    const n = groups()[key].length, found = pages.found();
+    if (key !== "verified") return n;
+    return searching() ? n + (found ? found.total - found.rows.length : 0) : Math.max(n, props.verified - held().filter((t) => threadState(t) !== "verified").length);
+  };
+  const rest = () => groups().unverified.length + FOLDED.reduce((n, [k]) => n + count(k), 0);
   const section = (key, title, fold = false, fresh = null) => (
-    <Group key={key} title={title} folded={fold} items={groups()[key]} searching={searching()} fresh={searching() ? null : fresh} limit={limits()[key] ?? fresh ?? GROUP_ROWS}
+    <Group key={key} title={title} folded={fold} items={groups()[key]} count={count(key)} busy={pages.busy()} error={pages.error()} searching={searching()} fresh={searching() ? null : fresh} limit={limits()[key] ?? fresh ?? GROUP_ROWS}
       more={() => setLimits((m) => ({ ...m, [key]: fresh != null && !searching() ? true : (m[key] ?? GROUP_ROWS) + GROUP_STEP }))}
       less={() => setLimits((m) => { const n = { ...m }; delete n[key]; return n; })}
-      events={props.events} repo={props.repo} act={props.act} />
+      repo={props.repo} act={props.act} />
   );
   return (
     <Show when={!searching()} fallback={
-      <Show when={groups().total} fallback={<Empty icon={ListTree} title="No matching threads" hint="Try another word, or clear the search." />}>
+      <Show when={groups().total} fallback={
+        <Show when={!pages.error()} fallback={<Empty icon={ListTree} title="Search failed" hint={pages.error()} />}>
+          <Empty icon={ListTree} title={pages.busy() ? "Searching…" : "No matching threads"} hint={pages.busy() ? undefined : "Try another word, or clear the search."} />
+        </Show>
+      }>
         <div class="flex min-w-0 flex-col gap-3">{SEARCH_ORDER.map(([k, title]) => section(k, title))}</div>
       </Show>
     }>
@@ -292,28 +317,30 @@ export function Deliverables(props) {
 
 function Group(props) {
   const isOpen = () => props.searching || !props.folded || props.act.groups.has(props.key);
-  const slice = createMemo(() => (isOpen() ? sliceGroup(props.items, props.limit) : { shown: [], rest: 0 }));
+  const slice = createMemo(() => { const { shown } = isOpen() ? sliceGroup(props.items, props.limit) : { shown: [] }; return { shown, rest: isOpen() ? props.count - shown.length : 0 }; });
+  const waits = () => props.busy && props.limit !== true && slice().shown.length < Math.min(props.limit, props.count);
   const aged = () => props.fresh != null;
-  const expandedMore = () => (aged() ? props.limit === true && props.items.length > props.fresh : props.limit > GROUP_ROWS && props.items.length > GROUP_ROWS);
+  const expandedMore = () => (aged() ? props.limit === true && props.count > props.fresh : props.limit > GROUP_ROWS && props.count > GROUP_ROWS);
   const compactList = () => isCompactGroup(props.key);
   return (
-    <Show when={props.items.length}>
+    <Show when={props.count}>
       <section data-deliverable-group={props.key} class="flex min-w-0 flex-col">
         <Show when={props.folded && !props.searching} fallback={
-          <div class="grp flat"><span>{props.title} <span class="n">({props.items.length})</span></span></div>
+          <div class="grp flat"><span>{props.title} <span class="n">({props.count})</span></span></div>
         }>
           <button type="button" class="grp" data-group-toggle={props.key} aria-expanded={isOpen() ? "true" : "false"} onClick={() => props.act.toggleGroup(props.key)}>
-            <span>{props.title} <span class="n">({props.items.length})</span></span><ChevronRight />
+            <span>{props.title} <span class="n">({props.count})</span></span><ChevronRight />
           </button>
         </Show>
         <Show when={isOpen()}>
           <div data-stream-list={props.key} class={cn("flex min-w-0 flex-col", compactList() ? "gap-px" : "gap-3.5 pt-1")}>
             <For each={slice().shown} keyed={(c) => c.thread.thread}>{(c) => (
-              <TaskCard c={c()} group={props.key} events={props.events[c().thread.thread] ?? []} showRepo={!props.repo} act={props.act} />
+              <TaskCard c={c()} group={props.key} events={props.act.history.get(c().thread.thread)?.events ?? []} showRepo={!props.repo} act={props.act} />
             )}</For>
           </div>
+          <Show when={props.key === "verified" && props.error}><p class="px-3 py-1.5 text-[12px] break-words text-ink-3">Could not read more · {props.error}</p></Show>
           <Show when={slice().rest > 0}>
-            <button type="button" data-group-more={props.key} onClick={() => props.more()} class="grp mt-1 justify-center pl-3">{aged() ? `+${slice().rest} older` : "Show more"}</button>
+            <button type="button" data-group-more={props.key} disabled={waits()} onClick={() => props.more()} class="grp mt-1 justify-center pl-3">{aged() ? `+${slice().rest} older` : waits() ? "Loading…" : "Show more"}</button>
           </Show>
           <Show when={slice().rest === 0 && expandedMore()}>
             <button type="button" onClick={() => props.less()} class="grp mt-1 justify-center pl-3">Show less</button>
@@ -369,12 +396,13 @@ function FullCard(props) {
   const dot = () => cn(LED_COLOR[st().tone], st().terminal && "pulse");
   const calm = () => st().tone === "working" && !st().terminal;
   const waits = () => !parked() && !st().terminal && st().tone === "blocked";
-  const rawBody = () => (e() ? eventBodyText(e()) : (t().blocked_reason ? plain(t().blocked_reason) : ""));
-  const sum = () => (rawBody() ? summaryOf(rawBody(), SUMMARY_CHARS) : { text: "", full: "", clipped: false });
+  const sum = () => eventSummary(e());
   const full = () => (e() ? props.act.bodies[e().id] : undefined);
   const canExpandBody = () => Boolean(e() && (e().body_ref || sum().clipped || full() != null));
-  const hist = () => (open() ? historySlice(props.events, histLimit()) : null);
-  const needs = () => (t().needs.length ? "needs " + t().needs.map((n) => n + (t().needs_open.includes(n) ? "✗" : "✓")).join(",") : "");
+  const hist = () => (open() && props.events.length ? historySlice(props.events, histLimit()) : null);
+  // An open history reads the thread's events, and again when the thread moved (or the events fell out of the kept ones).
+  createEffect(() => (open() ? JSON.stringify([t().thread, stampOf(t()), Boolean(props.act.history.get(t().thread))]) : ""), (want) => { if (want) props.act.history.load(...JSON.parse(want)); });
+  const needs = () => (t().needs ? "needs " + t().needs.map((n) => n + (t().needs_open?.includes(n) ? "✗" : "✓")).join(",") : "");
   const toggleHistory = () => { if (open()) setHistLimit(HISTORY_PAGE); props.act.toggle(t().thread); };
   const extraArtifacts = () => { const ev = e()?.evidence ? evidenceUrl(e().evidence) : null; return (props.c.artifacts ?? []).filter((a) => a?.url && a.url !== ev).slice(0, 2); };
   const head = () => (
@@ -395,13 +423,13 @@ function FullCard(props) {
         <button type="button" data-collapse={t().thread} title="Collapse" aria-label="Collapse" onClick={() => props.act.unfold(t().thread)} class="icon-btn absolute top-[13px] right-3 max-lg:top-1 max-lg:right-1.5 max-lg:size-10"><ChevronUp /></button>
       </Show>
 
-      <Show when={e() || rawBody()}>
+      <Show when={e()}>
         <div class="card-body flex min-w-0 flex-col items-start gap-1">
           <Show when={full() != null} fallback={
             <p data-stream-latest class="clamp-2 min-w-0 break-words [overflow-wrap:anywhere]">
               <Show when={props.c.matchedHistory}><MatchTag e={e()} act={props.act} class="mr-1.5 align-middle" /></Show>
-              <Show when={e()}><Byline e={e()} inline /></Show>
-              <Show when={sum().text}><Show when={e()}><span class="mx-1 text-ink-4">·</span></Show><span>{sum().text}</span></Show>
+              <Byline e={e()} inline />
+              <Show when={sum().text}><span class="mx-1 text-ink-4">·</span><span>{sum().text}</span></Show>
             </p>
           }>
             <div class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs">
@@ -444,6 +472,9 @@ function FullCard(props) {
         </div>
       </div>
 
+      <Show when={open() && !hist()}>
+        <p data-history-wait class="pt-3 pb-1 text-[12px] break-words text-ink-3">{props.act.history.get(t().thread)?.error ? "Could not read the events · " + props.act.history.get(t().thread).error : "Reading events…"}</p>
+      </Show>
       <Show when={hist()}>{(h) => (
         <div data-history-panel={t().thread} class="mt-1 mb-2 flex min-w-0 flex-col gap-3 pt-3">
           <Mono class="truncate text-[11.5px] text-ink-3">{[t().status, needs()].filter(Boolean).join(" · ")}</Mono>

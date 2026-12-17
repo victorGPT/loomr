@@ -6,7 +6,7 @@ import { run } from "../cli/feed.js";
 import { setRole } from "../cli/guard.js";
 import { REPO_RE } from "../cli/chat.js";
 import { gitRepoName, listLiveOrchestrators, terminalRepos, workspaceOf } from "../cli/orch-bridge.js";
-import { handler, state } from "../cli/serve.js";
+import { handler, terminalsView } from "../cli/serve.js";
 
 // Herdr's workspace name is a label a person renames; the repo a terminal belongs to must not move with it.
 const ROUBAO = "/Users/victor/商务中心/roubao";
@@ -31,7 +31,7 @@ async function feed(terms = TERMS) {
 
 test("AC1: a renamed workspace (spaces, CJK) keeps the repo its folder names; the name is only its workspace label", async () => {
   const { file, exec } = await feed();
-  const { terminals } = await state(file, { env: { FEED_FILE: file, FEED_LIVE: "" }, exec });
+  const { terminals } = await terminalsView(file, { env: { FEED_FILE: file, FEED_LIVE: "" }, exec });
   const by = Object.fromEntries(terminals.map((t) => [t.address, t]));
   expect([by.t2zq.repo, by.t2zq.workspace]).toEqual(["roubao", "Software factory"]);
   expect([by.t31y.repo, by.t31y.workspace]).toEqual(["roubao", "软件工厂"]);
@@ -45,7 +45,7 @@ test("AC1: a renamed workspace (spaces, CJK) keeps the repo its folder names; th
 
 test("AC2: a guarded Lead with a stale hc cwd takes its marker's repo, else its marker's cwd", async () => {
   const { file, exec } = await feed();
-  const { terminals } = await state(file, { env: { FEED_FILE: file, FEED_LIVE: "" }, exec });
+  const { terminals } = await terminalsView(file, { env: { FEED_FILE: file, FEED_LIVE: "" }, exec });
   expect(terminals.find((t) => t.address === "t303").repo).toBe("loomr");
   expect((await listLiveOrchestrators({ file, exec, env: {}, repo: "loomr" })).map((o) => o.terminal)).toEqual(["t303"]);
   // `loomr lead` records the repo itself: it wins over both cwds.
@@ -97,8 +97,8 @@ test("AC3: over HTTP a renamed workspace's Lead, threads and Chat all key on the
   const chat = { watch: () => {}, close: async () => {}, history: (repo) => ({ repo, messages: [] }) };
   const h = handler({ env: { FEED_FILE: file, FEED_LIVE: "", HOME: "/h" }, exec, chat });
   const get = (path) => h(new Request("http://127.0.0.1:4200" + path, { headers: { host: "127.0.0.1:4200" } }));
-  const s = await (await get("/api/state")).json();
-  const lead = s.terminals.find((t) => t.address === "t2zq");
+  const s = await (await get("/api/state")).json(), { terminals } = await (await get("/api/terminals")).json();
+  const lead = terminals.find((t) => t.address === "t2zq");
   expect([lead.repo, lead.workspace]).toEqual(["roubao", "Software factory"]);
   expect(s.threads.filter((t) => t.repo === lead.repo).map((t) => t.thread)).toEqual(["R1"]);
   const list = await (await get("/api/orch/list?repo=" + lead.repo)).json();
@@ -106,5 +106,5 @@ test("AC3: over HTTP a renamed workspace's Lead, threads and Chat all key on the
   const hist = await get("/api/chat/history?repo=" + encodeURIComponent(lead.repo));
   expect(hist.status).toBe(200);
   expect((await hist.json()).repo).toBe("roubao");
-  for (const t of s.terminals) expect((await get("/api/chat/history?repo=" + encodeURIComponent(t.repo))).status).toBe(200);
+  for (const t of terminals) expect((await get("/api/chat/history?repo=" + encodeURIComponent(t.repo))).status).toBe(200);
 });

@@ -117,6 +117,7 @@ export function rowTerminal(t, e = null) {
 // Who ran a thread whose terminal is gone, for a quiet label: "@terminal", else the worker's name, else null. Only a worker's own
 // events count: any other event carries the Lead's or the human's terminal.
 export function pastWorker(t, e = null, events = []) {
+  if (!events.length && t?.past_worker) return t.past_worker;
   const by = events.findLast((x) => x.role === "worker") ?? (e?.role === "worker" ? e : null), term = t?.terminal || by?.terminal;
   if (term) return "@" + term;
   const name = t?.worker || (by ? handleOf(by) : null);
@@ -164,13 +165,32 @@ export async function loadFeed(feed, cache = new Map(), extra = []) {
 
 const MD_HINT = /[`~#>\-*+[_]/;
 const MARKDOWN = [[/^\s{0,3}(```|~~~).*$/gm, ""], [/^\s{0,3}#{1,6}\s.*$/gm, ""], [/^\s{0,3}>\s?/gm, ""], [/^\s*[-*+]\s+/gm, ""], [/!?\[([^\]]*)\]\([^)]*\)/g, "$1"], [/\*\*|__|~~|`/g, ""]];
-const PLAIN_CACHE = new Map();
+// A cache that drops what was used longest ago: never over `entries`, nor (when told how to weigh one) over `bytes`. A value
+// heavier than the whole budget is not kept at all.
+export function lru({ entries, bytes = Infinity, weigh = () => 0, onDrop = () => {} }) {
+  const kept = new Map();
+  let held = 0;
+  const drop = (k) => { held -= weigh(k, kept.get(k)); kept.delete(k); };
+  return {
+    get size() { return kept.size; }, get bytes() { return held; }, all: () => kept.entries(),
+    get(k) { const v = kept.get(k); if (v !== undefined) { kept.delete(k); kept.set(k, v); } return v; },
+    set(k, v) {
+      if (kept.has(k)) drop(k);
+      const w = weigh(k, v);
+      if (w > bytes) return;
+      kept.set(k, v); held += w;
+      while (kept.size > entries || held > bytes) { const old = kept.keys().next().value; drop(old); onDrop(old); }
+    },
+    delete: (k) => { if (kept.has(k)) drop(k); },
+  };
+}
+// What a string costs: two bytes a unit at most.
+const PLAIN_CACHE = lru({ entries: 4096, bytes: 2 ** 21, weigh: (raw, out) => 2 * (raw.length + out.length) });
 export function plain(text) {
   if (!text) return "";
   const raw = String(text), hit = PLAIN_CACHE.get(raw);
   if (hit !== undefined) return hit;
   const out = oneLine(MD_HINT.test(raw) ? MARKDOWN.reduce((s, [re, to]) => s.replace(re, to), raw) : raw);
-  if (PLAIN_CACHE.size >= 4096) PLAIN_CACHE.clear();
   PLAIN_CACHE.set(raw, out);
   return out;
 }
@@ -183,7 +203,7 @@ const calmPlain = (base) => (!base || !base.includes("/") ? base : oneLine(base.
 })));
 export const calmText = (text) => calmPlain(plain(text) || oneLine(text));
 
-const SUMMARY_CACHE = new Map();
+const SUMMARY_CACHE = lru({ entries: 256, bytes: 2 ** 20, weigh: (k, r) => 2 * (k.length + r.text.length + r.full.length) });
 export function summaryOf(text, max = SUMMARY_CHARS) {
   const k = max + "\0" + (text ?? ""), hit = SUMMARY_CACHE.get(k);
   if (hit) return hit;
@@ -198,7 +218,6 @@ export function summaryOf(text, max = SUMMARY_CHARS) {
     const out = (pos > 0 ? head.slice(0, pos) : head).replace(/[，、,;；：:\s]+$/, "") || head.trim();
     res = Object.freeze({ text: out + (/[。！？]$/.test(out) ? "" : "…"), full, clipped: true });
   }
-  if (SUMMARY_CACHE.size >= 256) SUMMARY_CACHE.clear();
   SUMMARY_CACHE.set(k, res);
   return res;
 }
@@ -262,6 +281,8 @@ export function latestEventOf(list) {
   for (let i = list.length - 1; i >= 0; i--) if (!isNoiseEvent(list[i])) return list[i];
   return list[list.length - 1];
 }
+// The line a card shows for an event: a compact one (compactEvent) carries it ready, a full one is summed up here.
+export const eventSummary = (e) => (!e ? { text: "", clipped: false } : e.summary !== undefined ? { text: e.summary, clipped: Boolean(e.clipped) } : summaryOf(eventBodyText(e), SUMMARY_CHARS));
 export function historySlice(events, limit = HISTORY_PAGE) {
   const total = events?.length ?? 0;
   if (!total) return { items: [], rest: 0, total: 0 };
@@ -275,7 +296,7 @@ const EVENT_HAY_CACHE = new WeakMap();
 function eventHay(e) {
   let h = EVENT_HAY_CACHE.get(e);
   if (h === undefined) {
-    h = [e.title, e.body, e.author, e.terminal, e.assignee?.worker, e.evidence?.cmd, e.evidence?.summary, e.evidence?.url].filter(Boolean).join("\n").toLowerCase();
+    h = [e.title, e.body, e.author, e.terminal, e.assignee?.worker, e.evidence?.cmd, e.evidence?.summary, e.evidence?.url, e.summary].filter(Boolean).join("\n").toLowerCase();
     EVENT_HAY_CACHE.set(e, h);
   }
   return h;
@@ -301,9 +322,11 @@ export function streamCards(threads, events, query = "") {
   const active = threads.filter((t) => !t.retired).sort((a, b) => (a.updated < b.updated ? 1 : a.updated > b.updated ? -1 : 0));
   const out = [];
   for (const t of active) {
-    const list = eventsFor(events, t.thread), latest = latestEventOf(list), count = list.length || t.events || 0;
+    // A compact row stands for its events: `latest`, their count, and `hit`, the older one a search found (compactThread).
+    const own = eventsFor(events, t.thread), list = own.length ? own : t.latest ? [t.latest] : [];
+    const latest = latestEventOf(list), count = own.length || t.event_count || t.events || 0;
     if (!words.length) {
-      out.push({ thread: t, event: latest, latest, count, matched: false, matchedHistory: false });
+      out.push({ thread: t, event: t.hit ?? latest, latest, count, matched: false, matchedHistory: Boolean(t.hit) });
       continue;
     }
     const head = threadHay(t), miss = words.filter((w) => !head.includes(w));
@@ -406,10 +429,49 @@ function artifactsOf(t, list) {
     if (!e?.evidence) continue;
     const url = evidenceUrl(e.evidence);
     if (!url) continue;
-    all.push({ url, label: clip(oneLine(e.evidence.summary).replace(url, "") || plain(e.body), 80), thread: t.thread, ts: e.ts ?? t.updated ?? "", explicit: Boolean(e.evidence.url) });
+    all.push({ url, label: clip(oneLine(e.evidence.summary).replace(url, "") || plain(e.body ?? e.summary), 80), thread: t.thread, ts: e.ts ?? t.updated ?? "", explicit: Boolean(e.evidence.url) });
   }
   return all.length ? pinArtifacts(all, 3) : [];
 }
+
+// --- Compact rows: what the web page holds of a thread at rest --------------------------------------------------------------
+// /api/state carries no events. A row says what its card shows folded or at rest; GET /api/thread/:id brings the events when the
+// reader opens its history or its WorkerView. It says nothing about liveness either: withLive() lays that over it.
+const ROW_TEXT = 120;
+const present = (o) => { for (const k of Object.keys(o)) if (o[k] == null || (Array.isArray(o[k]) && !o[k].length)) delete o[k]; return o; };
+const refOf = (e) => (e.body_ref ? { bytes: e.body_ref.bytes } : null);
+// `cut`: the command or the summary is not whole here, so nobody copies half a command.
+function compactEvidence(ev) {
+  if (!ev) return null;
+  const cmd = ev.cmd && clip(ev.cmd, ROW_TEXT), summary = ev.summary && clip(plain(ev.summary), ROW_TEXT);
+  const cut = (ev.cmd?.length ?? 0) > ROW_TEXT || (ev.summary?.length ?? 0) > ROW_TEXT;
+  return present({ cmd, exit: ev.exit, head: ev.head?.slice(0, 7), summary, url: cut ? evidenceUrl(ev) : ev.url, cut: cut || null });
+}
+export function compactEvent(e) {
+  if (!e) return null;
+  const { text, clipped } = eventSummary(e);
+  return present({ id: e.id, kind: e.kind, role: e.role, author: e.author, terminal: e.terminal, ts: e.ts, summary: text, clipped: clipped || null, body_ref: refOf(e), evidence: compactEvidence(e.evidence) });
+}
+// A verified thread that asks nothing is settled: past the newest few, the page reads those on demand.
+export const isSettled = (t) => isVerified(t) && !t.blocked_kind;
+// `ask`: the open question itself; the latest event may be a later progress. `hit`: an event a search matched, when not the latest.
+export function compactThread(t, list = [], hit = null) {
+  const latest = compactEvent(latestEventOf(list)), shown = latest?.evidence && evidenceUrl(latest.evidence);
+  const ask = isPending(t) ? list.findLast((e) => e.kind === "blocked" && e.role !== "system") : null;
+  return present({
+    thread: t.thread, title: t.title, repo: t.repo, status: t.status, terminal: t.terminal, updated: t.updated, event_count: list.length || t.events || 0,
+    needs: t.needs, needs_open: t.needs_open, verified: isVerified(t) || null, verify: isVerified(t) && t.verify ? { ts: t.verify.ts, exit: t.verify.exit } : null,
+    blocked_kind: t.blocked_kind, blocked_at: t.blocked_at, blocked_options: t.blocked_options, ask: ask && present({ id: ask.id, body: ask.body, body_ref: refOf(ask) }),
+    artifacts: artifactsOf(t, list).filter((a) => a.url !== shown).slice(0, 2).map((a) => present({ url: a.url, label: a.label || null })), past_worker: t.terminal ? null : pastWorker(t, null, list), latest, hit: compactEvent(hit),
+  });
+}
+// `live`: terminal id -> runtime status (null: live, with none), for the live terminals threads own. The rule is threadStatus's
+// (cli/feed.js): an ask outranks a live terminal, which outranks the rest. A row no live terminal owns stays the same object.
+export const withLive = (threads, live) => threads.map((t) => (!t.terminal || !Object.hasOwn(live, t.terminal) ? t
+  : { ...t, status: isPending(t) ? t.status : "LIVE:" + t.terminal, terminal_status: live[t.terminal] }));
+// When a thread last moved: its newest event, or the verify that settled it.
+export const activityMs = (t) => Math.max(parseMs(t.updated), isVerified(t) && t.verify?.exit === 0 ? parseMs(t.verify.ts) : 0);
+export const byActivity = (a, b) => activityMs(b) - activityMs(a) || (a.updated < b.updated ? 1 : a.updated > b.updated ? -1 : 0);
 
 // The Threads tab: Inbox (blocked, unless snoozed) and Snoozed, then one group per state. Live keeps the feed's newest-first
 // order; Unverified and Verified go by their latest activity (a verify counts), newest first.
@@ -417,10 +479,9 @@ export function deliverableGroups(threads, events, { now = Date.now(), snoozed =
   const out = { needsYou: [], snoozed: [], live: [], unverified: [], verified: [] };
   for (const c of streamCards(threads, events, query)) {
     const t = c.thread, list = eventsFor(events, t.thread);
-    const verifyMs = isVerified(t) && t.verify?.exit === 0 ? parseMs(t.verify.ts) : 0;
-    const actMs = Math.max(parseMs(t.updated), parseMs(c.latest?.ts), verifyMs);
+    const actMs = Math.max(activityMs(t), parseMs(c.latest?.ts));
     const snoozedUntil = snoozeUntilOf(snoozed, t.thread);
-    const base = { ...c, artifacts: artifactsOf(t, list), actMs, snoozedUntil: null, group: "" };
+    const base = { ...c, artifacts: artifactsOf(t, list.length || !t.latest ? list : [t.latest]), actMs, snoozedUntil: null, group: "" };
     if (isPending(t) && snoozedUntil > now) { base.snoozedUntil = snoozedUntil; base.group = "snoozed"; }
     else base.group = isPending(t) ? "needsYou" : threadState(t);
     out[base.group].push(base);

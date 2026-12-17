@@ -13,7 +13,7 @@ import {
   pinArtifacts, hrefOf, openTarget,
   threadRepos, defaultScope, scopeChips, RECEIPT_MS, receiptOf, liveReceipt, blockedTag,
   cardStatus, isCompactGroup, compactRow, COMPACT_GROUPS, terminalBlocked, terminalAlert, rowTerminal, pastWorker,
-  LED_COLOR, TERMINAL_STATES, terminalState, leadState,
+  LED_COLOR, TERMINAL_STATES, terminalState, leadState, lru, compactThread, withLive,
 } from "../mods/spec01-panel/panel.js";
 import { SKINS, inkOf, nativeTheme } from "../mods/spec01-kit/skins.js";
 import { fake, reset } from "./loomr/stub/herdr.mjs";
@@ -1188,4 +1188,32 @@ test("Threads: Live and Unverified open, Unverified behind +N older; Verified an
   assert.deepEqual(JSON.parse(FOLDED).map(([k]) => k), ["verified", "snoozed"]);
   assert.ok(web.includes('{section("unverified", "Unverified", false, freshCount(groups().unverified, props.act.now))}') && web.includes("+${slice().rest} older"), "web: Unverified open up to its fresh rows");
   for (const old of ["Stalled", "Recent", '"Older"', "Queued", '"Active"', '"Done"', "inProgress", "goalText"]) assert.ok(!web.includes(old), "web has no " + old);
+});
+
+test("lru holds its entry and byte budgets, drops what was used longest ago, and refuses what is larger than the whole budget", () => {
+  const dropped = [], c = lru({ entries: 3, bytes: 10, weigh: (k, v) => v.length, onDrop: (k) => dropped.push(k) });
+  for (const k of ["a", "b", "c"]) c.set(k, "xx");
+  c.get("a"); c.set("d", "xx");
+  assert.deepEqual([[...c.all()].map(([k]) => k), dropped, c.bytes], [["c", "a", "d"], ["b"], 6]);
+  c.set("e", "x".repeat(8));
+  assert.deepEqual([[...c.all()].map(([k]) => k), dropped, c.bytes], [["d", "e"], ["b", "c", "a"], 10]);
+  c.set("huge", "x".repeat(11)); c.set("d", "x");
+  assert.deepEqual([c.get("huge"), c.size, c.bytes], [undefined, 2, 9]);
+  c.delete("e"); c.delete("e");
+  assert.deepEqual([c.size, c.bytes], [1, 1]);
+});
+
+test("a compact row draws the card its events would: same group, summary event, count, artifacts and past worker, live or not", () => {
+  const url = "https://x.example/pull/1";
+  const list = [ev("e1", "orchestrator", "dispatch", { assignee: { worker: "w", terminal: "t9" } }), ev("e2", "worker", "evidence", { terminal: "t9", body: "Done", evidence: { cmd: "bun test " + "x".repeat(300), exit: 0, head: "abc1234def", summary: "PR " + url } })];
+  const full = snap("a", "OPEN", { terminal: "t9", events: 2, artifacts: [{ url, label: "PR", ts: "2026-12-07T00:00:00Z" }, { url: "https://x.example/preview", label: "preview", ts: "2026-12-06T00:00:00Z" }] });
+  const row = compactThread(full, list), cardOf = (t, events) => { const g = deliverableGroups([t], events); return [["live", "unverified", "verified"].find((k) => g[k].length), ...["live", "unverified", "verified"].flatMap((k) => g[k]).map((c) => [c.event.id, c.count, c.artifacts.map((a) => a.url)])]; };
+  assert.deepEqual(cardOf(row, {}), cardOf(full, { a: list }));
+  assert.equal(row.latest.evidence.cut, true);
+  assert.equal(evidenceUrl(row.latest.evidence), url);
+  assert.equal("needs" in row, false);
+  const [live] = withLive([row], { t9: "working" });
+  assert.deepEqual([live.status, live.terminal_status, threadState(live)], ["LIVE:t9", "working", "live"]);
+  assert.equal(withLive([row], { t1: "working" })[0], row);
+  assert.equal(withLive([{ ...row, status: "BLOCKED:needs_input", blocked_kind: "needs_input" }], { t9: "idle" })[0].status, "BLOCKED:needs_input");
 });
