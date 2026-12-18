@@ -1,5 +1,5 @@
 import { createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
-import { isSettled, lru, nextSnoozeExpiry, withLive } from "../../mods/spec01-panel/panel.js";
+import { isSettled, lru, nextSnoozeExpiry, terminalState, withLive } from "../../mods/spec01-panel/panel.js";
 import { SNOOZE_KEY, snoozeStore } from "./snooze.js";
 import { leadsOf } from "./rail.js";
 import { ORCH_FEED_LIMIT, ORCH_LIST_MS, ORCH_POLL_MS, orchKey, pendingOf, pickOrch, prunePending } from "./orch.js";
@@ -448,17 +448,18 @@ export function createOrch(repo, terms) {
   const mark = (id, p) => patch((o) => ({ pending: o.pending.map((x) => (x.id === id ? { ...x, ...p } : x)) }));
   const fire = async (p) => {
     try {
-      const { synced } = await api("/api/orch/send", { terminal: p.terminal, text: p.raw, ...(p.files?.length ? { files: p.files.map((f) => f.path) } : {}) });
+      const { synced } = await api("/api/orch/send", { terminal: p.terminal, text: p.raw, ...(p.files?.length ? { files: p.files.map((f) => f.path) } : {}), ...(p.interrupt ? { interrupt: true } : {}) });
       // The echo's clock starts once hc took the text, not when the send began.
       if (terminal() === p.terminal) mark(p.id, { at: Date.now(), synced });
       etag = null; pull(p.terminal, true); setTimeout(() => pull(p.terminal, true), 900);
     } catch (err) { if (terminal() === p.terminal) mark(p.id, { failed: true, error: err.message }); }
   };
-  // files: uploaded pictures ({path, url}); with them the text may be empty. Resolves true at once (optimistic).
-  const send = async (text, files = []) => {
+  // files: uploaded pictures ({path, url}); with them the text may be empty. interrupt: Stop & Send, the Lead is stopped first
+  // (a stop that fails sends nothing, and the bubble shows why with Retry). Resolves true at once (optimistic).
+  const send = async (text, files = [], { interrupt = false } = {}) => {
     const t = terminal();
     if (!t) return false;
-    const p = { ...pendingOf(s().rows, text, Date.now(), files), raw: text, terminal: t };
+    const p = { ...pendingOf(s().rows, text, Date.now(), files), raw: text, terminal: t, ...(interrupt ? { interrupt: true } : {}) };
     patch((o) => ({ pending: [...o.pending, p], note: "" }));
     fire(p);
     return true;
@@ -466,7 +467,8 @@ export function createOrch(repo, terms) {
   const retry = (id) => {
     const p = s().pending.find((x) => x.id === id);
     if (!p || !p.failed) return;
-    const q = { ...p, failed: false, unconfirmed: false, error: null, at: Date.now() };
+    // A Stop & Send retried stops again only while the Lead still works.
+    const q = { ...p, failed: false, unconfirmed: false, error: null, at: Date.now(), interrupt: Boolean(p.interrupt) && terminalState({ status: status() }).tone === "working" };
     mark(id, { failed: false, unconfirmed: false, error: null, at: q.at });
     fire(q);
   };
@@ -478,6 +480,15 @@ export function createOrch(repo, terms) {
   };
   const live = createMemo(() => list().find((o) => o.terminal === terminal()) ?? null);
   const status = () => view().status ?? live()?.status ?? null;
+  // Stop: hc interrupt on the Lead; rejects with the server's error. The feed and the live lists are read again after.
+  const interrupt = async () => {
+    const t = terminal();
+    if (!t) return null;
+    const j = await api("/api/orch/interrupt", { terminal: t });
+    etag = null; pull(t, true); setTimeout(() => pull(t, true), 900);
+    Promise.all([...relist].map((load) => load())).catch(() => {});
+    return j;
+  };
 
   // The lead's card (an approval or a question), read only while it is wanted: the lead shows blocked, or its log ends with a
   // pending perm/question row; an idle lead costs no card poll. `kept`: a full question (Show all, or a screen- picker) the
@@ -562,7 +573,7 @@ export function createOrch(repo, terms) {
     get pending() { return view().pending; }, get note() { return view().note; },
     get card() { return card().card; }, get cardNote() { return card().note; }, get cardBusy() { return card().busy; }, get cardRead() { return card().read; },
     get cardError() { return card().error; }, get cardSent() { return card().sent; }, get cardWanted() { return wanted(); },
-    send, retry, discard, select, reload: () => pull(terminal(), true), answerCard, approveCard, showAll, setDraft,
+    send, interrupt, retry, discard, select, reload: () => pull(terminal(), true), answerCard, approveCard, showAll, setDraft,
   };
 }
 

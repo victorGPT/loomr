@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { run } from "../cli/feed.js";
 import { isOrchestrator, guardedTerminals, markerOf, setRole } from "../cli/guard.js";
 import { SEND_NOTE, makeRuntime, sendOutcome } from "../cli/runtime.js";
-import { listLiveOrchestrators, readOrchFeed, sendToOrch, sendCode, parseModfeed, foldOrch, isNote, modfeedBin, herdrHome, readOrchCard, answerOrch, approveOrch, cleanAnswers, parseHelper } from "../cli/orch-bridge.js";
+import { listLiveOrchestrators, readOrchFeed, sendToOrch, interruptOrch, sendCode, parseModfeed, foldOrch, isNote, modfeedBin, herdrHome, readOrchCard, answerOrch, approveOrch, cleanAnswers, parseHelper } from "../cli/orch-bridge.js";
 import { serve, handler, ORCH_FEED_TTL_MS } from "../cli/serve.js";
 
 const MODFEED = "/fake/flockbook-modfeed";
@@ -37,15 +37,18 @@ const ROWS = [
   { type: "row", id: "f-a3", k: "footer", text: "16:30" },
   { type: "end", ok: true, ms: 3 },
 ];
+const HC_STOPPED = { terminal: "t11", effect: "stopped", status: "idle" };
 const jsonl = (xs) => xs.map((x) => JSON.stringify(x)).join("\n") + "\n";
 
 // hc + modfeed mock; every call recorded. modfeed knows only t10 and t11.
 // send: what hc send answers ({ code, stdout, stderr }), else success (or sendFails' plain failure).
-function fakeExec({ terms = TERMS, modfeed = jsonl(ROWS), sendFails = false, send = null, modfeedThrows = false } = {}) {
-  const box = { calls: [], sends: [] };
+// interrupt: what hc interrupt answers, else a stop that took.
+function fakeExec({ terms = TERMS, modfeed = jsonl(ROWS), sendFails = false, send = null, modfeedThrows = false, interrupt = null } = {}) {
+  const box = { calls: [], sends: [], interrupts: [] };
   box.exec = async (cmd) => {
     box.calls.push(cmd);
     if (cmd[0] === "hc" && cmd[1] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: terms }), stderr: "" };
+    if (cmd[0] === "hc" && cmd[1] === "interrupt") { box.interrupts.push(cmd.slice(2)); return interrupt ?? { code: 0, stdout: JSON.stringify(HC_STOPPED), stderr: "" }; }
     if (cmd[0] === "hc" && cmd[1] === "send") { box.sends.push(cmd.slice(2)); return send ?? (sendFails ? { code: 1, stdout: "", stderr: "hc: send failed" } : { code: 0, stdout: "", stderr: "" }); }
     if (cmd[0] === MODFEED) {
       if (modfeedThrows) throw new Error("ENOENT: no such file " + MODFEED);
@@ -415,6 +418,85 @@ test("serve: GET/POST /api/orch/card, POST /api/orch/answer and /api/orch/approv
   box.helperError = "no terminal t10 in herdr-core";
   const f = await post("/api/orch/answer", { terminal: "t10", request: "toolu_q", answers: [{ picks: [0] }] });
   expect([f.status, await f.json()]).toEqual([502, { ok: false, terminal: "t10", error: "no terminal t10 in herdr-core" }]);
+});
+
+test("interruptOrch: hc interrupt --json --timeout <s> <t> on a live terminal; 400 bad input, 404 not live, 502 when hc fails", async () => {
+  const box = fakeExec();
+  expect(await interruptOrch({ terminal: "t11", exec: box.exec })).toEqual({ ok: true, terminal: "t11", result: HC_STOPPED });
+  expect(await interruptOrch({ terminal: "hc:t11", timeout: 99, exec: box.exec })).toMatchObject({ ok: true, terminal: "t11" });
+  expect(await interruptOrch({ terminal: "t11", timeout: 0, exec: box.exec })).toMatchObject({ ok: true });
+  expect(await interruptOrch({ terminal: "t11", timeout: 4.4, exec: box.exec })).toMatchObject({ ok: true });
+  expect(box.interrupts).toEqual([["--json", "--timeout", "10", "t11"], ["--json", "--timeout", "30", "t11"], ["--json", "--timeout", "1", "t11"], ["--json", "--timeout", "4", "t11"]]);
+
+  const off = fakeExec();
+  expect(await interruptOrch({ terminal: "t15", exec: off.exec })).toEqual({ ok: false, code: 404, terminal: "t15", error: "terminal not live in hc: t15" });
+  expect(await interruptOrch({ terminal: "t77", exec: off.exec })).toMatchObject({ ok: false, code: 404 });
+  expect(await interruptOrch({ terminal: "t1;rm", exec: off.exec })).toMatchObject({ ok: false, code: 400 });
+  expect(await interruptOrch({ terminal: "t11", timeout: "5", exec: off.exec })).toMatchObject({ ok: false, code: 400, error: "timeout must be a number of seconds" });
+  expect(off.interrupts).toEqual([]);
+
+  const json = fakeExec({ interrupt: { code: 3, stdout: JSON.stringify({ error: { kind: "no_effect", message: "t11 did not stop within 10s" } }), stderr: "" } });
+  expect(await interruptOrch({ terminal: "t11", exec: json.exec })).toEqual({ ok: false, code: 502, terminal: "t11", error: "t11 did not stop within 10s" });
+  const plain = fakeExec({ interrupt: { code: 1, stdout: "", stderr: "herdr-core is not running\nmore" } });
+  expect(await interruptOrch({ terminal: "t11", exec: plain.exec })).toEqual({ ok: false, code: 502, terminal: "t11", error: "herdr-core is not running" });
+  const mute = fakeExec({ interrupt: { code: 2, stdout: "", stderr: "" } });
+  expect(await interruptOrch({ terminal: "t11", exec: mute.exec })).toEqual({ ok: false, code: 502, terminal: "t11", error: "hc interrupt exited 2" });
+  const thrown = async (cmd) => { if (cmd[1] === "interrupt") throw new Error("spawn hc ENOENT"); return fakeExec().exec(cmd); };
+  expect(await interruptOrch({ terminal: "t11", exec: thrown })).toEqual({ ok: false, code: 502, terminal: "t11", error: "spawn hc ENOENT" });
+});
+
+test("serve: POST /api/orch/interrupt stops a live Lead and drops its cached feed; POST /api/orch/send interrupt: true stops first, and a failed stop sends nothing", async () => {
+  const file = await feedFile(), box = fakeExec();
+  const server = serve({ port: 0, env: { FEED_FILE: file, FLOCKBOOK_MODFEED: MODFEED, HOME: "/h" }, exec: box.exec, chat: quietChat, nudgeEveryMs: 0, notifyFlushMs: 0 });
+  servers.push(server);
+  const base = "http://127.0.0.1:" + server.port;
+  const post = (path, body, headers = {}) => fetch(base + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+  const modfeedRuns = () => box.calls.filter((c) => c[0] === MODFEED && c[3] === "t11").length;
+
+  expect((await fetch(base + "/api/orch/interrupt")).status).toBe(405);
+  expect((await post("/api/orch/interrupt", { terminal: "t11" }, { "content-type": "text/plain" })).status).toBe(415);
+  expect((await post("/api/orch/interrupt", { terminal: "t11" }, { origin: "https://evil.example" })).status).toBe(403);
+  expect((await post("/api/orch/interrupt", { terminal: "t11;id" })).status).toBe(400);
+  const gone = await post("/api/orch/interrupt", { terminal: "t77" });
+  expect(gone.status).toBe(404);
+  expect(await gone.json()).toEqual({ ok: false, terminal: "t77", error: "terminal not live in hc: t77" });
+  expect(box.interrupts).toEqual([]);
+
+  await fetch(base + "/api/orch/feed?terminal=t11&limit=4");
+  expect(modfeedRuns()).toBe(1);
+  const ok = await post("/api/orch/interrupt", { terminal: "t11", timeout: 5 });
+  expect(ok.status).toBe(200);
+  expect(await ok.json()).toEqual({ ok: true, terminal: "t11", result: HC_STOPPED });
+  expect(box.interrupts).toEqual([["--json", "--timeout", "5", "t11"]]);
+  await fetch(base + "/api/orch/feed?terminal=t11&limit=4");
+  expect(modfeedRuns()).toBe(2); // the stop dropped the cached feed
+
+  // Stop & Send: the stop goes out before the message, the answer is a plain send's.
+  box.calls.length = 0;
+  const both = await post("/api/orch/send", { terminal: "t11", text: "stop, do this instead", interrupt: true });
+  expect(both.status).toBe(200);
+  expect(await both.json()).toEqual({ ok: true, terminal: "t11", synced: [] });
+  const order = box.calls.filter((c) => c[0] === "hc" && (c[1] === "interrupt" || c[1] === "send")).map((c) => c[1]);
+  expect(order).toEqual(["interrupt", "send"]);
+  expect(box.sends).toEqual([["t11", "stop, do this instead"]]);
+  // interrupt only when it is exactly true; a bad message is refused before anything is stopped
+  expect((await post("/api/orch/send", { terminal: "t11", text: "plain", interrupt: "yes" })).status).toBe(200);
+  expect((await post("/api/orch/send", { terminal: "t11", text: "  ", interrupt: true })).status).toBe(400);
+  expect((await post("/api/orch/send", { terminal: "t77", text: "x", interrupt: true })).status).toBe(404);
+  expect(box.interrupts.length).toBe(2);
+
+  const failing = fakeExec({ interrupt: { code: 1, stdout: "", stderr: "t11 did not stop" } });
+  const server2 = serve({ port: 0, env: { FEED_FILE: file, FLOCKBOOK_MODFEED: MODFEED, HOME: "/h" }, exec: failing.exec, chat: quietChat, nudgeEveryMs: 0, notifyFlushMs: 0 });
+  servers.push(server2);
+  const base2 = "http://127.0.0.1:" + server2.port;
+  const stop = await fetch(base2 + "/api/orch/interrupt", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ terminal: "t11" }) });
+  expect(stop.status).toBe(502);
+  expect(await stop.json()).toEqual({ ok: false, terminal: "t11", error: "t11 did not stop" });
+  const held = await fetch(base2 + "/api/orch/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ terminal: "t11", text: "never typed", interrupt: true }) });
+  expect(held.status).toBe(502);
+  expect(await held.json()).toEqual({ ok: false, terminal: "t11", error: "t11 did not stop" });
+  expect(failing.interrupts.length).toBe(2);
+  expect(failing.sends).toEqual([]);
 });
 
 test("isNote: a <loomr> notice with the Lead's Delta Digest as its first line is still a notice; a human text behind one is not", () => {

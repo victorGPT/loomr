@@ -237,7 +237,9 @@ export const sendCode = (kind) => ({ blocked: 409, box_not_empty: 409, not_start
 // feed (the feed file): a human's chat send. The Lead's Delta Digest ("[since last turn: ...]", cli/notify-queue.js) goes as the
 // first line of this Turn Input, its cursor moves only when the send is ok, and the answer lists it as synced ([] for none).
 // The Lead's repo is its own (listLiveOrchestrators), else `repo`; a terminal with neither gets no digest.
-export async function sendToOrch({ terminal, text, files, env = process.env, exec = spawnExec, terminals = null, feed = null, repo = null } = {}) {
+// interrupt: the Lead is stopped first (interruptOrch) once the message is known good and the terminal live; a stop that fails
+// comes back as is and nothing is sent.
+export async function sendToOrch({ terminal, text, files, env = process.env, exec = spawnExec, terminals = null, feed = null, repo = null, interrupt = false } = {}) {
   const id = typeof terminal === "string" ? bare(terminal) : "";
   if (!ORCH_TERMINAL_RE.test(id)) return { ok: false, code: 400, terminal: id, error: "terminal must match " + ORCH_TERMINAL_RE.source };
   if (files !== undefined && files !== null && !Array.isArray(files)) return { ok: false, code: 400, terminal: id, error: "files must be an array of paths" };
@@ -254,6 +256,10 @@ export async function sendToOrch({ terminal, text, files, env = process.env, exe
   try {
     const list = terminals ?? (await hcTerminals(exec));
     if (!list.some((t) => t?.state === "live" && (bare(t.address) === id || t.name === id))) return { ok: false, code: 404, terminal: id, error: "terminal not live in hc: " + id };
+    if (interrupt) {
+      const ir = await interruptOrch({ terminal: id, env, exec, terminals: list });
+      if (!ir.ok) return ir;
+    }
     const hc = makeRuntime("hc", { env, exec });
     let r, synced = null;
     if (feed) {
@@ -263,6 +269,29 @@ export async function sendToOrch({ terminal, text, files, env = process.env, exe
     } else r = await hc.send(id, body);
     return r.ok ? { ok: true, terminal: id, ...(synced ? { synced } : {}) } : { ok: false, code: sendCode(r.kind), terminal: id, ...(r.kind ? { kind: r.kind } : {}), error: r.note };
   } catch (e) { return { ok: false, code: 502, terminal: id, error: errOf(e) }; }
+}
+
+// hc interrupt: presses the stop key in a live terminal and watches up to `timeout` seconds (1..30, 10 by default) for it to
+// take. code: 400 bad terminal or timeout, 404 not live, 502 when hc failed (its message, never its raw JSON). result: hc's
+// JSON answer, null when it printed none.
+export const INTERRUPT_TIMEOUT = 10, INTERRUPT_TIMEOUT_MAX = 30;
+export async function interruptOrch({ terminal, timeout = INTERRUPT_TIMEOUT, env = process.env, exec = spawnExec, terminals = null } = {}) {
+  const id = typeof terminal === "string" ? bare(terminal) : "", no = (code, error) => ({ ok: false, code, terminal: id, error });
+  if (!ORCH_TERMINAL_RE.test(id)) return no(400, "terminal must match " + ORCH_TERMINAL_RE.source);
+  const t = timeout ?? INTERRUPT_TIMEOUT;
+  if (typeof t !== "number" || !Number.isFinite(t)) return no(400, "timeout must be a number of seconds");
+  const secs = Math.min(INTERRUPT_TIMEOUT_MAX, Math.max(1, Math.round(t)));
+  try {
+    const list = terminals ?? (await hcTerminals(exec));
+    if (!list.some((x) => x?.state === "live" && (bare(x.address) === id || x.name === id))) return no(404, "terminal not live in hc: " + id);
+    const r = await exec(["hc", "interrupt", "--json", "--timeout", String(secs), id]);
+    let result = null;
+    try { const o = JSON.parse(String(r?.stdout ?? "").trim()); if (o && typeof o === "object") result = o; } catch {}
+    if (r?.code === 0) return { ok: true, terminal: id, result };
+    const said = [result?.error?.message, result?.error, result?.message].find((s) => typeof s === "string" && s.trim());
+    const line = String(r?.stderr ?? "").trim().split("\n")[0] || (result ? "" : String(r?.stdout ?? "").trim().split("\n")[0]);
+    return no(502, said || line || "hc interrupt exited " + r?.code);
+  } catch (e) { return no(502, errOf(e)); }
 }
 
 // ── Cards ───────────────────────────────────────────────────────────────────────────────────────────────────────────

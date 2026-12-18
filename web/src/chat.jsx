@@ -15,6 +15,8 @@ import { createScroller } from "./scroll.js";
 import { formatQuotePayload, hhmm, messageQuote, selectionQuote } from "./quote.js";
 
 const AGENTS = ["claude", "agy"];
+// How long Stop reads "Stopping…" after hc took it, at most: the agent's status leaving working ends it sooner.
+const STOP_HOLD_MS = 8000;
 const ORCH_STALE = ["pulse", "Retrying"];
 // What the direct chat's link reads; its light, like a Herdr Lead's, is leadState's, the one the rail shows.
 const LINK_WORD = { open: "Connected", connecting: "Connecting", error: "Reconnecting", idle: "Offline" };
@@ -112,9 +114,12 @@ function fitHeight(el, max) {
 // slashRepo: "/" completes that repo's skills and commands, and the library's `prompts` (a pick expands to the whole text): arrows
 // move, Tab / Enter / tap pick, Esc closes until the text changes. onPrompts: the toolbar button that opens the library.
 // bind().insert(text) puts a prompt after the draft.
+// working: the agent is mid-turn. An empty composer then offers Stop (onStop, rejects with why; "Stopping…" until the agent
+// stops), one with text or pictures adds Stop & Send (onSend(text, files, { interrupt: true })). Not working: neither shows.
 export function Composer(props) {
   const label = () => props.label ?? "Ask Lead", placeholder = () => props.placeholder ?? "Ask Lead…";
   const [text, setText] = createSignal(""), [atts, setAtts] = createSignal([]), [note, setNote] = createSignal("");
+  const [stopping, setStopping] = createSignal(false), [stopNote, setStopNote] = createSignal("");
   let ta, pick, menu, caret = false;
   const [cursor, setCursor] = createSignal(0), [focused, setFocused] = createSignal(false), [dismissed, setDismissed] = createSignal(false);
   const [skills, setSkills] = createSignal({ repo: null, list: [] }), [active, setActive] = createSignal(0);
@@ -194,13 +199,27 @@ export function Composer(props) {
   const ready = () => atts().filter((a) => a.state === "ok"), uploading = () => atts().some((a) => a.state === "up");
   const canSend = () => !props.disabled && !uploading() && Boolean(text().trim() || ready().length);
   const failedAtt = () => atts().find((a) => a.state === "err");
-  const submit = async () => {
+  const working = () => Boolean(props.working) && !props.disabled, drafted = () => Boolean(text().trim()) || atts().length > 0;
+  let stopTimer = 0;
+  createEffect(() => Boolean(props.working), (w) => { if (!w) { clearTimeout(stopTimer); setStopping(false); setStopNote(""); } });
+  onSettled(() => () => clearTimeout(stopTimer));
+  const stop = async () => {
+    if (stopping() || !props.onStop) return;
+    setStopping(true); setStopNote("");
+    try {
+      await props.onStop();
+      clearTimeout(stopTimer);
+      stopTimer = setTimeout(() => setStopping(false), STOP_HOLD_MS);
+    } catch (err) { setStopping(false); setStopNote("Stop failed · " + err.message); }
+  };
+  const submit = async ({ interrupt = false } = {}) => {
     const t = text().trim();
     if (!canSend()) return;
     const kept = atts(), files = ready().map((a) => ({ path: a.path, url: a.url })), cited = props.anchor, out = cited ? formatQuotePayload(cited, t) : t;
-    setText(""); setAtts([]); setNote(""); if (cited) props.onAnchor?.(null);
+    setText(""); setAtts([]); setNote(""); setStopNote(""); if (cited) props.onAnchor?.(null);
     props.onSent?.();
-    if (!(await (props.attach ? props.onSend(out, files) : props.onSend(out)))) { setText(t); setAtts(kept); if (cited) props.onAnchor?.(cited); return; }
+    const sent = interrupt ? props.onSend(out, props.attach ? files : [], { interrupt: true }) : props.attach ? props.onSend(out, files) : props.onSend(out);
+    if (!(await sent)) { setText(t); setAtts(kept); if (cited) props.onAnchor?.(cited); return; }
     for (const a of kept) if (a.src) URL.revokeObjectURL(a.src);
   };
   return (
@@ -226,11 +245,20 @@ export function Composer(props) {
             onPaste={(e) => { if (!props.attach) return; const imgs = pickImages(e.clipboardData?.files?.length ? e.clipboardData.files : e.clipboardData?.items); if (imgs.length) { e.preventDefault(); addFiles(imgs); } }}
             onKeyDown={(e) => { if (menuKey(e)) return; if (e.key === "Escape" && props.anchor && !text()) { e.preventDefault(); props.onAnchor?.(null); return; } if (e.key === "Enter" && !e.shiftKey && !composing(e)) { e.preventDefault(); submit(); } }}
             class="block max-h-[8.25rem] min-h-8 w-full min-w-0 flex-1 resize-none overflow-y-hidden bg-transparent px-1.5 py-[5px] text-[14px] leading-[22px] text-ink outline-none transition-[height] duration-150 ease-out placeholder:text-ink-3 disabled:cursor-not-allowed max-lg:text-[15px] motion-reduce:transition-none" />
-          <button type="submit" disabled={!canSend()} aria-label="Send"
-            class="flex size-[30px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-sheet text-ink shadow-[var(--shadow-chip)] transition-[background-color,color,box-shadow,opacity] hover:bg-fill-2 disabled:cursor-default disabled:bg-transparent disabled:text-ink-4 disabled:shadow-none max-lg:size-9"><ArrowUp class="size-4" /></button>
+          <Show when={working() && drafted()}>
+            <button type="button" data-stop-send disabled={!canSend()} onClick={() => submit({ interrupt: true })} title="Stop the agent, then send this"
+              class="inline-flex h-[30px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-soft pr-3 pl-2.5 text-[12px] font-[560] whitespace-nowrap text-ink transition-[background-color,opacity] hover:bg-soft-2 disabled:cursor-default disabled:opacity-40 max-lg:h-9"><span aria-hidden="true" class="size-[7px] rounded-[1.5px] bg-current" />{"Stop & Send"}</button>
+          </Show>
+          <Show when={working() && !drafted()} fallback={
+            <button type="submit" disabled={!canSend()} aria-label="Send"
+              class="flex size-[30px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-sheet text-ink shadow-[var(--shadow-chip)] transition-[background-color,color,box-shadow,opacity] hover:bg-fill-2 disabled:cursor-default disabled:bg-transparent disabled:text-ink-4 disabled:shadow-none max-lg:size-9"><ArrowUp class="size-4" /></button>
+          }>
+            <button type="button" data-stop aria-busy={stopping() ? "true" : "false"} disabled={stopping()} onClick={stop} title="Stop the agent now"
+              class="inline-flex h-[30px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-ink pr-3 pl-2.5 text-[12px] font-[560] whitespace-nowrap text-sheet transition-opacity hover:opacity-88 disabled:cursor-default disabled:opacity-55 max-lg:h-9"><span aria-hidden="true" class="size-[7px] rounded-[1.5px] bg-current" />{stopping() ? "Stopping…" : "Stop"}</button>
+          </Show>
         </div>
-        <Show when={note() || failedAtt()}>
-          <div role="alert" class="flex min-w-0 items-center gap-2 px-3.5 pb-2.5 text-[12px] text-ink-2"><span class="dot red" /><span class="min-w-0 truncate">{note() || failedAtt()?.error}</span></div>
+        <Show when={note() || stopNote() || failedAtt()}>
+          <div role="alert" data-composer-note class="flex min-w-0 items-center gap-2 px-3.5 pb-2.5 text-[12px] text-ink-2"><span class="dot red" /><span class="min-w-0 truncate">{note() || stopNote() || failedAtt()?.error}</span></div>
         </Show>
       </div>
     </form>
@@ -735,6 +763,7 @@ export function Chat(props) {
       <div class="shrink-0 px-3 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:px-8 lg:pb-[18px]">
         <PinnedPrompts prompts={prompts.list} disabled={off()} onPick={usePrompt} />
         <Composer bind={(h) => (composer = h)} slashRepo={chat.repo} prompts={prompts.list} onPrompts={() => setLibrary(true)} attach={canAttach()} disabled={off()} onSend={send}
+          working={herdr() && leadState({ mode: mode(), status: orch.status }).tone === "working"} onStop={() => orch.interrupt()}
           onSent={() => scroller.toBottom()} quote={props.quote} onQuoted={props.onQuoted} anchor={anchor()} onAnchor={setAnchor}
           label={plain() ? "Message " + title() : undefined} placeholder={herdr() ? "Message " + title() + "…" : "Ask Lead…"} />
       </div>
