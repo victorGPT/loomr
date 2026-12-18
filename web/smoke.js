@@ -7,7 +7,7 @@
 // card footers whole inside their cards, and paper-and-ink only (no blue anywhere; a tiny red / green / amber status dot is the one hue),
 // sticks the chat to the bottom only while the reader is there (a ↓ pill otherwise; each capsule and tab keeps its scroll),
 // grows the composer to ~5 lines then scrolls inside, shows a send at once (a failed one keeps an inline Retry),
-// opens light-first (neutral paper canvas, white sheet) even under a dark system, toggles light/dark themes, and fails on any console error or page error. Screenshots land in argv[2] (default /tmp/loomr-web-deliv-shots).
+// opens light-first (neutral paper canvas, white sheet) even under a dark system, toggles light/dark themes, and fails on any console error or page error. Screenshots land in argv[2] (default <tmpdir>/loomr-web-deliv-shots).
 // Chat: alpha has one real Lead (t1 agy, guarded, with workers) and two plain sessions (t2 claude, t2qm agy), which are never
 // labelled Lead; beta's lone agent (t4) is a plain session too. The Chat tab reads /api/orch/list, polls
 // /api/orch/feed (ETag 304s) for the faked flockbook-modfeed rows, folds quiet chips, sends via /api/orch/send (hc send) and
@@ -37,7 +37,7 @@ import { setRole } from "../cli/guard.js";
 import { hhmm } from "./src/quote.js";
 import { PENDING_TTL_MS } from "./src/orch.js";
 
-const out = process.argv[2] ?? "/tmp/loomr-web-deliv-shots";
+const out = process.argv[2] ?? join(tmpdir(), "loomr-web-deliv-shots");
 mkdirSync(out, { recursive: true });
 
 // Every scene runs at once, in a process with a feed, servers and a browser of its own. LOOMR_SMOKE_SCENE=<name> runs one alone.
