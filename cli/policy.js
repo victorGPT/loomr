@@ -1,7 +1,7 @@
 // Policy as code: how much gate a change needs before it ships, from the paths it touches (the blast radius).
 //   docs      every path is prose or the preview image: a fast gate is enough
 //   standard  anything else: the full check
-//   critical  a path in the hard set (the guard, the gates, the merge judge with its contract, manifold and cache, the installer, this file): the full check and a human ack
+//   critical  a path in the hard set (the guard, the gates, the merge judge with its contract, manifold and cache, the worker sandbox, the installer, this file): the full check and a human ack
 // The tier is a floor set by the paths alone. An optional decision model (cli/decide.js) may only raise a standard
 // change to critical; it never sees docs or critical changes, and every failure of it leaves the floor as it is.
 // CLI: bun cli/policy.js --base <ref> --head <ref> [--json], run in the repo. It diffs what head changed since it forked
@@ -10,7 +10,7 @@ import { decide, decisionSettings, DEFAULT_TIMEOUT_MS } from "./decide.js";
 
 export const TIERS = ["docs", "standard", "critical"];
 export const DOCS = [/^[^/]+\.md$/, /^docs\//, /^preview\.png$/];
-export const CRITICAL = ["cli/guard.js", "cli/policy.js", "cli/kernel.js", "cli/contract.js", "cli/manifold.js", "cli/cache.js", "scripts/harness.sh", "install.sh", ".loomr/contract.json"];
+export const CRITICAL = ["cli/guard.js", "cli/policy.js", "cli/kernel.js", "cli/contract.js", "cli/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", ".loomr/contract.json"];
 const MAX_INPUT = 16000;
 const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 

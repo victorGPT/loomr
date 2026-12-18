@@ -21,7 +21,7 @@ function stress(threads) {
   for (let i = 0; i < threads; i++) {
     const thread = "T" + i;
     const repo = "repo" + (i % 5);
-    ev({ thread, repo, role: "orchestrator", kind: "intent", title: "stress thread " + i + " 中文标题", parent_thread: i ? "T0" : null, needs: i > 1 ? ["T" + (i - 1)] : [], body: "spec ".repeat(20) });
+    ev({ thread, repo, role: "orchestrator", kind: "intent", title: "stress thread " + i + " \u4e2d\u6587\u6807\u9898", parent_thread: i ? "T0" : null, needs: i > 1 ? ["T" + (i - 1)] : [], body: "spec ".repeat(20) });
     ev({ thread, repo, role: "orchestrator", kind: "dispatch", assignee: { worker: "w" + i, terminal: "t" + i }, body: "accept" });
     ev({ thread, repo, kind: "progress", body: "working on it ".repeat(5) });
     ev({ thread, repo, kind: "evidence", body: "done", evidence: { cmd: "bun test", exit: 0, head: (i % 2 ? "aaaaaaa" : "bbbbbbb") + i, summary: "pass" } });

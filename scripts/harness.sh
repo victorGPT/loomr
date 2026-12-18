@@ -21,7 +21,7 @@ usage: harness.sh check
   --push          publish main's tree as one commit on origin/main as LOOMR_PUSH_USER, then restore the gh account
   --message       that commit's message (default: HEAD's)
 env: LOOMR_NO_CACHE=1 runs the browser smoke even if it passed on the same inputs; its receipts are in LOOMR_CACHE_DIR
-     LOOMR_ROOT LOOMR_LIVE_URL LOOMR_LIVE_WAIT LOOMR_SERVICE LOOMR_REPO LOOMR_PUSH_URL LOOMR_PUSH_USER LOOMR_LOG_BASE LOOMR_LAUNCHCTL
+     LOOMR_LOG_BASE (default TMPDIR, else /tmp) LOOMR_ROOT LOOMR_LIVE_URL LOOMR_LIVE_WAIT LOOMR_SERVICE LOOMR_REPO LOOMR_PUSH_URL LOOMR_PUSH_USER LOOMR_LAUNCHCTL
 EOF
 }
 
@@ -62,7 +62,8 @@ run() { # <breach> <command...>: output goes to the stage's log, a non-zero exit
 note() { SUMMARY+="$(printf '%-8s %s' "$STAGE" "$1")"$'\n'; }
 sha1() { shasum -a 1 "$1" | cut -d' ' -f1; }
 need() { local c; for c in "$@"; do command -v "$c" > /dev/null || fail "missing dependency: $c is not on PATH" "" 2; done; }
-git_() { git -C "$ROOT" "$@"; }
+# Hooks and fsmonitor off: a merged branch, or anything else that wrote .git, must not run code in the main checkout.
+git_() { git -C "$ROOT" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
 
 # --- undo, on every exit -----------------------------------------------------------------------------------------------
 gh_user() { gh config get -h github.com user 2> /dev/null; }
@@ -230,7 +231,7 @@ preflight() {
   fi
   wt=$(worktree_of "$BRANCH")
   if [ -n "$wt" ] && [ -d "$wt" ]; then
-    git -C "$wt" status --porcelain > "$LOGS/preflight.log" 2>&1
+    git -C "$wt" -c core.hooksPath=/dev/null -c core.fsmonitor=false status --porcelain > "$LOGS/preflight.log" 2>&1
     [ ! -s "$LOGS/preflight.log" ] || fail "uncommitted changes in the worktree of $BRANCH: $wt" "$LOGS/preflight.log" 2
   fi
 }
@@ -355,7 +356,9 @@ main() {
   SERVICE=${LOOMR_SERVICE:-com.local.loomr-serve} LAUNCHCTL=${LOOMR_LAUNCHCTL:-launchctl} REPO=${LOOMR_REPO:-loomr}
   PUSH_URL=${LOOMR_PUSH_URL:-https://github.com/victorGPT/loomr.git} PUSH_USER=${LOOMR_PUSH_USER:-victorGPT}
   CACHE_DIR=${LOOMR_CACHE_DIR:-${HOME:-}/.cache/loomr-harness}
-  LOGS=$(mktemp -d "${LOOMR_LOG_BASE:-/tmp}/loomr-harness.XXXXXX") || fail "cannot create a log directory" "" 2
+  # TMPDIR: a sandboxed check may write its own tmp dir and not /tmp.
+  LOGS=${LOOMR_LOG_BASE:-${TMPDIR:-/tmp}}
+  LOGS=$(mktemp -d "${LOGS%/}/loomr-harness.XXXXXX") || fail "cannot create a log directory" "" 2
   WORK="$LOGS/work"; mkdir "$WORK"
   trap finish EXIT
   # Trapped, a signal waits for the running child, so the account is never given back under a push still in flight.

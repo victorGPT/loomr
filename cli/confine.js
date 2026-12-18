@@ -14,6 +14,13 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/, META_KEYS = ["thread", "attem
 const BRANCH = /^(?!\/|.*\/\/|.*\/$|.*\.\.|.*\.lock$|.*@\{)[A-Za-z0-9._\/-]+$/;
 const isText = (v) => typeof v === "string" && v.length > 0;
 
+// git that loomr itself runs in a repo a worker could write: no hook and no fsmonitor of that repo's runs.
+export const SAFE_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
+// A private clone (and any main checkout) has a .git directory; a linked worktree has a .git file.
+export function isPrivateClone(dir) {
+  try { return lstatSync(join(dir, ".git")).isDirectory(); } catch { return false; }
+}
+
 // --- Which sandbox ------------------------------------------------------------------------------------------------------------
 const onPath = (name, env, exists) => (env.PATH ?? "").split(":").filter(Boolean).map((d) => join(d, name)).find(exists) ?? null;
 // "sandbox-exec" on macOS, "bwrap" on Linux with bubblewrap on PATH, else null.
@@ -213,7 +220,7 @@ function eventOf(text, meta, key) {
   if (!OUTBOX_KINDS.includes(d.kind)) return { why: "kind " + JSON.stringify(d.kind) + " is not one of " + OUTBOX_KINDS.join("|") };
   const own = Object.fromEntries(DRAFT_FIELDS.filter((k) => d[k] != null).map((k) => [k, d[k]]));
   return { fields: { ...own, kind: d.kind, role: "worker", thread: meta.thread, repo: meta.repo, author: meta.author, attempt: meta.attempt, blocked_kind: own.blocked_kind ?? null,
-    idempotency_key: "outbox:" + meta.attempt + ":" + (isText(d.idempotency_key) ? d.idempotency_key : key) } };
+    idempotency_key: "outbox:" + meta.thread + ":" + meta.attempt + ":" + (isText(d.idempotency_key) ? d.idempotency_key : key) } };
 }
 
 // Drains every outbox under root into the feed through append(fields), oldest first, and removes each file it took or refused.

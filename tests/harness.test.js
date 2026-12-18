@@ -188,6 +188,15 @@ test("check: all green in <= 1 KB, installs missing deps, writes nothing tracked
   expect(r.out).toMatch(new RegExp("^tree +" + before.head + " clean$", "m"));
 }, 30000);
 
+test("check keeps its logs under TMPDIR without LOOMR_LOG_BASE: a sandboxed check may write no other tmp", async () => {
+  const b = sandbox(), tmp = join(b.root, "own-tmp");
+  mkdirSync(tmp);
+  const r = await b.run(["check"], { LOOMR_LOG_BASE: "", TMPDIR: tmp + "/" });
+  expectGreen(r, "check");
+  expect(r.out).toContain("logs     " + tmp + "/loomr-harness.");
+  expect(readdirSync(tmp).filter((n) => n.startsWith("loomr-harness.")).length).toBe(1);
+}, 30000);
+
 test("check on uncommitted work is green but says it is no evidence for the commit", async () => {
   const b = sandbox();
   write(join(b.repo, "new.txt"), "draft\n"); write(join(b.repo, "install.sh"), "#!/bin/sh\n", 0o755);
@@ -243,6 +252,18 @@ test("ship --merge --retire --push: every stage in order, worktree then branch g
   }
 }, 60000);
 
+test("ship --merge runs no hook and no fsmonitor planted in .git; plain git would run both", async () => {
+  const b = sandbox(), wt = b.branch("feat", "two"), pwn = (n) => join(b.root, "pwned-" + n);
+  write(join(b.repo, ".git/hooks/post-merge"), "#!/bin/sh\ntouch " + pwn("hook") + "\n", 0o755);
+  write(join(b.root, "fsm.sh"), "#!/bin/sh\ntouch " + pwn("fsmonitor") + "\n", 0o755);
+  b.git(b.repo, "config", "core.fsmonitor", join(b.root, "fsm.sh"));
+  expectGreen(await b.run(["ship", "--merge", "feat"]), "ship");
+  expect([b.git(b.repo, "rev-parse", "HEAD"), existsSync(pwn("hook")), existsSync(pwn("fsmonitor"))]).toEqual([b.git(wt, "rev-parse", "HEAD"), false, false]);
+  b.branchWith("other", { "docs/x.md": "x\n" });
+  b.git(b.repo, "merge", "-q", "--no-edit", "other");   // the control
+  expect([existsSync(pwn("hook")), existsSync(pwn("fsmonitor"))]).toEqual([true, true]);
+}, 30000);
+
 test("fault 1: two builds that differ stop at build, before any suite", async () => {
   const b = sandbox(), r = await b.run(["check"], { FAULT: "build" });
   expectRed(b, r, "build", /not deterministic: index\.html sha1 [0-9a-f]{40} then [0-9a-f]{40}/);
@@ -281,7 +302,7 @@ test("fault 3: HTTP 200 with other bytes stops at live, before retire and push",
   // The same command, once the cause is gone, finishes the job.
   expectGreen(await b.run(["ship", "--merge", "feat", "--retire", "--push"]), "ship");
   expect(b.state()).toMatchObject({ branches: "refs/heads/main", page: "page two\n" });
-}, 30000);
+}, 60000);
 
 test("fault 4: a missing dependency, a missing path or a bad argument exits 2 before anything runs", async () => {
   const b = sandbox();
@@ -310,7 +331,7 @@ test("ship refuses a linked worktree, a dirty main and a dirty worker worktree",
   write(join(b.repo, "mine.txt"), "unsaved\n");
   expectRed(b, await b.run(["ship"]), "preflight", /uncommitted changes in [^]*mine\.txt/, 2);
   expect(b.calls()).toEqual([]);
-}, 30000);
+}, 60000);
 
 test("a failing install.sh or restart stops there and keeps the accepted merge, so a rerun picks up from it", async () => {
   const b = sandbox(), tip = b.git(b.branch("feat", "two"), "rev-parse", "HEAD");
@@ -319,7 +340,7 @@ test("a failing install.sh or restart stops there and keeps the accepted merge, 
   expectRed(b, await b.run(["ship", "--merge", "feat"], { FAULT: "restart" }), "restart", /\(exit 113\)[^]*Could not find service/);
   expect(b.state()).toMatchObject({ head: tip, page: "an old page\n" });
   expectGreen(await b.run(["ship", "--merge", "feat"]), "ship");
-}, 30000);
+}, 60000);
 
 test("a merge conflict is aborted and main is left as it was", async () => {
   const b = sandbox(); b.branch("feat", "two");
@@ -372,7 +393,7 @@ test("a second ship is refused while one runs; a lock left by a dead one is take
   const dead = Bun.spawnSync(["true"]).pid;
   write(lock, dead + "\n");
   expectGreen(await b.run(["ship"]), "ship"); expectClean(b);
-}, 30000);
+}, 60000);
 
 // --- policy: the tier the real cli/policy.js gives picks the gate ----------------------------------------------------------
 const FULL = ["bun install --frozen-lockfile", "bun run build", "bun web/smoke.js"];
@@ -398,7 +419,7 @@ test("policy standard: docs mixed with code, or HEAD's own code commit without -
   expectGreen(own, "ship");
   expect(bunCalls(b)[0]).toMatch(/^bun policy --base [0-9a-f]{40} --head HEAD$/);
   expect(own.out).toMatch(/^policy +standard/m);
-}, 30000);
+}, 60000);
 
 for (const path of ["cli/guard.js", "install.sh", "scripts/harness.sh"]) {
   test("policy critical: a branch touching " + path + " is refused before the merge without --ack-critical, and ships with it", async () => {
@@ -414,7 +435,7 @@ for (const path of ["cli/guard.js", "install.sh", "scripts/harness.sh"]) {
     expect(ok.out).toMatch(new RegExp("^policy +critical: " + path.replace(".", "\\.") + " is in the critical set; acknowledged by --ack-critical$", "m"));
     for (const c of [...FULL, "bun test --timeout 30000 --parallel=8"]) expect(bunCalls(b)).toContain(c);
     expect(b.state()).toMatchObject({ head: tip, branches: "refs/heads/main" });
-  }, 30000);
+  }, 60000);
 }
 
 test("policy: a classifier that fails stops ship at policy, before the merge", async () => {

@@ -3,12 +3,16 @@ import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appendEvent, makeEvent, run } from "../cli/feed.js";
-import { DRAFT_BYTES, bwrapArgv, claudeSlug, confineArgv, darwinProfile, detectSandbox, drainOutbox, engineState, outboxRoot, prepareOutbox, readOutboxMeta, realPath, writeOutboxDraft } from "../cli/confine.js";
+import { DRAFT_BYTES, SANDBOX_EXEC, bwrapArgv, claudeSlug, confineArgv, darwinProfile, detectSandbox, drainOutbox, engineState, outboxRoot, prepareOutbox, readOutboxMeta, realPath, writeOutboxDraft } from "../cli/confine.js";
 import { detectContract, runContract } from "../cli/contract.js";
 import { drainOutboxes, runReconcileTick } from "../cli/reconciler.js";
+import { dropClone, ensureClone } from "../cli/launch.js";
+import { retireOne, worktreeGuard } from "../cli/retire.js";
+import { spawnExec } from "../cli/runtime.js";
 
 const SRC = join(import.meta.dir, "../cli/feed.js");
-const SBX = detectSandbox();
+// Inside a sandbox already (a confined check runs this suite), sandbox-exec cannot apply another: its tests skip.
+const SBX = ((s) => (s === "sandbox-exec" && Bun.spawnSync([SANDBOX_EXEC, "-p", "(version 1)(allow default)", "/usr/bin/true"]).exitCode !== 0 ? null : s))(detectSandbox());
 const GITENV = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1" };
 const sh = (cmd, cwd, env = {}) => { const r = Bun.spawnSync(["/bin/sh", "-c", cmd], { cwd, env: { ...process.env, ...GITENV, ...env } }); return { code: r.exitCode, out: String(r.stdout) + String(r.stderr) }; };
 const META = { thread: "T1", attempt: "a1", author: "claude-T1", repo: "app" };
@@ -187,6 +191,71 @@ test("loomr reply with LOOMR_OUTBOX writes a draft, never the feed, and the reco
   expect(await drainOutboxes(join(r.dir, "none", "feed.jsonl"))).toBe(null);
 });
 
+test("outbox: the same draft key from two threads' a1 posts twice: the idempotency key names the thread", async () => {
+  const r = await feedRig(), other = prepareOutbox(r.root, "t2-a1", { ...META, thread: "T2" });
+  writeOutboxDraft(r.box, { kind: "progress", body: "one", idempotency_key: "k" });
+  writeOutboxDraft(other, { kind: "progress", body: "two", idempotency_key: "k" });
+  await drainOutbox(r.root, { append: r.append });
+  expect(r.events().slice(1).map((e) => [e.thread, e.body, e.idempotency_key])).toEqual([["T1", "one", "outbox:T1:a1:k"], ["T2", "two", "outbox:T2:a1:k"]]);
+});
+
+// --- Private clones --------------------------------------------------------------------------------------------------------------------
+// main, with one commit; NO is the env that inspects a clone unconfined, so these run on any host.
+const NO = { ...process.env, ...GITENV, LOOMR_NO_SANDBOX: "1" };
+function cloneRig() {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "clone-"))), main = join(dir, "app");
+  sh("git init -q -b main app && cd app && echo 1 > a && git add a && git commit -qm a", dir);
+  return { dir, main, git: (at, cmd) => sh("git " + cmd, at).out.trim() };
+}
+
+test("ensureClone: a clone with its own .git and objects, marked and on its branch, reused once there; dropClone removes only a clone", async () => {
+  const r = cloneRig(), c = await ensureClone(r.main, "T1-a1");
+  expect(c).toEqual({ dir: r.main + "-t1-a1", branch: "wt/t1-a1", created: true });
+  expect([statSync(join(c.dir, ".git")).isDirectory(), r.git(c.dir, "config loomr.clone"), r.git(c.dir, "symbolic-ref --short HEAD"), r.git(c.dir, "config remote.origin.url")]).toEqual([true, "true", "wt/t1-a1", r.main]);
+  expect(existsSync(join(c.dir, ".git/objects/info/alternates"))).toBe(false);
+  const obj = readdirSync(join(c.dir, ".git/objects")).find((d) => /^[0-9a-f]{2}$/.test(d)), f = readdirSync(join(c.dir, ".git/objects", obj))[0];
+  expect(statSync(join(c.dir, ".git/objects", obj, f)).nlink).toBe(1);   // copied, not hard-linked into main
+  expect(r.git(r.main, "branch --list wt/*")).toBe("");
+  expect(await ensureClone(r.main, "T1-a1")).toEqual({ ...c, created: false });
+  mkdirSync(join(r.dir, "app-t2-a1"));
+  await expect(ensureClone(r.main, "T2-a1")).rejects.toThrow("not a private clone");
+  expect([dropClone(join(r.dir, "app-t2-a1")), dropClone(c.dir), existsSync(c.dir), existsSync(join(r.dir, "app-t2-a1"))]).toEqual([false, true, false, true]);
+});
+
+test("retire: a private clone goes only when it is loomr's, clean and backed up in main; then it is removed whole", async () => {
+  const r = cloneRig(), c = await ensureClone(r.main, "T1-a1"), t = { thread: "T1", verified: true, worktree: c.dir };
+  sh("echo 2 > b && git add b && git commit -qm b", c.dir);
+  writeFileSync(join(c.dir, "half"), "");
+  expect(await worktreeGuard(spawnExec, c.dir, false, NO)).toMatchObject({ ok: false, note: "dirty: 1 uncommitted path(s); --force removes them" });
+  rmSync(join(c.dir, "half"));
+  expect((await worktreeGuard(spawnExec, c.dir, false, NO)).note).toMatch(/^cannot count unmerged commits: /);   // main never fetched it
+  sh("git fetch -q " + c.dir + " +refs/heads/wt/t1-a1:refs/heads/wt/t1-a1", r.main);
+  expect(await worktreeGuard(spawnExec, c.dir, false, NO)).toMatchObject({ ok: false, note: "1 commit(s) on wt/t1-a1 not on any branch or remote of " + r.main + "; merge, push, or --force" });
+  expect(await retireOne(t, { exec: spawnExec, env: NO })).toMatchObject({ action: "kept" });
+  sh("git merge -q --ff-only wt/t1-a1", r.main);
+  expect(await retireOne(t, { exec: spawnExec, env: NO, dry: true })).toMatchObject({ action: "would", note: "remove " + c.dir });
+  expect(await retireOne(t, { exec: spawnExec, env: NO })).toMatchObject({ action: "retired", note: "removed " + c.dir });
+  expect([existsSync(c.dir), r.git(r.main, "log -1 --format=%s")]).toEqual([false, "b"]);
+});
+
+test("retire: never the main checkout, a hand-made clone, or a marked one that names no main beside it", async () => {
+  const r = cloneRig(), c = await ensureClone(r.main, "T1-a1");
+  expect((await worktreeGuard(spawnExec, r.main, true, NO)).note).toBe("refusing to remove " + r.main + ": a main checkout, not a loomr clone");
+  sh("git clone -q " + r.main + " app-mine", r.dir);
+  expect((await worktreeGuard(spawnExec, join(r.dir, "app-mine"), true, NO)).note).toContain("not a loomr clone");
+  for (const origin of [join(r.dir, "elsewhere"), "https://example.com/app.git", c.dir]) {
+    sh("git config remote.origin.url " + origin, c.dir);
+    expect((await worktreeGuard(spawnExec, c.dir, true, NO)).note).toContain("names no main checkout beside it");
+  }
+  expect([existsSync(r.main), existsSync(join(r.dir, "app-mine")), existsSync(c.dir)]).toEqual([true, true, true]);
+});
+
+test("retire: with no sandbox on the host and no LOOMR_NO_SANDBOX=1, a clone is not inspected, so it stays", async () => {
+  if (detectSandbox()) return;   // the host has one: the sandbox-exec block covers the confined path
+  const r = cloneRig(), c = await ensureClone(r.main, "T1-a1");
+  expect((await worktreeGuard(spawnExec, c.dir, true, { ...NO, LOOMR_NO_SANDBOX: undefined })).note).toContain("no sandbox here");
+});
+
 // --- Deliver --------------------------------------------------------------------------------------------------------------------------
 test("the scaffolded deliver runs no hook and no fsmonitor a branch could have planted in .git", () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "dlv-"))), pwn = (n) => join(dir, "pwned-" + n);
@@ -294,6 +363,22 @@ describe.skipIf(SBX !== "sandbox-exec")("sandbox-exec", () => {
     const got = await drainOutboxes(file);
     expect(got.drained.map((d) => [d.event.thread, d.event.author, d.event.role, d.event.body])).toEqual([["T1", "claude-T1", "worker", "from the box"]]);
     expect(got.refused.map((x) => x.why)).toEqual(["not JSON"]);   // the m.json the worker wrote, then failed to move
+  });
+});
+
+describe.skipIf(SBX !== "sandbox-exec")("sandbox-exec: retire", () => {
+  test("retire inspects a clone confined: a clean filter the worker planted cannot write outside it, while plain git runs it", async () => {
+    const dir = realpathSync(mkdtempSync("/private/tmp/loomr-rt-")), main = join(dir, "app"), pwn = join(dir, "PWNED");
+    sh("git init -q -b main app && cd app && echo 1 > a && git add a && git commit -qm a", dir);
+    const c = await ensureClone(main, "T1-a1");
+    writeFileSync(join(c.dir, ".gitattributes"), "a filter=evil\n");
+    sh("git config filter.evil.clean 'touch " + pwn + "; cat'", c.dir);
+    writeFileSync(join(c.dir, "a"), "2\n");
+    const g = await worktreeGuard(spawnExec, c.dir, false, { ...process.env, ...GITENV });
+    expect([g.ok, g.note, existsSync(pwn)]).toEqual([false, "dirty: 2 uncommitted path(s); --force removes them", false]);
+    sh("git status --porcelain", c.dir);   // the control
+    expect(existsSync(pwn)).toBe(true);
+    rmSync(dir, { recursive: true, force: true });
   });
 });
 

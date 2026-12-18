@@ -34,7 +34,7 @@ test("a contract is strict, and always guards itself", () => {
 test("loomr's own contract is valid, ships through the harness and never pushes", async () => {
   const own = parseContract(readFileSync(join(import.meta.dir, "..", CONTRACT_PATH), "utf8"));
   expect(own).toEqual({ ok: true, contract: {
-    version: 1, critical: ["cli/guard.js", "cli/policy.js", "cli/kernel.js", "cli/contract.js", "cli/manifold.js", "cli/cache.js", "scripts/harness.sh", "install.sh", CONTRACT_PATH],
+    version: 1, critical: ["cli/guard.js", "cli/policy.js", "cli/kernel.js", "cli/contract.js", "cli/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", CONTRACT_PATH],
     check: "./scripts/harness.sh check", deliver: './scripts/harness.sh ship --merge "$LOOMR_BRANCH" --retire', probe: null } });
   expect(JSON.stringify(own)).not.toMatch(/--push|--ack-critical/);
   for (const p of own.contract.critical) expect([p, existsSync(join(import.meta.dir, "..", p))]).toEqual([p, true]);

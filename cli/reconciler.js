@@ -7,13 +7,13 @@
 // waits for a human. An L0 goal that already failed once launches as L1. A branch is delivered only with a proof from cli/kernel.js,
 // and, once a human approved one head of the goal, only at that head.
 // Two callers: loomr auto tick takes one step in the repo it runs in; serve ticks every repo with an unfinished goal.
-import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
-import { homedir } from "node:os";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { readEvents, appendEvent, makeEvent, externalize, fullBody, foldThreads, sameHead, tryLock, decisionOf, oneLine, clip, Exit, LEAD_ROLE, DEFAULT_FILE } from "./feed.js";
 import { DEFAULT_CLOSURES, areClosuresDisjoint } from "./cache.js";
 import { AUTO_DEFAULTS, entryName, readAutoSettings } from "./config.js";
-import { drainOutbox, outboxRoot } from "./confine.js";
+import { SAFE_GIT, SERVE_PORT, confineArgv, detectSandbox, drainOutbox, isPrivateClone, outboxRoot, prepareOutbox } from "./confine.js";
 import { contractCommand, loadContract, runContract } from "./contract.js";
 import { verifyCandidate } from "./kernel.js";
 import { RUNTIMES, makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
@@ -186,16 +186,27 @@ export function planReconcile({ threads, autoState, liveTerminals, wipLimit = 2,
 }
 
 // --- Default effects, each one injectable --------------------------------------------------------------------------------
-// One worker for one attempt, in its own worktree and on its own branch. FEED_ATTEMPT makes its replies name the attempt.
-export async function launchAttempt({ file, repoDir, thread, threads, attempt, agent, model, effort = null, env, exec }) {
-  const { AGENTS, slugOf, nameOf, firstPrompt, relatedThreads, ensureWorktree, dropWorktree } = await import("./launch.js");
-  const name = thread.thread + "-" + attempt, tree = await ensureWorktree(repoDir, name), worker = agent + "-" + slugOf(name);
-  const accept = "Autonomous attempt " + attempt + ". Commit your work on " + tree.branch + ", in this worktree. Change only the paths the intent OWNS, and keep every existing test and assertion: a gate reads the diff and refuses the branch otherwise. When it is done and committed, post evidence with --exit 0 and --head.";
-  const argv = ["env", "FEED_FILE=" + resolve(file), "FEED_THREAD=" + thread.thread, "FEED_ATTEMPT=" + attempt, "FEED_AUTHOR=" + worker, ...AGENTS[agent](model, firstPrompt(thread.thread, accept, relatedThreads(thread, threads), thread.dead_ends), tree.worktree, effort)];
-  const runtime = Bun.which("hc") ? "hc" : "rex";
-  const started = await makeRuntime(runtime, { env, exec }).launch({ cwd: tree.worktree, argv, label: thread.thread, name: nameOf(name), parent: env.HC_TERMINAL_ID || null });
-  if (!started.ok) { await dropWorktree(repoDir, tree); throw new Error("launch on " + runtime + " failed: " + started.note); }
-  return { worker, terminal: started.id, runtime, worktree: tree.worktree, branch: tree.branch, accept };
+// How a worker and a check are confined: "off" when LOOMR_NO_SANDBOX=1 opts out, else the host's sandbox, or null when it
+// has none. null runs nothing: a worker or a check that cannot be confined fails closed.
+export const confinement = (env, sandbox = detectSandbox(env)) => (env.LOOMR_NO_SANDBOX === "1" ? "off" : sandbox);
+
+// One worker for one attempt, in its own private clone (cli/launch.js ensureClone) and on its own branch, under the OS sandbox:
+// it writes its clone, its tmp dir and its outbox, and the feed is read-only to it, so its replies go through the outbox and
+// the next tick posts them as this attempt. FEED_ATTEMPT makes a reply name the attempt.
+export async function launchAttempt({ file, repoDir, thread, threads, attempt, agent, model, effort = null, env, exec, sandbox = confinement(env) }) {
+  if (!sandbox) throw new Error("no sandbox on this host: a worker runs confined or not at all (LOOMR_NO_SANDBOX=1 opts out)");
+  const { AGENTS, slugOf, nameOf, firstPrompt, relatedThreads, ensureClone, dropClone } = await import("./launch.js");
+  const name = thread.thread + "-" + attempt, worker = agent + "-" + slugOf(name), clone = await ensureClone(repoDir, name);
+  try {
+    const outbox = prepareOutbox(outboxRoot(file), slugOf(name), { thread: thread.thread, attempt, author: worker, repo: thread.repo, role: "worker" });
+    const accept = "Autonomous attempt " + attempt + ". Commit your work on " + clone.branch + ", in this clone; main moves in the repo it was cloned from, so git pull --rebase origin " + BASE + " brings it in. Change only the paths the intent OWNS, and keep every existing test and assertion: a gate reads the diff and refuses the branch otherwise. When it is done and committed, post evidence with --exit 0 and --head.";
+    const inner = ["env", "FEED_FILE=" + resolve(file), "FEED_THREAD=" + thread.thread, "FEED_ATTEMPT=" + attempt, "LOOMR_OUTBOX=" + outbox, "FEED_AUTHOR=" + worker, ...AGENTS[agent](model, firstPrompt(thread.thread, accept, relatedThreads(thread, threads), thread.dead_ends), clone.dir, effort)];
+    const argv = sandbox === "off" ? inner : confineArgv({ argv: inner, workspace: clone.dir, tmp: mkdtempSync(join(tmpdir(), "loomr-" + slugOf(name) + "-")), outbox, engine: agent, denyPorts: [SERVE_PORT], env, mode: "clone", sandbox }).argv;
+    const runtime = Bun.which("hc") ? "hc" : "rex";
+    const started = await makeRuntime(runtime, { env, exec }).launch({ cwd: clone.dir, argv, label: thread.thread, name: nameOf(name), parent: env.HC_TERMINAL_ID || null });
+    if (!started.ok) throw new Error("launch on " + runtime + " failed: " + started.note);
+    return { worker, terminal: started.id, runtime, worktree: clone.dir, branch: clone.branch, accept };
+  } catch (e) { if (clone.created) dropClone(clone.dir); throw e; }
 }
 export const closeAttempt = ({ attempt, env, exec }) => (attempt.terminal ? makeRuntime(attempt.runtime, { env, exec }).close(attempt.terminal) : { ok: true });
 // What the contract's commands are told. The check runs a worker's code, so FEED_FILE is taken out of its environment.
@@ -242,9 +253,10 @@ class Moved extends Error {}
 
 // One step. {action: "busy"} when another tick holds the lock; with dryRun, the plan alone, and nothing is written. handoffFn:
 // takes a ship step over instead of running it here. With neither repo nor repoDir: a sweep, one step in every repo.
-export async function runReconcileTick({ file = DEFAULT_FILE, repo = null, repoDir = null, dryRun = false, env = process.env, exec = spawnExec, shipFn = shipBranch, launchFn = launchAttempt, cancelFn = closeAttempt, decideFn, handoffFn } = {}) {
+// sandbox: what confines workers and checks (confinement), the host's own by default.
+export async function runReconcileTick({ file = DEFAULT_FILE, repo = null, repoDir = null, dryRun = false, env = process.env, exec = spawnExec, shipFn = shipBranch, launchFn = launchAttempt, cancelFn = closeAttempt, decideFn, handoffFn, sandbox = detectSandbox(env) } = {}) {
   if (!dryRun) await drainOutboxes(file);
-  if (!repo && !repoDir) return sweep({ file, dryRun, env, exec, shipFn, launchFn, cancelFn, decideFn, handoffFn });
+  if (!repo && !repoDir) return sweep({ file, dryRun, env, exec, shipFn, launchFn, cancelFn, decideFn, handoffFn, sandbox });
   const { cwdRepo } = await import("./outline.js"), dir = repoDir && (await mainCheckout(resolve(repoDir), exec)), dirRepo = dir && (await cwdRepo(dir, exec));
   repo ??= dirRepo;
   if (!repo) throw new Exit(2, dir + " names no repo");
@@ -269,7 +281,7 @@ export async function runReconcileTick({ file = DEFAULT_FILE, repo = null, repoD
     }
     if (step.action === "ship" && handoffFn) { await handoffFn({ file, repo, repoDir: dir, env }); return { ...step, handed_off: true }; }
     const t = threads.find((x) => x.thread === step.thread), goal = autoState.threads.get(step.thread), attempt = goal.attempts.find((a) => a.id === step.attempt);
-    const ctx = { file, env, exec, t, goal, attempt, load, dir, repo, threads, contract, decideFn, shipFn, launchFn, cancelFn };
+    const ctx = { file, env, exec, t, goal, attempt, load, dir, repo, threads, contract, decideFn, shipFn, launchFn, cancelFn, sandbox: confinement(env, sandbox) };
     ctx.write = async (build) => (await appendEvent(file, null, async (events) => makeEvent({ author: AUTHOR, role: "system", terminal: env.FEED_TERMINAL || env.HC_TERMINAL_ID || null, thread: t.thread, repo: t.repo, ...(await externalize(file, typeof build === "function" ? await build(events) : build)) }))).event;
     try { return { ...step, ...(await STEPS[step.action](ctx, step)) }; }
     catch (e) { if (e instanceof Moved) return { action: "noop", reason: e.message }; throw e; }
@@ -286,12 +298,12 @@ export async function drainOutboxes(file) {
 
 // {action: "sweep", steps: [{repo, ...step}]}. One repo's failure never costs another its step: they are thrown together, last.
 async function sweep({ file, dryRun, env, exec, handoffFn = handoffShip, ...effects }) {
-  const events = await readEvents(file), threads = foldThreads(events), steps = [], failed = [];
-  for (const repo of new Set(openGoals(threads, foldAutoState(events)).map((g) => g.repo))) {
+  const events = await readEvents(file), threads = foldThreads(events), autoState = foldAutoState(events), steps = [], failed = [];
+  for (const repo of new Set(openGoals(threads, autoState).map((g) => g.repo))) {
     try {
       const { dryRun: _, ...planned } = await runReconcileTick({ file, repo, dryRun: true, env, exec });
       if (dryRun || planned.action === "noop") { steps.push({ repo, ...planned }); continue; }
-      const repoDir = await findCheckout({ repo, threads, env, exec });
+      const repoDir = await findCheckout({ repo, threads, autoState, env, exec });
       if (!repoDir) throw new Exit(2, "cannot " + planned.action + " " + planned.thread + ", no checkout found: start the repo's lead in one, or clone it to ~/" + repo);
       steps.push({ repo, ...(await runReconcileTick({ ...effects, file, repo, repoDir, env, exec, handoffFn })) });
     } catch (e) { failed.push(repo + ": " + (e?.message ?? e)); }
@@ -300,12 +312,19 @@ async function sweep({ file, dryRun, env, exec, handoffFn = handoffShip, ...effe
   return { action: "sweep", steps };
 }
 
-// A folder inside a checkout of the repo, or null. First the worktrees its threads ran in, newest first, then where a live
-// terminal sits, then ~/<repo>.
-async function findCheckout({ repo, threads, env, exec }) {
-  const { gitRepoName, hcTerminals } = await import("./orch-bridge.js"), here = (dir) => gitRepoName(dir) === repo;
+// A folder inside a checkout of the repo, or null. First the checkouts its attempts were cloned from, newest first, then the
+// worktrees its threads ran in, then where a live terminal sits, then ~/<repo>. An attempt's own clone, or a folder in it,
+// is never one: its .git, its contract and its hooks are its worker's. Where it came from is read off the path the tick
+// recorded, <checkout>-<slug>, never off the clone.
+async function findCheckout({ repo, threads, autoState, env, exec }) {
+  const [{ gitRepoName, hcTerminals }, { slugOf }] = await Promise.all([import("./orch-bridge.js"), import("./launch.js")]);
+  const real = (p) => { try { return realpathSync(p); } catch { return p; } };
+  const attempts = [...autoState.threads.values()].flatMap((g) => g.attempts.filter((a) => a.worktree).map((a) => ({ ...a, suffix: "-" + slugOf(g.thread + "-" + a.id) }))).sort((a, b) => b.seq - a.seq);
+  const seats = attempts.map((a) => real(a.worktree)), inSeat = (dir) => { const d = real(dir); return seats.some((s) => d === s || d.startsWith(s + "/")); };
+  const here = (dir) => typeof dir === "string" && !inSeat(dir) && gitRepoName(dir) === repo;
+  const cut = attempts.filter((a) => a.worktree.endsWith(a.suffix)).map((a) => a.worktree.slice(0, -a.suffix.length));
   const trees = threads.filter((t) => t.repo === repo && t.worktree).sort((a, b) => (a.dispatched_at < b.dispatched_at ? 1 : -1)).map((t) => t.worktree);
-  return trees.find(here) ?? (await hcTerminals(exec)).map((t) => t.cwd).find(here) ?? [join(env.HOME || homedir(), repo)].find(here) ?? null;
+  return cut.find(here) ?? trees.find(here) ?? (await hcTerminals(exec)).map((t) => t.cwd).find(here) ?? [join(env.HOME || homedir(), repo)].find(here) ?? null;
 }
 
 // What starts this same loomr: the compiled binary alone, or bun with cli/feed.js. import.meta cannot tell them apart, since
@@ -330,6 +349,8 @@ const STEPS = {
   },
   hold_exhausted: (c) => settle(c),
   async ship(c, { proof }) {
+    const synced = await syncBranch(c, proof.branch);
+    if (synced) return failAttempt(c, synced);
     // The proof is for one commit. A branch that moved since goes back to the kernel instead of into main.
     const tip = await c.exec(["git", "-C", c.dir, "rev-parse", "--verify", "--quiet", "refs/heads/" + proof.branch]).catch(() => null);
     if (tip?.code === 0 && tip.stdout.trim() && tip.stdout.trim() !== proof.head) return { action: "verify_proof", proof: undefined, ...(await STEPS.verify_proof(c)) };
@@ -360,7 +381,7 @@ const STEPS = {
   async verify_proof(c) {
     const { slugOf } = await import("./launch.js");
     const branch = c.attempt.branch ?? (c.attempt.worktree ? "wt/" + slugOf(c.t.thread) : null);
-    const v = branch ? await judge(c, { branch }) : { ok: false, gate: "git", reason: "the attempt names no branch" };
+    const v = !branch ? { ok: false, gate: "git", reason: "the attempt names no branch" } : (await syncBranch(c, branch)) ?? (await judge(c, { branch }));
     if (!v.ok) return reject(c, v);
     await writeProof(c, v.proof);
     return { ok: true, proof: v.proof, cancelled: await cancelSiblings(c) };
@@ -373,7 +394,7 @@ const STEPS = {
         await c.write(async (events) => {
           const now = foldAutoState(events), t = foldThreads(events).find((x) => x.thread === c.t.thread), g = now.threads.get(c.t.thread);
           if (t.retired || t.blocked_kind || g.held || now.repos.get(c.t.repo)?.paused || g.attempts.length !== c.goal.attempts.length + i) throw new Moved(c.t.thread + " changed while it launched");
-          const { accept = null, branch, ...assignee } = await c.launchFn({ file: c.file, repoDir: c.dir, thread: t, threads: c.threads, attempt: id, agent, model, effort, env: c.env, exec: c.exec });
+          const { accept = null, branch, ...assignee } = await c.launchFn({ file: c.file, repoDir: c.dir, thread: t, threads: c.threads, attempt: id, agent, model, effort, env: c.env, exec: c.exec, sandbox: c.sandbox });
           launched.push({ attempt: id, agent, model, effort, terminal: assignee.terminal, branch });
           return { kind: "dispatch", role: LEAD_ROLE, attempt: id, branch, assignee: { worker: assignee.worker, terminal: assignee.terminal, runtime: assignee.runtime, ...(assignee.worktree ? { worktree: assignee.worktree } : {}) }, body: accept };
         });
@@ -444,19 +465,39 @@ export function outputTail(text) {
   return new TextDecoder().decode(bytes.subarray(from));
 }
 
-// The contract's check, in the branch's own worktree. It must hold exactly the commit the proof is for: an uncommitted file
-// there could be what makes the check pass. A failure keeps the tail of what the check printed, for the worker.
+// The contract's check, in the branch's own checkout. It must hold exactly the commit the proof is for: an uncommitted file
+// there could be what makes the check pass. A failure keeps the tail of what the check printed, for the worker. Everything run
+// there is confined like the worker: the check runs the worker's code, and the checkout's .git is the worker's, so a hook,
+// filter or fsmonitor in it would otherwise run as the reconciler.
 async function checkCandidate(c, v) {
   const { branch, head } = v.proof, dir = c.attempt.worktree, no = (reason, more = {}) => ({ ok: false, gate: "check", reason, ...more });
   if (!dir || !existsSync(dir)) return no("no worktree of " + branch + " to run it in");
-  const git = async (...args) => { const r = await c.exec(["git", "-C", dir, ...args]); return r.code === 0 ? String(r.stdout).trim() : null; };
-  if ((await git("rev-parse", "HEAD")) !== head) return no("the worktree " + dir + " is not at " + head.slice(0, 7));
-  const dirty = await git("status", "--porcelain");
-  if (dirty !== "") return no("uncommitted changes in " + dir + ": " + (dirty === null ? "git status failed" : clip(oneLine(dirty), 200)));
-  const r = await Promise.resolve().then(() => c.exec(contractCommand(dir, c.contract.check, contractVars({ ...jobOf(c, v.proof), file: null })))).catch((e) => ({ code: 127, stdout: "", stderr: String(e?.message ?? e) }));
-  if (r.code === 0) return v;
-  const out = [r.stdout, r.stderr].map((s) => String(s ?? "").trim()).filter(Boolean), said = (out.at(-1) ?? "").replace(/\s+/g, " ");
-  return no(said.length > 400 ? said.slice(0, 200) + " \u2026 " + said.slice(-200) : said || "exited " + r.code, out.length ? { output: outputTail(out.join("\n")) } : {});
+  if (!c.sandbox) return { ok: false, gate: "sandbox", reason: "no sandbox on this host to run the check in (LOOMR_NO_SANDBOX=1 opts out)" };
+  const tmp = c.sandbox === "off" ? null : mkdtempSync(join(tmpdir(), "loomr-check-"));
+  const run = (argv) => Promise.resolve().then(() => c.exec(tmp ? confineArgv({ argv, workspace: dir, tmp, engine: null, denyPorts: [SERVE_PORT], env: c.env, mode: "clone", sandbox: c.sandbox }).argv : argv)).catch((e) => ({ code: 127, stdout: "", stderr: String(e?.message ?? e) }));
+  try {
+    const git = async (...args) => { const r = await run(["git", ...SAFE_GIT, "-C", dir, ...args]); return r.code === 0 ? String(r.stdout).trim() : null; };
+    if ((await git("rev-parse", "HEAD")) !== head) return no("the worktree " + dir + " is not at " + head.slice(0, 7));
+    const dirty = await git("status", "--porcelain");
+    if (dirty !== "") return no("uncommitted changes in " + dir + ": " + (dirty === null ? "git status failed" : clip(oneLine(dirty), 200)));
+    const r = await run(contractCommand(dir, c.contract.check, contractVars({ ...jobOf(c, v.proof), file: null })));
+    if (r.code === 0) return v;
+    const out = [r.stdout, r.stderr].map((s) => String(s ?? "").trim()).filter(Boolean), said = (out.at(-1) ?? "").replace(/\s+/g, " ");
+    return no(said.length > 400 ? said.slice(0, 200) + " \u2026 " + said.slice(-200) : said || "exited " + r.code, out.length ? { output: outputTail(out.join("\n")) } : {});
+  } finally { if (tmp) rmSync(tmp, { recursive: true, force: true }); }
+}
+
+// A private clone keeps its branch in its own .git. Before any verdict on it, main takes a copy of that one ref, so the kernel,
+// the check and ship read its exact tip. A fetch only reads the clone's objects, and runs no hook of either repo. The branch
+// is wt/<slug> as ensureClone names it: the ledger's word never makes this overwrite main or any other ref. null when it
+// synced, or when the attempt has no clone (any more): main's copy is then the branch.
+const CLONE_BRANCH = /^wt\/[a-z0-9]+(-[a-z0-9]+)*$/;
+async function syncBranch(c, branch) {
+  const dir = c.attempt.worktree;
+  if (!dir || !isPrivateClone(dir)) return null;
+  if (!CLONE_BRANCH.test(branch ?? "")) return { ok: false, gate: "git", reason: "a clone's branch is wt/<slug>, not " + JSON.stringify(branch), branch };
+  const r = await Promise.resolve().then(() => c.exec(["git", ...SAFE_GIT, "-C", c.dir, "fetch", "-q", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--", dir, "+refs/heads/" + branch + ":refs/heads/" + branch])).catch((e) => ({ code: 127, stdout: "", stderr: String(e?.message ?? e) }));
+  return r.code === 0 ? null : { ok: false, gate: "git", reason: "fetching " + branch + " from " + dir + " failed: " + (oneLine(String(r.stderr || r.stdout || "")) || "exited " + r.code), branch };
 }
 
 // A gate refused the attempt. A gate its worker can satisfy goes back to that worker once, while its terminal lives: it has
@@ -545,7 +586,7 @@ export async function autoStatus({ file = DEFAULT_FILE, repo = null, env = proce
   const stateOf = (g) => { const t = byId.get(g.thread), alive = aliveOf(g); return !open.has(g) ? "verified" : g.held ? "held" : t.blocked_kind && unstartedL2(g) ? "parked" : t.blocked_kind ? "blocked" : ["delivered", "proven", "candidate", "running"].find((s) => alive.some((a) => a.status === s)) ?? (g.parked ? "parked" : t.needs.every(met) ? "ready" : "waiting"); };
   const repos = repo ? [repo] : [...new Set([...goals.map((g) => g.repo), ...[...autoState.repos].filter(([, r]) => r.paused || r.consecFailures).map(([r]) => r)])].sort();
   return Promise.all(repos.map(async (r) => {
-    const own = goals.filter((g) => g.repo === r), dir = own.some((g) => open.has(g)) ? await findCheckout({ repo: r, threads, env, exec }) : null, contract = dir ? await loadContract(dir, { ref: BASE, exec }) : null, state = autoState.repos.get(r) ?? { paused: null, consecFailures: 0 };
+    const own = goals.filter((g) => g.repo === r), dir = own.some((g) => open.has(g)) ? await findCheckout({ repo: r, threads, autoState, env, exec }) : null, contract = dir ? await loadContract(dir, { ref: BASE, exec }) : null, state = autoState.repos.get(r) ?? { paused: null, consecFailures: 0 };
     return {
       repo: r, stopped: stopReason(r, threads, autoState), ...state, contract, wip: own.filter((g) => open.has(g) && g.tier !== "L2" && !g.held && aliveOf(g).length).length, limit: config.wip,
       next: planReconcile({ threads, autoState, liveTerminals, wipLimit: config.wip, repo: r, config }),

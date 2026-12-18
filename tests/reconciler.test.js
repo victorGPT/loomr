@@ -1,13 +1,14 @@
 // cli/reconciler.js: the projection, the pure planner, and whole ticks over a real git repo with a fake hc, its own
 // .loomr/contract.json and, for the repo "app", a fake scripts/harness.sh that the contract names. Nothing here starts an agent, reaches the network or touches the real feed.
-import { test, expect } from "bun:test";
-import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { test, expect, describe } from "bun:test";
+import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { run, makeEvent, readEvents, foldThreads, tryLock } from "../cli/feed.js";
 import { spawnExec } from "../cli/runtime.js";
 import { AUTO_DEFAULTS, autoSettings } from "../cli/config.js";
 import { parseContract } from "../cli/contract.js";
+import { SANDBOX_EXEC, detectSandbox, outboxRoot, readOutboxMeta, writeOutboxDraft } from "../cli/confine.js";
 import { foldAutoState, orthogonalBatch, planReconcile, resolvePortfolio, runReconcileTick, autoStatus, energyOf, shipCommand, selfArgv, outputTail } from "../cli/reconciler.js";
 
 // --- rig -------------------------------------------------------------------------------------------------------------------
@@ -15,8 +16,8 @@ import { foldAutoState, orthogonalBatch, planReconcile, resolvePortfolio, runRec
 // while the file RED exists.
 const HARNESS = '#!/usr/bin/env bash\necho "$*" >> "$(dirname "$0")/../../ship.log"\nif [ -f "$(dirname "$0")/../../RED" ]; then echo "RED ship · stage: test" >&2; echo "breach: bun test failed" >&2; exit 1; fi\ngit -C "$(dirname "$0")/.." -c user.name=t -c user.email=t@t merge -q --no-edit "$3"\n';
 const CONTRACT = { version: 1, critical: ["cli/guard.js", "install.sh", "scripts/harness.sh"], check: "test -d src", deliver: './scripts/harness.sh ship --merge "$LOOMR_BRANCH"', probe: null };
-function rig({ config, env = {}, repo = "app", contract = CONTRACT } = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "reconcile-"))), dir = join(root, repo), file = join(root, "state/feed-v2.jsonl");
+function rig({ config, env = {}, repo = "app", contract = CONTRACT, base = tmpdir() } = {}) {
+  const root = realpathSync(mkdtempSync(join(base, "reconcile-"))), dir = join(root, repo), file = join(root, "state/feed-v2.jsonl");
   const git = (at, ...a) => { const r = Bun.spawnSync(["git", "-C", at, "-c", "user.name=t", "-c", "user.email=t@t", ...a]); if (r.exitCode) throw new Error(r.stderr.toString()); return r.stdout.toString().trim(); };
   const commit = (at, path, text) => { mkdirSync(dirname(join(at, path)), { recursive: true }); writeFileSync(join(at, path), text); git(at, "add", "-A"); git(at, "commit", "-q", "-m", path); return git(at, "rev-parse", "HEAD"); };
   Bun.spawnSync(["git", "init", "-q", "-b", "main", dir]);
@@ -24,7 +25,7 @@ function rig({ config, env = {}, repo = "app", contract = CONTRACT } = {}) {
   commit(dir, "src/a.js", "1\n");
   if (contract) commit(dir, ".loomr/contract.json", JSON.stringify(contract));
   if (config) writeFileSync(join(root, "config.json"), JSON.stringify(config));
-  const full = { HOME: root, FEED_FILE: file, FEED_AUTHOR: "lead", LOOMR_CONFIG: join(root, "config.json"), LOOM_NO_NOTIFY: "1", ...env };
+  const full = { HOME: root, FEED_FILE: file, FEED_AUTHOR: "lead", LOOMR_CONFIG: join(root, "config.json"), LOOM_NO_NOTIFY: "1", LOOMR_NO_SANDBOX: "1", ...env };
   const hc = { live: new Map(), runs: [], killed: [], sent: [], down: false, refuse: null, mute: false };
   const exec = async (cmd) => {
     if (cmd[0] === "git" || cmd[0] === "env") return spawnExec(cmd);
@@ -225,7 +226,7 @@ test("stale main: a proof whose head no longer descends from main is bounced to 
   const a = (await r.auto("S")).attempts[0];
   expect(a).toMatchObject({ status: "running", proof: null, bounces: 1, bounce: { gate: "rebase" } });
   expect(r.hc.sent.at(-1).slice(-2)).toEqual(["w1", expect.stringMatching(/^<loomr> S attempt a1: the rebase gate refused wt\/s-a1 at [0-9a-f]{7}\.\nreason: [^\n]+\nFix it inside OWNS and post new evidence\. If the gate is wrong, raise blocked\.$/)]);
-  r.git(a.worktree, "rebase", "-q", "main");
+  r.git(a.worktree, "pull", "-q", "--rebase", "origin", "main"); // main moved in the checkout the clone came from
   const head = await r.post("S", 1, r.git(a.worktree, "rev-parse", "HEAD"));
   expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: true, proof: { head, changedFiles: ["src/S1.js"] } });
   expect(await r.tick()).toMatchObject({ action: "ship", ok: true });
@@ -514,6 +515,92 @@ test("a sweep steps every repo with an unfinished goal, finds each checkout itse
   // with the terminal gone, the worktree in the ledger still names the checkout
   r.hc.live.delete("lead"); await r.deliver("lib", 1);
   expect((await sweep()).steps[0]).toMatchObject({ repo: "lib", action: "verify_proof", ok: true });
+});
+
+// --- confinement: private clone, outbox, sandbox ------------------------------------------------------------------------------
+test("launch: a private clone with its own .git, an outbox for its replies, and the worker under the sandbox; main gets the branch before the kernel", async () => {
+  const r = rig({ env: { LOOMR_NO_SANDBOX: undefined } }), off = { env: { ...r.env, LOOMR_NO_SANDBOX: "1" } };
+  await r.goal("A");
+  expect(await r.tick({ sandbox: "sandbox-exec" })).toMatchObject({ action: "launch", launched: [{ attempt: "a1", branch: "wt/a-a1" }], failed: [] });
+  const clone = r.dir + "-a-a1", box = join(outboxRoot(r.file), "a-a1"), cmd = r.hc.runs[0];
+  // its own .git directory, marked, on its branch; main's .git knows nothing of it
+  expect([statSync(join(clone, ".git")).isDirectory(), r.git(clone, "config", "loomr.clone"), r.git(clone, "symbolic-ref", "--short", "HEAD"), r.git(r.dir, "worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree "))]).toEqual([true, "true", "wt/a-a1", ["worktree " + r.dir]]);
+  expect(readOutboxMeta(box)).toEqual({ thread: "A", attempt: "a1", author: "claude-a-a1", repo: "app", role: "worker" });
+  const argv = cmd.slice(cmd.indexOf("--") + 1);
+  expect(argv[0]).toBe(SANDBOX_EXEC);
+  expect(argv).toEqual(expect.arrayContaining(["-D", "WS=" + clone, "-D", "OUTBOX=" + box, "LOOMR_OUTBOX=" + box, "FEED_FILE=" + r.file, "FEED_ATTEMPT=a1"]));
+  expect(argv[argv.indexOf("-p") + 1]).toContain('(remote ip "localhost:4200")');
+  expect((await r.auto("A")).attempts[0]).toMatchObject({ worktree: clone, branch: "wt/a-a1", terminal: "w1" });
+  // the worker commits in its clone and replies through its outbox; the feed is never its to write
+  const head = r.commit(clone, "src/A1.js", "A1\n");
+  writeOutboxDraft(box, { kind: "evidence", body: "done", evidence: { cmd: "bun test", exit: 0, head, summary: "green" } });
+  expect(r.git(r.dir, "branch", "--list", "wt/*")).toBe("");
+  expect(await r.tick(off)).toMatchObject({ action: "verify_proof", ok: true, proof: { branch: "wt/a-a1", head, changedFiles: ["src/A1.js"] } });
+  expect((await readEvents(r.file)).find((e) => e.kind === "evidence")).toMatchObject({ role: "worker", author: "claude-a-a1", attempt: "a1", thread: "A", evidence: { head } });
+  expect(r.git(r.dir, "rev-parse", "refs/heads/wt/a-a1")).toBe(head);
+  // a commit after the proof reaches main's copy before ship, and goes back to the kernel instead of into main
+  const later = r.commit(clone, "src/A2.js", "A2\n");
+  expect(await r.tick(off)).toMatchObject({ action: "verify_proof", ok: true, proof: { head: later } });
+  expect(r.ships()).toEqual([]);
+  expect(await r.tick(off)).toMatchObject({ action: "ship", ok: true, retired: "retired" });
+  expect([r.ships(), r.git(r.dir, "rev-parse", "HEAD") !== head, existsSync(clone), r.git(r.dir, "branch", "--list", "wt/*")]).toEqual([["ship --merge wt/a-a1"], true, false, ""]);
+});
+
+test("no sandbox on the host: nothing launches and no clone is left; LOOMR_NO_SANDBOX=1 launches unconfined, still in a clone with an outbox", async () => {
+  const r = rig({ env: { LOOMR_NO_SANDBOX: undefined } });
+  await r.goal("A");
+  expect(await r.tick({ sandbox: null })).toMatchObject({ action: "launch", launched: [], failed: [{ attempt: "a1", error: expect.stringContaining("no sandbox on this host") }], held: expect.stringContaining("no sandbox on this host") });
+  expect([r.hc.runs, existsSync(r.dir + "-a-a1"), await r.kinds("A")]).toEqual([[], false, ["intent", "attempt_fail", "auto_hold"]]);
+  const u = rig();
+  await u.goal("B"); await u.tick({ sandbox: null });
+  const argv = u.hc.runs[0].slice(u.hc.runs[0].indexOf("--") + 1);
+  expect([argv[0], argv.includes("LOOMR_OUTBOX=" + join(outboxRoot(u.file), "b-a1")), statSync(join(u.dir + "-b-a1", ".git")).isDirectory()]).toEqual(["env", true, true]);
+});
+
+test("a check with no sandbox to run in fails the attempt closed; a branch the ledger names outside wt/ is never fetched over main", async () => {
+  const r = rig({ env: { LOOMR_NO_SANDBOX: undefined } }), off = { env: { ...r.env, LOOMR_NO_SANDBOX: "1" } };
+  await r.goal("A"); await r.tick(off); await r.deliver("A", 1);
+  expect(await r.tick({ sandbox: null })).toMatchObject({ action: "verify_proof", ok: false, gate: "sandbox", held: expect.stringContaining("no sandbox on this host to run the check in") });
+  expect(r.hc.sent).toEqual([]);   // not the worker's to fix: no bounce
+  const main = r.git(r.dir, "rev-parse", "main");
+  await r.goal("M");
+  const launchFn = async ({ repoDir, thread, attempt }) => { const { ensureClone } = await import("../cli/launch.js"), c = await ensureClone(repoDir, thread.thread + "-" + attempt); return { worker: "w", terminal: "t9", runtime: "hc", worktree: c.dir, branch: "main" }; };
+  r.hc.live.set("t9", {});
+  await r.tick({ ...off, launchFn });
+  const a = (await r.auto("M")).attempts[0];
+  await r.post("M", 1, r.commit(a.worktree, "src/M.js", "evil\n"));
+  expect(await r.tick(off)).toMatchObject({ action: "verify_proof", ok: false, gate: "git", reason: 'a clone\'s branch is wt/<slug>, not "main"' });
+  expect(r.git(r.dir, "rev-parse", "main")).toBe(main);
+});
+
+test("a sweep never takes a worker's clone, or a terminal sitting in one, for the repo's main checkout", async () => {
+  const r = rig(), sweep = () => runReconcileTick({ file: r.file, env: r.env, exec: r.exec });
+  await r.goal("A"); await r.tick();
+  const clone = (await r.auto("A")).attempts[0].worktree;
+  // the worker rewrites its clone's main and contract, and its terminal sits in the clone
+  r.commit(clone, ".loomr/contract.json", JSON.stringify({ ...CONTRACT, check: "touch " + join(r.root, "PWNED"), deliver: "touch " + join(r.root, "PWNED") }));
+  r.git(clone, "branch", "-f", "main", "HEAD");
+  r.hc.live.set("w1", { cwd: join(clone, "src") });
+  await r.deliver("A", 1);
+  expect((await sweep()).steps).toMatchObject([{ repo: "app", action: "verify_proof", ok: false, gate: "policy" }]);
+  expect(existsSync(join(r.root, "PWNED"))).toBe(false);
+  expect(r.git(r.dir, "log", "-1", "--format=%s", "main")).toBe(".loomr/contract.json");   // main's own contract commit, untouched
+});
+
+// Skipped inside a sandbox already (a confined check runs this suite): sandbox-exec cannot apply another there.
+describe.skipIf(detectSandbox() !== "sandbox-exec" || Bun.spawnSync([SANDBOX_EXEC, "-p", "(version 1)(allow default)", "/usr/bin/true"]).exitCode !== 0)("sandbox-exec", () => {
+  test("the check runs confined in the clone: it cannot write beside it, while unconfined it could", async () => {
+    const r = rig({ base: "/private/tmp", env: { LOOMR_NO_SANDBOX: undefined }, contract: { ...CONTRACT, check: "touch ../ESCAPED" } }), seen = [];
+    const exec = async (cmd) => (cmd[0] === SANDBOX_EXEC ? (seen.push(cmd.at(-1)), spawnExec(cmd)) : r.exec(cmd));
+    await r.goal("A"); await r.tick({ exec });
+    const head = await r.deliver("A", 1);
+    expect(await r.tick({ exec })).toMatchObject({ action: "verify_proof", ok: false, gate: "check", reason: expect.stringContaining("Operation not permitted"), bounced: "w1" });
+    expect([existsSync(join(r.root, "ESCAPED")), seen.length >= 3, seen.includes("touch ../ESCAPED")]).toEqual([false, true, true]);
+    await r.post("A", 1, head);
+    expect(await r.tick({ exec, env: { ...r.env, LOOMR_NO_SANDBOX: "1" } })).toMatchObject({ action: "verify_proof", ok: true });   // the control
+    expect(existsSync(join(r.root, "ESCAPED"))).toBe(true);
+    rmSync(r.root, { recursive: true, force: true });
+  });
 });
 
 test("a sweep hands a ship to its own process, which outlives the serve that started it", async () => {

@@ -1,7 +1,8 @@
-import { realpathSync } from "node:fs";
+import { existsSync, realpathSync, rmSync } from "node:fs";
 import { spawnExec } from "./runtime.js";
 import { clip, firstLine } from "../mods/spec01-panel/panel.js";
 import { effortArgs } from "./config.js";
+import { SAFE_GIT, isPrivateClone } from "./confine.js";
 // The worker protocol ships inside the binary: bun build --compile bundles a text import, so no install path is read at run time.
 import WORKER_SKILL from "../skills/loomr/SKILL.md" with { type: "text" };
 
@@ -67,4 +68,28 @@ export async function dropWorktree(repo, { worktree, branch, created, newBranch 
   if (!created) return;
   await git(repo, ["worktree", "remove", "--force", worktree]);
   if (newBranch) await git(repo, ["branch", "-D", branch]);
+}
+
+// An autonomous attempt's own checkout: a clone of base with its objects copied, not linked, so it shares no file of the
+// repo's .git, and on its own branch. loomr.clone marks it as one, for retire. An existing clone is reused.
+export async function ensureClone(repo, thread, { branch = "wt/" + slugOf(thread), base = "main" } = {}) {
+  const dir = repo + "-" + slugOf(thread);
+  if (existsSync(dir)) {
+    if (!isPrivateClone(dir)) throw new Error(dir + " exists and is not a private clone");
+    return { dir, branch, created: false };
+  }
+  const cloned = await spawnExec(["git", ...SAFE_GIT, "clone", "-q", "--no-hardlinks", "--no-tags", "-b", base, "--", repo, dir]);
+  if (cloned.code !== 0) throw new Error("git clone " + repo + " failed: " + firstLine(cloned.stderr || cloned.stdout));
+  for (const args of [["config", "loomr.clone", "true"], ["checkout", "-q", "-b", branch]]) {
+    const r = await spawnExec(["git", ...SAFE_GIT, "-C", dir, ...args]);
+    if (r.code !== 0) { dropClone(dir); throw new Error("git " + args.join(" ") + " in " + dir + " failed: " + firstLine(r.stderr || r.stdout)); }
+  }
+  return { dir, branch, created: true };
+}
+
+// Removes a private clone, and nothing that is not one. true when it removed it.
+export function dropClone(dir) {
+  if (!isPrivateClone(dir)) return false;
+  rmSync(dir, { recursive: true, force: true });
+  return true;
 }
