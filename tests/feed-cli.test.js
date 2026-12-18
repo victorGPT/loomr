@@ -503,7 +503,7 @@ test("dispatch --launch builds a wt/<slug> worktree beside the repo, starts the 
   expect(argv.slice(0, 7)).toEqual(["env", "FEED_FILE=" + file, "FEED_THREAD=SHIP-IT", "FEED_AUTHOR=claude-ship-it", "claude", "--model", "opus"]);
   expect(argv[7]).toContain("loomr show SHIP-IT");
   expect(argv[7]).toContain("You own the implementation. Aim for the best first-principles solution without legacy baggage or compat shims inside your OWNS. Raise `blocked` only for an irreversible action or conflicting requirements.");
-  expect(argv[7].match(/irreversible/g)).toHaveLength(1);
+  expect(argv[7].match(/You own the implementation/g)).toHaveLength(1);
   expect(argv[7]).not.toMatch(/red line/i);
   expect(argv[7]).toContain("tests green");
   const dispatch = (await readEvents(file)).at(-1);
@@ -1386,10 +1386,11 @@ test("closes keep no side ledger: verify, withdraw, supersede and prune create n
 test("skills: both SKILL.md stay short, share the launch prompt's axis verbatim, carry the deliverable, exception, routing, low-water and --url rules, and name no model ID", async () => {
   const { firstPrompt } = await import("../cli/launch.js");
   const read = (n) => readFileSync(join(import.meta.dir, "../skills", n, "SKILL.md"), "utf8");
-  const orch = read("lead"), worker = read("loomr"), axis = firstPrompt("T", "").split("\n")[1];
+  const orch = read("lead"), worker = read("loomr"), axis = worker.split("\n").find((l) => l.startsWith("> "));
   expect(orch.trimEnd().split("\n").length).toBeLessThanOrEqual(32);
   expect(worker.trimEnd().split("\n").length).toBeLessThanOrEqual(24);
-  for (const s of [orch, worker]) expect(s).toContain("> " + axis);
+  expect(orch).toContain(axis);
+  expect(firstPrompt("T", "")).toContain(axis);
   for (const k of ["Own boundaries", "Mission Command", "Management by Exception", "Reversible decisions", "experiment", "taste preferences", "event-sourced `decision`", "deliverable a human cares about", "Artifact-centric", "--parent", "Route by capability", "Reconcile `IDLE`", "withdraw", "user's pick always wins", "Progressive disclosure", "/compact", "low water", "`HEAD`-bound attestation", "2-round verification circuit breaker"]) expect(orch).toContain(k);
   expect(orch.split("\n").find((l) => l.startsWith("1. "))).toMatch(/hard boundaries.*disjoint `OWNS` \/ `MUST NOT TOUCH`/);
   // A decision made in Chat lands in the feed, or the blocked card would stay in every Inbox.
@@ -1505,11 +1506,29 @@ test("relatedThreads: same-repo parent, then needs, then verified/evidenced sibl
   expect(relatedThreads(T("LONE", { needs: ["NOPE"] }), [T("A", { verified: true }), T("LONE")])).toEqual([]);
 });
 
+test("firstPrompt: every launched worker gets the body of skills/loomr/SKILL.md, which stays manual-load, and no frontmatter leaks", async () => {
+  const { firstPrompt, WORKER_PROTOCOL } = await import("../cli/launch.js");
+  const skill = readFileSync(join(import.meta.dir, "../skills/loomr/SKILL.md"), "utf8");
+  const front = skill.match(/^---\n([\s\S]*?)\n---\n/);
+  expect(front[1].split("\n")).toContain("disable-model-invocation: true"); // normal sessions never auto-load it, so the launch prompt is its only carrier
+  expect(WORKER_PROTOCOL).toBe(skill.slice(front[0].length).trim());
+  const p = firstPrompt("T", "x", [{ rel: "parent", thread: "P", title: "Parent", status: "OPEN" }], [{ text: "tried X" }]);
+  expect(p).toContain(WORKER_PROTOCOL);
+  for (const k of ["Golden Path", "Drift & Stop-the-line", "Contract Ratcheting", "Contract Pruning", "OWNS", "Open no side threads"]) expect(p).toContain(k);
+  expect(p).not.toMatch(/disable-model-invocation|^---$|^name: loomr$/m);
+  const lines = p.split("\n");
+  expect(lines[0]).toBe("You are the worker for thread T. Note: x");
+  expect(lines[1]).toStartWith("Run loomr show T first:");
+  expect(lines[1]).toContain("harness-friction --tool");
+  expect(p.split("\n").filter((l) => l.startsWith("> You own the implementation")).length).toBe(1); // the axis comes once, from the skill
+  expect(p).toEndWith("Related threads (loomr show <ID> as needed):\n- [parent] P: Parent\nDead ends (do NOT retry these failed paths):\n- tried X");
+});
+
 test("firstPrompt: no related threads keeps the prompt byte-identical; related ones append door numbers only, never bodies", async () => {
-  const { firstPrompt } = await import("../cli/launch.js");
+  const { firstPrompt, WORKER_PROTOCOL } = await import("../cli/launch.js");
   const base = firstPrompt("T", "x");
   expect(firstPrompt("T", "x", [])).toBe(base);
-  expect(base.split("\n")).toHaveLength(3);
+  expect(base.split("\n")).toHaveLength(2 + WORKER_PROTOCOL.split("\n").length);
   const withRel = firstPrompt("T", "x", [{ rel: "parent", thread: "P", title: "Parent work", status: "OPEN" }, { rel: "needs", thread: "N", title: "Need", status: "VERIFIED:a" }, { rel: "sibling", thread: "S", title: "Sib", status: "STALE" }]);
   expect(withRel).toBe(base + "\nRelated threads (loomr show <ID> as needed):\n- [parent] P: Parent work\n- [needs] N: Need\n- [sibling] S: Sib");
 });

@@ -1,6 +1,8 @@
 import { realpathSync } from "node:fs";
 import { spawnExec } from "./runtime.js";
 import { clip, firstLine } from "../mods/spec01-panel/panel.js";
+// The worker protocol ships inside the binary: bun build --compile bundles a text import, so no install path is read at run time.
+import WORKER_SKILL from "../skills/loomr/SKILL.md" with { type: "text" };
 
 export const AGENTS = {
   claude: (model, prompt) => ["claude", ...(model ? ["--model", model] : []), prompt],
@@ -13,6 +15,8 @@ export const AGENTS = {
   pi: (model, prompt) => ["pi", ...(model ? ["--model", model] : []), "--approve", prompt],
 };
 export const DEFAULT_ACCEPT = "Post evidence for each acceptance criterion in the thread.";
+// skills/loomr/SKILL.md is manual-load (disable-model-invocation), so every launched worker gets its body here instead, whatever the engine.
+export const WORKER_PROTOCOL = WORKER_SKILL.replace(/^---\n[\s\S]*?\n---\n/, "").trim();
 export const slugOf = (thread) => thread.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "thread";
 export const nameOf = (thread) => slugOf(thread).slice(0, 32).replace(/-+$/, "");
 // Same-repo door numbers for a new worker: parent, then needs, then verified-or-evidenced siblings (newest first). No bodies, no cross-repo, no retired threads.
@@ -34,8 +38,8 @@ export const relatedLines = (related) => related.length ? ["Related threads (loo
 export const deadEndLines = (deadEnds) => deadEnds.length ? ["Dead ends (do NOT retry these failed paths):", ...deadEnds.slice(-5).map((d) => "- " + clip(d.text, 500))] : [];
 export const firstPrompt = (thread, accept, related = [], deadEnds = []) => [
   "You are the worker for thread " + thread + "." + (accept && accept !== DEFAULT_ACCEPT ? " Note: " + accept : ""),
-  "You own the implementation. Aim for the best first-principles solution without legacy baggage or compat shims inside your OWNS. Raise `blocked` only for an irreversible action or conflicting requirements.",
   "Run loomr show " + thread + " first: its intent and latest decision are the only requirements. Progress: loomr reply " + thread + " --kind progress. Evidence: loomr reply " + thread + " --kind evidence --cmd <command> --exit <code> --head <commit>. Decision needed: loomr reply " + thread + " --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A>. Non-blocking environment or tool fault: log it with harness-friction --tool <name> \"<symptom>\" and keep going.",
+  WORKER_PROTOCOL,
   ...relatedLines(related),
   ...deadEndLines(deadEnds),
 ].join("\n");

@@ -17,7 +17,7 @@ export const DEFAULT_CLOSURES = {
 // the server in its own process, so a change to any module they load can break it. tests/cache.test.js walks its imports.
 export const ACTION_CLOSURES = {
   ...DEFAULT_CLOSURES,
-  "web-smoke": ["web/", "cli/", "mods/", "tests/fake-agent.js", "scripts/harness.sh", "package.json", "bunfig.toml", ".loomr/contract.json"],
+  "web-smoke": ["web/", "cli/", "mods/", "skills/loomr/SKILL.md", "tests/fake-agent.js", "scripts/harness.sh", "package.json", "bunfig.toml", ".loomr/contract.json"],
 };
 
 // A pattern is a path, a folder (with or without its slash: a pattern that covers nothing would hide an input), or a glob
