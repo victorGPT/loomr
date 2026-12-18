@@ -3,7 +3,8 @@ import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync,
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { run } from "../cli/feed.js";
-import { installPi, hook, verdict, bashTargets, bareHcSend, install, asksHuman, asksToContinue, pseudoPromptVerdict, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, PIPELINE_REASON, STOP_REASON, isOrchestrator, preToolUse, installAgent, uninstall, AGENT_HOOKS, customNames, guardedTerminals, markerOf, nameTerminal, HOOK_MATCHER, BRIEF_MATCHER } from "../cli/guard.js";
+import { installPi, hook, verdict, bashTargets, bareHcSend, install, asksHuman, asksToContinue, pseudoPromptVerdict, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, PIPELINE_REASON, STOP_REASON, isOrchestrator, preToolUse, stopGate, evidenceReason, WAITING_REASON, EVIDENCE_WINDOW_MS, BREAKER_FILE, installAgent, uninstall, AGENT_HOOKS, customNames, guardedTerminals, markerOf, nameTerminal, HOOK_MATCHER, BRIEF_MATCHER } from "../cli/guard.js";
+import { checkWaitingForHuman, WAITING_QUESTION } from "../cli/decide.js";
 
 const box = () => {
   const home = mkdtempSync(join(tmpdir(), "guard-home-"));
@@ -293,6 +294,166 @@ test("stop: the plan is the one of the lead's own repo; with no autonomous goal 
   expect(await from(other, "B is verified. Ready for step C.")).toBeNull();
   writeFileSync(markerOf(p.b.feed, "S1"), JSON.stringify({ repo: "proj", terminal: null, cwd: other })); // loomr lead records the repo
   expect(await from(other, continues[0])).toBe(PIPELINE_REASON);
+});
+
+// The momentum gate. The lead of repo "proj" (b.repo's name) with one thread T1; its decision model is a stub that counts calls.
+const SOFT_WAIT = "保持待命，等待你的明确指令再动。";
+const WAIT_ON_WORKERS = "C is dispatched to a worker; CI is running and I will verify it when the evidence lands.";
+const model = (answer) => {
+  const calls = [];
+  const fetch = async (url, init) => {
+    calls.push({ url, body: JSON.parse(init.body) });
+    if (answer === "error") throw new Error("connection refused");
+    if (answer === "hang") return new Promise(() => {});
+    if (answer === "500") return new Response("down", { status: 500 });
+    return Response.json({ answers: { waiting: { type: "noul", noul: answer ? 0.93 : 0.04, confidence: 0.9 } } });
+  };
+  return { calls, fetch };
+};
+async function momentum() {
+  const b = box(), env = { HOME: b.home, LOOMR_DECISION_PROVIDER: "jev-omni", JEV_OMNI_BASE_URL: "http://decide.test/v1" };
+  await cli(b, ["guard", "on", "--session", "S1"]);
+  await cli(b, ["post", "--repo", "proj", "--title", "T", "--thread", "T1"]);
+  const gate = async (msg, m, now = Date.now(), opts = {}) => {
+    const v = await stopGate(stop(b, msg), b.feed, opts.env ?? env, now, null, { fetch: m.fetch, ...opts });
+    return v && [v.layer, v.allow];
+  };
+  const evidence = (head, t = "T1") => cli(b, ["reply", t, "--kind", "evidence", "--role", "worker", "--cmd", "t", "--exit", "0", "--head", head, "done"]);
+  const verify = (head, extra = {}) => cli(b, ["verify", "--repo", "proj", "--head", head, "--cmd", "t", "--exit", "0"], "", extra);
+  return { b, env, gate, evidence, verify, cli: (...a) => cli(b, a) };
+}
+
+test("checkWaitingForHuman: one noul question on the message's tail; null when the model is off, the text empty or the call fails", async () => {
+  const env = { LOOMR_DECISION_PROVIDER: "jev-omni", JEV_OMNI_BASE_URL: "http://decide.test/v1" };
+  const yes = model(true), no = model(false);
+  expect(await checkWaitingForHuman(SOFT_WAIT, { env, fetchImpl: yes.fetch })).toEqual({ waiting: true });
+  expect(await checkWaitingForHuman(WAIT_ON_WORKERS, { env, fetchImpl: no.fetch })).toEqual({ waiting: false });
+  expect(yes.calls[0].url).toBe("http://decide.test/v1/decisions");
+  expect(yes.calls[0].body.questions).toEqual({ waiting: WAITING_QUESTION });
+  expect(yes.calls[0].body.input).toBe(SOFT_WAIT);
+  await checkWaitingForHuman("x".repeat(9000) + " " + SOFT_WAIT, { env, fetchImpl: yes.fetch });
+  expect(yes.calls[1].body.input.length).toBe(4000);
+  expect(yes.calls[1].body.input.endsWith(SOFT_WAIT)).toBe(true);
+  expect(await checkWaitingForHuman(SOFT_WAIT, { env: {}, fetchImpl: yes.fetch })).toBeNull();
+  expect(await checkWaitingForHuman("  ", { env, fetchImpl: yes.fetch })).toBeNull();
+  expect(yes.calls.length).toBe(2);
+  for (const a of ["error", "500"]) expect(await checkWaitingForHuman(SOFT_WAIT, { env, fetchImpl: model(a).fetch })).toBeNull();
+  expect(await checkWaitingForHuman(SOFT_WAIT, { env, fetchImpl: model("hang").fetch, timeoutMs: 30 })).toBeNull();
+});
+
+test("momentum S5: fresh unanswered worker evidence on the lead's repo blocks at L1, before any decision model call", async () => {
+  const p = await momentum(), m = model(true);
+  await p.evidence("a".repeat(40));
+  for (const msg of [SOFT_WAIT, "Done: merged, CI green.", ""]) expect([msg, await p.gate(msg, m)]).toEqual([msg, ["L1_STRUCTURE", false]]);
+  expect(m.calls.length).toBe(0);
+  const v = await stopVerdict(stop(p.b, "ok"), p.b.feed, p.env, Date.now(), null, { fetch: m.fetch });
+  expect(v).toEqual({ reason: evidenceReason(["T1"]), agy: false, layer: "L1_STRUCTURE" });
+  const r = await cli(p.b, ["guard", "stop"], stop(p.b, "Done."));
+  expect([r.code, r.err]).toEqual([2, evidenceReason(["T1"])]);
+  expect(r.err).toContain("loomr verify");
+  expect(await stopGate(JSON.stringify({ conversationId: "S1", cwd: p.b.repo }), p.b.feed, p.env, Date.now(), "agy")).toMatchObject({ layer: "L1_STRUCTURE", agy: true });
+  expect((await cli(p.b, ["guard", "stop"], stop(p.b, "Done.", { stop_hook_active: true }))).code).toBe(0); // one nudge, no loop
+  expect(await p.gate("Done.", m, Date.now() + EVIDENCE_WINDOW_MS + 60_000)).toEqual(["PURE_CHAT", true]); // ancient history
+});
+
+test("momentum L1: a verify naming the head, a lead's rework reply or decision, a new dispatch or a blocked card answers evidence; other repos, retired threads and autonomous goals never owe", async () => {
+  const m = model(false);
+  const verified = await momentum();
+  await verified.evidence("a".repeat(40));
+  await verified.verify("b".repeat(40)); // another head answers nothing
+  expect(await verified.gate("Done.", m)).toEqual(["L1_STRUCTURE", false]);
+  await verified.verify("a".repeat(40));
+  expect((await verified.gate("Done.", m))[0]).not.toBe("L1_STRUCTURE");
+  await verified.evidence("c".repeat(40)); // a newer delivery owes again
+  expect(await verified.gate("Done.", m)).toEqual(["L1_STRUCTURE", false]);
+  for (const answer of [["reply", "T1", "--kind", "reply", "--role", "lead", "redo the migration"], ["reply", "T1", "--kind", "decision", "--role", "human", "B"], ["dispatch", "T1", "--worker", "w", "--terminal", "w2", "--accept", "go"], ["reply", "T1", "--kind", "blocked", "--blocked-kind", "needs_input", "which db?"]]) {
+    const p = await momentum();
+    await p.evidence("a".repeat(40));
+    await p.cli(...answer);
+    expect([answer[0], (await p.gate("Done.", m))[0]]).not.toEqual([answer[0], "L1_STRUCTURE"]);
+  }
+  const p = await momentum();
+  await p.evidence("a".repeat(40));
+  await p.cli("reply", "T1", "--kind", "progress", "--role", "lead", "looking"); // a note answers nothing
+  expect(await p.gate("Done.", m)).toEqual(["L1_STRUCTURE", false]);
+  await p.cli("withdraw", "T1", "dropped");
+  expect((await p.gate("Done.", m))[0]).not.toBe("L1_STRUCTURE");
+  await p.cli("post", "--repo", "elsewhere", "--title", "X", "--thread", "X1");
+  await p.evidence("d".repeat(40), "X1");
+  await p.cli("post", "--repo", "proj", "--title", "G", "--thread", "G1", "--tier", "L0", "--owns", "src/");
+  await p.evidence("e".repeat(40), "G1"); // the reconciler takes an autonomous goal's evidence
+  expect((await p.gate("Done.", m))[0]).not.toBe("L1_STRUCTURE");
+});
+
+test("momentum S1 + S6: a declarative soft wait after a recent verify, with no Inbox card, blocks once at L2; the same ledger cursor then lets it stop", async () => {
+  const p = await momentum(), m = model(true);
+  await p.evidence("a".repeat(40));
+  await p.verify("a".repeat(40));
+  expect(asksHuman(SOFT_WAIT) || asksToContinue(SOFT_WAIT)).toBe(false); // no keyword catches it
+  expect(await p.gate(SOFT_WAIT, m)).toEqual(["L2_SEMANTIC", false]);
+  expect(m.calls.length).toBe(1);
+  expect(m.calls[0].body.input).toBe(SOFT_WAIT);
+  const v = await stopVerdict(stop(p.b, SOFT_WAIT), p.b.feed, p.env, Date.now(), null, { fetch: model(true).fetch });
+  expect(v).toBeNull(); // the breaker already holds this cursor
+  const breaker = JSON.parse(readFileSync(join(dirname(p.b.feed), BREAKER_FILE), "utf8"));
+  expect(Object.keys(breaker)).toEqual(["proj@t1"]);
+  expect(await p.gate(SOFT_WAIT, m)).toEqual(["CIRCUIT_BREAKER", true]);
+  expect(m.calls.length).toBe(1);
+  await p.cli("reply", "T1", "--kind", "progress", "--role", "lead", "still here"); // the ledger moved: L2 may ask again, once
+  expect(await p.gate(SOFT_WAIT, m)).toEqual(["L2_SEMANTIC", false]);
+  expect(await p.gate(SOFT_WAIT, m)).toEqual(["CIRCUIT_BREAKER", true]);
+  expect(m.calls.length).toBe(2);
+  const q = await momentum();
+  await q.verify("a".repeat(40));
+  const r = await stopVerdict(stop(q.b, SOFT_WAIT), q.b.feed, q.env, Date.now(), null, { fetch: model(true).fetch });
+  expect(r).toEqual({ reason: WAITING_REASON, agy: false, layer: "L2_SEMANTIC" });
+  expect(WAITING_REASON).toContain("--kind blocked");
+});
+
+test("momentum S2: an open blocked card on the lead's repo lets it stop, however old, with no model call", async () => {
+  const p = await momentum(), m = model(true);
+  await p.verify("a".repeat(40));
+  await p.cli("reply", "T1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "A", "--option", "B", "--recommend", "A", "drop the table?");
+  expect(await p.gate(SOFT_WAIT, m)).toEqual(["INBOX_PRESENT", true]);
+  expect(await p.gate(SOFT_WAIT, m, Date.now() + 11 * 60 * 1000)).toEqual(["INBOX_PRESENT", true]);
+  expect(m.calls.length).toBe(0);
+  await p.cli("reply", "T1", "--kind", "decision", "--role", "human", "A"); // answered: the card is gone
+  expect(await p.gate(SOFT_WAIT, m)).toEqual(["L2_SEMANTIC", false]);
+});
+
+test("momentum S3: talk with no recent state change by this lead passes at 0 ms with no model call", async () => {
+  const m = model(true);
+  const quiet = await momentum();
+  expect(await quiet.gate(SOFT_WAIT, m, Date.now() + 11 * 60 * 1000)).toEqual(["PURE_CHAT", true]); // its post is old
+  const fresh = box();
+  await cli(fresh, ["guard", "on", "--session", "S1"]);
+  expect((await stopGate(stop(fresh, "The fold is a reduce over the log."), fresh.feed, {}, Date.now(), null, { fetch: m.fetch })).layer).toBe("PURE_CHAT");
+  const other = box();
+  await cli(other, ["guard", "on", "--session", "S1"]);
+  await cli(other, ["post", "--repo", "proj", "--title", "T", "--thread", "T1"], "", { FEED_TERMINAL: "t2" }); // another lead's work
+  await cli(other, ["verify", "--repo", "proj", "--head", "a".repeat(40), "--cmd", "t", "--exit", "0"], "", { FEED_TERMINAL: "t2" });
+  await cli(other, ["reply", "T1", "--kind", "progress", "--role", "lead", "note"]); // this lead's note is no transition
+  expect((await stopGate(stop(other, SOFT_WAIT), other.feed, {}, Date.now(), null, { fetch: m.fetch })).layer).toBe("PURE_CHAT");
+  expect(m.calls.length).toBe(0);
+});
+
+test("momentum S4: waiting on live workers, as the model reads it, lets the lead stop", async () => {
+  const p = await momentum(), m = model(false);
+  await p.cli("dispatch", "T1", "--worker", "w", "--terminal", "w1", "--accept", "go");
+  expect(await p.gate(WAIT_ON_WORKERS, m)).toEqual(["L2_CLEAR", true]);
+  expect(m.calls.length).toBe(1);
+  expect(existsSync(join(dirname(p.b.feed), BREAKER_FILE))).toBe(false);
+});
+
+test("momentum S7: no decision model, a timeout, an error or a bad status fails open", async () => {
+  const p = await momentum();
+  await p.verify("a".repeat(40));
+  expect(await p.gate(SOFT_WAIT, model(true), Date.now(), { env: { HOME: p.b.home } })).toEqual(["FAIL_OPEN", true]);
+  expect(await p.gate(SOFT_WAIT, model("hang"), Date.now(), { timeoutMs: 30 })).toEqual(["FAIL_OPEN", true]);
+  expect(await p.gate(SOFT_WAIT, model("error"))).toEqual(["FAIL_OPEN", true]);
+  expect(await p.gate(SOFT_WAIT, model("500"))).toEqual(["FAIL_OPEN", true]);
+  expect((await cli(p.b, ["guard", "stop"], stop(p.b, SOFT_WAIT))).code).toBe(0); // the CLI with no model configured
+  expect(existsSync(join(dirname(p.b.feed), BREAKER_FILE))).toBe(false);
 });
 
 // The hook runs before every tool call, so it must stay fast: 15 ms, held by LOOMR_BENCH=1 bun test tests/guard.test.js on an

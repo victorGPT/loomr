@@ -188,6 +188,28 @@ export async function decide({ input, questions }, { env = {}, settings = decisi
   } finally { clearTimeout(timer); }
 }
 
+// The Stop guard's one question: is a lead halting its work until a human answers? Its last message is the input,
+// its tail when long, since a wait is said last.
+export const WAITING_TIMEOUT_MS = 4000;
+const WAITING_INPUT = 4000;
+export const WAITING_QUESTION = {
+  type: "noul",
+  instructions: "The input is the last chat message a lead agent wrote as it ended its turn; the lead runs a software pipeline of worker agents. " +
+    "Is the lead halting the workflow until a human approves, permits or decides something before it acts? Count soft, declarative wording in any " +
+    "language (such as 'holding until you confirm' or 'standing by for your explicit go-ahead'), not only direct questions.",
+  criteria: {
+    true_description: "The lead stops and waits for a human's approval, permission or decision before it acts",
+    false_description: "Anything else: an answer to a question, a progress or completion report, or waiting on live workers, CI or another process",
+  },
+};
+// {waiting: boolean}, or null when no decision model answered (off, no input, timeout, error): the caller lets the lead stop.
+export async function checkWaitingForHuman(said, { env = {}, settings = decisionSettings(env), timeoutMs = WAITING_TIMEOUT_MS, fetchImpl = globalThis.fetch } = {}) {
+  const input = typeof said === "string" ? said.trim().slice(-WAITING_INPUT) : "";
+  if (!settings.active || !input) return null;
+  const r = await decide({ input, questions: { waiting: WAITING_QUESTION } }, { env, settings, fetch: fetchImpl, timeoutMs });
+  return r.ok ? { waiting: r.answers.waiting.value } : null;
+}
+
 // What the router and the tier classifier show the model about a task.
 const taskInput = ({ title, body, owns }) => {
   const paths = Array.isArray(owns) ? owns.filter(text).join(", ") : text(owns);

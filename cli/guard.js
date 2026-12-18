@@ -247,14 +247,16 @@ export function preToolUse(text, feedFile, home, env = {}, agent = null, shared 
   return reason && { reason, agy };
 }
 
-// The repo an armed lead drives: its marker's, else the one its marker's or its session's directory is in.
-async function leadRepo({ ids, cwd }, feedFile, env, known) {
+// The repo an armed lead drives (its marker's, else the one its marker's or its session's directory is in) and the
+// terminal it writes from, which stamps the events it posts.
+async function leadOf({ ids, cwd }, feedFile, env, known) {
   const own = [...ids, env.HC_TERMINAL_ID, env.REX_BLOCK].filter(validSession).map((k) => readMarker(markerOf(feedFile, k))).filter((m) => m && m.guard !== false);
+  const terminal = env.FEED_TERMINAL || env.HC_TERMINAL_ID || env.REX_BLOCK || own.find((m) => typeof m.terminal === "string" && m.terminal)?.terminal || null;
   const named = own.find((m) => typeof m.repo === "string" && m.repo);
-  if (named) return named.repo;
+  if (named) return { repo: named.repo, terminal };
   const { repoOfCwd } = await import("./feed.js");
-  for (const dir of [...own.map((m) => m.cwd), cwd]) { const repo = typeof dir === "string" && repoOfCwd(dir, known); if (repo) return repo; }
-  return typeof cwd === "string" && cwd ? (await import("./outline.js")).cwdRepo(cwd) : null;
+  for (const dir of [...own.map((m) => m.cwd), cwd]) { const repo = typeof dir === "string" && repoOfCwd(dir, known); if (repo) return { repo, terminal }; }
+  return { repo: typeof cwd === "string" && cwd ? (await import("./outline.js")).cwdRepo(cwd) : null, terminal };
 }
 
 // Where a repo's autonomous goals stand: "moving" while one can go on with no human (an attempt under way, or ready to launch),
@@ -316,19 +318,99 @@ function stopping(text, feedFile, env, agent) {
   return lead && !lead.stop_hook_active ? { ids: [lead.session_id], cwd: lead.cwd, said: lead.last_assistant_message, agy: false } : null;
 }
 
-// `loomr guard stop`: null lets the lead stop, else {reason, agy}. AGY is sent on by {"decision": "continue"} on stdout (exit 0),
-// Claude and Pi by exit 2 with the reason on stderr.
-export async function stopVerdict(text, feedFile, env, now, agent = null) {
-  const s = stopping(text, feedFile, env, agent), said = s?.said, goesOn = asksToContinue(said);
-  if (!s || !(goesOn || asksHuman(said))) return null;
-  const { readEvents, foldThreads } = await import("./feed.js"), events = await readEvents(feedFile), threads = foldThreads(events);
+// The momentum gate a lead's stop passes through, cheapest layer first; every layer but L2 reads only the log.
+//   L1_STRUCTURE   block: a worker's evidence on the lead's repo has had no verify, answer or blocked card since it came
+//   INBOX_PRESENT  allow: a blocked card already hands the work to the human (one filed in the last STOP_WINDOW_MS anywhere,
+//                  or any open one on the lead's repo)
+//   KEYWORD        block: the asking phrases (STOP_REASON) or leave to go on while the plan moves (PIPELINE_REASON)
+//   PURE_CHAT      allow: the lead changed no state of its repo in the last STOP_WINDOW_MS, so its turn was talk
+//   CIRCUIT_BREAKER allow: L2 already blocked once at this ledger cursor; a false positive never deadlocks the lead
+//   L2_SEMANTIC    block: the decision model reads the last message as holding the work for a human (WAITING_REASON)
+//   L2_CLEAR, FAIL_OPEN, NO_REPO  allow: the model says no; it is off, slow or failed; the lead's repo is unknown
+// null when the stop is none of the guard's business, else {allow, layer, reason, agy}.
+export const EVIDENCE_WINDOW_MS = 86_400_000;
+export const BREAKER_FILE = "guard-stop-breaker.json";
+export const evidenceReason = (threads) => "Worker evidence on " + threads.join(", ") + " is still unaddressed. Before you stop, verify it (loomr verify --repo <r> --head <sha> --cmd <c> --exit <n>), reply with the rework it needs, or put the decision in the Inbox: loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\".";
+export const WAITING_REASON = "You are holding the work for a human, but nothing is in the Inbox. Make reversible decisions yourself and keep going. If the human must decide, run loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\" on the thread it concerns (none fits: loomr post a thread for it first), then stop.";
+// What a lead does to its repo's state; any of them in the last STOP_WINDOW_MS makes its turn an engineering one.
+const TRANSITIONS = new Set(["intent", "dispatch", "verify", "decision", "reply", "withdraw", "supersede", "reparent", "auto_hold", "auto_resume", "auto_pause", "auto_unpause"]);
+// What answers a worker's evidence on its thread, from anyone but a worker; a blocked card from anyone does too.
+const ANSWERS = new Set(["reply", "decision", "dispatch"]);
+
+// The threads of a repo whose latest worker evidence, newer than EVIDENCE_WINDOW_MS, nothing has answered: no verify naming
+// its head, no reply, decision or new dispatch from a lead or a human, no blocked card. Retired threads and autonomous
+// goals (an intent with a tier: the reconciler takes their evidence) are left out.
+function owedEvidence(events, threads, repo, now, sameHead) {
+  const open = new Set(threads.filter((t) => t.repo === repo && !t.retired).map((t) => t.thread)), auto = new Set(), owed = new Map();
+  for (const e of events) {
+    if (e.kind === "verify") { if (e.repo === repo) for (const [id, ev] of owed) if (sameHead(ev.evidence?.head, e.evidence?.head)) owed.delete(id); continue; }
+    if (!open.has(e.thread)) continue;
+    if (e.kind === "intent" && e.tier) auto.add(e.thread);
+    if (e.kind === "evidence" && e.role === "worker") owed.set(e.thread, e);
+    else if (e.kind === "blocked" || (ANSWERS.has(e.kind) && e.role !== "worker")) owed.delete(e.thread);
+  }
+  return [...owed.values()].filter((e) => !auto.has(e.thread) && now - Date.parse(e.ts) <= EVIDENCE_WINDOW_MS).map((e) => e.thread);
+}
+
+// Whether the lead moved its repo's state in the last STOP_WINDOW_MS: by its own terminal when it has one, else as the lead.
+function transitioned(events, { repo, terminal }, now) {
+  for (let i = events.length - 1; i >= 0; i--) {
+    const e = events[i];
+    if (now - Date.parse(e.ts) > STOP_WINDOW_MS) return false;
+    if (e.repo !== repo || !TRANSITIONS.has(e.kind)) continue;
+    if (terminal ? bare(e.terminal) === bare(terminal) : e.role === "orchestrator" || e.kind === "verify") return true;
+  }
+  return false;
+}
+
+// The 1-shot circuit breaker: {"<repo>@<lead>": the ledger cursor at L2's last block}, beside the log.
+const breakerPath = (feedFile) => dirname(feedFile) + "/" + BREAKER_FILE;
+function readBreaker(path) {
+  try { const j = JSON.parse(readFileSync(path, "utf8")); return isObject(j) ? j : {}; } catch { return {}; }
+}
+// False when it cannot be written: a block nobody can undo is never risked.
+function recordBreaker(path, key, cursor) {
+  const tmp = path + "." + process.pid + ".tmp";
+  try { mkdirSync(dirname(path), { recursive: true }); writeFileSync(tmp, JSON.stringify({ ...readBreaker(path), [key]: cursor }) + "\n"); renameSync(tmp, path); return true; }
+  catch { rmSync(tmp, { force: true }); return false; }
+}
+
+// opts: settings (the decision model's, else loomr's config), fetch and timeoutMs, for L2 alone.
+export async function stopGate(text, feedFile, env, now, agent = null, { settings, fetch, timeoutMs } = {}) {
+  const s = stopping(text, feedFile, env, agent);
+  if (!s) return null;
+  const said = typeof s.said === "string" ? s.said : "", allow = (layer) => ({ allow: true, layer, reason: null, agy: s.agy }), block = (layer, reason) => ({ allow: false, layer, reason, agy: s.agy });
+  const { readEvents, foldThreads, sameHead, decisionOf } = await import("./feed.js"), events = await readEvents(feedFile), threads = foldThreads(events);
+  const lead = await leadOf(s, feedFile, env, new Set(threads.map((t) => t.repo)));
+  const owed = lead.repo ? owedEvidence(events, threads, lead.repo, now, sameHead) : [];
+  if (owed.length) return block("L1_STRUCTURE", evidenceReason(owed));
   const fresh = new Set(events.filter((e) => e.kind === "blocked" && now - Date.parse(e.ts) <= STOP_WINDOW_MS).map((e) => e.thread));
-  if (threads.some((t) => fresh.has(t.thread) && t.blocked_kind && !t.retired)) return null;
-  const repo = goesOn ? await leadRepo(s, feedFile, env, new Set(threads.map((t) => t.repo))) : null, pseudo = await pseudoPromptVerdict(said, feedFile, repo);
-  // A settled plan leaves nothing to push, so asking to go on is fair there. Any other question still needs its Inbox card.
-  const rest = !pseudo && repo && (await pipelineOf(feedFile, repo)) === "settled" ? said.replace(CONTINUE, " ") : said;
-  const reason = pseudo ?? (asksHuman(rest) ? STOP_REASON : null);
-  return reason && { reason, agy: s.agy };
+  if (threads.some((t) => fresh.has(t.thread) && t.blocked_kind && !t.retired)) return allow("INBOX_PRESENT");
+  const goesOn = asksToContinue(said);
+  if (goesOn || asksHuman(said)) {
+    const repo = goesOn ? lead.repo : null, pseudo = await pseudoPromptVerdict(said, feedFile, repo);
+    // A settled plan leaves nothing to push, so asking to go on is fair there. Any other question still needs its Inbox card.
+    const rest = !pseudo && repo && (await pipelineOf(feedFile, repo)) === "settled" ? said.replace(CONTINUE, " ") : said;
+    const reason = pseudo ?? (asksHuman(rest) ? STOP_REASON : null);
+    if (reason) return block("KEYWORD", reason);
+  }
+  if (!lead.repo) return allow("NO_REPO");
+  if (threads.some((t) => t.repo === lead.repo && !t.retired && t.blocked_kind)) return allow("INBOX_PRESENT");
+  if (!said.trim() || !transitioned(events, lead, now)) return allow("PURE_CHAT");
+  const path = breakerPath(feedFile), key = lead.repo + "@" + bare(lead.terminal || s.ids.find(Boolean) || ""), cursor = events.at(-1)?.id ?? "";
+  if (readBreaker(path)[key] === cursor) return allow("CIRCUIT_BREAKER");
+  const { checkWaitingForHuman } = await import("./decide.js");
+  const r = await checkWaitingForHuman(said, { env, settings: settings ?? (await decisionOf(env)), fetchImpl: fetch, timeoutMs });
+  if (!r) return allow("FAIL_OPEN");
+  if (!r.waiting) return allow("L2_CLEAR");
+  return recordBreaker(path, key, cursor) ? block("L2_SEMANTIC", WAITING_REASON) : allow("FAIL_OPEN");
+}
+
+// `loomr guard stop`: null lets the lead stop, else {reason, agy, layer}. AGY is sent on by {"decision": "continue"} on stdout
+// (exit 0), Claude and Pi by exit 2 with the reason on stderr.
+export async function stopVerdict(text, feedFile, env, now, agent = null, opts = {}) {
+  const v = await stopGate(text, feedFile, env, now, agent, opts);
+  return v && !v.allow ? { reason: v.reason, agy: v.agy, layer: v.layer } : null;
 }
 
 function inherit(text, feedFile, env) {
