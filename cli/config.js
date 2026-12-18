@@ -15,6 +15,7 @@ const AGENTS = ROLES.lead.order;
 const FIELDS_OF = { lead: ["agent", "model", "effort"], worker: ["agent", "model", "effort"], decision: ["provider", "light_model", "heavy_model"] };
 export const CONFIG_KEYS = Object.entries(FIELDS_OF).flatMap(([role, fields]) => fields.map((f) => role + "." + f));
 const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+const blank = (v) => v === null || v === undefined || (typeof v === "string" && !v.trim());
 const bad = (m) => { throw new Exit(2, m); };
 
 // Reasoning effort, per agent CLI: the levels it takes and the flag that sets them. Unset (null) is the agent's own default.
@@ -56,7 +57,44 @@ export function readConfig(path) {
     const effort = effortProblem(r.agent || null, r.effort || null);
     if (effort) bad(`config ${path}: ${role}.${effort}`);
   }
+  workerProfiles(data, (m) => bad(`config ${path}: ${m}`));
   return data;
+}
+
+// The file's "workers": named worker profiles, [{name, agent, model?, effort?, when?}], [] when unset. A launch names one with
+// --worker <name> and takes its agent, model and effort. name: a slug of 1-32 characters, unique whatever its case; the same
+// rules as the worker role (claude needs a model, another vendor's model is refused, the effort is one of the agent's levels);
+// when: a short note on what the profile is for. no(message) reports a breach: readConfig names the file, the web does not.
+export const WORKER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
+export const WHEN_MAX = 160;
+const PROFILE_EXAMPLE = '{"name": "docs", "agent": "claude", "model": "sonnet", "when": "docs and small fixes"}';
+export function workerProfiles(data, no = bad) {
+  const list = data?.workers ?? [], seen = new Set();
+  if (!Array.isArray(list)) no("workers must be an array like [" + PROFILE_EXAMPLE + "]");
+  return list.map((w, i) => {
+    if (!isObj(w)) no(`workers[${i}] must be an object like ${PROFILE_EXAMPLE}`);
+    const name = typeof w.name === "string" ? w.name.trim() : w.name;
+    if (typeof name !== "string" || !WORKER_NAME.test(name)) no(`workers[${i}].name must be 1-32 letters, digits, ".", "_" or "-", starting with a letter or digit, got ${JSON.stringify(w.name ?? null)}`);
+    if (seen.has(name.toLowerCase())) no(`workers.${name}: the name is taken twice (names ignore case)`);
+    seen.add(name.toLowerCase());
+    const at = "workers." + name, text = (k) => { if (blank(w[k])) return null; if (typeof w[k] !== "string") no(`${at}.${k} must be a string`); return w[k].trim(); };
+    if (!AGENTS.includes(w.agent)) no(`${at}.agent must be ${AGENTS.join("|")}, got ${JSON.stringify(w.agent ?? null)}`);
+    const model = text("model"), effort = text("effort"), when = text("when");
+    const mismatch = modelMismatch(w.agent, model);
+    if (mismatch) no(`${at}: ${mismatch.split(" — ")[0]}`);
+    if (w.agent === "claude" && !model) no(`${at}.model: claude needs a model, e.g. "opus"`);
+    const effortBad = effortProblem(w.agent, effort);
+    if (effortBad) no(`${at}.${effortBad}`);
+    if (when && when.length > WHEN_MAX) no(`${at}.when must be at most ${WHEN_MAX} characters, got ${when.length}`);
+    return { name, agent: w.agent, model, effort, when };
+  });
+}
+// The profile a launch names, matched whatever its case; Exit(2) naming the ones there are when no profile has that name.
+export function resolveWorkerProfile(name, { env, config = null }) {
+  const path = configPath(env), list = workerProfiles(config ?? readConfig(path), (m) => bad(`config ${path}: ${m}`));
+  const want = String(name ?? "").trim().toLowerCase(), hit = list.find((w) => w.name.toLowerCase() === want);
+  if (!hit) bad(`unknown worker profile "${name}": ${list.length ? "config " + path + " has " + list.map((w) => w.name).join(", ") : "config " + path + " has none; add one under workers, or in Settings"}`);
+  return hit;
 }
 
 // An env without PATH has no CLI on it; Bun.which would look on this process's own.
@@ -64,7 +102,7 @@ export const onPath = (env, names = AGENTS) => names.filter((a) => Bun.which(a, 
 
 // {agent, agentFrom, model, modelFrom, effort, effortFrom}. A model set beside an agent goes with that agent only: --agent
 // codex does not take the "opus" the config holds for claude. An explicit --model "" is the agent's own default. The
-// effort lives in the config file only, always beside its agent, and goes with that agent alone.
+// effort is --effort, else the config file's, which sits beside its agent and goes with that agent alone.
 export function resolveAgent(role, { flags = {}, env, config = null }) {
   const { order, agentEnv, modelEnv } = ROLES[role], path = configPath(env);
   const file = config ?? (flags.agent !== undefined && flags.model !== undefined ? {} : readConfig(path));
@@ -77,8 +115,8 @@ export function resolveAgent(role, { flags = {}, env, config = null }) {
   const found = onPath(env, order)[0];
   const top = layers.find((l) => l.agent !== undefined) ?? { agent: found ?? order[0], agentFrom: found ? "PATH" : "default, no agent CLI on PATH" };
   const model = layers.find((l) => l.model !== undefined && (l.agent === undefined || l.agent === top.agent));
-  const effort = file[role]?.agent === top.agent ? file[role]?.effort || null : null;
-  return { agent: top.agent, agentFrom: top.agentFrom, model: model?.model || null, modelFrom: model?.model ? model.modelFrom : null, effort, effortFrom: effort ? path : null };
+  const fileEffort = file[role]?.agent === top.agent ? file[role]?.effort || null : null, effort = flags.effort !== undefined ? flags.effort || null : fileEffort;
+  return { agent: top.agent, agentFrom: top.agentFrom, model: model?.model || null, modelFrom: model?.model ? model.modelFrom : null, effort, effortFrom: effort ? (flags.effort !== undefined ? "--effort" : path) : null };
 }
 
 // Model names that plainly belong to one vendor. Pi runs any provider, so it is never checked; an unknown name passes.
@@ -146,7 +184,7 @@ export function configView(env) {
   const path = configPath(env), config = readConfig(path);
   const roles = Object.keys(ROLES).map((role) => { const r = resolveAgent(role, { env, config }); return [role, { ...r, problem: AGENTS.includes(r.agent) ? modelMismatch(r.agent, r.model) : `unknown agent "${r.agent}": pick ${AGENTS.join("|")}` }]; });
   const view = Object.fromEntries(roles);
-  return { ...view, decision: decisionView(env, config, path, view.worker.agent), auto: autoView(config, path), path, installed: onPath(env) };
+  return { ...view, workers: workerProfiles(config), decision: decisionView(env, config, path, view.worker.agent), auto: autoView(config, path), path, installed: onPath(env) };
 }
 // What --launch routing would do. routes: both tiers set and the provider active; problems: what keeps it from routing.
 function decisionView(env, config, path, workerAgent) {
@@ -163,7 +201,8 @@ export function formatConfig(view) {
   const decision = !d.provider && !d.light_model && !d.heavy_model ? ""
     : `decision ${d.provider ? `${d.provider} (${d.from})` : "unset"} · ${d.active ? "on" : "off, the agent decides itself"} · ${tiers}${d.routes ? " · --launch without --model routes by task" : ""}\n` + d.problems.map((p) => `  ! ${p}\n`).join("");
   const a = view.auto, auto = !a ? "" : a.problem ? `auto   off\n  ! ${a.problem}\n` : `auto   wip ${a.wip} · L0 ${a.l0.map(entryName).join(", ")} · L1 ${a.l1.map(entryName).join(", ")}\n`;
-  return Object.keys(ROLES).map((role) => line(role, view[role])).join("") + decision + auto + `file   ${view.path}\nPATH   ${view.installed.join(", ") || "no agent CLI found"}\n`;
+  const profiles = view.workers.map((w) => `profile ${w.name} · ${entryName(w)}${w.when ? " · " + w.when : ""}\n`).join("");
+  return Object.keys(ROLES).map((role) => line(role, view[role])).join("") + profiles + decision + auto + `file   ${view.path}\nPATH   ${view.installed.join(", ") || "no agent CLI found"}\n`;
 }
 
 // Writes one key and keeps the rest of the file; "" clears it. A new agent drops the model that was set for the old one,
@@ -219,15 +258,14 @@ export function readWebConfig(env) {
   const role = (r) => ({ agent: data[r]?.agent || null, model: data[r]?.model || null, effort: data[r]?.effort || null });
   let auto, autoProblem = null;
   try { auto = autoSettings(data, path); } catch (e) { auto = autoSettings({}, path); autoProblem = e.message; }
-  return { path, agents: AGENTS, installed: onPath(env), efforts: EFFORT_LEVELS, lead: role("lead"), worker: role("worker"), auto, autoProblem, defaults: AUTO_DEFAULTS,
+  return { path, agents: AGENTS, installed: onPath(env), efforts: EFFORT_LEVELS, lead: role("lead"), worker: role("worker"), workers: workerProfiles(data), auto, autoProblem, defaults: AUTO_DEFAULTS,
     decision: decisionWebView(env, data, path), decisionProviders: DECISION_PROVIDERS, apiFormats: API_FORMATS };
 }
 
-// POST /api/config: { lead?, worker?, auto?, decision? }, each section whole. The same rules as loomr config set, a launch,
+// POST /api/config: { lead?, worker?, workers?, auto?, decision? }, each section whole. The same rules as loomr config set, a launch,
 // loomr auto and cli/decide.js; every other key of the file (decision.api_key, anything newer) stays as it is. Nothing is
 // written unless all of it holds. The web never takes an API key: decision names the variable that holds it.
-const ROLE_KEYS = ["lead", "worker"], WEB_KEYS = [...ROLE_KEYS, "auto", "decision"];
-const blank = (v) => v === null || v === undefined || (typeof v === "string" && !v.trim());
+const ROLE_KEYS = ["lead", "worker"], WEB_KEYS = [...ROLE_KEYS, "workers", "auto", "decision"];
 const HTTP_URL = /^https?:\/\/[^\s/?#]+(\/[^\s?#]*)?$/i, ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 function decisionInput(d, old) {
   if (!isObj(d)) bad('decision must be an object like {"provider": "gemini-decision-2"}');
@@ -253,7 +291,7 @@ function decisionInput(d, old) {
   return next;
 }
 export function saveWebConfig(env, input) {
-  if (!isObj(input)) bad('settings must be an object like {"lead": {...}, "worker": {...}, "auto": {...}, "decision": {...}}');
+  if (!isObj(input)) bad('settings must be an object like {"lead": {...}, "worker": {...}, "workers": [...], "auto": {...}, "decision": {...}}');
   const extra = Object.keys(input).filter((k) => !WEB_KEYS.includes(k));
   if (extra.length) bad(`settings take ${WEB_KEYS.join(", ")}, not ${extra.join(", ")}`);
   const path = configPath(env), data = readConfig(path), next = { ...data };
@@ -271,6 +309,10 @@ export function saveWebConfig(env, input) {
     const { agent: _a, model: _m, effort: _e, ...rest } = isObj(data[role]) ? data[role] : {};
     const held = { ...rest, ...(agent ? { agent } : {}), ...(model ? { model: model.trim() } : {}), ...(effort ? { effort: effort.trim() } : {}) };
     if (Object.keys(held).length) next[role] = held; else delete next[role];
+  }
+  if ("workers" in input) {
+    const workers = workerProfiles({ workers: input.workers ?? [] }).map((w) => Object.fromEntries(Object.entries(w).filter(([, x]) => x !== null)));
+    if (workers.length) next.workers = workers; else delete next.workers;
   }
   if ("auto" in input) {
     const auto = autoSettings({ auto: input.auto ?? {} }, path);

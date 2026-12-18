@@ -521,6 +521,43 @@ test("dispatch --launch starts agy with no prompt to answer: its worktree truste
   expect(argv.at(-1)).toContain("loomr show SHIP-IT");
 });
 
+test("post|dispatch --launch --worker <profile> takes the named profile's agent, model and effort from config.json; a flag overrides its own field; an unknown name is refused before anything is written", async () => {
+  const file = tempFile(), rig = launchRig(), config = join(rig.root, "config.json");
+  writeFileSync(config, JSON.stringify({ worker: { agent: "agy" }, workers: [{ name: "docs", agent: "claude", model: "sonnet", effort: "high", when: "docs and small fixes" }, { name: "Deep", agent: "codex", model: "gpt-5", effort: "xhigh" }] }));
+  const loomr = async (args) => {
+    try { return await run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", LOOMR_CONFIG: config }, exec: rig.exec, stdin: () => "" }); }
+    catch (err) { return { code: err.exit ?? 2, out: "", err: err.message }; }
+  };
+  const agentArgv = () => { const a = rig.runs.at(-1); return a.slice(a.indexOf("--") + 5, -1); };
+  const posted = await loomr(["post", "--repo", "app", "--title", "Docs", "--thread", "DOCS", "--launch", "--worker", "docs", "--runtime", "hc", "--repo-dir", rig.repo]);
+  expect(posted.code).toBe(0);
+  expect(posted.out).toContain("worker profile docs: claude · sonnet · high\n");
+  expect(agentArgv()).toEqual(["claude", "--model", "sonnet", "--effort", "high"]);
+  expect((await readEvents(file)).at(-1).assignee.worker).toBe("claude-docs");
+  // dispatch: the name matches whatever its case; --model and --effort override the profile's.
+  await loomr(["post", "--repo", "app", "--title", "Deep", "--thread", "DEEP"]);
+  expect((await loomr(["dispatch", "DEEP", "--launch", "--worker", "deep", "--runtime", "hc", "--repo-dir", rig.repo])).code).toBe(0);
+  expect(agentArgv()).toEqual(["codex", "-m", "gpt-5", "-c", "model_reasoning_effort=xhigh"]);
+  await loomr(["post", "--repo", "app", "--title", "Tuned", "--thread", "TUNED"]);
+  expect((await loomr(["dispatch", "TUNED", "--launch", "--worker", "Deep", "--model", "gpt-5.5", "--effort", "low", "--runtime", "hc", "--repo-dir", rig.repo])).code).toBe(0);
+  expect(agentArgv()).toEqual(["codex", "-m", "gpt-5.5", "-c", "model_reasoning_effort=low"]);
+  // --agent another than the profile's takes neither its model nor its effort.
+  await loomr(["post", "--repo", "app", "--title", "Other", "--thread", "OTHER"]);
+  expect((await loomr(["dispatch", "OTHER", "--launch", "--worker", "docs", "--agent", "agy", "--runtime", "hc", "--repo-dir", rig.repo])).code).toBe(0);
+  expect(agentArgv().slice(0, 2)).toEqual(["agy", "--settings"]);
+  // Refusals: exit 2, no thread posted, nothing launched.
+  const before = (await readEvents(file)).length, launched = rig.runs.length;
+  for (const [args, err] of [
+    [["post", "--repo", "app", "--title", "Nope", "--thread", "NOPE", "--launch", "--worker", "nope", "--runtime", "hc", "--repo-dir", rig.repo], 'unknown worker profile "nope": config ' + config + " has docs, Deep"],
+    [["post", "--repo", "app", "--title", "Bad", "--thread", "BAD", "--launch", "--worker", "docs", "--effort", "xhigh", "--runtime", "hc", "--repo-dir", rig.repo], '--effort "xhigh" is not a level of claude'],
+    [["post", "--repo", "app", "--title", "Cmd", "--thread", "CMD", "--launch", "--worker", "docs", "--cmd", "true", "--runtime", "hc", "--repo-dir", rig.repo], "--cmd runs no agent: drop --worker and --effort"],
+  ]) {
+    const r = await loomr(args);
+    expect([r.code, r.err]).toEqual([2, expect.stringContaining(err)]);
+  }
+  expect([(await readEvents(file)).length, rig.runs.length]).toEqual([before, launched]);
+});
+
 test("dispatch --launch from inside a terminal makes it the worker's hc parent, so the rail nests the worker under it", async () => {
   const file = tempFile();
   const rig = launchRig();

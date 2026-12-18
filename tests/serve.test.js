@@ -750,7 +750,7 @@ test("GET /api/config: the file's lead and worker, auto as it runs (defaults whe
   const empty = configRig();
   const [code, view] = await empty.get();
   expect(code).toBe(200);
-  expect(view).toEqual({ ok: true, path: empty.path, agents: ["agy", "claude", "codex", "pi"], installed: ["agy", "claude"], efforts: EFFORT_LEVELS, lead: { agent: null, model: null, effort: null }, worker: { agent: null, model: null, effort: null },
+  expect(view).toEqual({ ok: true, path: empty.path, agents: ["agy", "claude", "codex", "pi"], installed: ["agy", "claude"], efforts: EFFORT_LEVELS, lead: { agent: null, model: null, effort: null }, worker: { agent: null, model: null, effort: null }, workers: [],
     auto: AUTO_DEFAULTS, autoProblem: null, defaults: AUTO_DEFAULTS, decision: NO_DECISION, decisionProviders: DECISION_PROVIDERS, apiFormats: API_FORMATS });
   expect(view.decisionProviders.map((p) => p.name)).toEqual(["gemini-decision-2", "jev", "jev-omni", "custom"]);
   const set = configRig({ lead: { agent: "agy", effort: "xhigh" }, worker: { agent: "claude", model: "opus" }, auto: { wip: 3, l0: ["claude:sonnet:max"], l1: ["claude:opus", { agent: "agy", effort: "none" }, "agy::low"] } });
@@ -826,7 +826,7 @@ test("POST /api/config refuses a mismatched model, an unknown agent, wip < 1, an
     [{ decision: { provider: "custom", api_key: "sk-1" } }, "decision takes provider, model, base_url, api_format, api_key_env, light_model, heavy_model, not api_key"],
     [{ decision: { provider: "custom", model: 5 } }, "decision.model must be a string"],
     [{ decision: "gemini" }, "decision must be an object"],
-    [{ prefs: {} }, "settings take lead, worker, auto, decision, not prefs"],
+    [{ prefs: {} }, "settings take lead, worker, workers, auto, decision, not prefs"],
     [null, "settings must be an object"],
   ];
   for (const [body, error] of cases) {
@@ -852,6 +852,34 @@ test("POST /api/config saves each role's effort and every shorthand of an auto e
   // An empty effort is the agent's own default: the key goes.
   await c.post({ lead: { agent: "codex", model: "gpt-5", effort: "" } });
   expect(c.saved().lead).toEqual({ agent: "codex", model: "gpt-5" });
+});
+
+test("GET and POST /api/config carry the named worker profiles whole: saved in order, read back the same, every other key kept, a bad one refused with the file untouched", async () => {
+  const c = configRig({ lead: { agent: "agy" }, worker: { agent: "claude", model: "opus" }, note: "mine" });
+  const [, empty] = await c.get();
+  expect(empty.workers).toEqual([]);
+  const workers = [{ name: "docs", agent: "claude", model: " sonnet ", effort: "low", when: "docs & small fixes" }, { name: "deep", agent: "codex", model: "gpt-5", effort: "xhigh", when: "" }, { name: "scout", agent: "agy", model: null, effort: null, when: null }];
+  const [code, out] = await c.post({ workers });
+  expect(code).toBe(200);
+  expect(c.saved()).toEqual({ lead: { agent: "agy" }, worker: { agent: "claude", model: "opus" }, note: "mine",
+    workers: [{ name: "docs", agent: "claude", model: "sonnet", effort: "low", when: "docs & small fixes" }, { name: "deep", agent: "codex", model: "gpt-5", effort: "xhigh" }, { name: "scout", agent: "agy" }] });
+  const read = [{ name: "docs", agent: "claude", model: "sonnet", effort: "low", when: "docs & small fixes" }, { name: "deep", agent: "codex", model: "gpt-5", effort: "xhigh", when: null }, { name: "scout", agent: "agy", model: null, effort: null, when: null }];
+  expect(out.workers).toEqual(read);
+  const [, back] = await c.get();
+  expect([back.workers, back.lead, back.worker]).toEqual([read, { agent: "agy", model: null, effort: null }, { agent: "claude", model: "opus", effort: null }]);
+  // Another section alone keeps the profiles; a refused profile writes nothing; an empty list drops the key.
+  await c.post({ lead: { agent: "claude", model: "opus" } });
+  expect(c.saved().workers).toHaveLength(3);
+  const before = c.saved();
+  for (const [body, error] of [[[{ name: "a", agent: "claude", model: "opus" }, { name: "A", agent: "agy" }], "workers.A: the name is taken twice"],
+    [[{ name: "docs", agent: "claude" }], "workers.docs.model: claude needs a model"], [[{ name: "x", agent: "codex", model: "opus" }], 'workers.x: model "opus" belongs to claude, not codex'],
+    [[{ name: "bad name!", agent: "agy" }], "workers[0].name must be 1-32"], [{ name: "x" }, "workers must be an array"]]) {
+    const [refused, why] = await c.post({ workers: body });
+    expect([refused, why.error]).toEqual([400, expect.stringContaining(error)]);
+  }
+  expect(c.saved()).toEqual(before);
+  await c.post({ workers: [] });
+  expect("workers" in c.saved()).toBe(false);
 });
 
 test("POST /api/config saves the decision model whole, keeps a key the file holds, and reports what it comes to", async () => {

@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../cli/feed.js";
-import { AUTO_DEFAULTS, CLAUDE_MODELS, CODEX_FALLBACK, EFFORT_LEVELS, autoSettings, discoverModels, effortArgs, effortProblem, entryName, modelMismatch, parseEntry, parseModelList, readWebConfig, saveWebConfig } from "../cli/config.js";
+import { AUTO_DEFAULTS, CLAUDE_MODELS, CODEX_FALLBACK, EFFORT_LEVELS, autoSettings, discoverModels, effortArgs, effortProblem, entryName, modelMismatch, parseEntry, parseModelList, readConfig, readWebConfig, resolveWorkerProfile, saveWebConfig, workerProfiles } from "../cli/config.js";
 import { AGENTS as LAUNCH } from "../cli/launch.js";
 import { orchPlan } from "../cli/orch.js";
 
@@ -271,4 +271,61 @@ test("readWebConfig and saveWebConfig: the decision model round-trips, its key n
   // the environment's provider wins, and status says so
   expect(readWebConfig({ ...env, LOOMR_DECISION_PROVIDER: "off" }).decision.status).toMatchObject({ active: false, provider: "off", from: "LOOMR_DECISION_PROVIDER" });
   expect(() => saveWebConfig(env, { decision: { provider: "custom", api_key: "x" } })).toThrow("not api_key");
+});
+
+test("workers: a roster of named profiles, each held to the worker's rules; the file names the breach and a launch refuses to start", () => {
+  const ok = [{ name: "docs", agent: "claude", model: "sonnet", effort: "low", when: "docs and small fixes" }, { name: "deep-refactor", agent: "codex", model: "gpt-5", effort: "xhigh" }, { name: "Scout_1.b", agent: "pi" }];
+  expect(workerProfiles({ workers: ok })).toEqual([{ ...ok[0] }, { ...ok[1], when: null }, { name: "Scout_1.b", agent: "pi", model: null, effort: null, when: null }]);
+  expect([workerProfiles({}), workerProfiles({ workers: [] })]).toEqual([[], []]);
+  const refusal = (workers) => { try { workerProfiles({ workers }); return null; } catch (e) { return [e.exit, e.message]; } };
+  for (const [workers, message] of [
+    [[{ name: "docs", agent: "claude", model: "opus" }, { name: "DOCS", agent: "agy" }], "workers.DOCS: the name is taken twice (names ignore case)"],
+    [[{ name: "x", agent: "codex", model: "opus" }], 'workers.x: model "opus" belongs to claude, not codex'],
+    [[{ name: "x", agent: "claude" }], 'workers.x.model: claude needs a model, e.g. "opus"'],
+    [[{ name: "x", agent: "claude", model: "opus", effort: "xhigh" }], 'workers.x.effort "xhigh" is not a level of claude: pick low|medium|high|max'],
+    [[{ name: "x", agent: "gemini" }], 'workers.x.agent must be agy|claude|codex|pi, got "gemini"'],
+    [[{ name: "", agent: "agy" }], "workers[0].name must be 1-32 letters"],
+    [[{ name: "a".repeat(33), agent: "agy" }], "workers[0].name must be 1-32 letters"],
+    [[{ name: "-x", agent: "agy" }], "workers[0].name must be 1-32 letters"],
+    [[{ name: "x", agent: "agy", when: "w".repeat(161) }], "workers.x.when must be at most 160 characters, got 161"],
+    [[{ name: "x", agent: "agy", model: 7 }], "workers.x.model must be a string"],
+    [["agy"], "workers[0] must be an object"],
+    [{ docs: {} }, "workers must be an array"],
+  ]) expect(refusal(workers)).toEqual([2, expect.stringContaining(message)]);
+  expect(workerProfiles({ workers: [{ name: "x", agent: "agy", when: "w".repeat(160) }] })[0].when).toHaveLength(160);
+  // readConfig holds the file to the same rules, so a launch or the lead never runs on a broken roster.
+  const r = rig({ config: { workers: [{ name: "docs", agent: "claude" }] } });
+  expect(() => readConfig(r.path)).toThrow("config " + r.path + ": workers.docs.model: claude needs a model");
+});
+
+test("resolveWorkerProfile: the named profile whatever its case, else Exit 2 naming the ones the file has", () => {
+  const config = { workers: [{ name: "docs", agent: "claude", model: "sonnet", effort: "low", when: "docs" }, { name: "Deep", agent: "codex", model: "gpt-5" }] };
+  const r = rig({ config });
+  expect(resolveWorkerProfile("docs", { env: r.env })).toEqual({ name: "docs", agent: "claude", model: "sonnet", effort: "low", when: "docs" });
+  expect(resolveWorkerProfile("deep", { env: r.env, config })).toEqual({ name: "Deep", agent: "codex", model: "gpt-5", effort: null, when: null });
+  const err = (name, env, cfg) => { try { resolveWorkerProfile(name, { env, config: cfg }); return null; } catch (e) { return [e.exit, e.message]; } };
+  expect(err("nope", r.env)).toEqual([2, 'unknown worker profile "nope": config ' + r.path + " has docs, Deep"]);
+  const none = rig();
+  expect(err("docs", none.env)).toEqual([2, 'unknown worker profile "docs": config ' + none.path + " has none; add one under workers, or in Settings"]);
+});
+
+test("readWebConfig and saveWebConfig: workers round-trip whole, in order, beside every other key of the file", () => {
+  const r = rig({ config: { lead: { agent: "agy" }, auto: { wip: 3 }, decision: { provider: "off" }, extra: { kept: true } } });
+  expect(readWebConfig(r.env).workers).toEqual([]);
+  const view = saveWebConfig(r.env, { workers: [{ name: "docs", agent: "claude", model: "sonnet", effort: "", when: " small fixes " }, { name: "race", agent: "agy", model: "", effort: "high" }] });
+  expect(view.workers).toEqual([{ name: "docs", agent: "claude", model: "sonnet", effort: null, when: "small fixes" }, { name: "race", agent: "agy", model: null, effort: "high", when: null }]);
+  expect(r.saved()).toEqual({ lead: { agent: "agy" }, auto: { wip: 3 }, decision: { provider: "off" }, extra: { kept: true },
+    workers: [{ name: "docs", agent: "claude", model: "sonnet", when: "small fixes" }, { name: "race", agent: "agy", effort: "high" }] });
+  expect(readWebConfig(r.env)).toEqual(view);
+  expect(() => saveWebConfig(r.env, { workers: [{ name: "docs", agent: "claude", model: "opus" }, { name: "Docs", agent: "agy" }] })).toThrow("workers.Docs: the name is taken twice");
+  expect(r.saved().workers).toHaveLength(2);
+  saveWebConfig(r.env, { workers: null });
+  expect(r.saved()).toEqual({ lead: { agent: "agy" }, auto: { wip: 3 }, decision: { provider: "off" }, extra: { kept: true } });
+});
+
+test("loomr config lists the worker profiles, one line each", async () => {
+  const r = rig({ clis: ["claude"], config: { workers: [{ name: "docs", agent: "claude", model: "sonnet", effort: "low", when: "docs and small fixes" }, { name: "scout", agent: "agy" }] } });
+  const out = (await r.loomr("config")).out;
+  expect(out).toContain("profile docs · claude:sonnet:low · docs and small fixes\nprofile scout · agy\n");
+  expect(JSON.parse((await r.loomr("config", "--json")).out).workers.map((w) => w.name)).toEqual(["docs", "scout"]);
 });

@@ -3928,6 +3928,68 @@ scenes.settings = async () => {
       await sheet.waitFor({ state: "detached" });
       same(cfg(), SAVED, "config.json after a discarded change");
     });
+    const PROFILES = [{ name: "docs", agent: "claude", model: "sonnet", effort: "high", when: "docs & small fixes" }, { name: "deep", agent: "codex", model: "gpt-5" }];
+    await step(name + " settings: Worker profiles add a named worker (name | when, then agent | model | effort); a claude one with no model is refused beside the section; once fixed it saves to config.json beside the rest and reads back after a reload", async () => {
+      await openSheet();
+      const profiles = sheet.locator("[data-settings-profile]");
+      same(await profiles.count(), 0, "profiles at first");
+      await sheet.locator("[data-settings-profiles]").getByText("No profiles yet").waitFor();
+      await press(sheet.locator('[data-settings-add="workers"]'));
+      await field("Profile 1 name").fill(PROFILES[0].name);
+      await field("Profile 1 when").fill(PROFILES[0].when);
+      await valueOf(field("Profile 1 agent"), "claude");
+      same(await field("Profile 1 model").getAttribute("list"), "settings-models-claude", "profile model list");
+      await field("Profile 1 effort").selectOption(PROFILES[0].effort);
+      await press(sheet.locator('[data-settings-add="workers"]'));
+      await field("Profile 2 name").fill(PROFILES[1].name);
+      await field("Profile 2 agent").selectOption(PROFILES[1].agent);
+      await field("Profile 2 model").fill(PROFILES[1].model);
+      expectStatus = 400;
+      await press(sheet.locator("[data-settings-save]"));
+      await sheet.locator('[data-settings-error="workers"]').getByText("workers.docs.model: claude needs a model").waitFor();
+      same(cfg(), SAVED, "config.json after a refused profile");
+      await field("Profile 1 model").fill(PROFILES[0].model);
+      const [a, m, e] = await Promise.all([boxOf(field("Profile 1 agent")), boxOf(field("Profile 1 model")), boxOf(field("Profile 1 effort"))]);
+      if (phone ? !(a.top === e.top && m.top > a.top) : !(a.top === m.top && m.top === e.top && a.left < m.left && m.left < e.left)) throw new Error("profile row is not agent | model | effort: " + JSON.stringify({ a, m, e }));
+      if (phone) {
+        const small = await sheet.locator("[data-settings-profiles] input, [data-settings-profiles] select").evaluateAll((els) => els.map((x) => [x.getAttribute("aria-label"), parseFloat(getComputedStyle(x).fontSize)]).filter(([, px]) => px < 16));
+        if (small.length) throw new Error("profile fields under 16px on a phone (iOS zooms): " + JSON.stringify(small));
+      }
+      for (const w of phone ? [390, 320] : [1440]) { await page.setViewportSize({ width: w, height: opts.viewport.height }); await inside(w); }
+      await page.setViewportSize(opts.viewport);
+      await press(sheet.locator("[data-settings-save]"));
+      await sheet.locator("[data-settings-saved]").waitFor();
+      same(cfg(), { ...SAVED, workers: PROFILES }, "config.json with the profiles");
+      await assertInkOnly(page, "the settings sheet with worker profiles");
+      await sheet.locator('[data-settings-section="workers"]').screenshot({ path: join(out, name + "-settings-profiles.png") });
+      await page.keyboard.press("Escape");
+      await sheet.waitFor({ state: "detached" });
+      await page.reload();
+      await page.locator("[data-panel]").waitFor();
+      await openSheet();
+      same(await profiles.count(), 2, "profiles after a reload");
+      await valueOf(field("Profile 1 name"), PROFILES[0].name);
+      await valueOf(field("Profile 1 when"), PROFILES[0].when);
+      await valueOf(field("Profile 1 model"), PROFILES[0].model);
+      await valueOf(field("Profile 1 effort"), PROFILES[0].effort);
+      await valueOf(field("Profile 2 agent"), PROFILES[1].agent);
+      await valueOf(field("Profile 2 model"), PROFILES[1].model);
+    });
+    await step(name + " settings: Configure with Lead closes the sheet, opens the Lead Chat" + (phone ? " tab" : "") + ", focuses its composer and fills it with the config file's path", async () => {
+      const lead = sheet.locator("[data-settings-lead]");
+      await lead.getByText("Configure with Lead").waitFor();
+      const top = await lead.evaluate((el) => el.getBoundingClientRect().top - el.closest("[data-settings]").getBoundingClientRect().top);
+      if (top > 160) throw new Error("Configure with Lead is not near the top of the sheet: " + top + "px down");
+      await press(lead);
+      await sheet.waitFor({ state: "detached" });
+      const want = "Update " + cfgPath + ": ";
+      await page.waitForFunction((w) => { const el = document.activeElement; return Boolean(el?.matches("[data-composer]")) && el.value === w; }, want);
+      await page.locator('section[aria-label="Lead chat"] [data-composer]:visible').waitFor();
+      if (phone && (await page.locator('[role="tabpanel"][data-panel]:visible').count())) throw new Error("the phone still shows a board, not the Lead Chat");
+      await assertNoOverflow(page);
+      await page.screenshot({ path: join(out, name + "-settings-lead.png") });
+      same(cfg(), { ...SAVED, workers: PROFILES }, "config.json after Configure with Lead");
+    });
     await page.context().close();
   }
 };

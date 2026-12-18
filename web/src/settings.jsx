@@ -1,8 +1,9 @@
-// The Settings sheet: which agent, model and reasoning effort the Lead and the workers run, the autonomous fleet's portfolio
-// (auto.wip, L0, L1) and the optional decision model, read from and saved to the one config file through GET and POST
+// The Settings sheet: which agent, model and reasoning effort the Lead and the workers run, the named worker profiles a launch
+// picks with --worker <name>, the autonomous fleet's portfolio (auto.wip, L0, L1) and the optional decision model, read from and saved to the one config file through GET and POST
 // /api/config. Model fields offer each agent CLI's live model list (GET /api/models, Refresh asks the CLIs again) and still
 // take any id typed. The server holds every rule (cli/config.js): the sheet sends what was typed and shows a refusal beside
-// the section it names.
+// the section it names. The config file is the one source; the Lead is its main author: Configure with Lead closes the sheet
+// and opens the Lead Chat with the file's path in the composer (onLead), for a change said in plain words.
 import { For, Show, createSignal, onSettled } from "solid-js";
 import { RotateCw, X } from "./icons.jsx";
 import { Input, Modal, ScrollArea, Select, cn } from "./ui.jsx";
@@ -18,8 +19,9 @@ const PROVIDER_LABEL = { off: "Off", "gemini-decision-2": "Google \u00b7 gemini-
 const DECISION_FIELDS = ["provider", "model", "base_url", "api_format", "api_key_env", "light_model", "heavy_model"];
 let seq = 0;
 const entry = ({ agent, model, effort }) => ({ key: ++seq, agent, model: model ?? "", effort: effort ?? "" });
+const profile = ({ name, agent, model, effort, when }) => ({ ...entry({ agent, model, effort }), name: name ?? "", when: when ?? "" });
 const formOf = (v) => ({
-  lead: entry(v.lead), worker: entry(v.worker),
+  lead: entry(v.lead), worker: entry(v.worker), workers: (v.workers ?? []).map(profile),
   wip: String(v.auto.wip), l0: v.auto.l0.map(entry), l1: v.auto.l1.map(entry),
   decision: { ...Object.fromEntries(DECISION_FIELDS.map((k) => [k, v.decision[k] ?? ""])), provider: v.decision.provider ?? "off" },
   decisionTouched: false,
@@ -30,10 +32,11 @@ const bodyOf = (f, providers) => {
   const pick = ({ agent, model, effort }) => ({ agent, model: model.trim() || null, effort: effort || null });
   const p = providers.find((x) => x.name === f.decision.provider), d = f.decision;
   const decision = { ...Object.fromEntries(DECISION_FIELDS.map((k) => [k, d[k].trim() || null])), api_format: p?.format ? null : d.api_format || null, api_key_env: p && !p.ownKey ? null : d.api_key_env.trim() || null };
-  return { lead: pick(f.lead), worker: pick(f.worker), auto: { wip: /^-?\d+$/.test(f.wip.trim()) ? Number(f.wip) : f.wip, l0: f.l0.map(pick), l1: f.l1.map(pick) }, ...(f.decisionTouched ? { decision } : {}) };
+  const workers = f.workers.map((w) => ({ name: w.name.trim(), ...pick(w), when: w.when.trim() || null }));
+  return { lead: pick(f.lead), worker: pick(f.worker), workers, auto: { wip: /^-?\d+$/.test(f.wip.trim()) ? Number(f.wip) : f.wip, l0: f.l0.map(pick), l1: f.l1.map(pick) }, ...(f.decisionTouched ? { decision } : {}) };
 };
-// Which section a refusal is about: "lead: \u2026", "worker.effort \u2026", "decision.base_url \u2026", "config <path>: auto.l1: \u2026".
-const sectionOf = (msg) => msg.match(/\bauto\.(wip|l0|l1)\b/)?.[1] ?? msg.match(/^(lead|worker|decision)\b/)?.[1] ?? "form";
+// Which section a refusal is about: "lead: \u2026", "worker.effort \u2026", "workers.docs.model \u2026", "decision.base_url \u2026", "config <path>: auto.l1: \u2026".
+const sectionOf = (msg) => msg.match(/\bauto\.(wip|l0|l1)\b/)?.[1] ?? msg.match(/^(lead|workers|worker|decision)\b/)?.[1] ?? "form";
 const shown = (msg) => msg.replace(/^config .*?: (?=auto\.)/, "");
 const launchName = ({ agent, model, effort }) => agent + (model || effort ? ":" + (model ?? "") : "") + (effort ? ":" + effort : "");
 const at = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : d.toTimeString().slice(0, 5); };
@@ -87,11 +90,16 @@ function Form(props) {
   const setEntry = (tier, key, patch) => change((f) => ({ ...f, [tier]: f[tier].map((e) => (e.key === key ? patched(e, patch) : e)) }));
   const addEntry = (tier) => change((f) => ({ ...f, [tier]: [...f[tier], entry({ agent: "claude", model: "" })] }));
   const dropEntry = (tier, key) => change((f) => ({ ...f, [tier]: f[tier].filter((e) => e.key !== key) }));
+  const setProfile = (key, patch) => change((f) => ({ ...f, workers: f.workers.map((w) => (w.key === key ? patched(w, patch) : w)) }));
+  const addProfile = () => change((f) => ({ ...f, workers: [...f.workers, profile({ agent: "claude" })] }));
+  const dropProfile = (key) => change((f) => ({ ...f, workers: f.workers.filter((w) => w.key !== key) }));
   const setDecision = (patch) => change((f) => ({ ...f, decision: { ...f.decision, ...patch }, decisionTouched: true }));
   let box;
   // A refusal is shown where its section is, scrolled into sight.
   const reveal = () => requestAnimationFrame(() => box?.querySelector("[data-settings-error]")?.scrollIntoView({ block: "nearest" }));
   const leave = () => { if (dirty() && !warned()) setWarned(true); else props.onClose(); };
+  // Unsaved changes warn first here too: the Lead writes the file, and this sheet's edits would be lost.
+  const askLead = () => { if (dirty() && !warned()) setWarned(true); else props.onLead?.("Update " + view().path + ": "); };
   const save = async () => {
     if (busy() || !form()) return;
     setBusy(true); setError("");
@@ -190,6 +198,13 @@ function Form(props) {
           <datalist id={listId(a)} data-settings-models={a}><For each={catalog()?.models?.[a] ?? []}>{(m) => <option value={m} />}</For></datalist>
         )}</For>
         <ScrollArea class="flex flex-col gap-6 px-5 pb-4">
+          <div data-settings-lead-card class="flex min-w-0 items-center gap-3 rounded-xl bg-subtle py-2.5 pr-2.5 pl-3.5 max-sm:flex-col max-sm:items-stretch">
+            <div class="flex min-w-0 flex-1 flex-col gap-0.5">
+              <p class="text-[13px] font-[620] text-ink">Say it in plain words</p>
+              <p class="text-[12px] leading-snug text-ink-3">The Lead edits the config file for you and checks it; this sheet shows what it holds.</p>
+            </div>
+            <button type="button" data-settings-lead class="confirm ml-0! shrink-0" onClick={askLead}>Configure with Lead</button>
+          </div>
           <div data-settings-catalog class="flex min-w-0 items-center gap-2 rounded-xl bg-subtle py-1.5 pr-1.5 pl-3">
             <p data-settings-catalog-status class="min-w-0 flex-1 truncate text-[12px] text-ink-3" title={Object.entries(catalog()?.sources ?? {}).map(([a, s]) => a + ": " + s).join("\n")}>
               {catalog() ? "Model picks: " + modelCount() + " live from the agent CLIs \u00b7 " + at(catalog().fetchedAt) + " \u00b7 any id can be typed"
@@ -200,7 +215,25 @@ function Form(props) {
             </button>
           </div>
           <Role role="lead" title="Lead" hint="The agent loomr lead starts. Auto takes the first agent CLI on PATH; a flag or an environment variable still wins. Effort: the agent's reasoning level, Default leaves it to the agent." />
-          <Role role="worker" title="Worker" hint="The agent a dispatch --launch starts, unless the dispatch names one." />
+          <Role role="worker" title="Worker" hint="The agent a dispatch --launch starts, unless the dispatch names one or a profile." />
+          <Section name="workers" title="Worker profiles" error={errorFor("workers")}
+            hint="Named workers to pick per task: post|dispatch --launch --worker <name> takes its agent, model and effort, and a flag still overrides each. A launch that names none takes the Worker above.">
+            <div data-settings-profiles class="flex min-w-0 flex-col gap-2">
+              <For each={form().workers} keyed={(w) => w.key}>{(w, i) => (
+                <div data-settings-profile={i()} class="flex min-w-0 flex-col gap-2 rounded-xl bg-subtle p-2.5">
+                  <div class="grid min-w-0 grid-cols-[minmax(0,10rem)_minmax(0,1fr)] gap-2 max-sm:grid-cols-1">
+                    <Field title="Name" label={"Profile " + (i() + 1) + " name"} value={w().name} placeholder="e.g. docs" onInput={(name) => setProfile(w().key, { name })} />
+                    <Field title="When to use it" label={"Profile " + (i() + 1) + " when"} value={w().when} placeholder="e.g. docs and small fixes" onInput={(when) => setProfile(w().key, { when })} />
+                  </div>
+                  <Agent label={"Profile " + (i() + 1)} value={w()} onChange={(patch) => setProfile(w().key, patch)} placeholder={w().agent === "claude" ? "Required for claude, e.g. sonnet" : "The agent's own default"}>
+                    <button type="button" data-settings-remove aria-label={"Remove profile " + (i() + 1)} title="Remove" onClick={() => dropProfile(w().key)} class="icon-btn shrink-0 max-lg:size-10"><X /></button>
+                  </Agent>
+                </div>
+              )}</For>
+              <Show when={!form().workers.length}><p class="text-[12.5px] text-ink-3">No profiles yet: every launch takes the Worker above.</p></Show>
+              <button type="button" data-settings-add="workers" class="ghost -ml-2 w-fit" onClick={addProfile}>+ Add profile</button>
+            </div>
+          </Section>
           <Section name="auto" title="Autonomous fleet" hint={"What the reconciler launches for a goal of each tier. Defaults: wip " + view().defaults.wip + " \u00b7 L0 " + view().defaults.l0.map(launchName).join(", ") + " \u00b7 L1 " + view().defaults.l1.map(launchName).join(", ") + "."} error={view().autoProblem && !dirty() ? "The file's auto section cannot run, so these are the defaults: " + view().autoProblem : ""}>
             <label class="flex min-w-0 flex-wrap items-center justify-between gap-x-3 gap-y-1.5">
               <span class="flex min-w-0 flex-col"><span class="text-[13px] font-[560] text-ink-2">Concurrent goals per repo</span><span class="text-[12px] text-ink-3">auto.wip, a whole number from 1</span></span>
@@ -246,4 +279,5 @@ function Form(props) {
 
 // Esc, the scrim, \u00d7 and Close leave at once when nothing changed; with unsaved changes the first one warns, the second discards.
 // theme: the theme toggle, on a phone only (its top bar gives the toggle's place to Settings).
-export const SettingsSheet = (props) => <Show when={props.open}><Form onClose={props.onClose} onSaved={props.onSaved} theme={props.theme} /></Show>;
+// onLead(text): Configure with Lead, the text to start the Lead's composer with.
+export const SettingsSheet = (props) => <Show when={props.open}><Form onClose={props.onClose} onSaved={props.onSaved} onLead={props.onLead} theme={props.theme} /></Show>;

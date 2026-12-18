@@ -279,7 +279,7 @@ export default function App() {
   // Settings: in the sidebar's footer on a desk (the rail's top row while the sidebar is shut), in the top bar on a phone, where
   // it takes the theme toggle's place and the sheet carries the toggle instead.
   const settingsBtn = () => (
-    <button type="button" data-settings-open class="icon-btn max-lg:size-10" onClick={() => setSettings(true)} aria-label="Settings" title="Settings \u00b7 Lead, Worker and Autonomous fleet"><Settings /></button>
+    <button type="button" data-settings-open class="icon-btn max-lg:size-10" onClick={() => setSettings(true)} aria-label="Settings" title="Settings \u00b7 Lead, Workers and Autonomous fleet"><Settings /></button>
   );
   const sidebar = (extra) => <Sidebar data={feed.all()} scoped={d()} error={feed.error()} repo={feed.repo()} chat={chat} orch={orch} tree={tree} onSettings={() => setSettings(true)} {...extra} />;
   const outlineBtn = () => (
@@ -307,6 +307,15 @@ export default function App() {
     setFocus(null);
     tree.pickOrch(repo, terminal || null);
     if (!wide()) setTab("chat");
+  };
+  // Configure with Lead (Settings): the sheet closes and the Lead Chat opens, its composer focused and holding text to finish.
+  // The text goes in a frame later, once the sheet has handed focus back, so the composer keeps it; with no project picked it
+  // waits in the Chat until one is.
+  const askLead = (text) => {
+    setSettings(false); setFocus(null);
+    if (!wide()) { closeOutline(); setTab("chat"); } else if (expanded()) setExpanded(false);
+    if (!chat.repo) notify(false, "Pick a project in Chat first, then ask the Lead");
+    requestAnimationFrame(() => setQuote({ text, at: Date.now() }));
   };
   const outlineRepos = () => (feed.all()?.repos ?? []).map((r) => ({ value: r.repo, label: tree.label(r.repo) }));
   const outlineView = (mode, lead) => (
@@ -396,7 +405,7 @@ export default function App() {
         {sidebar({ class: "min-h-0 flex-1 px-3 pt-[max(0.75rem,env(safe-area-inset-top))]", onPicked: () => { setDrawer(false); setTab("chat"); }, onSettings: () => { setDrawer(false); setSettings(true); } })}
       </Drawer>
       <TerminalSheet id={peek()} onClose={() => setPeek(null)} />
-      <SettingsSheet open={settings()} onClose={() => setSettings(false)} onSaved={() => notify(true, "Settings saved")} theme={wide() ? null : themeBtn} />
+      <SettingsSheet open={settings()} onClose={() => setSettings(false)} onSaved={() => notify(true, "Settings saved")} onLead={askLead} theme={wide() ? null : themeBtn} />
       <For each={toast() ? [toast()] : []}>{(t) => (
         <div role="status" aria-live="polite" class="fixed bottom-24 left-1/2 z-50 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-full bg-sheet px-4 py-2 text-[13px] text-ink shadow-[var(--shadow-pop),0_0_0_1px_var(--hair)] animate-in fade-in-0 slide-in-from-bottom-2 lg:top-16 lg:bottom-auto lg:px-3.5 lg:py-1.5 lg:text-[12.5px] lg:slide-in-from-top-1">
           <Show when={t.ok} fallback={<span class="dot red" />}><Check class="size-3.5 shrink-0 text-ink-3" /></Show>
