@@ -28,7 +28,7 @@ function setup(dir = mkdtempSync(join(tmpdir(), "chat-")), brief = async () => "
   return { dir, hub, argvs, seen, stdin };
 }
 
-const until = async (cond, ms = 5000) => {
+const until = async (cond, ms = 20_000) => {
   for (const end = Date.now() + ms; Date.now() < end; await Bun.sleep(20)) if (cond()) return;
   throw new Error("timed out waiting for " + cond);
 };

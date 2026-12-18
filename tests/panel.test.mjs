@@ -8,7 +8,7 @@ import {
   loadFeed, pendingOf, streamOf, streamCards, taskStatus, eventBodyText, evidenceUrl, isNoiseEvent, latestEventOf, historySlice, HISTORY_PAGE, HISTORY_STEP,
   deliverableGroups, GROUP_ROWS, FRESH_WINDOW_MS, freshCount, STATES, threadState, isWorking, isVerified, SNOOZE_1D_MS, SNOOZE_3D_MS, QUOTE_SHARED_KEY,
   snoozeFile, parseSnooze, pruneSnooze, setSnoozeEntry, nextSnoozeExpiry, snoozeLeft, quoteTextFor, sliceGroup,
-  plain, calmText, summaryOf, fullPostText, SUMMARY_CHARS, postsOf, handleOf, postByline, evidenceLine, foldHint, matches, replySteps, deliverReply, focusCommand,
+  plain, calmText, summaryOf, fullPostText, SUMMARY_CHARS, postsOf, handleOf, postByline, evidenceLine, foldHint, matches, replyArgs, deliverReply, focusCommand,
   ROLE_NAME, ROLE_TAG, scopeRepo, shownRepo, inScope, offScopeBlocked, choicesOf,
   pinArtifacts, hrefOf, openTarget,
   threadRepos, defaultScope, scopeChips, RECEIPT_MS, receiptOf, liveReceipt, blockedTag,
@@ -78,48 +78,30 @@ test("search matches every word across title, body, terminal and evidence", () =
   assert.equal(matches(t, events, "feed nope"), false);
 });
 
-test("a reply goes to the blocked terminal first, then lands in the feed as a human reply", async () => {
+test("a reply is one human reply into the feed; the CLI carries it to the worker, never a raw send first", async () => {
   const calls = [];
-  const feed = async (args) => { calls.push(args); return { code: 0, stdout: "", stderr: "" }; };
-  assert.deepEqual(await deliverReply(feed, snap("b", "BLOCKED:needs_input", { terminal: "t9" }), "  选 A  "), { ok: true, target: "t9", workerLive: true });
-  assert.deepEqual(calls, [["send", "--raw", "t9", "选 A"], ["reply", "b", "--kind", "reply", "--role", "human", "选 A"]]);
-  assert.deepEqual(replySteps(snap("x", "BLOCKED:needs_input"), "ok"), [["reply", "x", "--kind", "reply", "--role", "human", "ok"]]);
-  assert.deepEqual(replySteps(snap("l", "LIVE:t3", { terminal: "t3" }), "ok").map((s) => s[0]), ["send", "reply"]);
-  assert.deepEqual(replySteps(snap("s", "STALE", { terminal: "t3" }), "ok").map((s) => s[0]), ["reply"]);
+  const feed = async (args) => { calls.push(args); return { code: 0, stdout: "ok e1 b\nnotified t9\n", stderr: "" }; };
+  assert.deepEqual(await deliverReply(feed, snap("b", "BLOCKED:needs_input", { terminal: "t9" }), "  pick A  "), { ok: true, target: "t9", workerLive: true });
+  assert.deepEqual(calls, [["reply", "b", "--kind", "reply", "--role", "human", "pick A"]]);
+  assert.deepEqual(replyArgs(snap("x", "LIVE:t3", { terminal: "t3" }), "ok"), ["reply", "x", "--kind", "reply", "--role", "human", "ok"]);
   assert.equal(await deliverReply(feed, snap("b", "OPEN"), "   "), null);
+  assert.equal(calls.length, 1);
 });
 
-test("a send that fails for any reason but a gone terminal writes no reply and says which step failed", async () => {
-  for (const stderr of ["loomr: send to hc t9 failed: permission denied\n", "loomr: send to hc t9 failed: t9 is waiting on a question or a permission prompt. Answer it first; nothing was sent.\n"]) {
-    const calls = [];
-    const feed = async (args) => { calls.push(args[0]); return { code: 1, stdout: "", stderr }; };
-    assert.deepEqual(await deliverReply(feed, snap("b", "BLOCKED:needs_input", { terminal: "t9" }), "go"),
-      { ok: false, step: "send", target: "t9", note: stderr.trim() });
-    assert.deepEqual(calls, ["send"]);
+test("workerLive only when the reply names the worker's own terminal as notified: a Lead told instead, or nobody, is not the worker", async () => {
+  for (const stdout of ["ok e1 b\n", "ok e1 b\nnotified t1\n", "ok e1 b\nqueued t1 (working)\n", "ok e1 b\nnotified t99\n"]) {
+    const feed = async () => ({ code: 0, stdout, stderr: "" });
+    assert.deepEqual(await deliverReply(feed, snap("b", "BLOCKED:needs_input", { terminal: "t9" }), " A "), { ok: true, target: "b", workerLive: false });
   }
+  const feed = async () => ({ code: 0, stdout: "ok e1 s\nnotified t3\n", stderr: "" });
+  assert.deepEqual(await deliverReply(feed, snap("s", "STALE", { terminal: null }), "ok"), { ok: true, target: "s", workerLive: false });
+});
+
+test("a reply the feed refuses says so, at the reply step, and nothing else was tried", async () => {
   const calls = [];
-  const feed = async (args) => { calls.push(args[0]); return args[0] === "send" ? { code: 0, stdout: "", stderr: "" } : { code: 1, stdout: "", stderr: "loomr: feed file is not writable\n" }; };
+  const feed = async (args) => { calls.push(args[0]); return { code: 1, stdout: "", stderr: "loomr: feed file is not writable\n" }; };
   assert.deepEqual(await deliverReply(feed, snap("b", "BLOCKED:needs_input", { terminal: "t9" }), "go"),
     { ok: false, step: "reply", target: "t9", note: "loomr: feed file is not writable" });
-  assert.deepEqual(calls, ["send", "reply"]);
-});
-
-test("a blocked thread whose worker terminal is gone still gets the human's answer in the log, with workerLive false", async () => {
-  const dead = [
-    { code: 1, stdout: "", stderr: "loomr: send to hc t9 failed: t9 is not a live terminal any more; nothing was sent.\n" },
-    { code: 1, stdout: "", stderr: "loomr: send to hc t9 failed: no such terminal t9\n" },
-    { code: 1, stdout: JSON.stringify({ error: { kind: "not_found", message: "t9 not found" } }), stderr: "" },
-  ];
-  for (const answer of dead) {
-    const calls = [];
-    const feed = async (args) => { calls.push(args); return args[0] === "send" ? answer : { code: 0, stdout: "", stderr: "" }; };
-    assert.deepEqual(await deliverReply(feed, snap("b", "BLOCKED:needs_input", { terminal: "t9" }), " A "), { ok: true, target: "b", workerLive: false });
-    assert.deepEqual(calls, [["send", "--raw", "t9", "A"], ["reply", "b", "--kind", "reply", "--role", "human", "A"]]);
-  }
-  // No terminal to try at all: only the log, and no worker reached.
-  const calls = [];
-  const feed = async (args) => { calls.push(args[0]); return { code: 0, stdout: "", stderr: "" }; };
-  assert.deepEqual(await deliverReply(feed, snap("s", "STALE", { terminal: "t3" }), "ok"), { ok: true, target: "s", workerLive: false });
   assert.deepEqual(calls, ["reply"]);
 });
 
@@ -213,10 +195,10 @@ test("a blocked card's options are its answers, the recommended one marked; a cl
   assert.deepEqual(choicesOf(snap("l", "BLOCKED:needs_input")), []);
   assert.deepEqual(choicesOf({ ...card, blocked_options: null }), []);
   const calls = [];
-  const feed = async (args) => { calls.push(args); return { code: 0, stdout: "", stderr: "" }; };
+  const feed = async (args) => { calls.push(args); return { code: 0, stdout: "ok e1 b\nnotified t9\n", stderr: "" }; };
   const recommended = choicesOf(card).find((c) => c.recommended);
   assert.deepEqual(await deliverReply(feed, card, recommended.label), { ok: true, target: "t9", workerLive: true });
-  assert.deepEqual(calls, [["send", "--raw", "t9", "B"], ["reply", "b", "--kind", "reply", "--role", "human", "B"]]);
+  assert.deepEqual(calls, [["reply", "b", "--kind", "reply", "--role", "human", "B"]]);
 });
 
 test("against the real feed CLI, a recommended option answers a blocked thread and clears it from 待决", async () => {

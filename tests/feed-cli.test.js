@@ -959,7 +959,7 @@ test("reply --kind evidence notifies the live lead terminal; reply --kind decisi
   const evSend = ctx.fake.calls.find((c) => c[0] === "send" && c[1] === "t1");
   expect(evSend).toBeTruthy();
   expect(evSend[2]).toContain("NOTIFY-1 evidence ready");
-  // Lead posts decision -> live worker terminal is notified
+  // Lead posts decision -> live worker terminal gets one notice naming the event
   ctx.fake.calls.length = 0;
   const decRes = await run(["reply", "NOTIFY-1", "--kind", "decision", "--role", "orchestrator", "use approach B"],
     { env: { FEED_FILE: ctx.file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" }, exec: ctx.fake.exec });
@@ -967,7 +967,7 @@ test("reply --kind evidence notifies the live lead terminal; reply --kind decisi
   expect(decRes.out).toContain("notified " + ctx.terminal);
   const decSend = ctx.fake.calls.find((c) => c[0] === "send" && c[1] === ctx.terminal);
   expect(decSend).toBeTruthy();
-  expect(decSend[2]).toContain("NOTIFY-1 decision: use approach B");
+  expect(decSend[2]).toBe(`<loomr> NOTIFY-1 lead decision (use approach B) · loomr body ${decRes.out.split(" ")[1]}`);
   // LOOM_NO_NOTIFY=1 suppresses notification
   ctx.fake.calls.length = 0;
   const muted = await run(["reply", "NOTIFY-1", "--kind", "decision", "--role", "orchestrator", "quiet"],

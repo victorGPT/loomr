@@ -4,7 +4,7 @@ import { realpathSync, statSync, watch } from "node:fs";
 import { readEvents, feedStamp, foldThreads, withStatus, sortThreads, liveCandidates, liveTerminals, fullBody, relTime, run, staleApproval, DEFAULT_FILE, Exit } from "./feed.js";
 import { configPath, discoverModels, readWebConfig, saveWebConfig } from "./config.js";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
-import { flushNotifyQueue, recordRawSend, writeServePid, clearServePid } from "./notify-queue.js";
+import { flushNotifyQueue, tickWorkerWatchdog, writeServePid, clearServePid } from "./notify-queue.js";
 import { chatHub, REPO_RE } from "./chat.js";
 import { guardedTerminals } from "./guard.js";
 import { terminalRepos, listLiveOrchestrators, readOrchFeed, sendToOrch, interruptOrch, sendCode, renameOrch, readOrchCard, answerOrch, approveOrch, modfeedBin, ORCH_TERMINAL_RE, FEED_LIMIT, PicRegistry, attachPics, helperCommands, readPicture, saveUpload, pasteFile, typeOfPath, IMAGE_TYPES, UPLOAD_MAX } from "./orch-bridge.js";
@@ -345,13 +345,8 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
     }
     return hit;
   };
-  // A person's raw text into a terminal, as `loomr send --raw` does it (the runtime's send, then the receipt notify-queue reads
-  // so it does not relay the same answer again), but with the runtime's outcome whole: { ok, note, kind? }.
-  const sendRaw = async (id, text, runtime = runtimeOf(id)) => {
-    const r = await makeRuntime(runtime, { env, exec: runExec }).send(id, text);
-    if (r.ok) recordRawSend(file, id, text);
-    return r;
-  };
+  // A person's raw text into a terminal, as `loomr send --raw` does it, with the runtime's outcome whole: { ok, note, kind? }.
+  const sendRaw = (id, text, runtime = runtimeOf(id)) => makeRuntime(runtime, { env, exec: runExec }).send(id, text);
   // A feed write often comes with a new terminal (dispatch --launch), so the cached hc list goes with it.
   const states = stateHub({ file, build: buildId, etagsOf: async () => ({ etag: (await stateOf(null)).etag, termEtag: (await terminalsOf()).etag }), onFeed: () => { hcBox = null; }, tickMs: stateTickMs });
   // /api/orch/feed: one modfeed run per terminal+limit per ORCH_FEED_TTL_MS, concurrent polls share it; ETag over the body.
@@ -656,27 +651,14 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
         if (!t) return bad(404, "unknown or retired thread: " + thread);
         const stale = staleApproval(t, pin.expected_event_id, pin.expected_head);
         if (stale) return json({ ok: false, stale: true, error: stale }, 409);
-        // To the worker's terminal first when it is live (a BLOCKED thread too: its worker may have exited while it waited),
-        // then into the log. A terminal that is gone, found by the liveness check or by a send that says not_found, is no
-        // failure: the answer still goes into the log, which is what unblocks the thread. `sent` names the terminal the text
-        // reached (null: no live worker got it), on a failed log write too: the page then must not offer a resend, which would
-        // give the agent the same message twice.
-        let sent = null, live = false;
-        if (t.terminal) {
-          // liveCandidates leaves BLOCKED threads out of the runtime query, so ask for this one terminal as if it were not.
-          const ids = await liveTerminals([{ ...t, blocked_kind: null }], env, runExec);
-          live = (Array.isArray(ids) ? new Set(ids) : ids).has(t.terminal);
-        }
-        if (live) {
-          const r = await sendRaw(t.terminal, text, t.runtime ?? runtimeOf(t.terminal));
-          if (r.ok) sent = t.terminal;
-          else if (r.kind !== "not_found") return json({ ok: false, step: "send", ...(r.kind ? { kind: r.kind } : {}), error: r.note }, sendCode(r.kind));
-        }
-        // The writer is the human in the browser, not the terminal serve was started from: a lead that runs serve still gets its copy.
+        // One bus with the CLI: the answer goes into the log, and `loomr reply` alone tells whoever can act on it (the live
+        // worker, as one notice naming the event; else the repo's Lead). `sent` names the worker terminal it reached, or null.
+        // The writer is the human in the browser, not the terminal serve was started from.
         const human = { ...env, FEED_TERMINAL: "", HC_TERMINAL_ID: "", REX_BLOCK: "" };
         const pinArgs = [...(pin.expected_event_id ? ["--for-event", pin.expected_event_id] : []), ...(pin.expected_head ? ["--for-head", pin.expected_head] : [])];
-        try { await run(["reply", t.thread, "--kind", "reply", "--role", "human", ...pinArgs, "-"], { env: human, exec, stdin: () => text }); }
-        catch (e) { return json({ ok: false, step: "reply", sent, ...(e?.stale ? { stale: true } : {}), error: String(e?.message ?? e) }, e?.stale ? 409 : 500); }
+        let sent = null;
+        try { sent = (await run(["reply", t.thread, "--kind", "reply", "--role", "human", ...pinArgs, "-"], { env: human, exec, stdin: () => text })).delivered ?? null; }
+        catch (e) { return json({ ok: false, step: "reply", ...(e?.stale ? { stale: true } : {}), error: String(e?.message ?? e) }, e?.stale ? 409 : 500); }
         states.poke();
         return json({ ok: true, thread, sent });
       }
@@ -689,7 +671,7 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
 export const NOTIFY_FLUSH_MS = 2000, AUTO_TICK_MS = 10_000;
 // outlineFlushMs: how often the outline idle pull runs (0: never), one run at a time. autoTickMs: the same for the
 // autonomous goals (cli/reconciler.js), one step per repo and tick.
-export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue, outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, autoTickMs = AUTO_TICK_MS, autoTick = runReconcileTick, stateTickMs, buildId } = {}) => {
+export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue, watchdog = tickWorkerWatchdog, outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, autoTickMs = AUTO_TICK_MS, autoTick = runReconcileTick, stateTickMs, buildId } = {}) => {
   const file = env.FEED_FILE || DEFAULT_FILE;
   chat ??= defaultChat(file, env, exec);
   const watch = () => readEvents(file).then(chat.watch, () => {}), nudgedMap = new Map();
@@ -705,7 +687,11 @@ export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec
       Promise.resolve().then(job).catch(() => {}).finally(() => { busy = false; });
     }, ms));
   };
-  if (notifyFlushMs > 0) every(notifyFlushMs, () => flush({ file, env, exec, now: Date.now() }));
+  // The worker watchdog ticks first, so a stall it escalates reaches the Lead in the same flush.
+  if (notifyFlushMs > 0) every(notifyFlushMs, async () => {
+    try { await watchdog({ file, env, exec, now: Date.now() }); } catch {}
+    await flush({ file, env, exec, now: Date.now() });
+  });
   if (outlineFlushMs > 0) every(outlineFlushMs, () => outlineFlush({ file, env, exec, now: Date.now() }));
   // A failure goes to the log once, not every tick, until it changes or a tick succeeds.
   let autoError = null;

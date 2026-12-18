@@ -28,22 +28,6 @@ export function clearServePid(file) {
 export const enqueueNotification = (file, { to, runtime, thread, repo = null, role = "lead", kind = "evidence", summary, text = `evidence ready (${summary})`, msg, ts = new Date().toISOString() }) =>
   appendItems(queuePath(file), [{ to, runtime, thread, repo, role, kind, summary, text, msg, ts }]);
 
-// Receipts of raw sends that reached their terminal (`send --raw`, then `reply --role human`, are two commands, run by
-// serve or by the panel): only a receipt lets the lead's copy say the worker already has the answer. Text is
-// kept as a hash; the file starts over at 64 KB, and a lost receipt only makes the copy say "not sent".
-const RECEIPT_MS = 60_000;
-const receiptPath = (file) => join(dirname(file), "raw-sent.jsonl");
-const textHash = (text) => String(Bun.hash(text));
-export function recordRawSend(file, to, text, now = Date.now()) {
-  try {
-    const p = receiptPath(file), line = JSON.stringify({ to, text: textHash(text), ts: now }) + "\n";
-    if ((statSync(p, { throwIfNoEntry: false })?.size ?? 0) > 64 * 1024) writeFileSync(p, line); else appendFileSync(p, line);
-  } catch {}
-}
-export function wasRawSent(file, to, text, now = Date.now()) {
-  try { const h = textHash(text); return readLines(receiptPath(file)).some((r) => r.to === to && r.text === h && Math.abs(now - r.ts) <= RECEIPT_MS); } catch { return false; }
-}
-
 export function formatMergedNotification(items) {
   if (items.some((i) => (i.kind ?? "evidence") !== "evidence")) return formatMixed(items);
   const by = new Map();
@@ -133,7 +117,9 @@ export function liveSnapshot({ file, env = process.env, exec } = {}) {
     }
     return newest ? { to: newest.terminal, runtime: "hc", status: newest.status ?? null } : null;
   }
-  return { live, lead };
+  // The hc record of a live terminal ({ address, status, turn, ... }), or null when it is not live there.
+  const terminal = async (id) => (await hcList()).find((t) => t.state === "live" && (bare(t.address) === bare(id) || t.name === id)) ?? null;
+  return { live, lead, terminal };
 }
 
 // --- Delta Digest ------------------------------------------------------------------------------------------------------
@@ -283,4 +269,103 @@ export async function flushNotifyQueue({ file, env = process.env, exec, now = Da
   try { unlinkSync(claim); } catch {}
   appendItems(q, [...keep, ...late]);
   return { sent, dropped, pending: keep.length + late.length };
+}
+
+// --- Single bus to a worker ----------------------------------------------------------------------------------------------
+// A Lead's or a human's reply or decision reaches the thread's worker as one canonical line naming the event; the text itself
+// is in the log, read with `loomr body`. Nothing else ever types a non-worker answer into a worker terminal.
+const shown = (role) => (role === "orchestrator" ? "lead" : role);
+export const workerNotice = ({ thread, role, kind, summary, eventId }) =>
+  `<loomr> ${thread} ${shown(role)} ${kind} (${oneLineOf(summary, 80)}) · loomr body ${eventId}`;
+
+// --- Worker Idle Watchdog ------------------------------------------------------------------------------------------------
+// A 1-shot anti-stall latch. When a dispatch, reply or decision reaches a live worker, an arm is written to
+// <feed dir>/worker-watchdog.json (one per worker terminal; a newer delivery replaces it). serve's tick folds each arm with the
+// worker's terminal and the log: any worker event after the arm, or a commit, disarms it; a worker that went quiet ("done" or
+// "idle") without either is kicked once; a second quiet stop, an "error" or a terminal that is gone escalates to the Lead.
+// The arm only ever moves forward (kicks 0 -> 1 -> removed), so no worker is kicked twice for one delivery.
+export const WATCHDOG_GRACE_MS = 15_000;
+export const watchdogPath = (file) => join(dirname(file), "worker-watchdog.json");
+export function readArms(file) {
+  try { const a = JSON.parse(readFileSync(watchdogPath(file), "utf8")); return Array.isArray(a) ? a.filter((x) => x && typeof x === "object" && x.terminal && x.thread && x.eventId) : []; } catch { return []; }
+}
+function writeArms(file, arms) {
+  const p = watchdogPath(file);
+  if (!arms.length) { try { unlinkSync(p); } catch {} return; }
+  const tmp = p + "." + process.pid + "." + Math.random().toString(36).slice(2) + ".tmp";
+  writeFileSync(tmp, JSON.stringify(arms, null, 1) + "\n");
+  renameSync(tmp, p); // atomic: a reader sees the old arms or the new ones, never half
+}
+// Arms the watchdog for one delivery; replaces the arm of the same terminal. Never throws.
+export function armWatchdog(file, { thread, repo = null, terminal, eventId, headAtSend = null, turnAtSend = null, sentAt = Date.now() }) {
+  try {
+    const arm = { thread, repo, terminal, eventId, headAtSend: headAtSend || null, turnAtSend: Number.isInteger(turnAtSend) ? turnAtSend : 0, sentAt, kicks: 0 };
+    writeArms(file, [...readArms(file).filter((a) => bare(a.terminal) !== bare(terminal)), arm]);
+    return arm;
+  } catch { return null; }
+}
+
+const QUIET = new Set(["done", "idle"]);
+// Pure: what to do with one arm now. term: the worker's live hc record ({ status, turn }) or null when it is gone.
+//   HEALTHY_DISARM  the worker wrote an event after the arm, or its HEAD moved: it is alive and the arm is spent.
+//   ESCALATE        the terminal is gone, offline or in error; or it stopped quiet again after its one kick.
+//   WAIT            it is working (or in a dialog), or it stopped quiet but within graceMs of the send without a new turn.
+//   KICK_ONCE       it stopped quiet with nothing to show, and was never kicked for this delivery.
+export function evaluateWatchdog(arm, { term = null, hasNewEvent = false, headNow = null, now = Date.now(), graceMs = WATCHDOG_GRACE_MS } = {}) {
+  if (hasNewEvent || (headNow && arm.headAtSend && headNow !== arm.headAtSend)) return "HEALTHY_DISARM";
+  const status = term?.status ?? null;
+  if (!term || status === "offline" || status === "error") return "ESCALATE";
+  if (!QUIET.has(status)) return "WAIT";
+  const turn = Number.isInteger(term.turn) ? term.turn : 0, armed = Number.isInteger(arm.turnAtSend) ? arm.turnAtSend : 0;
+  if (turn <= armed && now - arm.sentAt < graceMs) return "WAIT";
+  return arm.kicks >= 1 ? "ESCALATE" : "KICK_ONCE";
+}
+
+export const kickText = (arm) => `<loomr> ${arm.thread} watchdog: you stopped with no progress/evidence after ${arm.eventId}. Run loomr show ${arm.thread} --full and proceed or raise blocked.`;
+
+// One watchdog pass over every arm: → { kicked, escalated, disarmed, waiting }. Free when nothing is armed. An hc that does
+// not answer leaves every arm as it was: "no list" is not "every worker is gone".
+export async function tickWorkerWatchdog({ file, env = process.env, exec, now = Date.now(), graceMs = WATCHDOG_GRACE_MS } = {}) {
+  const out = { kicked: [], escalated: [], disarmed: [], waiting: [] };
+  const arms = readArms(file);
+  if (!arms.length) return out;
+  const { hcTerminals } = await import("./orch-bridge.js");
+  const ls = await exec(["hc", "ls", "--json"]).catch(() => null);
+  if (ls?.code !== 0) return { ...out, waiting: arms.map((a) => a.thread) };
+  const terminals = await hcTerminals(async () => ls);
+  const threads = await feedThreads(file);
+  let events = [];
+  try { events = existsSync(file) ? await (await import("./feed.js")).readEvents(file) : []; } catch {}
+  const keep = [];
+  for (const arm of arms) {
+    const t = threads.get(arm.thread);
+    // A retired thread, or one handed to another terminal, has nothing left for this arm to watch.
+    if (!t || t.retired || bare(t.terminal) !== bare(arm.terminal)) { out.disarmed.push(arm.thread); continue; }
+    const at = events.findIndex((e) => e.id === arm.eventId);
+    const hasNewEvent = at >= 0 && events.slice(at + 1).some((e) => e.thread === arm.thread && e.role === "worker");
+    let headNow = null;
+    if (t.worktree && arm.headAtSend) {
+      const r = await exec(["git", "-C", t.worktree, "rev-parse", "HEAD"]).catch(() => null);
+      headNow = r?.code === 0 ? String(r.stdout ?? "").trim() || null : null;
+    }
+    const term = terminals.find((x) => x.state === "live" && (bare(x.address) === bare(arm.terminal) || x.name === arm.terminal)) ?? null;
+    const verdict = evaluateWatchdog(arm, { term, hasNewEvent, headNow, now, graceMs });
+    if (verdict === "HEALTHY_DISARM") { out.disarmed.push(arm.thread); continue; }
+    if (verdict === "WAIT") { keep.push(arm); out.waiting.push(arm.thread); continue; }
+    if (verdict === "KICK_ONCE") {
+      const sent = await makeRuntime(t.runtime ?? runtimeOf(arm.terminal), { env, exec }).send(arm.terminal, kickText(arm)).catch(() => ({ ok: false }));
+      // A kick that did not land is tried again next tick; only a delivered kick moves the latch.
+      keep.push(sent.ok ? { ...arm, kicks: 1, turnAtSend: Number.isInteger(term?.turn) ? term.turn : arm.turnAtSend, sentAt: now } : arm);
+      if (sent.ok) out.kicked.push(arm.thread);
+      continue;
+    }
+    const why = !term ? "is offline" : term.status === "error" ? "is in error" : "stopped again after a kick";
+    enqueueNotification(file, { to: t.dispatcher_terminal ?? null, runtime: "hc", thread: arm.thread, repo: arm.repo ?? t.repo ?? null, role: "lead", kind: "hold",
+      summary: why, text: `watchdog: worker ${arm.terminal} ${why}, with no progress/evidence after ${arm.eventId}`, ts: new Date(now).toISOString() });
+    out.escalated.push(arm.thread);
+  }
+  // Arms written while this pass ran (a new delivery) win over what this pass read.
+  const fresh = readArms(file).filter((a) => !arms.some((b) => b.terminal === a.terminal && b.eventId === a.eventId));
+  writeArms(file, [...keep.filter((a) => !fresh.some((f) => bare(f.terminal) === bare(a.terminal))), ...fresh]);
+  return out;
 }

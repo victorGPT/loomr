@@ -121,68 +121,59 @@ test("GET /api/body returns the full text behind a >1KB preview", async () => {
   expect((await r.json()).body).toBe("x".repeat(3000) + "\nTAIL");
 });
 
-test("POST /api/reply sends to the live terminal first, then records the human reply and unblocks", async () => {
+// The canonical worker notice for the last event of the log.
+const lastNotice = async (file) => { const e = (await readEvents(file)).at(-1); return `<loomr> ${e.thread} ${e.role} ${e.kind} (${e.body}) · loomr body ${e.id}`; };
+
+test("POST /api/reply records the human reply first, then the one bus gives the live worker one notice naming it, and unblocks", async () => {
   const { base, file, hc, post } = await setup();
   hc.calls.length = 0;
   const r = await post({ thread: "B1", text: "-h" });
   expect(r.status).toBe(200);
   expect(await r.json()).toEqual({ ok: true, thread: "B1", sent: "t9" });
-  const sends = hc.calls.filter((c) => c[1] === "send");
-  expect(sends).toEqual([["hc", "send", "t9", "-h"]]);
   const events = await readEvents(file);
-  expect(events.at(-1)).toMatchObject({ thread: "B1", kind: "reply", role: "human", body: "-h" });
-  expect(hc.calls.indexOf(sends[0])).toBeLessThan(hc.calls.length);
+  expect(events.at(-1)).toMatchObject({ thread: "B1", kind: "reply", role: "human", body: "-h", terminal: null });
+  expect(hc.calls.filter((c) => c[1] === "send")).toEqual([["hc", "send", "t9", await lastNotice(file)]]);
+  expect(existsSync(join(dirname(file), "raw-sent.jsonl"))).toBe(false);
   const b1 = reduceThreads(events, ["t9"]).find((t) => t.thread === "B1");
   expect(b1.status).toBe("LIVE:t9");
 
-  // A thread with no live terminal only gets the recorded reply.
+  // A thread with no worker terminal and no live Lead only gets the recorded reply.
   hc.calls.length = 0;
   expect(await (await post({ thread: "L1", text: "note" })).json()).toEqual({ ok: true, thread: "L1", sent: null });
   expect(hc.calls.some((c) => c[1] === "send")).toBe(false);
-});
-
-test("POST /api/reply returns the failed step and writes nothing when send fails", async () => {
-  const { file, hc, post } = await setup();
-  const before = (await readEvents(file)).length;
-  hc.sendFails = true;
-  const r = await post({ thread: "B1", text: "A" });
-  expect(r.status).toBe(502);
-  const j = await r.json();
-  expect(j).toMatchObject({ ok: false, step: "send" });
-  expect(j.error).toContain("no such terminal t9");
-  expect((await readEvents(file)).length).toBe(before);
 });
 
 // hc refuses with JSON on stdout and a non-zero exit (9: blocked); a send to an idle agent that never started is {started: false}.
 const HC_BLOCKED = { code: 9, stdout: JSON.stringify({ error: { kind: "blocked", message: "t9 is blocked (question): answer it first or pass --force" } }), stderr: "" };
 const HC_UNSTARTED = { code: 0, stdout: JSON.stringify({ started: false, status: "idle", turn: 3 }), stderr: "" };
 
-test("POST /api/reply: a blocked or unstarted send is a 409 with its kind and a sentence, never hc's raw JSON, and writes nothing", async () => {
-  const { file, hc, post } = await setup();
-  const before = (await readEvents(file)).length;
-  for (const [answer, kind] of [[HC_BLOCKED, "blocked"], [HC_UNSTARTED, "not_started"]]) {
-    hc.sendAnswer = answer;
+test("POST /api/reply: a send the worker refuses (gone, blocked, unstarted) still records the answer, 200 sent null, tried once", async () => {
+  for (const fail of [{ sendFails: true }, { sendAnswer: HC_BLOCKED }, { sendAnswer: HC_UNSTARTED }]) {
+    const { file, hc, post } = await setup();
+    Object.assign(hc, fail);
+    hc.calls.length = 0;
     const r = await post({ thread: "B1", text: "A" });
-    expect(r.status).toBe(409);
-    const j = await r.json();
-    expect(j).toEqual({ ok: false, step: "send", kind, error: SEND_NOTE[kind]("t9") });
-    expect(j.error).not.toContain("{");
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ ok: true, thread: "B1", sent: null });
+    expect((await readEvents(file)).at(-1)).toMatchObject({ kind: "reply", role: "human", body: "A" });
+    expect(hc.calls.filter((c) => c[1] === "send" && c[2] === "t9").length).toBe(1);
   }
-  expect((await readEvents(file)).length).toBe(before);
 });
 
-test("POST /api/reply: text that reached the terminal but not the log says sent: <terminal>, so the page never resends it", async () => {
+test("POST /api/reply: a log that refuses the write is a 500 at the reply step, and nothing reaches any terminal", async () => {
   const { file, hc, post } = await setup();
-  // The send lands, then the log turns unwritable (a directory where the feed file was).
-  hc.onSend = () => { renameSync(file, file + ".kept"); mkdirSync(file); };
-  const r = await post({ thread: "B1", text: "A" });
-  expect(r.status).toBe(500);
-  const j = await r.json();
-  expect(j).toMatchObject({ ok: false, step: "reply", sent: "t9" });
-  expect(typeof j.error).toBe("string");
-  expect(hc.calls.filter((c) => c[1] === "send")).toEqual([["hc", "send", "t9", "A"]]);
-  rmdirSync(file); renameSync(file + ".kept", file);
-  expect((await readEvents(file)).some((e) => e.kind === "reply" && e.role === "human" && e.body === "A")).toBe(false);
+  const before = (await readEvents(file)).length;
+  hc.calls.length = 0;
+  chmodSync(file, 0o444);
+  try {
+    const r = await post({ thread: "B1", text: "A" });
+    expect(r.status).toBe(500);
+    const j = await r.json();
+    expect(j).toMatchObject({ ok: false, step: "reply" });
+    expect(j.sent).toBeUndefined();
+  } finally { chmodSync(file, 0o644); }
+  expect(hc.calls.some((c) => c[1] === "send")).toBe(false);
+  expect((await readEvents(file)).length).toBe(before);
 });
 
 test("bad parameters, unknown threads and cross-site requests get 4xx", async () => {

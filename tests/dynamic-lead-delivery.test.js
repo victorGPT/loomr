@@ -6,8 +6,8 @@ import { run } from "../cli/feed.js";
 import { orchPlan, startOrch } from "../cli/orch.js";
 import { liveSnapshot } from "../cli/notify-queue.js";
 
-// Lead notices (evidence, blocked, a human's answer) go to the repo's Lead that is live at delivery time, not to the
-// terminal that dispatched the thread. A decision still goes to the worker only.
+// Lead notices (evidence, blocked, a human's answer no live worker took) go to the repo's Lead that is live at delivery time,
+// not to the terminal that dispatched the thread. A decision, and a human's answer, go to the live worker only.
 
 // hc fake: every terminal in `terms` is live; a value is its status, or { status, agent, ... }. 'send' is recorded.
 function fakeHc(terms = {}) {
@@ -54,11 +54,12 @@ test("(a) the dispatcher exited: evidence, blocked and a human's answer reach th
   mark(s.file, "t2", iso(FUTURE));
   expect((await s.evidence("e1")).out).toContain("notified t2");
   expect((await s.blocked("drop it?")).out).toContain("notified t2");
+  delete s.hc.terms.w1; // the worker died while it waited: the human's answer goes to the Lead
   expect((await s.answer("pick A")).out).toContain("notified t2");
   expect(s.hc.sends()).toEqual([
     ["send", "t2", "<loomr> T evidence ready (e1) · loomr show T"],
     ["send", "t2", "<loomr> T BLOCKED:awaiting_approval (drop it?) · loomr show T"],
-    ["send", "t2", "<loomr> T human answered (pick A) · recorded only, not sent to w1 · loomr show T"],
+    ["send", "t2", "<loomr> T human answered (pick A) · worker w1 is offline · loomr show T"],
   ]);
 });
 
@@ -88,7 +89,7 @@ test("(b) loomr lead --force: the newer Lead takes the notices while the old one
     });
     outs.push((await s.evidence("t2 gone")).out); // t2's marker went with it: t1 is the repo's Lead again
   });
-  expect(outs.map((o) => o.split("\n").find((l) => l.startsWith("notified")))).toEqual(["notified t1", "notified t2", "notified t2", "notified t2", "notified t1"]);
+  expect(outs.map((o) => o.split("\n").find((l) => l.startsWith("notified")))).toEqual(["notified t1", "notified t2", "notified t2", "notified w1", "notified t1"]); // the answer: its live worker
 });
 
 test("(b) a guarded Lead that started before the dispatch does not take the dispatcher's notices", async () => {
@@ -113,6 +114,7 @@ test("(c) a thread dispatched from no terminal still reaches the repo's live Lea
   mark(s.file, "t2", iso(PAST));
   expect((await s.evidence("e")).out).toContain("notified t2");
   expect((await s.blocked("b?")).out).toContain("notified t2");
+  delete s.hc.terms.w1;
   expect((await s.answer("a")).out).toContain("notified t2");
   expect(to(s.hc)).toEqual(["t2", "t2", "t2"]);
 });
@@ -128,7 +130,7 @@ test("(c) a Lead of another repo is never told", async () => {
 
 test("no live Lead for the repo and a dead dispatcher: the reply is recorded, nothing is sent, nothing throws", async () => {
   const s = await setup({ t1: "idle", w1: "working" });
-  delete s.hc.terms.t1;
+  delete s.hc.terms.t1; delete s.hc.terms.w1;
   mark(s.file, "t1", iso(PAST));
   for (const r of [await s.evidence(), await s.blocked(), await s.answer()]) {
     expect(r.code).toBe(0);
@@ -137,7 +139,7 @@ test("no live Lead for the repo and a dead dispatcher: the reply is recorded, no
   expect(s.hc.sends()).toEqual([]);
 });
 
-test("a Lead is never told of its own reply, and a Lead that is the thread's own terminal gets no copy of the answer", async () => {
+test("a Lead is never told of its own reply, and a Lead that is the thread's own terminal gets the answer once, as its worker", async () => {
   const s = await setup({ t2: "idle", w1: "working" });
   mark(s.file, "t2", iso(FUTURE));
   await s.as("t2")(["reply", "T", "--kind", "evidence", "--cmd", "x", "--exit", "0", "--head", "abc1234", "done"]);
@@ -146,19 +148,21 @@ test("a Lead is never told of its own reply, and a Lead that is the thread's own
   await s.as("t2")(["post", "--repo", "app", "--title", "Q", "--thread", "Q"]);
   await s.as("t2")(["dispatch", "Q", "--worker", "lead", "--terminal", "t2", "--runtime", "hc", "--accept", "go"]);
   s.hc.calls.length = 0;
-  await s.as(null)(["reply", "Q", "--kind", "reply", "--role", "human", "A"]);
-  expect(s.hc.sends()).toEqual([]);
+  const r = await s.as(null)(["reply", "Q", "--kind", "reply", "--role", "human", "A"]), id = r.out.split(" ")[1];
+  expect(s.hc.sends()).toEqual([["send", "t2", "<loomr> Q human reply (A) · loomr body " + id]]);
 });
 
 test("(e) a decision goes to the worker, never to a Lead, even when the worker is gone", async () => {
   const s = await setup({ t1: "idle", t2: "idle", w1: "working" });
   mark(s.file, "t2", iso(FUTURE));
-  expect((await s.decision("use B")).out).toContain("notified w1");
-  expect(s.hc.sends()).toEqual([["send", "w1", "<loomr> T decision: use B · loomr show T"]]);
+  const d = await s.decision("use B");
+  expect(d.out).toContain("notified w1");
+  expect(s.hc.sends()).toEqual([["send", "w1", "<loomr> T lead decision (use B) · loomr body " + d.out.split(" ")[1]]]);
   delete s.hc.terms.w1; s.hc.calls.length = 0;
   const r = await s.decision("use C");
   expect(r.code).toBe(0);
   expect(r.out).not.toContain("notified");
+  expect(r.out).toContain("recorded only, worker w1 is offline");
   expect(s.hc.sends()).toEqual([]);
 });
 

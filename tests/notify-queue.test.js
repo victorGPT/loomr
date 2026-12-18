@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { run, readEvents } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
-import { enqueueNotification, flushNotifyQueue, holds, recordRawSend, wasRawSent, formatMergedNotification, queuePath, pidPath, serveAlive, feedThreads } from "../cli/notify-queue.js";
+import { enqueueNotification, flushNotifyQueue, holds, formatMergedNotification, queuePath, pidPath, serveAlive, feedThreads } from "../cli/notify-queue.js";
 
 // hc fake: 'ls' lists every terminal in `status` as live with that status; 'send' is recorded.
 function fakeHc(status = {}) {
@@ -267,77 +267,77 @@ async function api(ctx, env = {}) {
   return (thread, text) => fetch("http://127.0.0.1:" + server.port + "/api/reply", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ thread, text }) });
 }
 
-test("human answer (CLI): an idle lead is told at once, and 'already sent' needs a raw send that arrived", async () => {
+// The canonical worker notice of the last event: its text is in the log, the notice only names it.
+const noticeOf = async (ctx, text) => { const e = (await readEvents(ctx.file)).at(-1); return `<loomr> ${e.thread} ${e.role === "orchestrator" ? "lead" : e.role} ${e.kind} (${text}) · loomr body ${e.id}`; };
+
+test("human answer (CLI): a live worker gets one notice naming the event, and the Lead is not interrupted", async () => {
   const ctx = await setup(["T"], { t1: "idle", w1: "working" }), human = as(ctx, "");
   markServe(ctx.file);
-  // Recorded by hand: the worker is live but never got the text.
-  expect((await human(answer("T", "pick B"))).out).toContain("notified t1");
-  expect(toOrch(ctx.hc)).toEqual(["<loomr> T human answered (pick B) · recorded only, not sent to w1 · loomr show T"]);
-  // The panel's two commands: raw send, then the record.
+  expect((await human(answer("T", "pick B"))).out).toContain("notified w1");
+  expect(ctx.hc.sends()).toEqual([["send", "w1", await noticeOf(ctx, "pick B")]]);
+  expect(queued(ctx.file)).toEqual([]);
+  // A standalone raw send is only a raw send: no receipt file beside the log.
   ctx.hc.calls.length = 0;
-  await human(["send", "--raw", "w1", "pick C"]);
-  await human(answer("T", "pick C"));
-  expect(ctx.hc.sends()).toEqual([["send", "w1", "pick C"], ["send", "t1", "<loomr> T human answered (pick C) · already sent to w1, no need to relay · loomr show T"]]);
-  // No live worker: says so.
+  expect((await human(["send", "--raw", "w1", "pick C"])).out).toBe("sent hc w1\n");
+  expect(ctx.hc.sends()).toEqual([["send", "w1", "pick C"]]);
+  expect(existsSync(join(dirname(ctx.file), "raw-sent.jsonl"))).toBe(false);
+  // No live worker: the Lead takes it, told why.
   ctx.hc.calls.length = 0; delete ctx.hc.status.w1;
   await human(answer("T", "pick D"));
-  expect(toOrch(ctx.hc)).toEqual(["<loomr> T human answered (pick D) · recorded only, no live worker · loomr show T"]);
+  expect(ctx.hc.sends()).toEqual([["send", "t1", "<loomr> T human answered (pick D) · worker w1 is offline · loomr show T"]]);
   expect(queued(ctx.file)).toEqual([]);
 });
 
-test("human answer (CLI): a working lead gets it queued, never sent mid-turn", async () => {
-  const ctx = await setup();
+test("human answer (CLI) no worker takes: a working lead gets it queued, never sent mid-turn", async () => {
+  const ctx = await setup(["T"], { t1: "working" });
   markServe(ctx.file);
   expect((await as(ctx, "")(answer("T", "pick B"))).out).toContain("queued t1 (working)");
   expect(ctx.hc.sends()).toEqual([]);
   expect(queued(ctx.file)).toEqual([expect.objectContaining({ to: "t1", thread: "T", kind: "reply", summary: "pick B" })]);
   ctx.hc.status.t1 = "done";
   expect(await flushNotifyQueue({ file: ctx.file, exec: ctx.hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
-  expect(toOrch(ctx.hc)).toEqual(["<loomr> T human answered (pick B) · recorded only, not sent to w1 · loomr show T"]);
+  expect(toOrch(ctx.hc)).toEqual(["<loomr> T human answered (pick B) · worker w1 is offline · loomr show T"]);
 });
 
-test("POST /api/reply: raw text to the worker, then the orchestrator's copy — sent when idle, queued when working", async () => {
-  const idle = await setup(["T"], { t1: "idle", w1: "working" });
-  expect(await (await (await api(idle))("T", "ship it")).json()).toEqual({ ok: true, thread: "T", sent: "w1" });
-  const copy = "<loomr> T human answered (ship it) · already sent to w1, no need to relay · loomr show T";
-  expect(idle.hc.sends()).toEqual([["send", "w1", "ship it"], ["send", "t1", copy]]);
-
-  const busy = await setup();
-  expect((await (await api(busy))("T", "ship it")).status).toBe(200);
-  expect(busy.hc.sends()).toEqual([["send", "w1", "ship it"]]);
-  expect(queued(busy.file)).toEqual([expect.objectContaining({ to: "t1", thread: "T", kind: "reply", msg: copy })]);
-});
-
-test("POST /api/reply: a worker that is gone is not claimed as reached; serve started from the orchestrator's terminal still copies it", async () => {
-  const ctx = await setup(["T"], { t1: "idle" });
-  expect(await (await (await api(ctx, { FEED_TERMINAL: "t1" }))("T", "note")).json()).toEqual({ ok: true, thread: "T", sent: null });
-  expect(ctx.hc.sends()).toEqual([["send", "t1", "<loomr> T human answered (note) · recorded only, no live worker · loomr show T"]]);
-  expect((await readEvents(ctx.file)).at(-1)).toMatchObject({ kind: "reply", role: "human", terminal: null });
-});
-
-test("POST /api/reply: a failed send to the worker is 502, writes nothing and tells the lead nothing", async () => {
+test("POST /api/reply: the same bus as the CLI, one notice to the live worker, the lead left alone whether idle or working", async () => {
   for (const s of ["idle", "working"]) {
-    const ctx = await setup(["T"], { t1: s, w1: "idle" }), real = ctx.hc.exec;
-    ctx.hc.exec = async (cmd) => { const r = await real(cmd); return cmd[1] === "send" && cmd[2] === "w1" ? { code: 1, stdout: "", stderr: "boom" } : r; };
-    const before = (await readEvents(ctx.file)).length;
-    const r = await (await api(ctx))("T", "ship it");
-    expect(r.status).toBe(502);
-    expect(await r.json()).toMatchObject({ ok: false, step: "send" });
-    expect((await readEvents(ctx.file)).length).toBe(before);
-    expect(toOrch(ctx.hc)).toEqual([]);
+    const ctx = await setup(["T"], { t1: s, w1: "working" });
+    expect(await (await (await api(ctx))("T", "ship it")).json()).toEqual({ ok: true, thread: "T", sent: "w1" });
+    expect(ctx.hc.sends()).toEqual([["send", "w1", await noticeOf(ctx, "ship it")]]);
     expect(queued(ctx.file)).toEqual([]);
-    expect(wasRawSent(ctx.file, "w1", "ship it")).toBe(false);
+    expect(existsSync(join(dirname(ctx.file), "raw-sent.jsonl"))).toBe(false);
   }
 });
 
-test("an orchestrator's own question: the human's answer reaches its terminal once, as raw text", async () => {
+test("POST /api/reply: a worker that is gone is not claimed as reached; serve started from the orchestrator's terminal still tells it", async () => {
+  const ctx = await setup(["T"], { t1: "idle" });
+  expect(await (await (await api(ctx, { FEED_TERMINAL: "t1" }))("T", "note")).json()).toEqual({ ok: true, thread: "T", sent: null });
+  expect(ctx.hc.sends()).toEqual([["send", "t1", "<loomr> T human answered (note) · worker w1 is offline · loomr show T"]]);
+  expect((await readEvents(ctx.file)).at(-1)).toMatchObject({ kind: "reply", role: "human", terminal: null });
+});
+
+test("POST /api/reply: a send the worker refuses still records the answer, and the Lead takes it (queued while it works)", async () => {
+  for (const s of ["idle", "working"]) {
+    const ctx = await setup(["T"], { t1: s, w1: "idle" }), real = ctx.hc.exec;
+    ctx.hc.exec = async (cmd) => { const r = await real(cmd); return cmd[1] === "send" && cmd[2] === "w1" ? { code: 1, stdout: "", stderr: "boom" } : r; };
+    const r = await (await api(ctx))("T", "ship it");
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ ok: true, thread: "T", sent: null });
+    expect((await readEvents(ctx.file)).at(-1)).toMatchObject({ kind: "reply", role: "human", body: "ship it" });
+    const line = "<loomr> T human answered (ship it) · not delivered to w1: boom · loomr show T";
+    if (s === "idle") expect(toOrch(ctx.hc)).toEqual([line]);
+    else expect(queued(ctx.file)).toEqual([expect.objectContaining({ to: "t1", kind: "reply", msg: line })]);
+  }
+});
+
+test("an orchestrator's own question: the human's answer reaches its terminal once, as the notice", async () => {
   const ctx = await setup([], { t1: "idle" });
   await ctx.orch(["post", "--repo", "app", "--title", "Q", "--thread", "Q"]);
   await ctx.orch(["dispatch", "Q", "--worker", "orch", "--terminal", "t1", "--runtime", "hc", "--accept", "go"]);
   await ctx.orch([...block("Q", "A or B?"), "--role", "orchestrator"]);
   expect(ctx.hc.sends()).toEqual([]);
   expect((await (await api(ctx))("Q", "A")).status).toBe(200);
-  expect(ctx.hc.sends()).toEqual([["send", "t1", "A"]]);
+  expect(ctx.hc.sends()).toEqual([["send", "t1", await noticeOf(ctx, "A")]]);
 });
 
 test("worker blocked: told at once when the lead is idle, queued while it works", async () => {
@@ -382,14 +382,16 @@ test("flush: an answered blocked is dropped, an open one survives its thread's v
   const ctx = await setup(["A", "B"]), worker = as(ctx, "w1");
   markServe(ctx.file);
   await worker(block("A", "A?"));
+  delete ctx.hc.status.w1; // the worker exited: its human answer goes to the lead
   await as(ctx, "")(answer("A", "yes"));
+  ctx.hc.status.w1 = "working";
   await ctx.evidence("B", "green");
   await ctx.orch(["verify", "--repo", "app", "--head", "abc1234", "--cmd", "bun test", "--exit", "0"]);
   await worker(block("B", "merge?"));
   ctx.hc.calls.length = 0; ctx.hc.status.t1 = "idle";
   // Dropped: A's answered question and B's verified evidence.
   expect(await flushNotifyQueue({ file: ctx.file, exec: ctx.hc.exec })).toEqual({ sent: 2, dropped: 2, pending: 0 });
-  expect(toOrch(ctx.hc)).toEqual(["<loomr> 2 notices: A human answered (yes) · recorded only, not sent to w1 | B BLOCKED:needs_input (merge?) · loomr show <T>"]);
+  expect(toOrch(ctx.hc)).toEqual(["<loomr> 2 notices: A human answered (yes) · worker w1 is offline | B BLOCKED:needs_input (merge?) · loomr show <T>"]);
 });
 
 test("formatMergedNotification: mixed kinds list every distinct answer and only the latest question", () => {
@@ -397,22 +399,6 @@ test("formatMergedNotification: mixed kinds list every distinct answer and only 
   expect(formatMergedNotification([n("A", "blocked", "BLOCKED:needs_input (1?)"), n("A", "blocked", "BLOCKED:needs_input (2?)")])).toBe("<loomr> A BLOCKED:needs_input (2?) ×2 · loomr show A");
   expect(formatMergedNotification([n("A", "reply", "human answered (x)"), n("A", "reply", "human answered (y)"), { thread: "A", summary: "old item" }]))
     .toBe("<loomr> 3 notices: A human answered (x) | A human answered (y) | A evidence ready (old item) · loomr show A");
-});
-
-test("raw-send receipts match the terminal and the text, expire, and never hold the text", () => {
-  const file = tempFile(), t0 = Date.now();
-  expect(wasRawSent(file, "w1", "secret")).toBe(false);
-  recordRawSend(file, "w1", "secret", t0);
-  expect(wasRawSent(file, "w1", "secret", t0 + 1000)).toBe(true);
-  expect(wasRawSent(file, "w2", "secret", t0)).toBe(false);
-  expect(wasRawSent(file, "w1", "other", t0)).toBe(false);
-  expect(wasRawSent(file, "w1", "secret", t0 + 61_000)).toBe(false);
-  const p = join(file, "../raw-sent.jsonl");
-  expect(readFileSync(p, "utf8")).not.toContain("secret");
-  writeFileSync(p, "x".repeat(65 * 1024) + "\n");
-  recordRawSend(file, "w1", "again", t0);
-  expect(readFileSync(p, "utf8").length).toBeLessThan(200);
-  expect(wasRawSent(file, "w1", "again", t0)).toBe(true);
 });
 
 // A Lead that exited or was replaced (`loomr lead --force`) after a notice was queued for it: the flush takes the

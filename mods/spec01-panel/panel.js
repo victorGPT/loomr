@@ -499,22 +499,16 @@ export function freshCount(items, now = Date.now()) {
   while (n < items.length && now - items[n].actMs <= FRESH_WINDOW_MS) n++;
   return Math.min(items.length, Math.max(GROUP_ROWS, n));
 }
-export const replySteps = (t, text) => [...(t.terminal && /^(LIVE|BLOCKED)/.test(t.status) ? [["send", "--raw", t.terminal, text]] : []), ["reply", t.thread, "--kind", "reply", "--role", "human", text]];
-// A send that failed because the terminal is gone (the runtime's not_found, in loomr send's words or hc's own).
-export const DEAD_TERMINAL = /not a live terminal|not_found|no such terminal/i;
-// The send to the worker's terminal, then the human reply into the log. A worker that exited while its thread waited is no
-// failure: the answer still goes into the log (that is what unblocks the thread), and workerLive: false says it reached no
-// terminal, with the thread as the target. Any other failed step stops there and names itself.
+// A human's answer is one `loomr reply --role human`: the log is the bus, and that command alone carries the answer to the
+// thread's live worker (one notice naming the event) or, with no live worker, to the repo's Lead. Nothing is typed into a
+// terminal first, so nothing reaches the worker twice. workerLive: the reply reports the worker's terminal as notified.
+export const replyArgs = (t, text) => ["reply", t.thread, "--kind", "reply", "--role", "human", text];
 export async function deliverReply(feed, thread, text) {
   const body = String(text ?? "").trim();
   if (!body) return null;
-  let workerLive = false;
-  for (const args of replySteps(thread, body)) {
-    const r = await feed(args), send = args[0] === "send";
-    if (r.code === 0) { if (send) workerLive = true; continue; }
-    if (send && DEAD_TERMINAL.test(r.stderr + "\n" + r.stdout)) continue;
-    return { ok: false, step: args[0], target: thread.terminal ?? thread.thread, note: firstLine(r.stderr || r.stdout) || "exit " + r.code };
-  }
+  const r = await feed(replyArgs(thread, body));
+  if (r.code !== 0) return { ok: false, step: "reply", target: thread.terminal ?? thread.thread, note: firstLine(r.stderr || r.stdout) || "exit " + r.code };
+  const workerLive = Boolean(thread.terminal) && String(r.stdout ?? "").split("\n").includes("notified " + thread.terminal);
   return { ok: true, target: workerLive ? thread.terminal : thread.thread, workerLive };
 }
 export const focusCommand = (terminal, { agents = [], panes = [] } = {}) =>

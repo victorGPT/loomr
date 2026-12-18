@@ -1,19 +1,21 @@
 import { test, expect, afterAll } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { run, readEvents, reduceThreads } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 
-// Answering a BLOCKED thread from the web page when its worker terminal may be gone. The hc mock lists t9 as live only
-// while box.live is set, answers every send with box.sendAnswer (default: ok), and records every call.
+// Answering a BLOCKED thread from the web page when its worker terminal may be gone. The page and the CLI share one bus:
+// the answer goes into the log first, then `loomr reply` tells whoever can act on it, the live worker (one notice naming
+// the event) or else the repo's Lead, so a human's approval never waits on a dead worker. The hc mock lists t9 as live
+// while box.live is set and the Lead t1 while box.lead is set, answers every send with box.sendAnswer, and records every call.
 function fakeHc() {
   const calls = [];
-  const box = { calls, live: true, sendAnswer: { code: 0, stdout: "", stderr: "" } };
+  const box = { calls, live: true, lead: false, sendAnswer: { code: 0, stdout: "", stderr: "" } };
   box.exec = async (cmd) => {
     calls.push(cmd);
-    if (cmd[1] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: box.live ? [{ address: "t9", state: "live", status: "blocked" }] : [] }), stderr: "" };
-    if (cmd[1] === "send") return box.sendAnswer;
+    if (cmd[1] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: [...(box.live ? [{ address: "t9", state: "live", status: "done", turn: 2 }] : []), ...(box.lead ? [{ address: "t1", state: "live", status: "idle" }] : [])] }), stderr: "" };
+    if (cmd[1] === "send") return cmd[2] === "t9" ? box.sendAnswer : { code: 0, stdout: "", stderr: "" };
     return { code: 0, stdout: "", stderr: "" };
   };
   return box;
@@ -28,61 +30,68 @@ afterAll(() => { for (const s of servers) s.stop(true); });
 async function setup() {
   const file = join(mkdtempSync(join(tmpdir(), "serve-dead-")), "feed-v2.jsonl");
   const hc = fakeHc();
-  const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", LOOM_NO_NOTIFY: "1" };
-  const feed = (args) => run(args, { env, exec: hc.exec, stdin: () => "" });
+  const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" };
+  const feed = (args, extra = {}) => run(args, { env: { ...env, LOOM_NO_NOTIFY: "1", ...extra }, exec: hc.exec, stdin: () => "" });
   await feed(["post", "--repo", "alpha", "--title", "Blocked", "--thread", "B1"]);
   await feed(["dispatch", "B1", "--worker", "w1", "--terminal", "t9", "--accept", "go"]);
-  await feed(["reply", "B1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "A", "--option", "B", "--recommend", "A", "A or B?"]);
+  await feed(["reply", "B1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "A", "--option", "B", "--recommend", "A", "A or B?"], { FEED_TERMINAL: "t9" });
   const server = serve({ port: 0, env, exec: hc.exec, chat: quietChat, nudgeEveryMs: 0, notifyFlushMs: 0, outlineFlushMs: 0 });
   servers.push(server);
   const post = (body) => fetch("http://127.0.0.1:" + server.port + "/api/reply", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   hc.calls.length = 0;
   return { file, hc, post };
 }
-const sends = (hc) => hc.calls.filter((c) => c[1] === "send");
-const lastHuman = async (file) => (await readEvents(file)).filter((e) => e.thread === "B1" && e.kind === "reply" && e.role === "human").at(-1)?.body;
+const sends = (hc) => hc.calls.filter((c) => c[1] === "send").map((c) => c.slice(2));
+const lastHuman = async (file) => (await readEvents(file)).filter((e) => e.thread === "B1" && e.kind === "reply" && e.role === "human").at(-1);
 const unblocked = async (file) => !reduceThreads(await readEvents(file)).find((t) => t.thread === "B1").blocked_kind;
+const offline = (text, why = "worker t9 is offline") => ["t1", `<loomr> B1 human answered (${text}) · ${why} · loomr show B1`];
 
-test("POST /api/reply on a BLOCKED thread with a live worker checks liveness, sends to the terminal and records the answer", async () => {
+test("POST /api/reply on a BLOCKED thread with a live worker records the answer, then sends the worker one notice naming it; the Lead is left alone", async () => {
   const { file, hc, post } = await setup();
+  hc.lead = true;
   const r = await post({ thread: "B1", text: "A" });
   expect(r.status).toBe(200);
   expect(await r.json()).toEqual({ ok: true, thread: "B1", sent: "t9" });
-  expect(hc.calls.some((c) => c[1] === "ls")).toBe(true);
-  expect(sends(hc)).toEqual([["hc", "send", "t9", "A"]]);
-  expect(await lastHuman(file)).toBe("A");
+  const ev = await lastHuman(file);
+  expect(ev.body).toBe("A");
+  expect(sends(hc)).toEqual([["t9", "<loomr> B1 human reply (A) · loomr body " + ev.id]]);
+  expect(await unblocked(file)).toBe(true);
+  expect(existsSync(join(dirname(file), "raw-sent.jsonl"))).toBe(false);
+});
+
+test("POST /api/reply on a BLOCKED thread whose worker is gone: recorded, unblocked, and the live Lead is interrupted so nothing deadlocks", async () => {
+  const { file, hc, post } = await setup();
+  hc.live = false; hc.lead = true;
+  const r = await post({ thread: "B1", text: "B" });
+  expect(r.status).toBe(200);
+  expect(await r.json()).toEqual({ ok: true, thread: "B1", sent: null });
+  expect(sends(hc)).toEqual([offline("B")]);
+  expect((await lastHuman(file)).body).toBe("B");
   expect(await unblocked(file)).toBe(true);
 });
 
-test("POST /api/reply on a BLOCKED thread whose worker is gone records the answer without a send, 200 sent null", async () => {
+test("POST /api/reply with no live worker and no live Lead: still recorded and unblocked, nothing sent, never an error", async () => {
   const { file, hc, post } = await setup();
   hc.live = false;
   const r = await post({ thread: "B1", text: "B" });
   expect(r.status).toBe(200);
   expect(await r.json()).toEqual({ ok: true, thread: "B1", sent: null });
   expect(sends(hc)).toEqual([]);
-  expect(await lastHuman(file)).toBe("B");
   expect(await unblocked(file)).toBe(true);
 });
 
-test("POST /api/reply: a worker that dies between the liveness check and the send (not_found) still gets the answer recorded", async () => {
-  const { file, hc, post } = await setup();
-  hc.sendAnswer = HC_NOT_FOUND;
-  const r = await post({ thread: "B1", text: "A" });
-  expect(r.status).toBe(200);
-  expect(await r.json()).toEqual({ ok: true, thread: "B1", sent: null });
-  expect(sends(hc)).toEqual([["hc", "send", "t9", "A"]]);
-  expect(await lastHuman(file)).toBe("A");
-  expect(await unblocked(file)).toBe(true);
-});
-
-test("POST /api/reply: any other send failure on a live worker still fails at the send step and records nothing", async () => {
-  const { file, hc, post } = await setup();
-  const before = (await readEvents(file)).length;
-  hc.sendAnswer = HC_DENIED;
-  const r = await post({ thread: "B1", text: "A" });
-  expect(r.status).toBe(502);
-  expect(await r.json()).toEqual({ ok: false, step: "send", error: "hc: permission denied" });
-  expect((await readEvents(file)).length).toBe(before);
-  expect(await unblocked(file)).toBe(false);
+test("POST /api/reply: a worker that dies before the send (not_found), or any refused send, leaves the answer recorded and goes to the Lead", async () => {
+  for (const [answer, note] of [[HC_NOT_FOUND, "not delivered to t9: "], [HC_DENIED, "not delivered to t9: hc: permission denied"]]) {
+    const { file, hc, post } = await setup();
+    hc.sendAnswer = answer; hc.lead = true;
+    const r = await post({ thread: "B1", text: "A" });
+    expect(r.status).toBe(200);
+    expect(await r.json()).toEqual({ ok: true, thread: "B1", sent: null });
+    const [first, second, ...rest] = sends(hc);
+    expect([first[0], rest]).toEqual(["t9", []]);
+    expect(second[0]).toBe("t1");
+    expect(second[1]).toStartWith("<loomr> B1 human answered (A) · " + note);
+    expect((await lastHuman(file)).body).toBe("A");
+    expect(await unblocked(file)).toBe(true);
+  }
 });

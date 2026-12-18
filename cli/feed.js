@@ -1,6 +1,6 @@
 import { openSync, closeSync, readSync, writeSync, ftruncateSync, readFileSync, statSync, mkdirSync, existsSync, writeFileSync, renameSync } from "node:fs";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
-import { classifyInterrupt, deliverToLead, enqueueNotification, holds, liveSnapshot, recordRawSend, serveAlive, wasRawSent } from "./notify-queue.js";
+import { armWatchdog, classifyInterrupt, deliverToLead, enqueueNotification, holds, liveSnapshot, serveAlive, workerNotice } from "./notify-queue.js";
 import { pinArtifacts, hrefOf, clip, oneLine, isLive, isReady, isStale } from "../mods/spec01-panel/panel.js";
 
 export { pinArtifacts, hrefOf, clip, oneLine };
@@ -537,7 +537,7 @@ const USAGE = [
   "loomr auto status [--repo <r>] [--json] | auto tick [--repo <r>] [--repo-dir <d>] [--dry-run] [--json] | auto hold <t> --reason <s> | auto resume <t> | auto pause --repo <r> [--reason <s>] | auto unpause --repo <r>   autonomous delivery of the goals posted with --auto. tick takes one step, then exits: fail an attempt whose terminal died, probe a delivered branch, deliver a proven one, prove a finished one (critical paths, OWNS, weakened tests, then the check), or launch the next ready goal. The critical paths and the check, deliver and probe commands come from .loomr/contract.json on the repo's main (loomr init writes one); without it nothing launches. status shows each goal's energy: E4 open, E3 candidate, E2 proven, E1 delivered, E0 verified. A failed goal is held until resume; an L0 goal with a dead end or a failed attempt launches next as L1; a BLOCKED thread, a pause or 2 failed ships in a row stop the whole repo, and unpause also closes that circuit. Config file section: {\"auto\": {\"wip\": 2, \"l0\": [\"claude:opus\"], \"l1\": [\"claude:opus\", \"agy\"]}}",
   "loomr init [--dir <path>] [--force] [--json]   write .loomr/contract.json for the git repo at --dir (default: here) from the stack found there: critical (paths only a human may merge), check (run in the branch's worktree before its proof), deliver (run in the main checkout, must be safe to run twice), probe (optional, run after deliver; the goal is verified only when it exits 0). deliver and probe get LOOMR_BRANCH, LOOMR_HEAD, LOOMR_THREAD and LOOMR_REPO. Review it and commit it to main, the only place it is read from; an existing one is kept unless --force",
   "loomr dispatch <t> (--worker <w> --terminal <id> --accept <t>|- | --launch [--worker <profile>] [--agent claude|agy|codex|pi] [--model <m>] [--effort <e>] [--repo-dir <d>] [--cmd <c>]) [--runtime auto|hc|rex] [--force]   without --launch --worker names the worker; with it a profile from the config file's workers (loomr config lists them)",
-  "loomr reply <t> --kind progress|evidence|decision|blocked|reply [--role worker|lead|human] [--blocked-kind needs_input|awaiting_approval [--head <sha>]] [--option <a> ... [--recommend <a>]] [--for-event <id>] [--for-head <sha>] [--cmd <c> --exit <n> --head <h> | --file <p>] [--summary <s>] [--url <u>] [--dead-end <tried X; failed because Y> ...] <text>|-   --dead-end records a failed path (not with --kind reply): show lists them all, --launch hands the worker the last 5. A blocked's --head pins the commit it asks about (awaiting_approval: the evidence head by default); a human reply approves that one question and head, and --for-event / --for-head refuse it (exit 2) once the thread asks something else",
+  "loomr reply <t> --kind progress|evidence|decision|blocked|reply [--role worker|lead|human] [--blocked-kind needs_input|awaiting_approval [--head <sha>]] [--option <a> ... [--recommend <a>]] [--for-event <id>] [--for-head <sha>] [--cmd <c> --exit <n> --head <h> | --file <p>] [--summary <s>] [--url <u>] [--dead-end <tried X; failed because Y> ...] <text>|-   A lead's or a human's reply or decision reaches the thread's live worker as one notice naming the event (read it with loomr body <id>); a human's answer that no live worker takes goes to the repo's Lead. Without --role, the thread's dispatcher or a guarded Lead of its repo writes as lead, and --kind defaults to reply. --dead-end records a failed path (not with --kind reply): show lists them all, --launch hands the worker the last 5. A blocked's --head pins the commit it asks about (awaiting_approval: the evidence head by default); a human reply approves that one question and head, and --for-event / --for-head refuse it (exit 2) once the thread asks something else",
   "loomr verify --repo <r> --head <h> (--cmd <c> --exit <n> | --file <p>) [--summary <s>] [--retire] [--json] [--thread <t>]   --thread <t> may replace --repo and --head: both come from the thread's evidence head (exit 2 if it has none, or if a --repo or --head also given disagrees). a passing verify also runs the ratchet on the threads it verifies and prints one line for each that struck (--json: ratchet[])",
   "loomr ratchet <t> [--files <a,b>] [--repo-dir <d>] [--json]   2-strike detector: a dead end, 2+ evidence heads or 2+ lead rejections on the thread, or one of its changed files (--files, else its evidence head's diff in --repo-dir) fixed 3+ times in 14 days (git log of --repo-dir, and fix threads); prints the verdict and, when it strikes, a worker brief to lock the pitfall into a red-before-green test",
   "loomr withdraw|supersede|reparent <t> [--by <t>|--parent <t>|none] [<reason>|-] | retire [<t>|--all] [--dry-run] [--force] | prune [--repo <r>] [--older-than 48h] [--dry-run]",
@@ -570,13 +570,16 @@ const ROLE_CHOICES = { post: ["lead", "human"], reply: ["worker", "lead", "human
 // Who hears about a reply, besides the log: the lead gets evidence, a human's answer and a worker's blocked; the
 // worker gets decisions. A lead notice names no terminal: which Lead of the repo is live is judged at delivery
 // (liveSnapshot().lead), the dispatcher first while it lives and nobody replaced it.
-function routeReply({ kind, role, target, body, summary, blockedKind }) {
+// What a reply tells the repo's Lead, or null. A non-worker reply or decision goes to the worker on the single bus instead.
+function routeReply({ kind, role, body, summary, blockedKind }) {
   const short = clip(summary || body, 80);
   if (kind === "evidence") return { kind, lead: true, summary: short, text: `evidence ready (${short})` };
-  if (kind === "reply" && role === "human") return { kind, lead: true, summary: short, text: `human answered (${short})` };
   if (kind === "blocked" && role !== LEAD_ROLE) return { kind, lead: true, summary: short, text: `BLOCKED:${blockedKind} (${short})` };
-  if (kind === "decision" && target.terminal) return { kind, to: target.terminal, runtime: target.runtime, text: `decision: ${clip(body, 120)}` };
   return null;
+}
+const bareId = (t) => String(t ?? "").replace(/^hc:/, "");
+async function isGuardedLead(file, terminal, repo) {
+  try { const { terminalMarkers } = await import("./guard.js"); return terminalMarkers(file).some((m) => bareId(m.terminal) === bareId(terminal) && m.repo === repo); } catch { return false; }
 }
 const REPLY_KINDS = ["progress", "evidence", "decision", "blocked", "reply"];
 // Why a human answer pinned to forEvent (a blocked event id) or forHead (its head) no longer fits the thread t, or null. A thread
@@ -802,6 +805,8 @@ export async function run(argv, deps = {}) {
     const events = await readEvents(file), t = foldThreads(events).find((x) => x.thread === id), intent = events.findLast((e) => e.thread === id && e.kind === "intent");
     return { title: t?.title ?? id, body: [intent ? await fullBody(file, intent) : null, accept].filter(Boolean).join("\n\n") };
   };
+  // A worktree's HEAD for the watchdog, null when there is none to read.
+  const headOf = async (dir) => { if (!dir) return null; const r = await exec(["git", "-C", dir, "rev-parse", "HEAD"]).catch(() => null); return r?.code === 0 ? String(r.stdout ?? "").trim() || null : null; };
   const routedLine = ({ routed }) => (routed ? `model ${routed.model}: ${routed.provider} routed it ${routed.tier} (confidence ${routed.confidence.toFixed(2)})\n` : "");
   const profileLine = ({ profile, agent, model, effort }) => (profile ? `worker profile ${profile}: ${[agent, model, effort].filter(Boolean).join(" · ")}\n` : "");
   const launchThread = async (threadId, acceptText, picked, k = key) => {
@@ -820,6 +825,9 @@ export async function run(argv, deps = {}) {
       started.worktree = tree.worktree;
       return { kind: "dispatch", role: LEAD_ROLE, thread: t.thread, repo: t.repo, assignee: { worker, terminal: started.id, runtime, worktree: tree.worktree }, body };
     }, k);
+    // The first prompt is a delivery too: a worker that stops on it with nothing to show is kicked once by serve's watchdog.
+    if (started && !done.duplicate && runtime === "hc" && env.LOOM_NO_NOTIFY !== "1")
+      armWatchdog(file, { thread: done.event.thread, repo: done.event.repo, terminal: started.id, eventId: done.event.id, headAtSend: await headOf(started.worktree), turnAtSend: 0, sentAt: now });
     return started ? { code: 0, out: done.out + profileLine(picked) + routedLine(picked) + `launched ${runtime} ${started.id} in ${started.worktree}\n` } : done;
   };
   const reclaim = async (targets, opts = {}) => {
@@ -845,12 +853,6 @@ export async function run(argv, deps = {}) {
       } catch (err) { lines.add(`kept ${id} · ${oneLine(err.message)}`); }
     }
     return [...lines].join("\n");
-  };
-  // Says whether the worker has the human's answer; "already sent" needs the receipt of a raw send, a live worker is not enough.
-  const workerGotIt = async (t, text, rt, live) => {
-    if (t.terminal && wasRawSent(file, t.terminal, text)) return `already sent to ${t.terminal}, no need to relay`;
-    const up = t.terminal && (t.runtime === rt.name ? live : await makeRuntime(t.runtime, { env, exec }).liveStatus()).has(t.terminal);
-    return up ? `recorded only, not sent to ${t.terminal}` : "recorded only, no live worker";
   };
   // Best effort and never fatal: a verify keeps its exit code whatever the ratchet does. Git history comes from the cwd
   // only when the cwd is the verified repo.
@@ -953,6 +955,12 @@ export async function run(argv, deps = {}) {
     return write(async (events) => { const t = await claimable(events); return { kind: "dispatch", role: LEAD_ROLE, thread: t.thread, repo: t.repo, assignee: { worker: v.worker, terminal: v.terminal, runtime }, body }; });
   }
   if (command === "reply") {
+    // A Lead answering its worker need not say so: a caller that is not the thread's worker but its dispatcher, or a guarded Lead
+    // of its repo, writes as the lead, and its kind defaults to reply. An explicit --role or --kind always wins.
+    if (v.role === undefined && terminal && !env.LOOMR_OUTBOX && positionals[0]) {
+      const t = foldThreads(await readEvents(file)).find((x) => x.thread === positionals[0]);
+      if (t && bareId(terminal) !== bareId(t.terminal) && (bareId(terminal) === bareId(t.dispatcher_terminal) || (await isGuardedLead(file, terminal, t.repo)))) { v.role = "lead"; v.kind ??= "reply"; }
+    }
     if (!REPLY_KINDS.includes(v.kind)) usage("reply needs --kind " + REPLY_KINDS.join("|"));
     if ((v.kind === "blocked") !== Boolean(v["blocked-kind"])) usage("--blocked-kind goes with --kind blocked, and only there");
     const role = pickRole("reply", v.role, "worker"), pinned = v["for-event"] !== undefined || v["for-head"] !== undefined;
@@ -986,34 +994,53 @@ export async function run(argv, deps = {}) {
     });
     const done = signed(evidence, written);
     const clock = !written.duplicate && target && env.FEED_THREAD === target.thread ? workerClockLine(target, now, prevUpdated) : null;
-    const tail = clock ? clock + "\n" : "";
+    const lines = [];
+    let delivered = null;
     if (!written.duplicate && target && env.LOOM_NO_NOTIFY !== "1") {
-      const routed = routeReply({ kind: v.kind, role, target, body, summary: evidence?.summary, blockedKind: v["blocked-kind"] });
-      const note = routed?.lead && classifyInterrupt({ kind: routed.kind, auto: routine }) === "piggyback" ? null : routed;
-      if (note) {
-        try {
-          const snap = liveSnapshot({ file, env, exec }), bare = (t) => String(t ?? "").replace(/^hc:/, "");
-          const dest = note.lead
-            ? await snap.lead({ repo: target.repo, preferred: target.dispatcher_terminal, since: target.dispatched_at })
-            : { to: note.to, runtime: note.runtime ?? runtimeOf(note.to) };
-          // Never to the sender itself; a Lead that is the thread's own terminal already got the human's answer as raw text.
-          const to = dest?.to, skip = !dest || bare(to) === bare(terminal) || (note.kind === "reply" && bare(to) === bare(target.terminal));
-          const rt = skip ? null : makeRuntime(dest.runtime, { env, exec }), live = skip ? null : await snap.live(rt.name);
+      try {
+        const snap = liveSnapshot({ file, env, exec }), summary = evidence?.summary || body;
+        let note = routeReply({ kind: v.kind, role, body, summary, blockedKind: v["blocked-kind"] });
+        // The single bus: a Lead's or a human's reply or decision goes to the thread's worker as one notice naming the event.
+        if (role !== "worker" && (v.kind === "reply" || v.kind === "decision")) {
+          const wt = target.terminal && bareId(target.terminal) !== bareId(terminal) ? target.terminal : null;
+          let miss = null;
+          if (wt) {
+            const rt = makeRuntime(target.runtime ?? runtimeOf(wt), { env, exec }), live = await snap.live(rt.name);
+            const key = [wt, bareId(wt)].find((k) => live.has(k)), status = key === undefined ? "offline" : live.get(key);
+            if (status === "offline" || status === "error") miss = `worker ${wt} is ${status}`;
+            else {
+              const sent = await rt.send(wt, workerNotice({ thread: target.thread, role, kind: v.kind, summary, eventId: written.event.id }));
+              if (sent.ok) {
+                delivered = wt;
+                lines.push("notified " + wt);
+                // A thread the Lead dispatched to itself has no worker to watch.
+                if (rt.name === "hc" && bareId(wt) !== bareId(target.dispatcher_terminal)) {
+                  armWatchdog(file, { thread: target.thread, repo: target.repo, terminal: wt, eventId: written.event.id, headAtSend: await headOf(target.worktree),
+                    turnAtSend: (await snap.terminal(wt))?.turn ?? null, sentAt: now });
+                }
+              } else miss = `not delivered to ${wt}: ${sent.note}`;
+            }
+          }
+          // A human's answer always reaches someone who can act on it: its worker, else the repo's Lead (no deadlock on a dead worker).
+          note = role === "human" && !delivered ? { kind: "reply", lead: true, summary: clip(summary, 80), text: `human answered (${clip(summary, 80)})${miss ? " · " + miss : ""}` } : null;
+          if (miss && !note) lines.push("recorded only, " + miss);
+        }
+        if (note && classifyInterrupt({ kind: note.kind, auto: routine }) !== "piggyback") {
+          const dest = await snap.lead({ repo: target.repo, preferred: target.dispatcher_terminal, since: target.dispatched_at });
+          const to = dest?.to; // never to the sender itself
+          const rt = !dest || bareId(to) === bareId(terminal) ? null : makeRuntime(dest.runtime, { env, exec }), live = rt ? await snap.live(rt.name) : null;
           if (live?.has(to)) {
-            if (note.kind === "reply") note.text += " · " + await workerGotIt(target, body, rt, live);
             const msg = `<loomr> ${target.thread} ${note.text} · loomr show ${target.thread}`;
             // Interrupt-free: a lead mid-turn (or in a dialog) gets its copy later, merged, from serve's flush (cli/notify-queue.js).
-            if (note.lead && holds(live.get(to)) && serveAlive(file)) {
+            if (holds(live.get(to)) && serveAlive(file)) {
               enqueueNotification(file, { to, runtime: rt.name, thread: target.thread, repo: target.repo, role: "lead", kind: note.kind, summary: note.summary, text: note.text, msg });
-              return { code: 0, out: done.out + `queued ${to} (${live.get(to)})\n` + tail };
-            }
-            const sent = note.lead ? await deliverToLead({ file, repo: target.repo, terminal: to, msg, send: (text) => rt.send(to, text) }) : await rt.send(to, msg);
-            if (sent.ok) return { code: 0, out: done.out + `notified ${to}\n` + tail };
+              lines.push(`queued ${to} (${live.get(to)})`);
+            } else if ((await deliverToLead({ file, repo: target.repo, terminal: to, msg, send: (text) => rt.send(to, text) })).ok) lines.push("notified " + to);
           }
-        } catch {}
-      }
+        }
+      } catch {}
     }
-    return tail ? { ...done, out: done.out + tail } : done;
+    return { ...done, out: done.out + [...lines, ...(clock ? [clock] : [])].map((l) => l + "\n").join(""), delivered };
   }
   if (command === "verify") {
     // --thread names the repo and head for the caller (a squash merge leaves main without the worker's SHA). The event
@@ -1143,7 +1170,6 @@ export async function run(argv, deps = {}) {
     if (!v.raw && !guardMod.ENVELOPE.test(text)) throw new Exit(2, "refused: agent-to-agent message must start with <hc> or <loomr> (pass --raw for raw input)");
     const name = pickRuntime(target, v.runtime), sent = await makeRuntime(name, { env, exec }).send(target, text);
     if (!sent.ok) throw new Exit(1, `send to ${name} ${target} failed: ${sent.note}`);
-    if (v.raw) recordRawSend(file, target, text);
     let logged = "";
     if (!v.raw) {
       const bound = sortThreads(foldThreads(await readEvents(file)).filter((t) => !t.retired && t.terminal === target))[0];
