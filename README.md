@@ -352,7 +352,11 @@ It removes **only** what Loomr installed — symlinks into a Loomr checkout, `lo
 - **[Kubai Icons](https://github.com/kubai087/kubai-icons)** by Kubai087 — the line-style UI icon system shared across desktop and web.
 - **[lody.ai](https://lody.ai)** — inspiration for Loomr's keyboard-first outliner workflow.
 - **[Amp](https://ampcode.com)** — inspiration for custom named prompts and pinned one-tap composer buttons.
-- **[MiniMax Code](https://arxiv.org/abs/2612.13801)** — inspiration for prefix-cache-friendly prompt layout and harness efficiency engineering.
+- **[MiniMax Code](https://arxiv.org/abs/2612.13801)** — inspiration for prefix-cache-friendly prompt layout and harness efficiency engineering, surfaced to us by [@\_changyo\_](https://x.com/_changyo_/status/2133782160532210029).
+- **[@realwezzard](https://x.com/realwezzard/status/2133202305172586791)** — the idea of stateless dynamic Lead addressing.
+- **[@javsolgar](https://x.com/javsolgar/status/2133109881901130228)** — the idea of controlled autonomous routing and decision-model delegation.
+- **[@syeerzy](https://x.com/syeerzy/status/2133493494303916538)** — pure functional control-plane ideas: the 5D health manifold, Merkle action caching, and orthogonal concurrency.
+- **[@teach\_fireworks](https://x.com/teach_fireworks/status/2133505979832779212)** — the idea of HITL Versioned Approval, binding human sign-offs to immutable snapshots.
 
 ---
 

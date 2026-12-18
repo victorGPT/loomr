@@ -352,7 +352,11 @@ loomr verify --repo your-repo --head <sha> --cmd "bun test" --exit 0 --retire
 - **[Kubai Icons](https://github.com/kubai087/kubai-icons)**，作者 Kubai087 —— 桌面端与 Web 工作台共用的线性 UI 图标系统。
 - **[lody.ai](https://lody.ai)** —— Loomr 键盘优先大纲工作流的灵感来源。
 - **[Amp](https://ampcode.com)** —— 自定义命名提示词与固定于输入框的一键按钮的灵感来源。
-- **[MiniMax Code](https://arxiv.org/abs/2612.13801)** —— 前缀缓存友好的提示词布局与 harness 效率工程的灵感来源。
+- **[MiniMax Code](https://arxiv.org/abs/2612.13801)** —— 前缀缓存友好的提示词布局与 harness 效率工程的灵感来源，经 [@\_changyo\_](https://x.com/_changyo_/status/2133782160532210029) 分享而知。
+- **[@realwezzard](https://x.com/realwezzard/status/2133202305172586791)** —— 无状态动态 Lead 寻址的思路来源。
+- **[@javsolgar](https://x.com/javsolgar/status/2133109881901130228)** —— 受控自主路由与决策模型委派的思路来源。
+- **[@syeerzy](https://x.com/syeerzy/status/2133493494303916538)** —— 纯函数控制面的思路来源：5 维健康流形、Merkle 动作缓存与正交并发。
+- **[@teach\_fireworks](https://x.com/teach_fireworks/status/2133505979832779212)** —— HITL 版本化审批的思路来源：将人工签核绑定到不可变快照。
 
 ---
 
