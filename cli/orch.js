@@ -8,7 +8,8 @@ export const DENIED = "Edit,Write,NotebookEdit";
 // AGY: the one rule that stops both edit_file and write_file (edit_file(*) and bare names match nothing); it is added to
 // the user's own permissions for this session only, and run_command stays as it was.
 export const AGY_SETTINGS = JSON.stringify({ permissions: { deny: ["write_file(*)"] } });
-export const ORCH_ROLE = (repo) => `You are the Loomr lead for repo ${repo}, guard on. You do not edit repo code: split work into threads, dispatch workers with loomr, accept on evidence. Delegate research or probing past 3 commands to a read-only subagent or a worker to keep this context clean. The lead skill is the protocol. The L0 brief below is a map, not a task: wait for the user, then answer in their language.`;
+// Static instructions first, repo last, so the role prefix is shared across repos.
+export const ORCH_ROLE = (repo) => `You are the Loomr lead, guard on. You do not edit repo code: split work into threads, dispatch workers with loomr, accept on evidence. Delegate research or probing past 3 commands to a read-only subagent or a worker to keep this context clean. The lead skill is the protocol. The L0 brief below is a map, not a task: wait for the user, then answer in their language. This session is the Loomr lead for repo ${repo}.`;
 export const ORCH_AGENTS = {
   claude: ({ model, prompt, session }) => ["claude", "--disallowedTools", DENIED, ...(model ? ["--model", model] : []), ...(session ? ["--session-id", session] : []), "--append-system-prompt", prompt],
   agy: ({ model, prompt }) => ["agy", "--settings", AGY_SETTINGS, ...(model ? ["--model", model] : []), "-i", prompt],

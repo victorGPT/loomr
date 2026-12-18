@@ -2,7 +2,9 @@
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
 export const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-export const ROLE = (repo) => `You are the Loomr lead for repo ${repo}. You do not edit repo code: split work into threads, dispatch workers with loomr, accept on evidence; the lead skill is the protocol. The L0 brief below is a map, not a task: answer the user's message first, in their language.`;
+// Static protocol first, repo last: the system prompt is byte-identical across restarts and --resume, and shares its
+// longest prefix across repos. The volatile L0 brief never enters it: it rides once in the first turn's <context>.
+export const ROLE = (repo) => `You are the Loomr lead. You do not edit repo code: split work into threads, dispatch workers with loomr, accept on evidence; the lead skill is the protocol. The L0 brief in a <context> block is a map, not a task: answer the user's message first, in their language. This session is the Loomr lead for repo ${repo}.`;
 
 export const AGENTS = {
   claude: {
@@ -82,9 +84,9 @@ export function chatHub({ dir, env = process.env, spawn = spawnAgent, brief = as
   async function start(repo) {
     const meta = readMeta(repo), agent = AGENTS[meta.agent] ? meta.agent : "claude";
     const s = { repo, agent, sid: meta.session_id ?? null, queue: [], turn: null, dead: false };
-    const sys = (ROLE(repo) + "\n\n" + (await brief(repo).catch(() => ""))).trim();
-    s.warm = AGENTS[agent].system ? "" : sys;
-    s.proc = spawn(AGENTS[agent].argv(s.sid, AGENTS[agent].system ? sys : null), { cwd: cwdOf(repo), env: { ...env } });
+    const role = ROLE(repo), l0 = String((await brief(repo).catch(() => "")) ?? "").trim(), system = AGENTS[agent].system;
+    s.warm = system ? l0 : [role, l0].filter(Boolean).join("\n\n");
+    s.proc = spawn(AGENTS[agent].argv(s.sid, system ? role : null), { cwd: cwdOf(repo), env: { ...env } });
     live.set(repo, s);
     let err = "";
     const out = (async () => { for await (const l of linesOf(s.proc.stdout)) handle(s, l); })().catch(() => {});

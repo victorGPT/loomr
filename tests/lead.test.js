@@ -162,7 +162,8 @@ test("agy and codex leads start disarmed for this session only: source and compi
   const said = ({ args }) => Bun.TOML.parse(args[2]).developer_instructions;
   for (const plan of plans("codex")) {
     expect([plan.cmd, ...plan.args.slice(0, 2)]).toEqual(["codex", "--no-daemon", "-c"]);
-    expect(said(plan)).toStartWith("You are the Loomr lead for repo alpha, guard on.");
+    expect(said(plan)).toStartWith("You are the Loomr lead, guard on.");
+    expect(said(plan)).toEndWith("This session is the Loomr lead for repo alpha.");
     expect(plan.args[3]).toContain("L0 brief");
     expect(plan.args).toHaveLength(4);
   }

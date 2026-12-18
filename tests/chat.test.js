@@ -9,14 +9,16 @@ const hubs = [];
 afterAll(async () => { for (const h of hubs) await h.close(); });
 
 // A hub whose agent is the fake claude: argv is recorded, then run as "bun fake-agent.js <args>".
-function setup(dir = mkdtempSync(join(tmpdir(), "chat-"))) {
+// The fake answers by the turn's whole text ("crash", "slow", "two"), so by default the brief is empty and adds no <context>.
+const BRIEF = async (repo) => "L0 brief · " + repo;
+function setup(dir = mkdtempSync(join(tmpdir(), "chat-")), brief = async () => "") {
   const log = join(dir, "stdin.log");
   const argvs = [];
   const hub = chatHub({
     dir: join(dir, "chat"),
     env: { ...process.env, FAKE_LOG: log },
     cwdOf: () => dir,
-    brief: async (repo) => "L0 brief · " + repo,
+    brief,
     spawn: (argv, opts) => { argvs.push(argv); return spawnAgent(["bun", FAKE, ...argv.slice(1)], opts); },
   });
   hubs.push(hub);
@@ -37,16 +39,14 @@ test("a human turn streams back token by token, lands once in chat/<repo>.jsonl,
   const { dir, hub, argvs, seen, stdin } = setup();
   await hub.send("alpha", "hello");
   await until(() => seen.some((m) => m.type === "assistant"));
-  expect(argvs[0]).toEqual(AGENTS.claude.argv(null, ROLE("alpha") + "\n\nL0 brief · alpha"));
+  expect(argvs[0]).toEqual(AGENTS.claude.argv(null, ROLE("alpha")));
   expect(argvs[0]).toContain("--include-partial-messages");
   expect(sysOf(argvs[0])).toContain("You do not edit repo code");
-  expect(sysOf(argvs[0])).toContain("L0 brief · alpha");
   expect(argvs[0]).not.toContain("--resume");
   const deltas = seen.filter((m) => m.type === "delta").map((m) => m.text);
   expect(deltas).toEqual([..."echo: hello"]);
   expect(seen.map((m) => m.type)).toEqual(["human", ...deltas.map(() => "delta"), "assistant"]);
   expect(seen.at(-1).text).toBe("echo: hello");
-  // The brief rides in the system prompt: the first stdin line is the human's own.
   expect(stdin()).toEqual(["hello"]);
   const h = hub.history("alpha");
   expect(h.messages.map((m) => [m.role, m.text])).toEqual([["human", "hello"], ["assistant", "echo: hello"]]);
@@ -58,7 +58,7 @@ test("a human turn streams back token by token, lands once in chat/<repo>.jsonl,
   await again.hub.send("alpha", "back");
   await until(() => again.seen.some((m) => m.type === "assistant"));
   expect(again.argvs[0].slice(-2)).toEqual(["--resume", "sid-1"]);
-  expect(sysOf(again.argvs[0])).toContain("L0 brief · alpha");
+  expect(sysOf(again.argvs[0])).toBe(sysOf(argvs[0]));
   expect(again.stdin()).toEqual(["hello", "back"]);
   expect(again.hub.history("alpha").messages.map((m) => m.text)).toEqual(["hello", "echo: hello", "back", "echo: back"]);
 });
@@ -81,7 +81,7 @@ test("ipc and watched evidence reach the orchestrator's stdin but never the 1v1 
 });
 
 test("reset clears the view, drops the session id and wakes the next session with the brief; agent switch is kept", async () => {
-  const { hub, argvs, seen, stdin } = setup();
+  const { hub, argvs, seen, stdin } = setup(undefined, BRIEF);
   await hub.send("alpha", "one");
   await until(() => seen.some((m) => m.type === "assistant"));
   await hub.reset("alpha", "agy");
@@ -92,8 +92,9 @@ test("reset clears the view, drops the session id and wakes the next session wit
   await until(() => seen.filter((m) => m.type === "assistant").length === 2);
   expect(argvs).toHaveLength(2);
   expect(argvs[1]).not.toContain("--resume");
-  expect(stdin()).toEqual(["one", "two"]);
-  expect(hub.history("alpha").messages.map((m) => m.text)).toEqual(["two", "echo: two"]);
+  const ctx = (t) => "<context>\nL0 brief · alpha\n</context>\n\n" + t;
+  expect(stdin()).toEqual([ctx("one"), ctx("two")]);
+  expect(hub.history("alpha").messages.map((m) => m.text)).toEqual(["two", "echo: " + ctx("two")]);
   await expect(hub.reset("alpha", "gpt")).rejects.toThrow("agent must be");
   expect(() => hub.history("../etc")).toThrow("bad repo");
 });
@@ -114,7 +115,7 @@ test("agy adapter reads its own stream-json and resumes by conversation id", () 
 });
 
 test("agy has no system prompt flag, so role and brief prefix its first turn as <context>", async () => {
-  const { hub, argvs, stdin } = setup();
+  const { hub, argvs, stdin } = setup(undefined, BRIEF);
   await hub.reset("alpha", "agy");
   await hub.send("alpha", "hi");
   await until(() => stdin().length === 1);
@@ -158,4 +159,43 @@ test("assistant messages within one turn stream apart by a blank line, and histo
   await until(() => seen.some((m) => m.type === "assistant"));
   expect(seen.filter((m) => m.type === "delta").map((m) => m.text).join("")).toBe("echo: two\n\necho: two");
   expect(hub.history("alpha").messages.map((m) => m.text)).toEqual(["two", "echo: two"]);
+});
+
+test("prefix cache: a resume with a changed brief keeps --append-system-prompt byte-identical; the brief rides once in the first turn's <context>", async () => {
+  let n = 0;
+  const brief = async (repo) => `L0 brief · ${repo} · IDLE 1: T${++n}(${n * 3}m)`;
+  const first = setup(undefined, brief);
+  await first.hub.send("alpha", "one");
+  await until(() => first.seen.some((m) => m.type === "assistant"));
+  await first.hub.send("alpha", "two");
+  await until(() => first.seen.filter((m) => m.type === "assistant").length === 2);
+  await first.hub.close();
+  const again = setup(first.dir, brief);
+  await again.hub.send("alpha", "three");
+  await until(() => again.seen.some((m) => m.type === "assistant"));
+  const [a, b] = [sysOf(first.argvs[0]), sysOf(again.argvs[0])];
+  expect(again.argvs[0].slice(-2)).toEqual(["--resume", "sid-1"]);
+  expect(a).toBe(ROLE("alpha"));
+  expect(b).toBe(a);
+  for (const sys of [a, b]) expect(sys).not.toContain("L0 brief ·");
+  expect(again.stdin()).toEqual([
+    "<context>\nL0 brief · alpha · IDLE 1: T1(3m)\n</context>\n\none",
+    "two",
+    "<context>\nL0 brief · alpha · IDLE 1: T2(6m)\n</context>\n\nthree",
+  ]);
+});
+
+test("an empty brief adds no <context> block for claude", async () => {
+  const { hub, seen, stdin, argvs } = setup(undefined, async () => "");
+  await hub.send("alpha", "hi");
+  await until(() => seen.some((m) => m.type === "assistant"));
+  expect(sysOf(argvs[0])).toBe(ROLE("alpha"));
+  expect(stdin()).toEqual(["hi"]);
+});
+
+test("ROLE puts the static protocol before the repo name, so repos share the longest prefix", () => {
+  const [a, b] = [ROLE("alpha"), ROLE("beta")];
+  const shared = [...a].findIndex((c, i) => c !== b[i]);
+  expect(a.slice(0, shared)).toContain("the lead skill is the protocol");
+  expect(a).toEndWith("This session is the Loomr lead for repo alpha.");
 });
