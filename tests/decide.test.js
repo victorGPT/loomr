@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFil
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../cli/feed.js";
-import { decide, decisionSettings, routeModel, parseDecideArgs, checkQuestions, PROVIDERS, ROUTE_QUESTION } from "../cli/decide.js";
+import { decide, decisionSettings, routeModel, classifyTier, parseDecideArgs, checkQuestions, chatRequest, PROVIDERS, ROUTE_QUESTION, TIER_QUESTION } from "../cli/decide.js";
 
 const ON = { LOOMR_DECISION_PROVIDER: "gemini-decision-2", GEMINI_API_KEY: "k-test" };
 const QS = {
@@ -60,7 +60,7 @@ test("off by default: no provider, an unknown one, \"off\" or a missing key mean
     [{ LOOMR_DECISION_PROVIDER: "gemini-decision-2" }, {}, "GEMINI_API_KEY is not set"],
     [{ GEMINI_API_KEY: "  " }, { decision: { provider: "gemini-decision-2" } }, "GEMINI_API_KEY is not set"],
     [{ ...ON, LOOMR_DECISION_PROVIDER: "off" }, { decision: { provider: "gemini-decision-2" } }, "no decision model: set decision.provider or LOOMR_DECISION_PROVIDER"],
-    [{ GEMINI_API_KEY: "k" }, { decision: { provider: "oracle-9" } }, 'unknown decision provider "oracle-9": pick gemini-decision-2'],
+    [{ GEMINI_API_KEY: "k" }, { decision: { provider: "oracle-9" } }, 'unknown decision provider "oracle-9": pick gemini-decision-2|jev|jev-omni|custom'],
     [{ GEMINI_API_KEY: "k" }, { decision: "garbage" }, "no decision model: set decision.provider or LOOMR_DECISION_PROVIDER"],
   ];
   for (const [env, file, reason] of cases) {
@@ -70,7 +70,7 @@ test("off by default: no provider, an unknown one, \"off\" or a missing key mean
   }
   expect(m.calls.length).toBe(0);
   // env names the provider over the file; the file's tiers stay
-  expect(decisionSettings(ON, { decision: { provider: "x", light_model: "sonnet", heavy_model: "opus" } }, "/f.json")).toEqual({ active: true, provider: "gemini-decision-2", from: "LOOMR_DECISION_PROVIDER", keyEnv: "GEMINI_API_KEY", light_model: "sonnet", heavy_model: "opus", reason: null });
+  expect(decisionSettings(ON, { decision: { provider: "x", light_model: "sonnet", heavy_model: "opus" } }, "/f.json")).toEqual({ active: true, provider: "gemini-decision-2", from: "LOOMR_DECISION_PROVIDER", keyEnv: "GEMINI_API_KEY", keySet: true, model: "gemini-decision-2", base_url: "https://generativelanguage.googleapis.com", api_format: "decisions", light_model: "sonnet", heavy_model: "opus", reason: null });
   expect(JSON.stringify(decisionSettings(ON, {}))).not.toContain("k-test"); // the key stays in env
 });
 
@@ -128,7 +128,7 @@ test("questions: the three types and their criteria are checked before any reque
   expect(checkQuestions({ a: { type: "choice", instructions: "x", criteria: { one: "" } } })).toContain("2 or more options");
   expect(checkQuestions({ a: { type: "score", instructions: "x", criteria: ["only"] } })).toContain("2 or more levels");
   expect(checkQuestions({ a: { type: "noul", instructions: "" } })).toBe("a: instructions must be a non-empty string");
-  expect(Object.keys(PROVIDERS)).toEqual(["gemini-decision-2"]);
+  expect(Object.keys(PROVIDERS)).toEqual(["gemini-decision-2", "jev", "jev-omni", "custom"]);
 });
 
 test("decide argv: --choice and --score shape the --q before them; mistakes are named", () => {
@@ -147,6 +147,168 @@ test("decide argv: --choice and --score shape the --q before them; mistakes are 
   expect(err("--input", "x", "--model", "y")).toBe("unknown option for decide: --model");
   expect(err("stray")).toBe("decide takes no positional arguments (got: stray)");
   expect(err("--input")).toBe("--input needs a value");
+});
+
+// --- providers, endpoints and formats --------------------------------------------------------------------------------
+// settings for one provider: env plus an optional config file decision section, the same path loomr takes.
+const on = (env, decision) => decisionSettings(env, decision ? { decision } : {}, "/cfg.json");
+const ask = async (env, decision, reply) => {
+  const m = mockFetch(reply), settings = on(env, decision);
+  return { settings, r: await decide({ input: "diff text", questions: QS }, { env, settings, fetch: m.fetch, timeoutMs: 200 }), calls: m.calls };
+};
+const SECRET = "sk-do-not-print-7";
+
+test("gemini-decision-2: decision.base_url and decision.model move it; GEMINI_BASE_URL beats the file", async () => {
+  const file = { provider: "gemini-decision-2", base_url: "https://proxy.example/g/", model: "gemini-decision-2-pro" };
+  const a = await ask({ GEMINI_API_KEY: "k" }, file);
+  expect([a.calls[0].url, a.calls[0].body.model, a.calls[0].headers["x-goog-api-key"], a.r.model]).toEqual(["https://proxy.example/g/v1beta/decisions", "gemini-decision-2-pro", "k", "gemini-decision-2-pro"]);
+  const b = await ask({ GEMINI_API_KEY: "k", GEMINI_BASE_URL: "http://127.0.0.1:9" }, file);
+  expect(b.calls[0].url).toBe("http://127.0.0.1:9/v1beta/decisions");
+  expect(on({ GEMINI_API_KEY: "k" }, { provider: "gemini-decision-2", api_format: "openai-chat" }).reason).toBe("gemini-decision-2 speaks decisions only: drop decision.api_format");
+});
+
+test("jev: POST {base}/v1/systemone with a Bearer key; JEV_BASE_URL and decision.model override; no key, no request", async () => {
+  const a = await ask({ LOOMR_DECISION_PROVIDER: "jev", JEV_API_KEY: "jk" });
+  expect(a.settings).toMatchObject({ active: true, keyEnv: "JEV_API_KEY", keySet: true, model: "jev-latest", base_url: "https://api.typesafe.ai", api_format: "systemone" });
+  expect([a.calls[0].url, a.calls[0].headers.Authorization, a.calls[0].headers["x-goog-api-key"]]).toEqual(["https://api.typesafe.ai/v1/systemone", "Bearer jk", undefined]);
+  expect(a.calls[0].body).toEqual({ model: "jev-latest", input: "diff text", questions: QS });
+  expect(a.r).toMatchObject({ ok: true, provider: "jev", model: "jev-latest", answers: { tier: { value: "heavy" } } });
+  const b = await ask({ JEV_API_KEY: "jk", JEV_BASE_URL: "https://eu.typesafe.ai/" }, { provider: "jev", model: "jev-2", base_url: "https://ignored.example" });
+  expect([b.calls[0].url, b.calls[0].body.model, b.r.model]).toEqual(["https://eu.typesafe.ai/v1/systemone", "jev-2", "jev-2"]);
+  const c = await ask({}, { provider: "jev" });
+  expect([c.r, c.calls.length]).toEqual([{ ok: false, fallback: true, reason: "JEV_API_KEY is not set" }, 0]);
+});
+
+test("jev-omni: self-hosted needs a base URL, not a key; the URL picks the path and the format", async () => {
+  expect(on({ LOOMR_DECISION_PROVIDER: "jev-omni" })).toMatchObject({ active: false, reason: "jev-omni needs a base URL: set decision.base_url or JEV_OMNI_BASE_URL" });
+  const a = await ask({ LOOMR_DECISION_PROVIDER: "jev-omni", JEV_OMNI_BASE_URL: "http://192.168.1.20:8080" });
+  expect(a.settings).toMatchObject({ active: true, keyEnv: "JEV_OMNI_API_KEY", keySet: false, model: "jev-omni", api_format: "decisions" });
+  expect([a.calls[0].url, a.calls[0].headers.Authorization, a.calls[0].body]).toEqual(["http://192.168.1.20:8080/v1/decisions", undefined, { model: "jev-omni", input: "diff text", questions: QS }]);
+  expect(a.r).toMatchObject({ ok: true, provider: "jev-omni", model: "jev-omni" });
+  const keyed = await ask({ JEV_OMNI_API_KEY: "ok" }, { provider: "jev-omni", base_url: "http://localhost:8000/v1" });
+  expect([keyed.calls[0].url, keyed.calls[0].headers.Authorization]).toEqual(["http://localhost:8000/v1/decisions", "Bearer ok"]);
+  const exact = await ask({}, { provider: "jev-omni", base_url: "http://localhost:8000/api/systemone", model: "jev-omni-8b" });
+  expect([exact.calls[0].url, exact.settings.api_format, exact.calls[0].body.model]).toEqual(["http://localhost:8000/api/systemone", "systemone", "jev-omni-8b"]);
+  // an OpenAI-compatible server (vLLM, llama.cpp): the chat format, by the URL alone
+  const chat = await ask({}, { provider: "jev-omni", base_url: "http://localhost:8000/v1/chat/completions" }, () => ({ status: 200, body: { choices: [{ message: { content: JSON.stringify({ answers: ANSWERS }) } }] } }));
+  expect([chat.settings.api_format, chat.calls[0].url, chat.calls[0].body.model, chat.r.ok]).toEqual(["openai-chat", "http://localhost:8000/v1/chat/completions", "jev-omni", true]);
+});
+
+test("custom: decisions and systemone post {model, input, questions}; decision.api_key_env names the key, or none at all", async () => {
+  for (const [format, url] of [["decisions", "https://dm.internal/v1/decisions"], ["systemone", "https://dm.internal/v1/systemone"]]) {
+    const r = await ask({ CORP_KEY: "ck" }, { provider: "custom", base_url: "https://dm.internal", model: "m1", api_format: format, api_key_env: "CORP_KEY" });
+    expect(r.settings).toMatchObject({ active: true, keyEnv: "CORP_KEY", keySet: true, api_format: format, model: "m1" });
+    expect([r.calls[0].url, r.calls[0].headers.Authorization, r.calls[0].body]).toEqual([url, "Bearer ck", { model: "m1", input: "diff text", questions: QS }]);
+    expect(r.r).toMatchObject({ ok: true, provider: "custom", model: "m1", answers: { broken: { value: true } } });
+  }
+  const defaults = await ask({ LOOMR_DECISION_PROVIDER: "custom", LOOMR_DECISION_BASE_URL: "http://10.0.0.5:7000/" }, { model: "m2" });
+  expect([defaults.settings.keyEnv, defaults.settings.api_format, defaults.calls[0].url, defaults.calls[0].headers.Authorization]).toEqual(["LOOMR_DECISION_API_KEY", "decisions", "http://10.0.0.5:7000/v1/decisions", undefined]);
+  const envKey = await ask({ LOOMR_DECISION_API_KEY: "lk" }, { provider: "custom", base_url: "http://h", model: "m" });
+  expect(envKey.calls[0].headers.Authorization).toBe("Bearer lk");
+});
+
+test("custom openai-chat: one chat completion asking for the {answers} JSON, parsed from the message and held to the same strict check", async () => {
+  const reply = (content) => () => ({ status: 200, body: { id: "c1", choices: [{ index: 0, message: { role: "assistant", content } }] } });
+  const file = { provider: "custom", base_url: "https://llm.example/v1", model: "qwen-x", api_format: "openai-chat" };
+  const a = await ask({ LOOMR_DECISION_API_KEY: "ok" }, file, reply(JSON.stringify({ answers: ANSWERS })));
+  const [c] = a.calls;
+  expect([c.url, c.headers.Authorization]).toEqual(["https://llm.example/v1/chat/completions", "Bearer ok"]);
+  expect(c.body).toEqual(chatRequest("qwen-x", "diff text", QS));
+  expect([c.body.temperature, c.body.response_format, c.body.messages.map((m) => m.role)]).toEqual([0, { type: "json_object" }, ["system", "user"]]);
+  expect(JSON.parse(c.body.messages[1].content)).toEqual({ input: "diff text", questions: QS });
+  for (const shape of ['"answers"', '"noul"', '"choice"', '"score"', '"probabilities"', '"confidence"']) expect(c.body.messages[0].content).toContain(shape);
+  expect(a.r).toMatchObject({ ok: true, provider: "custom", model: "qwen-x", answers: { broken: { value: true }, tier: { value: "heavy" }, risk: { value: 1.25 } } });
+  // a fenced reply is still JSON
+  expect((await ask({}, file, reply("```json\n" + JSON.stringify({ answers: ANSWERS }) + "\n```"))).r.ok).toBe(true);
+  const reasons = [];
+  for (const r of [reply("I think yes"), reply(JSON.stringify({ answers: { ...ANSWERS, tier: { ...ANSWERS.tier, choice: "medium" } } })), reply(JSON.stringify({ answers: { ...ANSWERS, risk: { ...ANSWERS.risk, score: 7 } } })), reply(JSON.stringify({ verdict: "yes" })), () => ({ status: 200, body: { choices: [] } }), () => ({ status: 401, body: { error: "bad key" } })]) {
+    const { r: out } = await ask({}, file, r);
+    expect([out.ok, out.fallback]).toEqual([false, true]);
+    reasons.push(out.reason);
+  }
+  expect(reasons).toEqual([
+    "malformed response: message content is not JSON", "malformed response: tier chose an option that was not offered", "malformed response: risk has no score in range",
+    "malformed response: no answers object", "malformed response: no choices[0].message.content", 'HTTP 401: {"error":"bad key"}',
+  ]);
+});
+
+test("custom and jev-omni: a missing or bad base URL, model or api_format turns it off with the reason, before any request", async () => {
+  const cases = [
+    [{}, { provider: "custom", model: "m" }, "custom needs a base URL: set decision.base_url or LOOMR_DECISION_BASE_URL"],
+    [{}, { provider: "custom", base_url: "http://h" }, "custom needs decision.model"],
+    [{}, { provider: "custom", base_url: "ftp://h", model: "m" }, 'decision.base_url must be an http(s) URL, not "ftp://h"'],
+    [{ LOOMR_DECISION_BASE_URL: "localhost:9" }, { provider: "custom", model: "m" }, 'LOOMR_DECISION_BASE_URL must be an http(s) URL, not "localhost:9"'],
+    [{}, { provider: "custom", base_url: "http://h", model: "m", api_format: "grpc" }, "decision.api_format must be decisions|systemone|openai-chat"],
+    [{}, { provider: "custom", base_url: "http://h/v1/chat/completions", model: "m", api_format: "decisions" }, "decision.api_format is decisions but the base URL ends in /chat/completions"],
+    [{ GEMINI_API_KEY: "k" }, { provider: "gemini-decision-2", api_key_env: "X" }, "decision.api_key and decision.api_key_env are for custom; gemini-decision-2 reads GEMINI_API_KEY"],
+  ];
+  for (const [env, file, reason] of cases) {
+    const r = await ask(env, file);
+    expect([r.settings.active, r.r, r.calls.length]).toEqual([false, { ok: false, fallback: true, reason }, 0]);
+  }
+  // the file's endpoint keys go with the provider it names: env picking another one does not inherit them
+  expect(on({ LOOMR_DECISION_PROVIDER: "jev-omni" }, { provider: "custom", base_url: "http://h", model: "m" }).reason).toBe("jev-omni needs a base URL: set decision.base_url or JEV_OMNI_BASE_URL");
+  expect(on({ LOOMR_DECISION_PROVIDER: "custom" }, { base_url: "http://h", model: "m" })).toMatchObject({ active: true, base_url: "http://h", from: "LOOMR_DECISION_PROVIDER" });
+});
+
+test("no secret leaves env: settings report keySet, never the key, for every provider; a key in the file is still sent", async () => {
+  const envs = [
+    [{ GEMINI_API_KEY: SECRET }, { provider: "gemini-decision-2" }],
+    [{ JEV_API_KEY: SECRET }, { provider: "jev" }],
+    [{ JEV_OMNI_API_KEY: SECRET, JEV_OMNI_BASE_URL: "http://h" }, { provider: "jev-omni" }],
+    [{ LOOMR_DECISION_API_KEY: SECRET }, { provider: "custom", base_url: "http://h", model: "m" }],
+    [{}, { provider: "custom", base_url: "http://h", model: "m", api_key: SECRET }],
+  ];
+  for (const [env, file] of envs) {
+    const s = on(env, file);
+    expect([s.active, s.keySet, JSON.stringify(s).includes(SECRET), Object.values(s).includes(SECRET)]).toEqual([true, true, false, false]);
+  }
+  const inline = await ask({}, { provider: "custom", base_url: "http://h", model: "m", api_key: SECRET });
+  expect(inline.calls[0].headers.Authorization).toBe("Bearer " + SECRET);
+  // the environment's key wins over the file's
+  expect((await ask({ LOOMR_DECISION_API_KEY: "env-k" }, { provider: "custom", base_url: "http://h", model: "m", api_key: SECRET })).calls[0].headers.Authorization).toBe("Bearer env-k");
+});
+
+test("fail-open is the same for every provider: HTTP errors, bad JSON, a timeout and a dropped connection fall back", async () => {
+  const setups = [
+    [{ GEMINI_API_KEY: "k" }, { provider: "gemini-decision-2" }],
+    [{ JEV_API_KEY: "k" }, { provider: "jev" }],
+    [{}, { provider: "jev-omni", base_url: "http://localhost:1" }],
+    [{}, { provider: "custom", base_url: "http://localhost:1", model: "m", api_format: "systemone" }],
+    [{}, { provider: "custom", base_url: "http://localhost:1", model: "m", api_format: "openai-chat" }],
+  ];
+  for (const [env, file] of setups) {
+    const reasons = [];
+    for (const reply of [() => ({ status: 502, body: "bad gateway" }), () => ({ status: 200, body: "<html>" }), hang({ honor: true }), hang({ honor: false }), () => { throw new TypeError("socket hang up"); }]) {
+      const t0 = Date.now(), { r } = await ask(env, file, reply);
+      expect(Date.now() - t0).toBeLessThan(1000);
+      expect([r.ok, r.fallback]).toEqual([false, true]);
+      reasons.push(r.reason);
+    }
+    expect([file.provider, reasons]).toEqual([file.provider, ["HTTP 502: bad gateway", "response is not JSON", "timed out after 200ms", "timed out after 200ms", "network error: socket hang up"]]);
+  }
+});
+
+// --- tier classifier -------------------------------------------------------------------------------------------------
+test("classifyTier asks one L0|L1|L2 choice about the title, OWNS and body, and returns the tier; null when off or on any failure", async () => {
+  expect(Object.keys(TIER_QUESTION.criteria)).toEqual(["L0", "L1", "L2"]);
+  expect(checkQuestions({ tier: TIER_QUESTION })).toBeNull();
+  const settings = on({ JEV_API_KEY: "k" }, { provider: "jev" });
+  for (const tier of ["L0", "L1", "L2"]) {
+    const m = mockFetch(() => ({ status: 200, body: { answers: { tier: { type: "choice", choice: tier, probabilities: {}, confidence: 0.7 } } } }));
+    expect(await classifyTier({ title: "Deploy to prod", body: "ship it", owns: ["cli/a.js", "tests/a.test.js"] }, { env: { JEV_API_KEY: "k" }, settings, fetch: m.fetch })).toEqual({ tier, confidence: 0.7, provider: "jev", model: "jev-latest" });
+    expect(m.calls[0].body.questions).toEqual({ tier: TIER_QUESTION });
+    expect(m.calls[0].body.input).toBe("Title: Deploy to prod\n\nOwns: cli/a.js, tests/a.test.js\n\nBody:\nship it");
+  }
+  const m = mockFetch(() => ({ status: 200, body: { answers: { tier: { type: "choice", choice: "L3", confidence: 0.9 } } } }));
+  expect(await classifyTier({ title: "t", owns: "docs/" }, { env: { JEV_API_KEY: "k" }, settings, fetch: m.fetch })).toBeNull();
+  expect(m.calls[0].body.input).toBe("Title: t\n\nOwns: docs/");
+  expect(await classifyTier({ title: "t" }, { env: { JEV_API_KEY: "k" }, settings, fetch: mockFetch(() => ({ status: 500, body: "" })).fetch })).toBeNull();
+  expect(await classifyTier({ title: "t" }, { env: { JEV_API_KEY: "k" }, settings, fetch: mockFetch(hang({ honor: false })).fetch, timeoutMs: 30 })).toBeNull();
+  const idle = mockFetch();
+  expect(await classifyTier({ title: "t" }, { env: {}, fetch: idle.fetch })).toBeNull();
+  expect(await classifyTier({ title: "t" }, { env: {}, settings: on({}, { provider: "jev" }), fetch: idle.fetch })).toBeNull();
+  expect(idle.calls.length).toBe(0);
 });
 
 // --- the CLI ---------------------------------------------------------------------------------------------------------
@@ -273,7 +435,7 @@ test("config: decision.* keys are set and cleared like the others; loomr config 
   const before = (await r.loomr("config")).out;
   expect(before).not.toContain("decision");
   expect(JSON.parse((await r.loomr("config", "--json")).out).decision).toEqual({ provider: null, from: null, active: false, keyEnv: null, light_model: null, heavy_model: null, routes: false, problems: [] });
-  await expect(r.loomr("config", "set", "decision.provider", "oracle-9")).rejects.toThrow('decision.provider must be gemini-decision-2, or "" to turn the decision model off');
+  await expect(r.loomr("config", "set", "decision.provider", "oracle-9")).rejects.toThrow('decision.provider must be gemini-decision-2|jev|jev-omni|custom, or "" to turn the decision model off');
   await expect(r.loomr("config", "set", "decision.model", "x")).rejects.toThrow("config set takes lead.agent, lead.model, worker.agent, worker.model, decision.provider, decision.light_model, decision.heavy_model, not decision.model");
   await r.loomr("config", "set", "decision.provider", "gemini-decision-2");
   expect((await r.loomr("config")).out).toContain(" · on · light unset · heavy unset\n  ! --launch routing needs both decision.light_model and decision.heavy_model\n");

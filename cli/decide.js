@@ -1,5 +1,6 @@
 // Optional decision model: a closed-set classifier that answers yes/no, choice and score questions in one cheap call.
-// Off unless decision.provider (config file) or LOOMR_DECISION_PROVIDER names a provider and its API key is set. Every
+// Off unless decision.provider (config file) or LOOMR_DECISION_PROVIDER names a provider and what it needs is set (an API
+// key, and a base URL where there is no default; a self-hosted jev-omni or a custom endpoint may run keyless). Every
 // failure (off, no key, network, timeout, non-2xx, a malformed answer) comes back as {ok: false, fallback: true, reason},
 // never as a throw, so a caller without a decision model works exactly as before: the agent decides itself.
 // This module imports nothing from loomr; a new provider is one more entry in PROVIDERS.
@@ -70,31 +71,103 @@ async function postJson(fetchFn, url, headers, body, signal) {
   try { return await res.json(); } catch { throw new Fallback("response is not JSON"); }
 }
 
-// keyEnv: the variable holding the credential. ask: posts the questions, returns the provider's raw JSON.
+// The wire formats. decisions and systemone take {model, input, questions} and answer {answers}; openai-chat is an
+// OpenAI-compatible chat completion asked to reply with that same {answers} JSON. All three meet the same normalize.
+export const API_FORMATS = ["decisions", "systemone", "openai-chat"];
+const LEAF = { decisions: "decisions", systemone: "systemone", "openai-chat": "chat/completions" };
+const HTTP_URL = /^https?:\/\/[^\s/?#]+(\/[^\s?#]*)?$/i;
+const formatOfUrl = (url) => API_FORMATS.find((f) => url.endsWith("/" + LEAF[f])) ?? null;
+// A base URL that already names an endpoint is used as it is; one ending in a version (/v1, /v1beta) takes the
+// format's path; any other takes /v1/ and the path.
+const endpointOf = (base, format) => (formatOfUrl(base) ? base : base + (/\/v\d+[a-z0-9]*$/i.test(base) ? "/" : "/v1/") + LEAF[format]);
+
+// One entry per provider. keyEnv: the variable holding the credential; keyOptional: a request may go without one.
+// baseEnv beats decision.base_url, which beats defaultBase. format: the one wire format it speaks, or null when the
+// base URL or decision.api_format picks it. path: the fixed endpoint under the base; without one, endpointOf decides.
+// ownKey: decision.api_key_env renames keyEnv and decision.api_key may hold the key itself.
 export const PROVIDERS = {
   "gemini-decision-2": {
-    keyEnv: "GEMINI_API_KEY",
-    model: "gemini-decision-2",
-    about: "Gemini Decisions API (POST {GEMINI_BASE_URL}/v1beta/decisions)",
-    ask: ({ input, questions, key, env, fetch, signal }) => {
-      const base = (text(env.GEMINI_BASE_URL) ?? "https://generativelanguage.googleapis.com").replace(/\/+$/, "");
-      return postJson(fetch, base + "/v1beta/decisions", { "x-goog-api-key": key }, { model: "gemini-decision-2", input, questions }, signal);
-    },
+    about: "Google Gemini Decisions API: POST {base}/v1beta/decisions with x-goog-api-key",
+    keyEnv: "GEMINI_API_KEY", baseEnv: "GEMINI_BASE_URL", defaultBase: "https://generativelanguage.googleapis.com", defaultModel: "gemini-decision-2",
+    format: "decisions", path: "/v1beta/decisions", auth: (key) => ({ "x-goog-api-key": key }),
+  },
+  jev: {
+    about: "TypeSafe Jev, hosted System One: POST {base}/v1/systemone with a Bearer key",
+    keyEnv: "JEV_API_KEY", baseEnv: "JEV_BASE_URL", defaultBase: "https://api.typesafe.ai", defaultModel: "jev-latest",
+    format: "systemone", path: "/v1/systemone",
+  },
+  "jev-omni": {
+    about: "Jev-Omni, open weights on your own host: POST {base}/v1/decisions, or the base URL as given when it names an endpoint; the key is optional",
+    keyEnv: "JEV_OMNI_API_KEY", keyOptional: true, baseEnv: "JEV_OMNI_BASE_URL", defaultBase: null, defaultModel: "jev-omni", format: null,
+  },
+  custom: {
+    about: "Any endpoint: decision.base_url, decision.model and decision.api_format (decisions|systemone|openai-chat); the key is optional",
+    keyEnv: "LOOMR_DECISION_API_KEY", keyOptional: true, baseEnv: "LOOMR_DECISION_BASE_URL", defaultBase: null, defaultModel: null, format: null, ownKey: true,
   },
 };
 export const PROVIDER_NAMES = Object.keys(PROVIDERS);
 
+// A key written in the config file (custom's decision.api_key) stays out of the settings object: it is filed here,
+// against that object, for decide to read.
+const INLINE_KEYS = new WeakMap();
+
 // Which provider is on, and why not. file is the parsed config file ({} when there is none), from names it.
-// {active, provider, from, keyEnv, light_model, heavy_model, reason}. The key itself never leaves env.
+// {active, provider, from, keyEnv, keySet, model, base_url, api_format, light_model, heavy_model, reason}. The key
+// itself never appears: keySet only says whether there is one. The file's model, base_url, api_format, api_key and
+// api_key_env belong to the provider it names, so they are ignored when the environment picks another one.
 export function decisionSettings(env = {}, file = {}, from = "config") {
-  const d = isObj(file?.decision) ? file.decision : {}, byEnv = text(env.LOOMR_DECISION_PROVIDER);
-  const provider = byEnv ?? text(d.provider), base = { provider, from: byEnv ? "LOOMR_DECISION_PROVIDER" : provider ? from : null, keyEnv: null, light_model: text(d.light_model), heavy_model: text(d.heavy_model) };
+  const d = isObj(file?.decision) ? file.decision : {}, byEnv = text(env.LOOMR_DECISION_PROVIDER), named = text(d.provider);
+  const provider = byEnv ?? named, base = {
+    provider, from: byEnv ? "LOOMR_DECISION_PROVIDER" : provider ? from : null, keyEnv: null, keySet: false,
+    model: null, base_url: null, api_format: null, light_model: text(d.light_model), heavy_model: text(d.heavy_model),
+  };
   const no = (reason) => ({ active: false, ...base, reason });
   if (!provider || provider === "off") return no("no decision model: set decision.provider or LOOMR_DECISION_PROVIDER");
   const p = PROVIDERS[provider];
   if (!p) return no("unknown decision provider \"" + provider + "\": pick " + PROVIDER_NAMES.join("|"));
-  base.keyEnv = p.keyEnv;
-  return text(env[p.keyEnv]) ? { active: true, ...base, reason: null } : no(p.keyEnv + " is not set");
+  const own = !named || named === provider ? d : {};
+  if (!p.ownKey && (text(own.api_key) || text(own.api_key_env))) return no("decision.api_key and decision.api_key_env are for custom; " + provider + " reads " + p.keyEnv);
+  const keyEnv = (p.ownKey && text(own.api_key_env)) || p.keyEnv, inline = p.ownKey ? text(own.api_key) : null, envKey = text(env[keyEnv]);
+  Object.assign(base, { keyEnv, keySet: Boolean(envKey ?? inline), model: text(own.model) ?? p.defaultModel });
+  const byBaseEnv = text(env[p.baseEnv]), url = (byBaseEnv ?? text(own.base_url) ?? p.defaultBase)?.replace(/\/+$/, "") ?? null;
+  if (!url) return no(provider + " needs a base URL: set decision.base_url or " + p.baseEnv);
+  if (!HTTP_URL.test(url)) return no((byBaseEnv ? p.baseEnv : "decision.base_url") + " must be an http(s) URL, not " + JSON.stringify(clip(url, 80)));
+  base.base_url = url;
+  const asked = text(own.api_format), byUrl = p.format ? null : formatOfUrl(url);
+  if (asked && !API_FORMATS.includes(asked)) return no("decision.api_format must be " + API_FORMATS.join("|"));
+  if (p.format && asked && asked !== p.format) return no(provider + " speaks " + p.format + " only: drop decision.api_format");
+  if (asked && byUrl && asked !== byUrl) return no("decision.api_format is " + asked + " but the base URL ends in /" + LEAF[byUrl]);
+  base.api_format = p.format ?? asked ?? byUrl ?? "decisions";
+  if (!base.model) return no(provider + " needs decision.model");
+  if (!p.keyOptional && !base.keySet) return no(keyEnv + " is not set");
+  const on = { active: true, ...base, reason: null };
+  if (inline && !envKey) INLINE_KEYS.set(on, inline);
+  return on;
+}
+
+// openai-chat: the questions and the exact answer shape go in the prompt; the reply's message content is the raw answers.
+const CHAT_SYSTEM = "You answer closed-set questions about an input. The user message is JSON: {input, questions}; each question is " +
+  "{type, instructions, criteria}. Reply with one JSON object and nothing else: {\"answers\": {\"<question id>\": <answer>}}, one answer for " +
+  "every question id. noul: {\"type\": \"noul\", \"noul\": <probability of yes, 0..1>, \"confidence\": <0..1>}. choice: {\"type\": \"choice\", " +
+  "\"choice\": \"<one key of criteria, verbatim>\", \"probabilities\": {\"<key>\": <0..1>}, \"confidence\": <0..1>}. score: {\"type\": \"score\", " +
+  "\"score\": <0 (the first level of criteria) to the last level's index>, \"probabilities\": {\"0\": <0..1>}, \"confidence\": <0..1>}.";
+export const chatRequest = (model, input, questions) => ({
+  model, temperature: 0, response_format: { type: "json_object" },
+  messages: [{ role: "system", content: CHAT_SYSTEM }, { role: "user", content: JSON.stringify({ input, questions }) }],
+});
+function chatAnswers(res) {
+  const content = res?.choices?.[0]?.message?.content;
+  if (typeof content !== "string") throw new Fallback("malformed response: no choices[0].message.content");
+  const json = content.trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, "$1");
+  try { return JSON.parse(json); } catch { throw new Fallback("malformed response: message content is not JSON"); }
+}
+
+// Posts the questions the way settings say; the provider's raw {answers}.
+async function ask(s, { input, questions, key, fetch, signal }) {
+  const p = PROVIDERS[s.provider], url = p.path ? s.base_url + p.path : endpointOf(s.base_url, s.api_format);
+  const auth = !key ? {} : p.auth ? p.auth(key) : { Authorization: "Bearer " + key };
+  if (s.api_format !== "openai-chat") return postJson(fetch, url, auth, { model: s.model, input, questions }, signal);
+  return chatAnswers(await postJson(fetch, url, auth, chatRequest(s.model, input, questions), signal));
 }
 
 // {ok: true, fallback: false, provider, model, answers} or {ok: false, fallback: true, reason}. Never throws, and gives
@@ -104,16 +177,22 @@ export async function decide({ input, questions }, { env = {}, settings = decisi
   const problem = checkQuestions(questions);
   if (problem) return off(problem);
   if (typeof input !== "string" || !input.trim()) return off("input must be a non-empty string");
-  const p = PROVIDERS[settings.provider];
+  const key = text(env[settings.keyEnv]) ?? INLINE_KEYS.get(settings) ?? null;
   let timer;
   const late = new Promise((_, reject) => { timer = setTimeout(() => reject(new Fallback("timed out after " + timeoutMs + "ms")), timeoutMs); });
   try {
-    const raw = await Promise.race([p.ask({ input, questions, key: text(env[p.keyEnv]), env, fetch, signal: AbortSignal.timeout(timeoutMs) }), late]);
-    return { ok: true, fallback: false, provider: settings.provider, model: p.model, answers: normalize(raw, questions) };
+    const raw = await Promise.race([ask(settings, { input, questions, key, fetch, signal: AbortSignal.timeout(timeoutMs) }), late]);
+    return { ok: true, fallback: false, provider: settings.provider, model: settings.model, answers: normalize(raw, questions) };
   } catch (e) {
     return off(e instanceof Fallback ? (e.message === "timed out" ? "timed out after " + timeoutMs + "ms" : e.message) : "provider failed: " + clip(String(e?.message ?? e), 160));
   } finally { clearTimeout(timer); }
 }
+
+// What the router and the tier classifier show the model about a task.
+const taskInput = ({ title, body, owns }) => {
+  const paths = Array.isArray(owns) ? owns.filter(text).join(", ") : text(owns);
+  return clip(["Title: " + (title ?? ""), paths ? "Owns: " + paths : "", body ? "Body:\n" + body : ""].filter(Boolean).join("\n\n"), MAX_INPUT);
+};
 
 // The --launch router: light or heavy worker model for a task. null, and no request at all, unless a provider is
 // active and both tiers are set; null on any failure, so the caller keeps its own model.
@@ -127,11 +206,29 @@ export const ROUTE_QUESTION = {
 };
 export async function routeModel({ title, body }, { env = {}, settings = decisionSettings(env), fetch, timeoutMs } = {}) {
   if (!settings.active || !settings.light_model || !settings.heavy_model) return null;
-  const input = clip(["Title: " + (title ?? ""), body ? "Body:\n" + body : ""].filter(Boolean).join("\n\n"), MAX_INPUT);
-  const r = await decide({ input, questions: { tier: ROUTE_QUESTION } }, { env, settings, fetch, timeoutMs });
+  const r = await decide({ input: taskInput({ title, body }), questions: { tier: ROUTE_QUESTION } }, { env, settings, fetch, timeoutMs });
   if (!r.ok) return null;
   const { value: tier, confidence } = r.answers.tier;
   return { tier, model: settings[tier + "_model"], provider: r.provider, confidence };
+}
+
+// The autonomous delivery tier of a goal, for a caller that lets the decision model set --tier. null, after no request,
+// when no provider is active; null on any failure, so the caller keeps its own tier.
+export const TIER_QUESTION = {
+  type: "choice",
+  instructions: "Which autonomous delivery tier fits this software goal? Pick the lightest one that is safe.",
+  criteria: {
+    L0: "One worker is enough: a well-scoped, reversible change whose acceptance a machine can check",
+    L1: "Race several models, the first proven branch wins: harder or ambiguous work one attempt may well get wrong, still reversible and machine-checkable",
+    L2: "A human approves before it starts: an irreversible boundary such as a production deploy, a public push or deleting data, or a visual or taste sign-off",
+  },
+};
+export async function classifyTier({ title, body, owns }, { env = {}, settings = decisionSettings(env), fetch, timeoutMs } = {}) {
+  if (!settings.active) return null;
+  const r = await decide({ input: taskInput({ title, body, owns }), questions: { tier: TIER_QUESTION } }, { env, settings, fetch, timeoutMs });
+  if (!r.ok) return null;
+  const { value: tier, confidence } = r.answers.tier;
+  return { tier, confidence, provider: r.provider, model: r.model };
 }
 
 // loomr decide's arguments: --input <text>|-, then --q <question> repeated, each optionally followed by
