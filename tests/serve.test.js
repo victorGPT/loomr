@@ -995,7 +995,8 @@ test("POST /api/config/handoff delivers <loomr> CONFIG: to the live Lead it find
   setRole(r.file, "S-guard", true, { terminal: "t7", agent: "agy", repo: "gamma" });
   const text = configHandoffText(r.path);
   expect(text.split("\n")[0]).toStartWith("<loomr> CONFIG:");
-  for (const s of ["loomr config --schema", "loomr config apply", "Config file: " + r.path]) expect(text).toContain(s);
+  for (const s of ["loomr config --schema", "pi --list-models", "propose a concrete config", "loomr config apply", "never edit the file by hand",
+    "verify end to end", "loomr lead --print-cmd", "named worker profile", "decision model status", "Config file: " + r.path]) expect(text).toContain(s);
   const cases = [
     [{ repo: "alpha" }, { terminal: "t5", repo: "alpha", mode: "repo_lead" }],
     [{ repo: "alpha", terminal: "t6" }, { terminal: "t6", repo: "alpha", mode: "terminal" }],

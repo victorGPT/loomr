@@ -284,13 +284,14 @@ function stateHub({ file, build, etagsOf, onFeed, tickMs }) {
 }
 
 // Configure with Lead (Settings): the Lead learns the config from the code itself (loomr config --schema), shows the human
-// where it stands, and writes what they ask through loomr config apply, which holds every rule the sheet does.
+// where it stands with a config ready to apply, writes through loomr config apply, which holds every rule the sheet does,
+// and checks what it wrote before reporting.
 export const configHandoffText = (path) => [
   "<loomr> CONFIG: the human opened Settings and asked you to configure loomr with them.",
-  "1. Run loomr config --schema: every section, field, rule and live model the config file takes, an example, and its current values.",
-  "2. Show the human, briefly and in their language: the Lead, the Worker, the worker profiles, the autonomous fleet and the decision model as they are now, and the main options for each.",
-  "3. Ask what to change. Write it with loomr config apply (a JSON object on stdin, each section whole). It writes all of it or nothing; on exit 2, fix what it names and apply again.",
-  "4. Run loomr config and tell them what changed. Never edit the file by hand.",
+  "1. Run loomr config --schema: the current values, every section, field and rule, and the installed agent CLIs with their live models. Run pi --list-models <keyword> only if the human wants a specific Pi model.",
+  "2. Summarize the current setup briefly, in the human's language, and propose a concrete config that is ready to apply, fitted to what is installed and to their goal. If they have not stated a goal yet, also ask what to tweak.",
+  "3. Write changes only with loomr config apply (a JSON object on stdin, each section whole); never edit the file by hand. It writes all of it or nothing; on exit 2, fix what it names and apply again.",
+  "4. Right after applying, verify end to end: run loomr config (every role, every named worker profile and the decision model status, with no ! problem line) and loomr lead --print-cmd (the Lead's launch command resolves with the new config). Only then report what changed and what these checks showed, failures included.",
   "Config file: " + path,
 ].join("\n");
 // Which Lead gets it, first that holds: the terminal the page names when it is a live Lead; the repo's live Lead (guarded first,
