@@ -1,6 +1,7 @@
 ---
 name: loomr
 description: "Loomr worker protocol: read the thread's requirements, report progress, attach evidence, raise blocked."
+disable-model-invocation: true
 ---
 
 # loomr
