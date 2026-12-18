@@ -36,10 +36,11 @@ export function relatedThreads(target, threads, limit = 3) {
 export const relatedLines = (related) => related.length ? ["Related threads (loomr show <ID> as needed):", ...related.map((r) => "- [" + r.rel + "] " + r.thread + ": " + r.title)] : [];
 // Failed paths recorded on the thread: the last 5, one bounded line each; loomr show lists them all.
 export const deadEndLines = (deadEnds) => deadEnds.length ? ["Dead ends (do NOT retry these failed paths):", ...deadEnds.slice(-5).map((d) => "- " + clip(d.text, 500))] : [];
+// Prefix-cache layout: the immutable protocol leads, byte-identical for every worker; per-thread fields follow it.
 export const firstPrompt = (thread, accept, related = [], deadEnds = []) => [
+  WORKER_PROTOCOL,
   "You are the worker for thread " + thread + "." + (accept && accept !== DEFAULT_ACCEPT ? " Note: " + accept : ""),
   "Run loomr show " + thread + " first: its intent and latest decision are the only requirements. Progress: loomr reply " + thread + " --kind progress. Evidence: loomr reply " + thread + " --kind evidence --cmd <command> --exit <code> --head <commit>. Decision needed: loomr reply " + thread + " --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A>. Non-blocking environment or tool fault: log it with harness-friction --tool <name> \"<symptom>\" and keep going.",
-  WORKER_PROTOCOL,
   ...relatedLines(related),
   ...deadEndLines(deadEnds),
 ].join("\n");

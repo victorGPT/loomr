@@ -1516,12 +1516,26 @@ test("firstPrompt: every launched worker gets the body of skills/loomr/SKILL.md,
   expect(p).toContain(WORKER_PROTOCOL);
   for (const k of ["Golden Path", "Drift & Stop-the-line", "Contract Ratcheting", "Contract Pruning", "OWNS", "Open no side threads"]) expect(p).toContain(k);
   expect(p).not.toMatch(/disable-model-invocation|^---$|^name: loomr$/m);
-  const lines = p.split("\n");
+  expect(p).toStartWith(WORKER_PROTOCOL + "\n");
+  const lines = p.slice(WORKER_PROTOCOL.length + 1).split("\n");
   expect(lines[0]).toBe("You are the worker for thread T. Note: x");
   expect(lines[1]).toStartWith("Run loomr show T first:");
   expect(lines[1]).toContain("harness-friction --tool");
   expect(p.split("\n").filter((l) => l.startsWith("> You own the implementation")).length).toBe(1); // the axis comes once, from the skill
   expect(p).toEndWith("Related threads (loomr show <ID> as needed):\n- [parent] P: Parent\nDead ends (do NOT retry these failed paths):\n- tried X");
+});
+
+test("firstPrompt: prefix-cache layout puts WORKER_PROTOCOL first, so two unrelated threads share a byte-identical prefix from offset 0 and diverge only after it", async () => {
+  const { firstPrompt, WORKER_PROTOCOL, DEFAULT_ACCEPT } = await import("../cli/launch.js");
+  const a = firstPrompt("ALPHA-1", DEFAULT_ACCEPT);
+  const b = firstPrompt("zeta_99", "Ship the schema first.", [{ rel: "parent", thread: "EPIC", title: "Epic", status: "OPEN" }, { rel: "sibling", thread: "S", title: "Sib", status: "STALE" }], [{ text: "tried a full rewrite" }, { text: "tried pinning the old version" }]);
+  const prefix = WORKER_PROTOCOL + "\n";
+  expect(a.slice(0, prefix.length)).toBe(prefix);
+  expect(b.slice(0, prefix.length)).toBe(prefix);
+  let i = 0;
+  while (i < a.length && a[i] === b[i]) i++;
+  expect(i).toBeGreaterThanOrEqual(prefix.length); // the first differing byte sits in the per-thread suffix
+  for (const dyn of ["ALPHA-1", "zeta_99", "Ship the schema first.", "EPIC", "tried a full rewrite"]) expect(WORKER_PROTOCOL).not.toContain(dyn);
 });
 
 test("firstPrompt: no related threads keeps the prompt byte-identical; related ones append door numbers only, never bodies", async () => {
