@@ -4,7 +4,7 @@
 
 <h2 align="center">Herdr Core 最强 Mod 与 Layout。</h2>
 
-<h3 align="center">献给自主软件工程的纯函数控制面——一位全能 Lead、隔离 git worktree、确定性验证内核，以及每一份密码学证明的不可变账本。</h3>
+<h3 align="center">真正的 Super Agent：把所有编码 Agent 塞进一条纯代码钢铁流水线。</h3>
 
 <div align="center">
 

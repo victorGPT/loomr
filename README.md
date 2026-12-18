@@ -4,7 +4,7 @@
 
 <h2 align="center">The best Mod &amp; Layout for Herdr Core.</h2>
 
-<h3 align="center">The Pure Functional Control Plane for autonomous software engineering — one sovereign Lead, isolated git worktrees, deterministic verification, and an immutable ledger of cryptographic proofs.</h3>
+<h3 align="center">The real Super Agent — bolt every coding agent into one pure-code steel pipeline.</h3>
 
 <div align="center">
 
