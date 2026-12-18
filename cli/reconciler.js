@@ -13,6 +13,7 @@ import { dirname, join, resolve } from "node:path";
 import { readEvents, appendEvent, makeEvent, externalize, fullBody, foldThreads, sameHead, tryLock, decisionOf, oneLine, clip, Exit, LEAD_ROLE, DEFAULT_FILE } from "./feed.js";
 import { DEFAULT_CLOSURES, areClosuresDisjoint } from "./cache.js";
 import { AUTO_DEFAULTS, entryName, readAutoSettings } from "./config.js";
+import { drainOutbox, outboxRoot } from "./confine.js";
 import { contractCommand, loadContract, runContract } from "./contract.js";
 import { verifyCandidate } from "./kernel.js";
 import { RUNTIMES, makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
@@ -242,6 +243,7 @@ class Moved extends Error {}
 // One step. {action: "busy"} when another tick holds the lock; with dryRun, the plan alone, and nothing is written. handoffFn:
 // takes a ship step over instead of running it here. With neither repo nor repoDir: a sweep, one step in every repo.
 export async function runReconcileTick({ file = DEFAULT_FILE, repo = null, repoDir = null, dryRun = false, env = process.env, exec = spawnExec, shipFn = shipBranch, launchFn = launchAttempt, cancelFn = closeAttempt, decideFn, handoffFn } = {}) {
+  if (!dryRun) await drainOutboxes(file);
   if (!repo && !repoDir) return sweep({ file, dryRun, env, exec, shipFn, launchFn, cancelFn, decideFn, handoffFn });
   const { cwdRepo } = await import("./outline.js"), dir = repoDir && (await mainCheckout(resolve(repoDir), exec)), dirRepo = dir && (await cwdRepo(dir, exec));
   repo ??= dirRepo;
@@ -272,6 +274,14 @@ export async function runReconcileTick({ file = DEFAULT_FILE, repo = null, repoD
     try { return { ...step, ...(await STEPS[step.action](ctx, step)) }; }
     catch (e) { if (e instanceof Moved) return { action: "noop", reason: e.message }; throw e; }
   } finally { closeSync(fd); }
+}
+
+// Confined workers' replies, posted before the log is folded. Each draft's file name is its idempotency key, so a drain that
+// crashed between append and unlink, or two ticks at once, post it once.
+export async function drainOutboxes(file) {
+  const root = outboxRoot(file);
+  if (!existsSync(root)) return null;
+  return drainOutbox(root, { append: async (fields) => (await appendEvent(file, fields.idempotency_key, async () => makeEvent(await externalize(file, fields)))).event });
 }
 
 // {action: "sweep", steps: [{repo, ...step}]}. One repo's failure never costs another its step: they are thrown together, last.

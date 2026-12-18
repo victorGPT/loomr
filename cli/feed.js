@@ -544,7 +544,7 @@ const USAGE = [
   "loomr decide --input <text>|- (--q <question> [--choice <a,b,...>|--score <low,...,high>] ... | --questions-json <json>|-) [--json]   ask the optional decision model closed questions; with none configured, or on any failure, it prints a fallback (exit 0, --json: {ok: false, fallback: true, reason}) and you decide yourself",
   "loomr outline [read] [--repo <r>] [--json] | outline add <text>|- [--repo <r>] [--queue] [--json]   one outline per workspace, <feed dir>/outlines/<repo>.md (--repo defaults to the current git repo, a worktree's own repo, else the cwd's name); add appends a draft line, --queue marks it for the idle pull: serve hands it to the repo's lead once the repo has no BLOCKED thread, no working worker and an idle lead. Only that delivery strikes a line through (sent)",
   "loomr send <terminal> [--runtime auto|hc|rex] [--raw] <text>|- | serve [--host 127.0.0.1] [--port 4200] | guard [on|off|status|install|uninstall [--dry-run]|check [--agent agy|codex|pi]|stop [--agent agy]|brief]",
-  "env: FEED_FILE, FEED_AUTHOR, FEED_TERMINAL, FEED_LIVE, REX_BIN, LOOM_NO_NOTIFY=1, LOOMR_LEAD_AGENT, LOOMR_LEAD_MODEL, LOOMR_WORKER_AGENT, LOOMR_WORKER_MODEL, LOOMR_CONFIG (config file, ~/.config/loomr/config.json), LOOMR_DECISION_PROVIDER (gemini-decision-2|off), GEMINI_API_KEY, GEMINI_BASE_URL",
+  "env: FEED_FILE, FEED_AUTHOR, FEED_TERMINAL, FEED_LIVE, LOOMR_OUTBOX (a confined worker's outbox dir: reply writes a draft there, posted by the next auto tick), REX_BIN, LOOM_NO_NOTIFY=1, LOOMR_LEAD_AGENT, LOOMR_LEAD_MODEL, LOOMR_WORKER_AGENT, LOOMR_WORKER_MODEL, LOOMR_CONFIG (config file, ~/.config/loomr/config.json), LOOMR_DECISION_PROVIDER (gemini-decision-2|off), GEMINI_API_KEY, GEMINI_BASE_URL",
 ].join("\n");
 
 const FLAGS = new Set(["json", "force", "help", "full", "all", "launch", "dry-run", "retire", "ready", "stale", "raw", "print-cmd", "queue", "auto", "schema"]);
@@ -941,6 +941,17 @@ export async function run(argv, deps = {}) {
     // A blocked's --head is the commit it asks about, not evidence.
     const blocking = v.kind === "blocked", evidence = await evidenceFrom(blocking ? { ...v, head: undefined } : v), options = optionsFrom(v), deadEnds = deadEndsFrom(v), body = await textArg(positionals[1], stdin);
     if (!body) usage("reply needs a body (text or -)");
+    // A confined worker cannot write the feed: its reply goes as a draft to its outbox, and the reconciler posts it as that worker.
+    if (env.LOOMR_OUTBOX) {
+      const { readOutboxMeta, writeOutboxDraft } = await import("./confine.js"), meta = readOutboxMeta(env.LOOMR_OUTBOX);
+      if (!meta) fail("LOOMR_OUTBOX " + env.LOOMR_OUTBOX + " has no outbox meta beside it: nothing would post it");
+      if (role !== "worker") usage("an outbox posts as its worker: drop --role " + shownRole(role));
+      if (positionals[0] !== meta.thread) usage("this outbox posts to " + meta.thread + " only, not " + positionals[0]);
+      const target = threadIn(await readEvents(file), positionals[0]);
+      const path = writeOutboxDraft(env.LOOMR_OUTBOX, { kind: v.kind, body, evidence, options, dead_ends: deadEnds, idempotency_key: key, blocked_kind: v["blocked-kind"] ?? null,
+        blocked_head: blocking ? v.head ?? (v["blocked-kind"] === "awaiting_approval" ? target.evidence_head : null) : null });
+      return signed(evidence, { code: 0, out: "outbox " + path.slice(path.lastIndexOf("/") + 1, -5) + " " + target.thread + "\n" });
+    }
     let target = null, prevUpdated = null;
     const written = await write((events) => {
       target = threadIn(events, positionals[0]); prevUpdated = target.updated;

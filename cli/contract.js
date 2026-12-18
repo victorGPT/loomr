@@ -69,7 +69,8 @@ export async function runContract(dir, command, vars, exec = spawnExec) {
 // --- loomr init ----------------------------------------------------------------------------------------------------------------
 // By default a merge of the proven commit into a checked-out main, undone on a conflict. It never pushes, and a second run
 // is a no-op, as every deliver command must be: after a crash the reconciler runs it again.
-const MERGE = `[ "$(git symbolic-ref --short HEAD)" = main ] || { echo 'main is not checked out' >&2; exit 1; }; git merge --no-edit "$LOOMR_HEAD" || { git merge --abort; exit 1; }`;
+// Every git call runs with hooks and fsmonitor off: a branch that wrote either into a shared .git must not run code in main.
+const MERGE = `git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }; [ "$(git symbolic-ref --short HEAD)" = main ] || { echo 'main is not checked out' >&2; exit 1; }; git merge --no-edit "$LOOMR_HEAD" || { git merge --abort; exit 1; }`;
 const NO_CHECK = "echo 'set the check command in " + CONTRACT_PATH + "' >&2; exit 1";
 // What a check is defined by: a branch that may edit one of these can make its own check pass.
 const GATES = ["scripts/harness.sh", "install.sh", "Makefile", "package.json", "bunfig.toml", "pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini", "Cargo.toml", "go.mod", ".gitlab-ci.yml", ".github/workflows/", ".circleci/"];
