@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../cli/feed.js";
 import { API_FORMATS, PROVIDER_NAMES } from "../cli/decide.js";
-import { AUTO_DEFAULTS, CLAUDE_MODELS, CODEX_FALLBACK, EFFORT_LEVELS, ROLES, autoSettings, discoverModels, effortArgs, effortProblem, entryName, modelMismatch, parseEntry, parseModelList, readConfig, readWebConfig, resolveWorkerProfile, saveWebConfig, workerProfiles } from "../cli/config.js";
+import { AUTO_DEFAULTS, CLAUDE_MODELS, CODEX_FALLBACK, EFFORT_LEVELS, ROLES, autoSettings, discoverModels, effortArgs, effortProblem, entryName, modelMismatch, parseEntry, parseModelList, configSchema, formatSchema, readConfig, readWebConfig, resolveWorkerProfile, saveWebConfig, workerProfiles } from "../cli/config.js";
 import { AGENTS as LAUNCH } from "../cli/launch.js";
 import { orchPlan } from "../cli/orch.js";
 
@@ -356,4 +356,16 @@ test("loomr config --schema names every agent, effort level, decision provider a
   writeFileSync(r.path, "{");
   const broken = JSON.parse((await r.loomr("config", "--schema", "--json")).out);
   expect([broken.current, broken.problem]).toEqual([null, expect.stringContaining("is not valid JSON")]);
+});
+
+test("formatSchema caps each agent's model line at 20 and counts the rest; configSchema keeps every model", () => {
+  const many = (p, n) => Array.from({ length: n }, (_, i) => p + "-" + (i + 1));
+  const models = { claude: CLAUDE_MODELS, agy: many("gemini", 100), codex: many("gpt", 20), pi: many("pi/m", 100) };
+  const s = configSchema({ env: rig().env, models: { models } }), lines = formatSchema(s).split("\n");
+  const line = (a) => lines.map((l) => l.slice(10)).find((l) => l.startsWith(a + " ") && l.includes(models[a][0]));
+  expect(s.models).toEqual(models);
+  expect(line("pi")).toBe("pi " + models.pi.slice(0, 20).join(", ") + ", ... (+80 more; run pi --list-models <search>)");
+  expect(line("agy")).toBe("agy " + models.agy.slice(0, 20).join(", ") + ", ... (+80 more)");
+  expect(line("codex")).toBe("codex " + models.codex.join(", "));
+  expect(line("claude")).toBe("claude " + CLAUDE_MODELS.join(", "));
 });

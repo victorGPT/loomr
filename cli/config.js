@@ -462,12 +462,19 @@ export function configSchema({ env, models = null } = {}) {
   };
 }
 const compact = (v) => JSON.stringify(v);
+// The text guide names this many of an agent's models: pi alone lists hundreds, which would flood a lead's context. --json has all.
+export const SCHEMA_MODEL_CAP = 20;
+function modelLine(agent, models) {
+  if (models.length <= SCHEMA_MODEL_CAP) return agent + " " + (models.join(", ") || "none listed");
+  const more = "+" + (models.length - SCHEMA_MODEL_CAP) + " more" + (agent === "pi" ? "; run pi --list-models <search>" : "");
+  return agent + " " + models.slice(0, SCHEMA_MODEL_CAP).join(", ") + ", ... (" + more + ")";
+}
 export function formatSchema(s) {
   const W = 10, list = (k, lines) => lines.map((l, i) => (i ? "" : k).padEnd(W) + l + "\n").join("");
   return list("file", [s.path]) + list("apply", [s.apply, ...s.applyRules])
     + list("agents", [s.agents.join(", ") + " · on PATH: " + (s.installed.join(", ") || "none")])
     + list("efforts", Object.entries(s.efforts).map(([a, l]) => a + " " + l.join("|")))
-    + (s.models ? list("models", Object.entries(s.models).map(([a, l]) => a + " " + (l.join(", ") || "none listed"))) : "")
+    + (s.models ? list("models", Object.entries(s.models).map(([a, l]) => modelLine(a, l))) : "")
     + Object.entries(s.sections).map(([k, sec]) => list(k, [compact(sec.shape), ...sec.rules.map((r) => "- " + r), "e.g. " + compact(sec.example)])).join("")
     + list("providers", s.providers.map((p) => p.name + " · key " + p.keyEnv + (p.keyOptional ? " (optional)" : "") + (p.defaultModel ? " · model " + p.defaultModel : "") + (p.format ? " · format " + p.format : "")))
     + list("example", [compact(s.example)])
