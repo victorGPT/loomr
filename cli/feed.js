@@ -10,13 +10,14 @@ export const ROLES = ["orchestrator", "worker", "human", "system"], LEAD_ROLE = 
 export const storedRole = (r) => (r === "lead" ? LEAD_ROLE : r);
 export const shownRole = (r) => (r === LEAD_ROLE ? "lead" : r);
 export const KINDS = ["intent", "dispatch", "progress", "evidence", "decision", "blocked", "reply", "verify", "withdraw", "supersede", "reparent",
-  "attempt_fail", "attempt_cancel", "proof", "auto_hold", "auto_resume", "auto_pause", "auto_unpause", "auto_delivered", "auto_ship_fail", "auto_ship_ok"];
+  "attempt_fail", "attempt_bounce", "attempt_cancel", "proof", "auto_hold", "auto_resume", "auto_pause", "auto_unpause", "auto_delivered", "auto_ship_fail", "auto_ship_ok"];
 export const RETIRE_KINDS = ["withdraw", "supersede"];
 export const BLOCKED_KINDS = ["needs_input", "awaiting_approval"];
 export const FIELDS = ["id", "ts", "thread", "parent_thread", "needs", "repo", "author", "role", "terminal", "kind", "blocked_kind", "idempotency_key", "title", "body", "body_ref", "evidence", "assignee", "successor", "options"];
 // Optional keys: present only on the events that carry them. dead_ends: failed paths, on replies. The rest belong to autonomous
 // delivery (cli/reconciler.js folds them): tier and owns on an intent; attempt (which try of the goal) on the events about
-// one, with its branch on the dispatch and the refusing gate on its attempt_fail; proof, what cli/kernel.js vouched for.
+// one, with its branch on the dispatch and the refusing gate on its attempt_fail or attempt_bounce (sent back to its live
+// worker once); proof, what cli/kernel.js vouched for.
 // Versioned approval: blocked_head, the commit a blocked question is about; approval_of and approved_head, on a human reply, the
 // blocked event it answered and that event's head. An approval binds to that one snapshot: a newer question or head voids it.
 export const OPTIONAL_FIELDS = ["dead_ends", "tier", "owns", "attempt", "branch", "gate", "proof", "blocked_head", "approval_of", "approved_head"], AUTO_TIERS = ["L0", "L1", "L2"];
@@ -30,7 +31,7 @@ const ROLE_SET = new Set(ROLES), KIND_SET = new Set(KINDS), RETIRE_SET = new Set
 const UNBLOCK_SET = new Set(["reply", "decision", "dispatch", "withdraw", "supersede"]);
 const FIELD_SET = new Set([...FIELDS, ...OPTIONAL_FIELDS]);
 // About a repo, not a thread. And the facts only the reconciler may state: a worker's CLI has no way to write them.
-const REPO_KINDS = new Set(["auto_pause", "auto_unpause"]), SYSTEM_KINDS = new Set(["attempt_fail", "attempt_cancel", "proof", "auto_delivered", "auto_ship_fail", "auto_ship_ok"]);
+const REPO_KINDS = new Set(["auto_pause", "auto_unpause"]), SYSTEM_KINDS = new Set(["attempt_fail", "attempt_bounce", "attempt_cancel", "proof", "auto_delivered", "auto_ship_fail", "auto_ship_ok"]);
 const ISO_FAST = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,6})?Z$/;
 const SHA64 = /^[0-9a-f]{64}$/, LINK = /https?:\/\/[^\s"'<>()[\]{}\uff0c\u3002\u3001\uff1b\uff01\uff1f]+/i;
 const dirname = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
@@ -92,7 +93,8 @@ export function checkEvent(e) {
   if (e.owns !== undefined && (e.kind !== "intent" || !Array.isArray(e.owns) || !e.owns.length || !e.owns.every(isText))) fail("owns is a non-empty string[], on intent events only");
   if (e.attempt !== undefined && !isText(e.attempt)) fail("attempt is a non-empty string when set");
   if (e.branch !== undefined && (e.kind !== "dispatch" || !isText(e.branch))) fail("branch is a non-empty string, on dispatch events only");
-  if (e.gate !== undefined && (e.kind !== "attempt_fail" || !isText(e.gate))) fail("gate is a non-empty string, on attempt_fail events only");
+  if (e.gate !== undefined && ((e.kind !== "attempt_fail" && e.kind !== "attempt_bounce") || !isText(e.gate))) fail("gate is a non-empty string, on attempt_fail and attempt_bounce events only");
+  if (e.kind === "attempt_bounce" && (!isText(e.attempt) || !isText(e.gate))) fail("attempt_bounce names its attempt and gate");
   if (e.blocked_head !== undefined && (e.kind !== "blocked" || !isText(e.blocked_head))) fail("blocked_head is a non-empty string, on blocked events only");
   if (e.approval_of !== undefined && (e.kind !== "reply" || e.role !== "human" || !isText(e.approval_of))) fail("approval_of is a non-empty string, on a human reply only");
   if (e.approved_head !== undefined && (e.approval_of === undefined || !isText(e.approved_head))) fail("approved_head is a non-empty string, next to approval_of only");

@@ -8,7 +8,7 @@ import { run, makeEvent, readEvents, foldThreads, tryLock } from "../cli/feed.js
 import { spawnExec } from "../cli/runtime.js";
 import { AUTO_DEFAULTS, autoSettings } from "../cli/config.js";
 import { parseContract } from "../cli/contract.js";
-import { foldAutoState, orthogonalBatch, planReconcile, resolvePortfolio, runReconcileTick, autoStatus, energyOf, shipCommand, selfArgv } from "../cli/reconciler.js";
+import { foldAutoState, orthogonalBatch, planReconcile, resolvePortfolio, runReconcileTick, autoStatus, energyOf, shipCommand, selfArgv, outputTail } from "../cli/reconciler.js";
 
 // --- rig -------------------------------------------------------------------------------------------------------------------
 // The repo "app" with main checked out; hc: a table of live terminals; harness.sh logs its arguments, merges, and turns RED
@@ -25,7 +25,7 @@ function rig({ config, env = {}, repo = "app", contract = CONTRACT } = {}) {
   if (contract) commit(dir, ".loomr/contract.json", JSON.stringify(contract));
   if (config) writeFileSync(join(root, "config.json"), JSON.stringify(config));
   const full = { HOME: root, FEED_FILE: file, FEED_AUTHOR: "lead", LOOMR_CONFIG: join(root, "config.json"), LOOM_NO_NOTIFY: "1", ...env };
-  const hc = { live: new Map(), runs: [], killed: [], sent: [], down: false, refuse: null };
+  const hc = { live: new Map(), runs: [], killed: [], sent: [], down: false, refuse: null, mute: false };
   const exec = async (cmd) => {
     if (cmd[0] === "git" || cmd[0] === "env") return spawnExec(cmd);
     const ok = (o) => ({ code: 0, stdout: JSON.stringify(o ?? {}), stderr: "" });
@@ -33,7 +33,7 @@ function rig({ config, env = {}, repo = "app", contract = CONTRACT } = {}) {
     if (cmd[1] === "ls") return ok({ terminals: [...hc.live].map(([address, t]) => ({ address, state: "live", status: "idle", ...t })) });
     if (cmd[1] === "run") { if (hc.refuse?.(cmd)) return { code: 1, stdout: "", stderr: "no such agent" }; const address = "w" + (hc.runs.push(cmd)); hc.live.set(address, {}); return ok({ address }); }
     if (cmd[1] === "kill") { hc.killed.push(cmd[2]); hc.live.delete(cmd[2]); return ok(); }
-    if (cmd[1] === "send") { hc.sent.push(cmd.slice(2)); return ok({ started: true }); }
+    if (cmd[1] === "send") { if (hc.mute) return { code: 1, stdout: "", stderr: "hc: terminal gone" }; hc.sent.push(cmd.slice(2)); return ok({ started: true }); }
     return ok();
   };
   const cli = async (args, more = {}) => (await run(args, { env: { ...full, ...more }, exec, stdin: () => "", cwd: dir })).out;
@@ -43,12 +43,15 @@ function rig({ config, env = {}, repo = "app", contract = CONTRACT } = {}) {
   const thread = async (t) => foldThreads(await readEvents(file)).find((x) => x.thread === t);
   const auto = async (t) => foldAutoState(await readEvents(file)).threads.get(t);
   // What a worker does in its terminal: commit in its worktree, then post evidence under its own env.
-  const deliver = async (t, n, path = "src/" + t + n + ".js", text = t + n + "\n", exit = "0") => {
-    const a = (await auto(t)).attempts[n - 1], head = commit(a.worktree, path, text);
+  const post = async (t, n, head, exit = "0") => {
+    const a = (await auto(t)).attempts[n - 1];
     await cli(["reply", t, "--kind", "evidence", "--cmd", "bun test", "--exit", exit, "--head", head, "done"], { FEED_THREAD: t, FEED_ATTEMPT: a.id, FEED_AUTHOR: a.worker, FEED_TERMINAL: a.terminal });
     return head;
   };
-  return { root, dir, file, env: full, hc, exec, git, commit, cli, tick, goal, kinds, thread, auto, deliver, ships: () => (existsSync(join(root, "ship.log")) ? readFileSync(join(root, "ship.log"), "utf8").trim().split("\n") : []), red: () => writeFileSync(join(root, "RED"), "") };
+  const deliver = async (t, n, path = "src/" + t + n + ".js", text = t + n + "\n", exit = "0") => post(t, n, commit((await auto(t)).attempts[n - 1].worktree, path, text), exit);
+  // A proof line nobody earned, written straight into the log as anyone who can write the file can.
+  const forge = (t, attempt, proof) => appendFileSync(file, JSON.stringify(makeEvent({ kind: "proof", role: "system", author: "loomr-auto", repo, thread: t, attempt, proof: { tier: "standard", stats: {}, ts: new Date().toISOString(), ...proof }, body: "forged" })) + "\n");
+  return { root, dir, file, repo, post, forge, env: full, hc, exec, git, commit, cli, tick, goal, kinds, thread, auto, deliver, ships: () => (existsSync(join(root, "ship.log")) ? readFileSync(join(root, "ship.log"), "utf8").trim().split("\n") : []), red: () => writeFileSync(join(root, "RED"), "") };
 }
 // A PATH for a real child process: an hc with no terminals in front of everything else.
 const stubHc = (root) => { mkdirSync(join(root, "bin"), { recursive: true }); writeFileSync(join(root, "bin/hc"), '#!/bin/sh\necho \'{"terminals":[]}\'\n', { mode: 0o755 }); return join(root, "bin") + ":" + process.env.PATH; };
@@ -133,13 +136,16 @@ test("one model that does not start is a failed attempt; when none starts, the g
   expect((await r.tick()).action).toBe("noop");
 });
 
-test("the kernel rejects a branch: its attempt ends, the sibling goes on, and the last rejection holds the goal", async () => {
+test("the kernel rejects a branch: its attempt ends once its one bounce is spent, the sibling goes on, and the last rejection holds the goal", async () => {
   const r = rig();
   await r.goal("K", "--tier", "L1"); await r.tick();
   await r.deliver("K", 1, "web/out.js");
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", attempt: "a1", ok: false, gate: "owns", bounced: "w1" });
+  await r.deliver("K", 1, "web/again.js");
   expect(await r.tick()).toMatchObject({ action: "verify_proof", attempt: "a1", ok: false, gate: "owns", alive: ["a2"] });
   expect((await r.auto("K")).attempts.map((a) => [a.status, a.gate ?? null])).toEqual([["rejected", "owns"], ["running", null]]);
   await r.deliver("K", 2, "install.sh");
+  r.hc.live.delete("w2"); // its worker is gone: nobody to bounce to
   expect(await r.tick()).toMatchObject({ ok: false, gate: "policy", alive: [], held: expect.stringContaining("a2 policy gate: critical tier requires human --ack-critical") });
   expect(r.ships()).toEqual([]);
 });
@@ -159,9 +165,164 @@ test("a branch that moved after its proof goes back to the kernel instead of shi
   const head = r.commit(worktree, "src/fix.js", "ok\n");
   expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: true, proof: { head } });
   r.commit(worktree, "cli/guard.js", "sneaky\n");
-  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: false, gate: "policy" });
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: false, gate: "policy", bounced: "w1" });
   expect(r.ships()).toEqual([]);
-  expect((await r.auto("M")).held).not.toBeNull();
+  expect(await r.auto("M")).toMatchObject({ held: null, attempts: [{ status: "running", proof: null, bounces: 1 }] });
+});
+
+// --- the judge before every ship, and the one bounce -------------------------------------------------------------------------
+// A proof line is only a claim: the ship judges the branch again, so one that nobody earned moves nothing.
+test("E3: a forged proof for a branch that changes files outside OWNS is judged again and never reaches main", async () => {
+  const r = rig(), main = () => r.git(r.dir, "rev-parse", "main"), before = main();
+  await r.goal("F"); await r.tick();
+  const head = await r.deliver("F", 1, "web/out.js");
+  r.forge("F", "a1", { branch: "wt/f-a1", head, changedFiles: ["web/out.js"] });
+  expect((await r.auto("F")).attempts[0].status).toBe("proven");
+  expect(await r.tick()).toMatchObject({ action: "ship", thread: "F", ok: false, gate: "owns", alive: [], held: expect.stringContaining("a1 owns gate: changed outside OWNS: web/out.js") });
+  expect([main(), r.ships(), r.hc.sent]).toEqual([before, [], []]);
+  expect((await r.auto("F")).attempts.map((a) => [a.status, a.gate])).toEqual([["rejected", "owns"]]);
+  expect((await r.kinds("F")).slice(-2)).toEqual(["attempt_fail", "auto_hold"]);
+});
+
+test("E3: a forged proof for a branch that deletes a test is refused by the goodhart gate", async () => {
+  const r = rig();
+  r.commit(r.dir, "tests/a.test.js", 'test("a", () => { expect(1).toBe(1); });\n');
+  const before = r.git(r.dir, "rev-parse", "main");
+  await r.goal("G"); await r.tick();
+  r.git((await r.auto("G")).attempts[0].worktree, "rm", "-q", "tests/a.test.js");
+  const head = await r.deliver("G", 1);
+  r.forge("G", "a1", { branch: "wt/g-a1", head, changedFiles: ["src/G1.js", "tests/a.test.js"] });
+  expect(await r.tick()).toMatchObject({ action: "ship", ok: false, gate: "goodhart", reason: expect.stringContaining("test file deleted") });
+  expect([r.git(r.dir, "rev-parse", "main"), r.ships()]).toEqual([before, []]);
+  expect((await r.auto("G")).attempts[0]).toMatchObject({ status: "rejected", gate: "goodhart" });
+});
+
+test("E3: a forged proof for a branch whose contract check fails runs no deliver and leaves main alone", async () => {
+  const r = shop(), before = r.git(r.dir, "rev-parse", "main");
+  await r.goal("C"); await r.tick();
+  const head = await r.deliver("C", 1, "src/a.js", "BROKEN\n");
+  r.forge("C", "a1", { branch: "wt/c-a1", head, changedFiles: ["src/a.js"] });
+  expect(await r.tick()).toMatchObject({ action: "ship", ok: false, gate: "check", reason: "exited 1", held: expect.stringContaining("a1 check gate") });
+  expect([r.git(r.dir, "rev-parse", "main"), r.calls().map((l) => l.split(" ")[0])]).toEqual([before, ["check"]]);
+});
+
+test("E3: a forged proof that names other files than the kernel finds is refused even when the branch passes", async () => {
+  const r = rig(), before = r.git(r.dir, "rev-parse", "main");
+  await r.goal("P"); await r.tick();
+  const head = await r.deliver("P", 1);
+  r.forge("P", "a1", { branch: "wt/p-a1", head, changedFiles: ["src/other.js"] });
+  expect(await r.tick()).toMatchObject({ action: "ship", ok: false, gate: "proof", reason: expect.stringContaining("changed files") });
+  expect([r.git(r.dir, "rev-parse", "main"), r.ships()]).toEqual([before, []]);
+});
+
+test("stale main: a proof whose head no longer descends from main is bounced to rebase, and the rebased head ships", async () => {
+  const r = rig();
+  await r.goal("S"); await r.tick(); await r.deliver("S", 1);
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: true });
+  const moved = r.commit(r.dir, "src/other.js", "other\n");
+  expect(await r.tick()).toMatchObject({ action: "ship", thread: "S", ok: false, gate: "rebase", bounced: "w1", reason: expect.stringContaining("rebase it onto main") });
+  expect([r.git(r.dir, "rev-parse", "main"), r.ships()]).toEqual([moved, []]);
+  const a = (await r.auto("S")).attempts[0];
+  expect(a).toMatchObject({ status: "running", proof: null, bounces: 1, bounce: { gate: "rebase" } });
+  expect(r.hc.sent.at(-1).slice(-2)).toEqual(["w1", expect.stringMatching(/^<loomr> S attempt a1: the rebase gate refused wt\/s-a1 at [0-9a-f]{7}\.\nreason: [^\n]+\nFix it inside OWNS and post new evidence\. If the gate is wrong, raise blocked\.$/)]);
+  r.git(a.worktree, "rebase", "-q", "main");
+  const head = await r.post("S", 1, r.git(a.worktree, "rev-parse", "HEAD"));
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: true, proof: { head, changedFiles: ["src/S1.js"] } });
+  expect(await r.tick()).toMatchObject({ action: "ship", ok: true });
+  expect(r.ships()).toEqual(["ship --merge wt/s-a1"]);
+  expect(r.git(r.dir, "rev-list", "--count", moved + "..main")).not.toBe("0");
+});
+
+test("a candidate cut from an old main is bounced to rebase before any proof", async () => {
+  const r = rig();
+  await r.goal("O"); await r.tick();
+  r.commit(r.dir, "src/other.js", "other\n");
+  await r.deliver("O", 1);
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: false, gate: "rebase", bounced: "w1" });
+  expect((await r.kinds("O")).includes("proof")).toBe(false);
+});
+
+test("bounce: the first OWNS failure goes back to the live worker, which hears the gate and why, runs on, and its fix ships", async () => {
+  const r = rig();
+  await r.goal("B"); await r.tick();
+  const bad = await r.deliver("B", 1, "web/out.js");
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: false, gate: "owns", bounced: "w1" });
+  expect((await r.kinds("B")).slice(-1)).toEqual(["attempt_bounce"]);
+  const a = (await r.auto("B")).attempts[0];
+  expect(a).toMatchObject({ status: "running", bounces: 1, bounce: { gate: "owns", reason: "owns gate: changed outside OWNS: web/out.js", head: bad } });
+  expect((await r.auto("B")).held).toBeNull();
+  const [to, msg] = r.hc.sent.at(-1).slice(-2);
+  expect([to, msg.split("\n")]).toEqual(["w1", ["<loomr> B attempt a1: the owns gate refused wt/b-a1 at " + bad.slice(0, 7) + ".", "reason: changed outside OWNS: web/out.js", "Fix it inside OWNS and post new evidence. If the gate is wrong, raise blocked."]]);
+  expect(await r.tick()).toEqual({ action: "noop" });
+  r.git(a.worktree, "rm", "-q", "web/out.js");
+  const head = await r.deliver("B", 1);
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: true, proof: { head, changedFiles: ["src/B1.js"] } });
+  expect(await r.tick()).toMatchObject({ action: "ship", ok: true });
+  expect(r.ships()).toEqual(["ship --merge wt/b-a1"]);
+});
+
+test("bounce: a failing check sends the tail of its output, at most 80 lines and 8000 bytes", async () => {
+  const r = shop({ check: 'for i in $(seq 1 200); do echo "line $i"; done; exit 1' });
+  await r.goal("C"); await r.tick(); await r.deliver("C", 1);
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: false, gate: "check", bounced: "w1" });
+  const msg = r.hc.sent.at(-1).at(-1);
+  expect(msg).toContain("\nline 121\nline 122\n");
+  expect(msg).toContain("\nline 200\nFix it inside OWNS");
+  expect(msg).not.toContain("line 120\n");
+  const long = Array.from({ length: 100 }, (_, i) => "row " + i + " " + "x".repeat(200)).join("\n"), tail = outputTail(long);
+  expect([new TextEncoder().encode(tail).length <= 8000, tail.endsWith("row 99 " + "x".repeat(200)), tail.startsWith("row 6")]).toEqual([true, true, false]);
+  expect(outputTail(Array.from({ length: 100 }, (_, i) => "l" + i).join("\n") + "\n").split("\n")).toEqual(Array.from({ length: 80 }, (_, i) => "l" + (i + 20)));
+  expect(outputTail("\u00e9".repeat(5000))).toBe("\u00e9".repeat(4000));
+});
+
+test("bounce: never twice on one attempt; the second failure ends it and holds the goal", async () => {
+  const r = rig();
+  await r.goal("T"); await r.tick();
+  await r.deliver("T", 1, "web/a.js");
+  expect(await r.tick()).toMatchObject({ gate: "owns", bounced: "w1" });
+  await r.deliver("T", 1, "web/b.js");
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: false, gate: "owns", alive: [], held: expect.stringContaining("a1 owns gate") });
+  expect(await r.kinds("T")).toEqual(["intent", "dispatch", "evidence", "attempt_bounce", "evidence", "attempt_fail", "auto_hold"]);
+  expect(r.hc.sent).toHaveLength(1);
+  expect((await r.auto("T")).attempts[0]).toMatchObject({ status: "rejected", gate: "owns", bounces: 1 });
+});
+
+test("bounce: a dead terminal, or one that refuses the message, ends the attempt at once", async () => {
+  const r = rig();
+  await r.goal("D"); await r.tick(); await r.deliver("D", 1, "web/a.js");
+  r.hc.live.delete("w1");
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: false, gate: "owns", held: expect.stringContaining("a1 owns gate") });
+  await r.goal("E"); await r.tick(); await r.deliver("E", 1, "web/a.js");
+  r.hc.mute = true;
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", thread: "E", ok: false, gate: "owns", held: expect.any(String) });
+  r.hc.mute = false;
+  await r.goal("S"); await r.tick(); await r.deliver("S", 1); await r.tick();
+  r.commit(r.dir, "src/moved.js", "moved\n"); r.hc.live.delete("w3");
+  expect(await r.tick()).toMatchObject({ action: "ship", thread: "S", ok: false, gate: "rebase", held: expect.stringContaining("a1 rebase gate") });
+  expect([r.hc.sent, r.ships()]).toEqual([[], []]);
+  expect(await r.kinds("D")).not.toContain("attempt_bounce");
+});
+
+test("bounce: an infrastructure or decision gate never bounces", async () => {
+  const r = rig();
+  await r.goal("I"); await r.tick();
+  await r.post("I", 1, r.git((await r.auto("I")).attempts[0].worktree, "rev-parse", "HEAD"));
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: false, gate: "git", reason: expect.stringContaining("changes nothing"), held: expect.any(String) });
+  await r.goal("J"); await r.tick(); await r.deliver("J", 1);
+  const decideFn = async () => ({ ok: true, answers: { ship: { value: "hold" } } });
+  expect(await r.tick({ decideFn })).toMatchObject({ action: "verify_proof", thread: "J", ok: false, gate: "decision", held: expect.any(String) });
+  expect(r.hc.sent).toEqual([]);
+  for (const t of ["I", "J"]) expect(await r.kinds(t)).not.toContain("attempt_bounce");
+});
+
+test("an attempt_bounce is the system's to write, and names its attempt and gate", () => {
+  const base = { thread: "A", attempt: "a1", gate: "owns", body: "x" };
+  expect(() => ev({ ...base, kind: "attempt_bounce", role: "worker" })).toThrow("written by the system only");
+  expect(() => ev({ ...base, kind: "attempt_bounce", role: "system", gate: undefined })).toThrow("attempt_bounce names its attempt and gate");
+  expect(() => ev({ ...base, kind: "attempt_bounce", role: "system", attempt: undefined })).toThrow("attempt_bounce names its attempt and gate");
+  expect(() => ev({ ...base, kind: "progress", role: "system" })).toThrow("gate is a non-empty string");
+  const folded = foldAutoState([intent("A"), dispatch("A", "a1"), evidence("A"), ev({ ...base, kind: "attempt_bounce", role: "system", evidence: { cmd: "loomr kernel", exit: 1, head: "abcdef1", summary: "owns gate" } })]).threads.get("A").attempts[0];
+  expect(folded).toMatchObject({ status: "running", bounces: 1, bounce: { gate: "owns", reason: "x", head: "abcdef1" } });
 });
 
 test("an approval binds to its head: a branch proven at another commit is asked again and held, and ships once that head is approved", async () => {
@@ -389,6 +550,8 @@ test("G1 -> G2 -> G3 reaches main through an OWNS rejection, a restart, and an L
   // G1: out of scope, so held; nothing downstream moves until a person resumes it
   expect(await r.tick()).toMatchObject({ action: "launch", thread: "G1" });
   await r.deliver("G1", 1, "web/stray.js");
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: false, gate: "owns", bounced: "w1" });
+  await r.deliver("G1", 1, "web/stray2.js");
   expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: false, gate: "owns", held: expect.stringContaining("web/stray.js") });
   expect((await r.kinds("G1")).slice(-2)).toEqual(["attempt_fail", "auto_hold"]);
   expect(await r.tick()).toEqual({ action: "noop" });
@@ -449,7 +612,8 @@ test("E 4 -> 3 -> 2 -> 1 -> 0 in a repo that is not loomr: its own check, delive
   expect(await autoStatus({ file: r.file, env: r.env, exec: r.exec })).toMatchObject([{ contract: { ok: true }, next: { action: "probe", thread: "A" }, goals: [{ thread: "A", state: "delivered" }, { thread: "B", state: "waiting", needs_open: ["A"] }] }]);
   expect(await r.tick()).toMatchObject({ action: "probe", thread: "A", attempt: "a1", ok: true, retired: "retired" }); seen.push(await r.energy("A"));
   expect(seen).toEqual([4, 4, 3, 2, 1, 0]);
-  expect(r.calls()).toEqual(["check A " + head + " feed=none /shop-a-a1", "deliver shop A wt/a-a1 " + head, "probe " + head]);
+  // the check runs again right before the deliver: a ship judges what it ships
+  expect(r.calls()).toEqual(["check A " + head + " feed=none /shop-a-a1", "check A " + head + " feed=none /shop-a-a1", "deliver shop A wt/a-a1 " + head, "probe " + head]);
   expect(await r.kinds("A")).toEqual(["intent", "dispatch", "evidence", "proof", "auto_delivered", "auto_ship_ok"]);
   expect(await r.thread("A")).toMatchObject({ verified: true, verify: { cmd: SHOP.probe }, evidence_head: head });
   expect(await r.cli(["auto", "status"])).toContain("  A L0 E0 verified a1:shipped@w1 Goal A\n  B L0 E4 ready Goal B\n");
@@ -466,7 +630,7 @@ test("a failed probe holds the goal at E1 instead of verifying it; a resume prob
   rmSync(join(r.root, "DOWN"));
   await r.cli(["auto", "resume", "A"]);
   expect(await r.tick()).toMatchObject({ action: "probe", ok: true });
-  expect([await r.energy("A"), r.calls().map((l) => l.split(" ")[0])]).toEqual([0, ["check", "deliver", "probe", "probe"]]);
+  expect([await r.energy("A"), r.calls().map((l) => l.split(" ")[0])]).toEqual([0, ["check", "check", "deliver", "probe", "probe"]]);
 });
 
 test("after a failed probe a new commit is a new candidate; before one, late evidence changes nothing", async () => {
@@ -520,11 +684,13 @@ test("a deliver command that reclaims the worktree still owes its probe; a goal 
 test("the check runs on the committed branch before the proof: a red one, or a dirty worktree, is a rejection", async () => {
   const r = shop();
   await r.goal("A"); await r.tick(); await r.deliver("A", 1, "src/a.js", "BROKEN\n");
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: false, gate: "check", reason: "exited 1", bounced: "w1" });
+  await r.deliver("A", 1, "src/a.js", "BROKEN again\n");
   expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: false, gate: "check", reason: "exited 1", held: expect.stringContaining("a1 check gate: exited 1") });
   await r.goal("B"); await r.tick(); await r.deliver("B", 1);
   writeFileSync(join((await r.auto("B")).attempts[0].worktree, "helper.js"), "");
-  expect(await r.tick()).toMatchObject({ thread: "B", ok: false, gate: "check", reason: expect.stringContaining("uncommitted changes") });
-  expect(r.calls().map((l) => l.split(" ")[0])).toEqual(["check"]);
+  expect(await r.tick()).toMatchObject({ thread: "B", ok: false, gate: "check", reason: expect.stringContaining("uncommitted changes"), bounced: "w2" });
+  expect(r.calls().map((l) => l.split(" ")[0])).toEqual(["check", "check"]);
 });
 
 test("a worker's edit of the contract is refused, and its commands never run", async () => {

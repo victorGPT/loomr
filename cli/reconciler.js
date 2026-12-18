@@ -18,7 +18,10 @@ import { verifyCandidate } from "./kernel.js";
 import { RUNTIMES, makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 
 export const BREAKER = 2; // consecutive failed deliveries or probes that stop a repo
-const AUTHOR = "loomr-auto", BASE = "main";
+const AUTHOR = "loomr-auto", BASE = "main", MAIN = "refs/heads/" + BASE;
+// The gates a worker can satisfy by changing its branch. git, contract and decision are the system's or a human's to settle.
+const BOUNCE_GATES = new Set(["policy", "owns", "goodhart", "manifold", "check", "rebase"]);
+const TAIL_LINES = 80, TAIL_BYTES = 8000;
 const ALIVE = new Set(["running", "candidate", "proven", "delivered"]);
 const CONTRACTED = new Set(["launch", "verify_proof", "ship", "probe"]); // the steps that need the repo's contract
 const has = (goal, status) => Boolean(goal?.attempts?.some((a) => a.status === status));
@@ -40,7 +43,8 @@ const unstartedL2 = (goal) => goal?.tier === "L2" && goal.attempts.every((a) => 
 // {threads: Map id → goal, repos: Map repo → {paused, consecFailures}}. A goal is a thread whose intent carries a tier; no
 // other thread is ever touched. Attempt status: running → candidate (passing evidence) → proven (kernel proof) → delivered (only
 // when the contract has a probe) → shipped, or failed (its terminal died), rejected (a gate), cancelled (another attempt won).
-// retired: from before a resume.
+// A bounce (attempt_bounce: a fixable gate refused it while its worker was live) puts a candidate or proven attempt back to
+// running, once per attempt: bounces counts them, bounce is the last {gate, reason, head}. retired: from before a resume.
 export function foldAutoState(events) {
   const threads = new Map(), repos = new Map();
   const repoOf = (r) => { if (!repos.has(r)) repos.set(r, { paused: null, consecFailures: 0 }); return repos.get(r); };
@@ -63,7 +67,7 @@ export function foldAutoState(events) {
       const t = e.assignee.terminal;
       // A second dispatch to the same terminal goes on with that worker: one attempt, not two.
       for (const a of goal.attempts) if (t && a.terminal === t && ALIVE.has(a.status)) a.status = "cancelled";
-      goal.attempts.push({ id: e.attempt ?? e.id, status: "running", branch: e.branch ?? null, worker: e.assignee.worker, terminal: t, runtime: t ? e.assignee.runtime ?? runtimeOf(t) : null, worktree: e.assignee.worktree ?? null, evidence: null, proof: null, reason: null, retired: false, seq });
+      goal.attempts.push({ id: e.attempt ?? e.id, status: "running", branch: e.branch ?? null, worker: e.assignee.worker, terminal: t, runtime: t ? e.assignee.runtime ?? runtimeOf(t) : null, worktree: e.assignee.worktree ?? null, evidence: null, proof: null, reason: null, bounces: 0, bounce: null, retired: false, seq });
       goal.parked = false;
     } else if (e.kind === "evidence" && Number.isInteger(e.evidence?.exit)) {
       // Whose: the attempt it names, else the one in its terminal, else the latest.
@@ -77,7 +81,9 @@ export function foldAutoState(events) {
     } else if (e.kind === "attempt_fail") {
       const end = { status: e.gate ? "rejected" : "failed", gate: e.gate ?? null, reason: e.body };
       // One that never got a dispatch: its launch failed.
-      if (named) Object.assign(named, end); else goal.attempts.push({ id: e.attempt ?? e.id, branch: null, worker: null, terminal: null, runtime: null, worktree: null, evidence: null, proof: null, retired: false, seq, ...end });
+      if (named) Object.assign(named, end); else goal.attempts.push({ id: e.attempt ?? e.id, branch: null, worker: null, terminal: null, runtime: null, worktree: null, evidence: null, proof: null, bounces: 0, bounce: null, retired: false, seq, ...end });
+    } else if (e.kind === "attempt_bounce") {
+      if (named && (named.status === "candidate" || named.status === "proven")) Object.assign(named, { status: "running", proof: null, bounces: named.bounces + 1, bounce: { gate: e.gate, reason: e.body, head: e.evidence?.head ?? null } });
     } else if (e.kind === "attempt_cancel") { if (named) Object.assign(named, { status: "cancelled", reason: e.body }); }
     else if (e.kind === "proof") { if (named && !(named.status === "delivered" && sameHead(named.proof.head, e.proof.head))) Object.assign(named, { status: "proven", proof: e.proof, seq }); }
     else if (e.kind === "auto_delivered") { if (named?.status === "proven") Object.assign(named, { status: "delivered", reason: null }); }
@@ -317,6 +323,17 @@ const STEPS = {
     // The proof is for one commit. A branch that moved since goes back to the kernel instead of into main.
     const tip = await c.exec(["git", "-C", c.dir, "rev-parse", "--verify", "--quiet", "refs/heads/" + proof.branch]).catch(() => null);
     if (tip?.code === 0 && tip.stdout.trim() && tip.stdout.trim() !== proof.head) return { action: "verify_proof", proof: undefined, ...(await STEPS.verify_proof(c)) };
+    // A proof is a line in the log, and anyone who can write the log can write one; main may also have moved since it was
+    // earned. So every ship judges the branch again, on top of main as it is now, and ships only the verdict the proof states.
+    // The one exception: main holds the head already (a crash after the merge), so nothing new reaches main and the deliver,
+    // a no-op by contract, runs again.
+    if ((await isAncestor(c, proof.head, MAIN)) !== true) {
+      const v = await judge(c, { branch: proof.branch, skipBrake: true });
+      if (!v.ok) return v.gate === "rebase" ? reject(c, v) : failAttempt(c, v);
+      const drift = v.proof.head !== proof.head ? "head " + v.proof.head.slice(0, 7) + ", not " + String(proof.head).slice(0, 7)
+        : !sameFiles(v.proof.changedFiles, proof.changedFiles) ? "changed files " + v.proof.changedFiles.join(", ") + ", not " + [proof.changedFiles].flat().join(", ") : null;
+      if (drift) return failAttempt(c, { gate: "proof", reason: "the proof does not match the kernel's verdict: " + drift });
+    }
     await restoreHead(c, proof); // the deliver command may verify the thread itself
     const r = await Promise.resolve().then(() => c.shipFn({ ...jobOf(c, proof), repoDir: c.dir, contract: c.contract, proof, env: c.env, exec: c.exec })).catch((e) => ({ ok: false, note: String(e?.message ?? e) }));
     if (!r?.ok) return red(c, "ship of " + proof.branch + " is RED: " + (r?.note || "no reason given"));
@@ -331,16 +348,10 @@ const STEPS = {
     return r.ok ? confirm(c, proof, probe ?? deliver) : red(c, "probe of " + proof.branch + " is RED: " + r.note);
   },
   async verify_proof(c) {
-    const { slugOf } = await import("./launch.js"), settings = c.decideFn ? null : await decisionOf(c.env), { decide } = await import("./decide.js");
+    const { slugOf } = await import("./launch.js");
     const branch = c.attempt.branch ?? (c.attempt.worktree ? "wt/" + slugOf(c.t.thread) : null);
-    const thread = { thread: c.t.thread, title: c.t.title, owns: c.goal.owns ?? undefined, body: await fullBody(c.file, c.goal.intent) };
-    let v = !branch ? { ok: false, gate: "git", reason: "the attempt names no branch" }
-      : await verifyCandidate({ repoDir: c.dir, baseRef: BASE, branch, thread, contract: c.contract, env: c.env, exec: c.exec, decideFn: c.decideFn ?? (settings.active ? (req) => decide(req, { env: c.env, settings }) : undefined) });
-    if (v.ok) v = await checkCandidate(c, v);
-    if (!v.ok) {
-      await c.write({ kind: "attempt_fail", attempt: c.attempt.id, gate: v.gate, body: v.gate + " gate: " + v.reason });
-      return { ok: false, gate: v.gate, reason: v.reason, ...(await settle(c)) };
-    }
+    const v = branch ? await judge(c, { branch }) : { ok: false, gate: "git", reason: "the attempt names no branch" };
+    if (!v.ok) return reject(c, v);
     await writeProof(c, v.proof);
     return { ok: true, proof: v.proof, cancelled: await cancelSiblings(c) };
   },
@@ -387,17 +398,80 @@ const STEPS = {
 
 const jobOf = (c, proof) => ({ repo: c.repo, file: c.file, thread: c.t.thread, branch: proof.branch, head: proof.head });
 
+// The verdict on one branch, as it stands now: it must contain main's tip, pass the kernel, then pass the contract's check.
+// {ok: true, proof} or {ok: false, gate, reason, branch, head, output?}. skipBrake: the decision model already spoke when the
+// proof was earned, and a judge that only confirms it must not turn on a model's mood.
+async function judge(c, { branch, skipBrake = false }) {
+  const [head, main] = await Promise.all([revParse(c.dir, "refs/heads/" + branch, c.exec), revParse(c.dir, MAIN, c.exec)]), at = { branch, head };
+  if (!head || !main) return { ok: false, gate: "git", reason: (head ? MAIN : "refs/heads/" + branch) + " names no commit", ...at };
+  const fresh = await isAncestor(c, main, head);
+  if (fresh === null) return { ok: false, gate: "git", reason: "git cannot tell whether " + branch + " contains " + BASE, ...at };
+  if (!fresh) return { ok: false, gate: "rebase", reason: branch + " at " + head.slice(0, 7) + " does not contain " + BASE + " at " + main.slice(0, 7) + ": rebase it onto " + BASE, ...at };
+  const thread = { thread: c.t.thread, title: c.t.title, owns: c.goal.owns ?? undefined, body: await fullBody(c.file, c.goal.intent) };
+  let decideFn = skipBrake ? () => null : c.decideFn;
+  if (!decideFn) {
+    const settings = await decisionOf(c.env), { decide } = await import("./decide.js");
+    if (settings.active) decideFn = (req) => decide(req, { env: c.env, settings });
+  }
+  let v = await verifyCandidate({ repoDir: c.dir, baseRef: BASE, branch, thread, contract: c.contract, env: c.env, exec: c.exec, decideFn });
+  if (v.ok) v = await checkCandidate(c, v);
+  return v.ok ? v : { ...at, ...v };
+}
+const revParse = async (dir, ref, exec) => { const r = await exec(["git", "-C", dir, "rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}"]).catch(() => null); return r?.code === 0 ? String(r.stdout).trim() || null : null; };
+// true, false, or null when git cannot tell (a ref it does not know).
+async function isAncestor(c, older, newer) {
+  const r = await c.exec(["git", "-C", c.dir, "merge-base", "--is-ancestor", "--end-of-options", older, newer]).catch(() => null);
+  return r?.code === 0 ? true : r?.code === 1 ? false : null;
+}
+const sameFiles = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && [...a].sort().every((f, i) => f === [...b].sort()[i]);
+
+// The last TAIL_LINES lines of a command's output, and of those at most the last TAIL_BYTES bytes, cut at a character.
+export function outputTail(text) {
+  const lines = String(text ?? "").replace(/\n+$/, "").split("\n").slice(-TAIL_LINES).join("\n"), bytes = new TextEncoder().encode(lines);
+  if (bytes.length <= TAIL_BYTES) return lines;
+  let from = bytes.length - TAIL_BYTES;
+  while (from < bytes.length && (bytes[from] & 0xc0) === 0x80) from++;
+  return new TextDecoder().decode(bytes.subarray(from));
+}
+
 // The contract's check, in the branch's own worktree. It must hold exactly the commit the proof is for: an uncommitted file
-// there could be what makes the check pass.
+// there could be what makes the check pass. A failure keeps the tail of what the check printed, for the worker.
 async function checkCandidate(c, v) {
-  const { branch, head } = v.proof, dir = c.attempt.worktree, no = (reason) => ({ ok: false, gate: "check", reason });
+  const { branch, head } = v.proof, dir = c.attempt.worktree, no = (reason, more = {}) => ({ ok: false, gate: "check", reason, ...more });
   if (!dir || !existsSync(dir)) return no("no worktree of " + branch + " to run it in");
   const git = async (...args) => { const r = await c.exec(["git", "-C", dir, ...args]); return r.code === 0 ? String(r.stdout).trim() : null; };
   if ((await git("rev-parse", "HEAD")) !== head) return no("the worktree " + dir + " is not at " + head.slice(0, 7));
   const dirty = await git("status", "--porcelain");
   if (dirty !== "") return no("uncommitted changes in " + dir + ": " + (dirty === null ? "git status failed" : clip(oneLine(dirty), 200)));
-  const r = await runContract(dir, c.contract.check, contractVars({ ...jobOf(c, v.proof), file: null }), c.exec);
-  return r.ok ? v : no(r.note);
+  const r = await Promise.resolve().then(() => c.exec(contractCommand(dir, c.contract.check, contractVars({ ...jobOf(c, v.proof), file: null })))).catch((e) => ({ code: 127, stdout: "", stderr: String(e?.message ?? e) }));
+  if (r.code === 0) return v;
+  const out = [r.stdout, r.stderr].map((s) => String(s ?? "").trim()).filter(Boolean), said = (out.at(-1) ?? "").replace(/\s+/g, " ");
+  return no(said.length > 400 ? said.slice(0, 200) + " \u2026 " + said.slice(-200) : said || "exited " + r.code, out.length ? { output: outputTail(out.join("\n")) } : {});
+}
+
+// A gate refused the attempt. A gate its worker can satisfy goes back to that worker once, while its terminal lives: it has
+// the whole context, so it fixes the branch faster than a new attempt would. Otherwise the attempt ends.
+async function reject(c, v) {
+  const to = BOUNCE_GATES.has(v.gate) && c.attempt.bounces < 1 ? await bounce(c, v) : null;
+  return to ? { ok: false, gate: v.gate, reason: v.reason, bounced: to } : failAttempt(c, v);
+}
+async function failAttempt(c, { gate, reason }) {
+  await c.write({ kind: "attempt_fail", attempt: c.attempt.id, gate, body: gate + " gate: " + reason });
+  return { ok: false, gate, reason, ...(await settle(c)) };
+}
+// The terminal it went to, or null: no terminal, a dead one, or a send it did not take. Only a delivered message is recorded.
+async function bounce(c, v) {
+  const { id, terminal, runtime } = c.attempt;
+  if (!terminal || !RUNTIMES[runtime]) return null;
+  const rt = makeRuntime(runtime, { env: c.env, exec: c.exec });
+  const live = c.env.FEED_LIVE !== undefined ? c.env.FEED_LIVE.split(",").map((t) => t.trim()).includes(terminal) : await rt.isLive(terminal).catch(() => false);
+  if (!live) return null;
+  const text = ["<loomr> " + c.t.thread + " attempt " + id + ": the " + v.gate + " gate refused " + v.branch + (v.head ? " at " + v.head.slice(0, 7) : "") + ".", "reason: " + oneLine(v.reason),
+    ...(v.output ? ["output, last lines:", v.output] : []), "Fix it inside OWNS and post new evidence. If the gate is wrong, raise blocked."].join("\n");
+  const sent = await Promise.resolve().then(() => rt.send(terminal, text)).catch(() => null);
+  if (!sent?.ok) return null;
+  await c.write({ kind: "attempt_bounce", attempt: id, gate: v.gate, evidence: { cmd: "loomr kernel", exit: 1, head: v.head ?? null, summary: v.gate + " gate refused " + v.branch }, body: v.gate + " gate: " + v.reason });
+  return terminal;
 }
 
 // The end of a goal: the verify its dependents wait for. auto_ship_ok goes last, so a crash before it repeats the last step.
@@ -481,6 +555,7 @@ export function formatTick(r) {
     ...(r.failed ?? []).map((f) => "  failed " + f.attempt + " " + modelName(f) + ": " + f.error),
     ...(r.cancelled?.length ? ["  cancelled " + r.cancelled.join(", ")] : []),
     ...(r.alive?.length ? ["  still going " + r.alive.join(", ")] : []),
+    ...(r.bounced ? ["  bounced to " + r.bounced + ": its worker fixes the branch and posts new evidence"] : []),
     ...(r.held ? ["  held " + oneLine(r.held) + (r.notified ? " (" + r.notified + ")" : "")] : []),
     ...(r.circuit === "open" ? ["  circuit open: loomr auto unpause --repo <r> closes it"] : [])].join("\n") + "\n";
 }
