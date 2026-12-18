@@ -11,7 +11,7 @@ import { homedir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { readEvents, appendEvent, makeEvent, externalize, fullBody, foldThreads, sameHead, tryLock, decisionOf, oneLine, clip, Exit, LEAD_ROLE, DEFAULT_FILE } from "./feed.js";
 import { DEFAULT_CLOSURES, areClosuresDisjoint } from "./cache.js";
-import { AUTO_DEFAULTS, readAutoSettings } from "./config.js";
+import { AUTO_DEFAULTS, entryName, readAutoSettings } from "./config.js";
 import { contractCommand, loadContract, runContract } from "./contract.js";
 import { verifyCandidate } from "./kernel.js";
 import { RUNTIMES, makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
@@ -176,11 +176,11 @@ export function planReconcile({ threads, autoState, liveTerminals, wipLimit = 2,
 
 // --- Default effects, each one injectable --------------------------------------------------------------------------------
 // One worker for one attempt, in its own worktree and on its own branch. FEED_ATTEMPT makes its replies name the attempt.
-export async function launchAttempt({ file, repoDir, thread, threads, attempt, agent, model, env, exec }) {
+export async function launchAttempt({ file, repoDir, thread, threads, attempt, agent, model, effort = null, env, exec }) {
   const { AGENTS, slugOf, nameOf, firstPrompt, relatedThreads, ensureWorktree, dropWorktree } = await import("./launch.js");
   const name = thread.thread + "-" + attempt, tree = await ensureWorktree(repoDir, name), worker = agent + "-" + slugOf(name);
   const accept = "Autonomous attempt " + attempt + ". Commit your work on " + tree.branch + ", in this worktree. Change only the paths the intent OWNS, and keep every existing test and assertion: a gate reads the diff and refuses the branch otherwise. When it is done and committed, post evidence with --exit 0 and --head.";
-  const argv = ["env", "FEED_FILE=" + resolve(file), "FEED_THREAD=" + thread.thread, "FEED_ATTEMPT=" + attempt, "FEED_AUTHOR=" + worker, ...AGENTS[agent](model, firstPrompt(thread.thread, accept, relatedThreads(thread, threads), thread.dead_ends), tree.worktree)];
+  const argv = ["env", "FEED_FILE=" + resolve(file), "FEED_THREAD=" + thread.thread, "FEED_ATTEMPT=" + attempt, "FEED_AUTHOR=" + worker, ...AGENTS[agent](model, firstPrompt(thread.thread, accept, relatedThreads(thread, threads), thread.dead_ends), tree.worktree, effort)];
   const runtime = Bun.which("hc") ? "hc" : "rex";
   const started = await makeRuntime(runtime, { env, exec }).launch({ cwd: tree.worktree, argv, label: thread.thread, name: nameOf(name), parent: env.HC_TERMINAL_ID || null });
   if (!started.ok) { await dropWorktree(repoDir, tree); throw new Error("launch on " + runtime + " failed: " + started.note); }
@@ -342,19 +342,19 @@ const STEPS = {
   },
   async launch(c, { models }) {
     const launched = [], failed = [], first = c.goal.attempts.length + 1;
-    for (const [i, { agent, model }] of models.entries()) {
+    for (const [i, { agent, model, effort = null }] of models.entries()) {
       const id = "a" + (first + i);
       try {
         await c.write(async (events) => {
           const now = foldAutoState(events), t = foldThreads(events).find((x) => x.thread === c.t.thread), g = now.threads.get(c.t.thread);
           if (t.retired || t.blocked_kind || g.held || now.repos.get(c.t.repo)?.paused || g.attempts.length !== c.goal.attempts.length + i) throw new Moved(c.t.thread + " changed while it launched");
-          const { accept = null, branch, ...assignee } = await c.launchFn({ file: c.file, repoDir: c.dir, thread: t, threads: c.threads, attempt: id, agent, model, env: c.env, exec: c.exec });
-          launched.push({ attempt: id, agent, model, terminal: assignee.terminal, branch });
+          const { accept = null, branch, ...assignee } = await c.launchFn({ file: c.file, repoDir: c.dir, thread: t, threads: c.threads, attempt: id, agent, model, effort, env: c.env, exec: c.exec });
+          launched.push({ attempt: id, agent, model, effort, terminal: assignee.terminal, branch });
           return { kind: "dispatch", role: LEAD_ROLE, attempt: id, branch, assignee: { worker: assignee.worker, terminal: assignee.terminal, runtime: assignee.runtime, ...(assignee.worktree ? { worktree: assignee.worktree } : {}) }, body: accept };
         });
       } catch (e) {
         if (e instanceof Moved) { if (launched.length) break; throw e; }
-        failed.push({ attempt: id, agent, model, error: String(e?.message ?? e) });
+        failed.push({ attempt: id, agent, model, effort, error: String(e?.message ?? e) });
         await c.write({ kind: "attempt_fail", attempt: id, body: agent + " did not start: " + String(e?.message ?? e) });
       }
     }
@@ -456,7 +456,7 @@ export async function autoStatus({ file = DEFAULT_FILE, repo = null, env = proce
   }));
 }
 
-const modelName = ({ agent, model }) => agent + (model ? ":" + model : "");
+const modelName = entryName;
 export function formatTick(r) {
   const head = [r.dryRun ? "would" : null, r.action, r.thread, r.attempt].filter(Boolean).join(" ");
   return [head + (r.ok === undefined ? "" : r.ok ? " ok" : " refused") + (r.reason ? " · " + r.reason : ""),

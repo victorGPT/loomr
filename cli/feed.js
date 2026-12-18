@@ -516,7 +516,7 @@ const USAGE = [
   "loomr brief [--repo <r>] [--json]",
   "loomr lead [--dir <path>] [--agent agy|claude|codex|pi] [--model <m>] [--repo <r>] [--print-cmd] [--force] [--name <label>]   start the repo's lead here (agent and model: see loomr config; --name: what the web and Herdr call it, at most 32 characters): L0 brief warm-start, guard on; claude, agy and pi also deny file edits, codex by its hook; refused while the repo has another live lead, unless --force",
   "loomr lead rename <terminal> --name <label>   name a live lead, --name \"\" for its default again",
-  "loomr config [--json] | config set lead.agent|lead.model|worker.agent|worker.model|decision.provider|decision.light_model|decision.heavy_model <value>   show which agent and model the lead and the workers get and where each comes from, or save one (\"\" clears it). Order: --agent/--model, env, config file, first agent CLI on PATH (lead: agy, claude, codex, pi; worker: claude, codex, agy, pi); another vendor's model is refused, except on pi. Optional decision model (off by default, needs its API key): with both tiers set, post|dispatch --launch without --model asks it light or heavy and takes that tier's model; any failure keeps the usual model",
+  "loomr config [--json] | config set lead.agent|lead.model|lead.effort|worker.agent|worker.model|worker.effort|decision.provider|decision.light_model|decision.heavy_model <value>   show which agent and model the lead and the workers get and where each comes from, or save one (\"\" clears it). Order: --agent/--model, env, config file, first agent CLI on PATH (lead: agy, claude, codex, pi; worker: claude, codex, agy, pi); another vendor's model is refused, except on pi. Optional decision model (off by default, needs its API key): with both tiers set, post|dispatch --launch without --model asks it light or heavy and takes that tier's model; any failure keeps the usual model",
   "loomr post --repo <r> --title <t> [--thread <id>] [--parent <t>] [--needs <a,b>] [--body <t>|-] [--auto] [--tier L0|L1|L2] [--owns <p1,p2,...>] [--launch --model <m> ...]   --auto hands the goal to loomr auto: tier L0 (one worker) unless --tier says L1 (several models race, the first proven branch wins) or L2 (never launched, waits for your approval). --owns (or an \"OWNS:\" bullet list in the body) names the only paths its branch may change: dir/, an exact path, or a glob with *",
   "loomr apply [<file>|-] [--repo <r>] [--dry-run] [--json]   post an approved multi-step plan as autonomous goals, all of them or none. The plan is JSON, from a file or stdin: {\"repo\": \"app\", \"steps\": [{\"id\": \"a\", \"title\": \"...\", \"body\": \"...\", \"tier\": \"L0\", \"owns\": [\"src/a.js\"], \"needs\": []}, ...]}. id is local to the plan; needs names other ids of the plan or existing threads; tier is L0 unless set, and L0 and L1 must declare owns. An unknown key or reference, a duplicate id or a cycle refuses the whole plan. --repo wins over the plan's repo; --dry-run checks the plan and prints its order, and writes nothing",
   "loomr auto status [--repo <r>] [--json] | auto tick [--repo <r>] [--repo-dir <d>] [--dry-run] [--json] | auto hold <t> --reason <s> | auto resume <t> | auto pause --repo <r> [--reason <s>] | auto unpause --repo <r>   autonomous delivery of the goals posted with --auto. tick takes one step, then exits: fail an attempt whose terminal died, probe a delivered branch, deliver a proven one, prove a finished one (critical paths, OWNS, weakened tests, then the check), or launch the next ready goal. The critical paths and the check, deliver and probe commands come from .loomr/contract.json on the repo's main (loomr init writes one); without it nothing launches. status shows each goal's energy: E4 open, E3 candidate, E2 proven, E1 delivered, E0 verified. A failed goal is held until resume; an L0 goal with a dead end or a failed attempt launches next as L1; a BLOCKED thread, a pause or 2 failed ships in a row stop the whole repo, and unpause also closes that circuit. Config file section: {\"auto\": {\"wip\": 2, \"l0\": [\"claude:opus\"], \"l1\": [\"claude:opus\", \"agy\"]}}",
@@ -705,7 +705,7 @@ export async function run(argv, deps = {}) {
   if (command === "config") {
     const { configView, formatConfig, setConfig } = await import("./config.js"), [sub, name, value, ...extra] = positionals;
     if (!sub) { const view = configView(env); return { code: 0, out: v.json ? JSON.stringify(view) + "\n" : formatConfig(view) }; }
-    if (sub !== "set" || name === undefined || value === undefined || extra.length) usage("config takes nothing, or set lead.agent|lead.model|worker.agent|worker.model|decision.provider|decision.light_model|decision.heavy_model <value>");
+    if (sub !== "set" || name === undefined || value === undefined || extra.length) usage("config takes nothing, or set lead.agent|lead.model|lead.effort|worker.agent|worker.model|worker.effort|decision.provider|decision.light_model|decision.heavy_model <value>");
     return { code: 0, out: setConfig(env, name, value.trim()) };
   }
   if (command === "init") {
@@ -758,7 +758,7 @@ export async function run(argv, deps = {}) {
     return { title: t?.title ?? id, body: [intent ? await fullBody(file, intent) : null, accept].filter(Boolean).join("\n\n") };
   };
   const routedLine = ({ routed }) => (routed ? `model ${routed.model}: ${routed.provider} routed it ${routed.tier} (confidence ${routed.confidence.toFixed(2)})\n` : "");
-  const launchThread = async (threadId, acceptText, { agent, model, routed }, k = key) => {
+  const launchThread = async (threadId, acceptText, { agent, model, effort = null, routed }, k = key) => {
     const [{ AGENTS, DEFAULT_ACCEPT, slugOf, nameOf, firstPrompt, relatedThreads, gitRoot, ensureWorktree, dropWorktree }, { resolve }] = await Promise.all([import("./launch.js"), import("node:path")]);
     const runtime = (v.runtime ?? "auto") === "auto" ? (Bun.which("hc") ? "hc" : "rex") : pickRuntime("", v.runtime);
     const repo = await gitRoot(v["repo-dir"] ?? process.cwd()) ?? usage("--repo-dir is not inside a git repo: " + (v["repo-dir"] ?? process.cwd()));
@@ -767,7 +767,7 @@ export async function run(argv, deps = {}) {
     const done = await write(async (events) => {
       const t = await claimable(events, threadId), worker = v.worker ?? `${agent}-${slugOf(t.thread)}`;
       const tree = await ensureWorktree(repo, t.thread).catch((e) => { throw new Exit(1, e.message); });
-      const argv = ["env", "FEED_FILE=" + resolve(file), "FEED_THREAD=" + t.thread, "FEED_AUTHOR=" + worker, ...(v.cmd ? ["sh", "-c", v.cmd] : AGENTS[agent](model, firstPrompt(t.thread, body, relatedThreads(t, foldThreads(events)), t.dead_ends), tree.worktree))];
+      const argv = ["env", "FEED_FILE=" + resolve(file), "FEED_THREAD=" + t.thread, "FEED_AUTHOR=" + worker, ...(v.cmd ? ["sh", "-c", v.cmd] : AGENTS[agent](model, firstPrompt(t.thread, body, relatedThreads(t, foldThreads(events)), t.dead_ends), tree.worktree, effort))];
       started = await makeRuntime(runtime, { env, exec }).launch({ cwd: tree.worktree, argv, label: t.thread, name: nameOf(t.thread), parent: env.HC_TERMINAL_ID || null });
       if (!started.ok) { await dropWorktree(repo, tree); throw new Exit(1, `launch on ${runtime} failed: ${started.note}`); }
       started.worktree = tree.worktree;
@@ -829,14 +829,14 @@ export async function run(argv, deps = {}) {
       return emit(r, `named ${r.terminal} ${r.name ?? "(default)"}\n`);
     }
     const [{ ORCH_AGENTS, orchPlan, codexInstructions, guardKey, startOrch, otherOrchs, refusal }, { cleanName }, { resolve, basename }, { resolveAgent, checkModel }] = await Promise.all([import("./orch.js"), import("./guard.js"), import("node:path"), import("./config.js")]);
-    const picked = resolveAgent("lead", { flags: v, env }), { agent, model } = picked, cwd = resolve(v.dir ?? process.cwd());
+    const picked = resolveAgent("lead", { flags: v, env }), { agent, model, effort } = picked, cwd = resolve(v.dir ?? process.cwd());
     if (!ORCH_AGENTS[agent]) usage("--agent for lead must be " + Object.keys(ORCH_AGENTS).join("|") + (picked.agentFrom === "--agent" ? "" : ` (${picked.agentFrom} is "${agent}")`));
     checkModel(picked);
     if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) usage("--dir is not a directory: " + cwd);
     let name = null;
     if (v.name !== undefined) try { name = cleanName(v.name) || null; } catch (e) { usage("--name: " + e.message); }
     const repo = v.repo ?? basename(cwd), { events, snapshots } = await load();
-    const plan = orchPlan({ agent, model, repo, cwd, brief: formatBrief(briefView(events, snapshots, { repo, now }), now), guard: guardKey(agent, env), name, instructions: agent === "codex" ? codexInstructions(env) : "" });
+    const plan = orchPlan({ agent, model, effort, repo, cwd, brief: formatBrief(briefView(events, snapshots, { repo, now }), now), guard: guardKey(agent, env), name, instructions: agent === "codex" ? codexInstructions(env) : "" });
     if (v["print-cmd"]) return { code: 0, out: JSON.stringify(plan) + "\n" };
     const others = v.force ? [] : otherOrchs(file, { repo, env });
     if (others.length) {

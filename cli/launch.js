@@ -1,18 +1,20 @@
 import { realpathSync } from "node:fs";
 import { spawnExec } from "./runtime.js";
 import { clip, firstLine } from "../mods/spec01-panel/panel.js";
+import { effortArgs } from "./config.js";
 // The worker protocol ships inside the binary: bun build --compile bundles a text import, so no install path is read at run time.
 import WORKER_SKILL from "../skills/loomr/SKILL.md" with { type: "text" };
 
+// Each takes (model, prompt, cwd, effort); a null model or effort is the agent's own default (EFFORT_LEVELS in cli/config.js).
 export const AGENTS = {
-  claude: (model, prompt) => ["claude", ...(model ? ["--model", model] : []), prompt],
-  codex: (model, prompt) => ["codex", ...(model ? ["-m", model] : []), prompt],
+  claude: (model, prompt, _cwd, effort) => ["claude", ...(model ? ["--model", model] : []), ...effortArgs("claude", effort), prompt],
+  codex: (model, prompt, _cwd, effort) => ["codex", ...(model ? ["-m", model] : []), ...effortArgs("codex", effort), prompt],
   // AGY asks to trust each new directory, and --dangerously-skip-permissions alone does not answer that (agy 1.5.30).
   // The worktree is trusted through --settings, which lasts for this session and never touches the user's settings.json.
-  agy: (model, prompt, cwd) => ["agy", ...(model ? ["--model", model] : []), "--settings", JSON.stringify({ trustedWorkspaces: [cwd] }), "--dangerously-skip-permissions", "-i", prompt],
+  agy: (model, prompt, cwd, effort) => ["agy", ...(model ? ["--model", model] : []), ...effortArgs("agy", effort), "--settings", JSON.stringify({ trustedWorkspaces: [cwd] }), "--dangerously-skip-permissions", "-i", prompt],
   // Pi asks to trust a directory that has .pi or .agents/skills resources. --approve answers for this run only and loads
   // them; --no-approve would skip the prompt too, but leave the worker without the repo's own skills and settings.
-  pi: (model, prompt) => ["pi", ...(model ? ["--model", model] : []), "--approve", prompt],
+  pi: (model, prompt, _cwd, effort) => ["pi", ...(model ? ["--model", model] : []), ...effortArgs("pi", effort), "--approve", prompt],
 };
 export const DEFAULT_ACCEPT = "Post evidence for each acceptance criterion in the thread.";
 // skills/loomr/SKILL.md is manual-load (disable-model-invocation), so every launched worker gets its body here instead, whatever the engine.

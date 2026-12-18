@@ -10,7 +10,8 @@ import { mergeQuoteText } from "../mods/loomr-flockbook/pure.js";
 import { SNOOZE_KEY, snoozeStore } from "../web/src/snooze.js";
 import { chatMode, orchLabel, pickOrch, quietText, quietDetail, pendingOf, settled, prunePending, withPending, orchKey, orchNote, orchStale, composing, NO_ECHO, PENDING_TTL_MS } from "../web/src/orch.js";
 import { SEND_NOTE } from "../cli/runtime.js";
-import { AUTO_DEFAULTS } from "../cli/config.js";
+import { AUTO_DEFAULTS, CODEX_FALLBACK, DECISION_PROVIDERS, EFFORT_LEVELS } from "../cli/config.js";
+import { API_FORMATS } from "../cli/decide.js";
 
 // hc mock: "ls" lists t9 as live (with `status` when set); "send" fails when sendFails is set, answers sendAnswer when set,
 // and calls onSend after it. Every call is recorded.
@@ -730,29 +731,42 @@ test("memory budget with 320 threads and 2,560 events: a 25 KB state, a 4 KB ter
 
 // The Settings sheet's API: ~/.config/loomr/config.json (here LOOMR_CONFIG in a temp dir) read and written whole-section,
 // every other key of the file kept, and a refused setting a 400 that leaves the file as it was.
-function configRig(initial) {
+function configRig(initial, { env = {}, exec = async () => ({ code: 0, stdout: "{}", stderr: "" }) } = {}) {
   const home = mkdtempSync(join(tmpdir(), "serve-config-")), bin = join(home, "bin"), path = join(home, "config.json");
   mkdirSync(bin);
   for (const c of ["claude", "agy"]) { writeFileSync(join(bin, c), "#!/bin/sh\n"); chmodSync(join(bin, c), 0o755); }
   if (initial !== undefined) writeFileSync(path, JSON.stringify(initial));
-  const h = handler({ env: { FEED_FILE: join(home, "feed-v2.jsonl"), LOOMR_CONFIG: path, PATH: bin, HOME: home }, exec: async () => ({ code: 0, stdout: "{}", stderr: "" }), chat: { watch: () => {}, close: async () => {} } });
-  const call = async (method, body, headers = {}) => {
-    const r = await h(new Request("http://127.0.0.1:4200/api/config", { method, headers: { host: "127.0.0.1:4200", ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) }));
+  const h = handler({ env: { FEED_FILE: join(home, "feed-v2.jsonl"), LOOMR_CONFIG: path, PATH: bin, HOME: home, ...env }, exec, chat: { watch: () => {}, close: async () => {} } });
+  const call = async (method, body, headers = {}, url = "/api/config") => {
+    const r = await h(new Request("http://127.0.0.1:4200" + url, { method, headers: { host: "127.0.0.1:4200", ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) }));
     return [r.status, await r.json()];
   };
-  return { path, get: () => call("GET"), post: (body, headers) => call("POST", body, headers), saved: () => JSON.parse(readFileSync(path, "utf8")) };
+  return { home, path, get: () => call("GET"), post: (body, headers) => call("POST", body, headers), models: (query = "") => call("GET", undefined, {}, "/api/models" + query), saved: () => JSON.parse(readFileSync(path, "utf8")) };
 }
+const NO_DECISION = { provider: null, model: null, base_url: null, api_format: null, api_key_env: null, light_model: null, heavy_model: null,
+  status: { active: false, provider: null, from: null, keyEnv: null, keySet: false, model: null, base_url: null, api_format: null, reason: expect.stringContaining("no decision model") } };
 
 test("GET /api/config: the file's lead and worker, auto as it runs (defaults where unset), the CLIs on PATH and the defaults", async () => {
   const empty = configRig();
   const [code, view] = await empty.get();
   expect(code).toBe(200);
-  expect(view).toEqual({ ok: true, path: empty.path, agents: ["agy", "claude", "codex", "pi"], installed: ["agy", "claude"], lead: { agent: null, model: null }, worker: { agent: null, model: null },
-    auto: AUTO_DEFAULTS, autoProblem: null, defaults: AUTO_DEFAULTS });
-  const set = configRig({ lead: { agent: "agy" }, worker: { agent: "claude", model: "opus" }, auto: { wip: 3, l0: ["claude:sonnet"], l1: ["claude:opus", { agent: "agy" }] } });
+  expect(view).toEqual({ ok: true, path: empty.path, agents: ["agy", "claude", "codex", "pi"], installed: ["agy", "claude"], efforts: EFFORT_LEVELS, lead: { agent: null, model: null, effort: null }, worker: { agent: null, model: null, effort: null },
+    auto: AUTO_DEFAULTS, autoProblem: null, defaults: AUTO_DEFAULTS, decision: NO_DECISION, decisionProviders: DECISION_PROVIDERS, apiFormats: API_FORMATS });
+  expect(view.decisionProviders.map((p) => p.name)).toEqual(["gemini-decision-2", "jev", "jev-omni", "custom"]);
+  const set = configRig({ lead: { agent: "agy", effort: "xhigh" }, worker: { agent: "claude", model: "opus" }, auto: { wip: 3, l0: ["claude:sonnet:max"], l1: ["claude:opus", { agent: "agy", effort: "none" }, "agy::low"] } });
   const [, v] = await set.get();
-  expect([v.lead, v.worker, v.auto]).toEqual([{ agent: "agy", model: null }, { agent: "claude", model: "opus" },
-    { wip: 3, l0: [{ agent: "claude", model: "sonnet" }], l1: [{ agent: "claude", model: "opus" }, { agent: "agy", model: null }] }]);
+  expect([v.lead, v.worker, v.auto]).toEqual([{ agent: "agy", model: null, effort: "xhigh" }, { agent: "claude", model: "opus", effort: null },
+    { wip: 3, l0: [{ agent: "claude", model: "sonnet", effort: "max" }], l1: [{ agent: "claude", model: "opus", effort: null }, { agent: "agy", model: null, effort: "none" }, { agent: "agy", model: null, effort: "low" }] }]);
+  // The decision model: the file's own fields, what they come to here, and never the key itself.
+  const keyed = configRig({ decision: { provider: "custom", base_url: "http://box:8000/v1", model: "m1", api_format: "openai-chat", api_key: "sk-inline-secret", light_model: "sonnet", heavy_model: "opus" } });
+  const [, k] = await keyed.get();
+  expect(k.decision).toEqual({ provider: "custom", model: "m1", base_url: "http://box:8000/v1", api_format: "openai-chat", api_key_env: null, light_model: "sonnet", heavy_model: "opus",
+    status: { active: true, provider: "custom", from: keyed.path, keyEnv: "LOOMR_DECISION_API_KEY", keySet: true, model: "m1", base_url: "http://box:8000/v1", api_format: "openai-chat", reason: null } });
+  expect(JSON.stringify(k)).not.toContain("sk-inline-secret");
+  const [, missing] = await configRig({ decision: { provider: "gemini-decision-2" } }).get();
+  expect(missing.decision.status).toMatchObject({ active: false, provider: "gemini-decision-2", keyEnv: "GEMINI_API_KEY", keySet: false, model: "gemini-decision-2", reason: "GEMINI_API_KEY is not set" });
+  const [, on] = await configRig({ decision: { provider: "gemini-decision-2" } }, { env: { GEMINI_API_KEY: "g-secret-key" } }).get();
+  expect([on.decision.status.active, on.decision.status.keySet, JSON.stringify(on).includes("g-secret-key")]).toEqual([true, true, false]);
   // An auto section that cannot run is named, and the sheet starts from the defaults; a file that is no JSON is a 500.
   const [, broken] = await configRig({ auto: { wip: 0 } }).get();
   expect([broken.auto, broken.autoProblem]).toEqual([AUTO_DEFAULTS, expect.stringContaining("auto.wip must be a positive integer")]);
@@ -770,8 +784,9 @@ test("POST /api/config saves lead, worker and auto, keeps every other key (decis
   expect(c.saved()).toEqual({ decision: { provider: "gemini-decision-2", light_model: "flash" }, lead: { agent: "agy", note: "mine" }, worker: { agent: "claude", model: "sonnet" },
     auto: { wip: 4, extra: true, l0: ["claude:opus"], l1: ["claude:opus", "agy", "codex:gpt-5"] } });
   const [, back] = await c.get();
+  expect(back.decision).toMatchObject({ provider: "gemini-decision-2", light_model: "flash" });
   expect(out).toEqual(back);
-  expect([back.lead, back.worker, back.auto.wip, back.auto.l1.map((x) => x.agent)]).toEqual([{ agent: "agy", model: null }, { agent: "claude", model: "sonnet" }, 4, ["claude", "agy", "codex"]]);
+  expect([back.lead, back.worker, back.auto.wip, back.auto.l1.map((x) => x.agent)]).toEqual([{ agent: "agy", model: null, effort: null }, { agent: "claude", model: "sonnet", effort: null }, 4, ["claude", "agy", "codex"]]);
   // One section alone leaves the others as they are; an unset agent and model drop the role.
   await c.post({ lead: { agent: null, model: null } });
   expect(c.saved().lead).toEqual({ note: "mine" });
@@ -797,7 +812,21 @@ test("POST /api/config refuses a mismatched model, an unknown agent, wip < 1, an
     [{ auto: { wip: 2, l0: ["claude:opus"], l1: [{ agent: "claude", model: null }] } }, "auto.l1: claude needs a model"],
     [{ auto: { wip: 2, l0: [{ agent: "agy", model: "opus" }], l1: ["agy"] } }, 'auto.l0: model "opus" belongs to claude, not agy'],
     [{ auto: { wip: 2, l0: ["vim"], l1: ["agy"] } }, "auto.l0: the agent must be agy|claude|codex|pi"],
-    [{ decision: { provider: "off" } }, "settings take lead, worker, auto, not decision"],
+    [{ lead: { agent: "claude", effort: "xhigh" } }, 'lead.effort "xhigh" is not a level of claude: pick low|medium|high|max'],
+    [{ worker: { agent: "", model: "", effort: "high" } }, "worker.effort needs an agent"],
+    [{ auto: { wip: 2, l0: ["claude::high"], l1: ["agy"] } }, "auto.l0: claude needs a model"],
+    [{ auto: { wip: 2, l0: ["agy::max"], l1: ["codex::none"] } }, 'auto.l1: effort "none" is not a level of codex'],
+    [{ auto: { wip: 2, l0: [{ agent: "pi", effort: "huge" }], l1: ["agy"] } }, 'auto.l0: effort "huge" is not a level of pi'],
+    [{ decision: { provider: "openai" } }, "decision.provider must be off|gemini-decision-2|jev|jev-omni|custom"],
+    [{ decision: { provider: "custom", api_format: "grpc" } }, "decision.api_format must be decisions|systemone|openai-chat"],
+    [{ decision: { provider: "jev", api_format: "decisions" } }, "decision.api_format: jev speaks systemone only"],
+    [{ decision: { provider: "custom", base_url: "ftp://box" } }, "decision.base_url must be an http(s) URL"],
+    [{ decision: { provider: "custom", api_key_env: "MY KEY" } }, "decision.api_key_env must be an environment variable name"],
+    [{ decision: { provider: "gemini-decision-2", api_key_env: "MY_KEY" } }, "decision.api_key_env is for custom; gemini-decision-2 reads GEMINI_API_KEY"],
+    [{ decision: { provider: "custom", api_key: "sk-1" } }, "decision takes provider, model, base_url, api_format, api_key_env, light_model, heavy_model, not api_key"],
+    [{ decision: { provider: "custom", model: 5 } }, "decision.model must be a string"],
+    [{ decision: "gemini" }, "decision must be an object"],
+    [{ prefs: {} }, "settings take lead, worker, auto, decision, not prefs"],
     [null, "settings must be an object"],
   ];
   for (const [body, error] of cases) {
@@ -809,4 +838,67 @@ test("POST /api/config refuses a mismatched model, an unknown agent, wip < 1, an
   expect((await c.post({ lead: { agent: "agy" } }, { origin: "http://evil.example" }))[0]).toBe(403);
   expect((await c.post({ lead: { agent: "agy" } }, { "content-type": "text/plain" }))[0]).toBe(415);
   expect(c.saved()).toEqual(start);
+});
+
+test("POST /api/config saves each role's effort and every shorthand of an auto entry, and reads them back", async () => {
+  const c = configRig({ lead: { agent: "claude", model: "opus", effort: "high" } });
+  const [code, out] = await c.post({ lead: { agent: "codex", model: "gpt-5", effort: "xhigh" }, worker: { agent: "pi", model: "ollama/qwen3:8b", effort: "minimal" },
+    auto: { wip: 2, l0: [{ agent: "claude", model: "opus", effort: "max" }], l1: ["agy::high", "pi:ollama/qwen3:8b", "pi:ollama/qwen3:8b:off", { agent: "codex", model: null, effort: "low" }] } });
+  expect(code).toBe(200);
+  expect(c.saved()).toEqual({ lead: { agent: "codex", model: "gpt-5", effort: "xhigh" }, worker: { agent: "pi", model: "ollama/qwen3:8b", effort: "minimal" },
+    auto: { wip: 2, l0: ["claude:opus:max"], l1: ["agy::high", "pi:ollama/qwen3:8b", "pi:ollama/qwen3:8b:off", "codex::low"] } });
+  expect([out.lead, out.worker]).toEqual([{ agent: "codex", model: "gpt-5", effort: "xhigh" }, { agent: "pi", model: "ollama/qwen3:8b", effort: "minimal" }]);
+  expect(out.auto.l1).toEqual([{ agent: "agy", model: null, effort: "high" }, { agent: "pi", model: "ollama/qwen3:8b", effort: null }, { agent: "pi", model: "ollama/qwen3:8b", effort: "off" }, { agent: "codex", model: null, effort: "low" }]);
+  // An empty effort is the agent's own default: the key goes.
+  await c.post({ lead: { agent: "codex", model: "gpt-5", effort: "" } });
+  expect(c.saved().lead).toEqual({ agent: "codex", model: "gpt-5" });
+});
+
+test("POST /api/config saves the decision model whole, keeps a key the file holds, and reports what it comes to", async () => {
+  const c = configRig({ decision: { provider: "custom", api_key: "sk-kept", note: "mine" }, lead: { agent: "agy" } });
+  const body = { provider: "custom", model: " qwen-dec ", base_url: "http://box:8000/v1/", api_format: "openai-chat", api_key_env: "BOX_KEY", light_model: "sonnet", heavy_model: "opus" };
+  const [code, out] = await c.post({ decision: body });
+  expect(code).toBe(200);
+  expect(c.saved()).toEqual({ lead: { agent: "agy" }, decision: { provider: "custom", api_key: "sk-kept", note: "mine", model: "qwen-dec", base_url: "http://box:8000/v1", api_format: "openai-chat", api_key_env: "BOX_KEY", light_model: "sonnet", heavy_model: "opus" } });
+  expect(out.decision).toMatchObject({ provider: "custom", model: "qwen-dec", base_url: "http://box:8000/v1", api_format: "openai-chat", api_key_env: "BOX_KEY", status: { active: true, keyEnv: "BOX_KEY", keySet: true } });
+  expect(JSON.stringify(out)).not.toContain("sk-kept");
+  // Blank fields go; Off keeps the provider named off and leaves the rest of the section.
+  await c.post({ decision: { provider: "off", model: "", base_url: null, api_format: "", api_key_env: "", light_model: "", heavy_model: "" } });
+  expect(c.saved().decision).toEqual({ provider: "off", api_key: "sk-kept", note: "mine" });
+  // A provider with its own key variable refuses the custom key the file still holds, and writes nothing.
+  const [refused, why] = await c.post({ decision: { provider: "jev" } });
+  expect([refused, why.error]).toEqual([400, expect.stringContaining("decision.api_key in the config file is for custom; jev reads JEV_API_KEY")]);
+  expect(c.saved().decision.provider).toBe("off");
+  // Google with its defaults: no key here, so it is named as missing.
+  const g = configRig();
+  const [, gv] = await g.post({ decision: { provider: "gemini-decision-2", light_model: "flash", heavy_model: "pro" } });
+  expect(g.saved()).toEqual({ decision: { provider: "gemini-decision-2", light_model: "flash", heavy_model: "pro" } });
+  expect(gv.decision.status).toMatchObject({ active: false, keyEnv: "GEMINI_API_KEY", keySet: false, model: "gemini-decision-2", base_url: "https://generativelanguage.googleapis.com", reason: "GEMINI_API_KEY is not set" });
+  // Clearing every field drops the section.
+  await g.post({ decision: { provider: "" } });
+  expect(g.saved()).toEqual({});
+});
+
+test("GET /api/models: each CLI's live models, cached for a minute, asked again on ?refresh=1; never an error", async () => {
+  let agyList = "Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\nclaude-opus-5-5-low\tClaude Opus 5.5 (Low)\n";
+  const asked = [];
+  const exec = async (argv) => { asked.push(argv.join(" ")); return argv[0] === "agy" && argv[1] === "models" ? { code: 0, stdout: agyList, stderr: "" } : { code: 0, stdout: "{}", stderr: "" }; };
+  const c = configRig(undefined, { exec });
+  mkdirSync(join(c.home, ".codex"));
+  writeFileSync(join(c.home, ".codex/models_cache.json"), JSON.stringify({ models: [{ slug: "gpt-hidden", visibility: "hide", priority: 0 }, { slug: "gpt-6-luna", visibility: "list", priority: 2 }, { slug: "gpt-5.6-luna", visibility: "list", priority: 1 }] }));
+  const [code, first] = await c.models();
+  expect(code).toBe(200);
+  expect(first).toEqual({ ok: true, models: { claude: ["opus", "sonnet", "haiku"], agy: ["gemini-4-neon-high", "claude-opus-5-5-low"], codex: ["gpt-5.6-luna", "gpt-6-luna"], pi: [] },
+    sources: { claude: "claude aliases", agy: "agy models", codex: join(c.home, ".codex/models_cache.json"), pi: "pi is not on PATH" }, efforts: EFFORT_LEVELS, fetchedAt: expect.any(String) });
+  // pi is not on PATH, so only agy was asked; a second GET within the minute asks nothing.
+  expect(asked).toEqual(["agy models"]);
+  agyList = "gemini-5-pro\tGemini 5 Pro\n";
+  const [, cached] = await c.models();
+  expect([cached.models.agy, cached.fetchedAt, asked.length]).toEqual([["gemini-4-neon-high", "claude-opus-5-5-low"], first.fetchedAt, 1]);
+  const [, fresh] = await c.models("?refresh=1");
+  expect([fresh.models.agy, asked.length]).toEqual([["gemini-5-pro"], 2]);
+  // A CLI that fails, throws or hangs gives an empty list and says why; codex without its cache falls back.
+  const broken = configRig(undefined, { exec: async () => { throw new Error("boom"); } });
+  const [okCode, b] = await broken.models();
+  expect([okCode, b.ok, b.models.agy, b.sources.agy, b.models.codex, b.sources.codex]).toEqual([200, true, [], "agy models failed: boom", CODEX_FALLBACK, expect.stringContaining("fallback: no ")]);
 });

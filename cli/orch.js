@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { Exit } from "./feed.js";
 import { isOrchestrator, nameTerminal, setRole, terminalMarkers } from "./guard.js";
+import { effortArgs } from "./config.js";
 
 export const DENIED = "Edit,Write,NotebookEdit";
 // AGY: the one rule that stops both edit_file and write_file (edit_file(*) and bare names match nothing); it is added to
@@ -11,14 +12,14 @@ export const AGY_SETTINGS = JSON.stringify({ permissions: { deny: ["write_file(*
 // Static instructions first, repo last, so the role prefix is shared across repos.
 export const ORCH_ROLE = (repo) => `You are the Loomr lead, guard on. You do not edit repo code: split work into threads, dispatch workers with loomr, accept on evidence. Delegate research or probing past 3 commands to a read-only subagent or a worker to keep this context clean. The lead skill is the protocol. The L0 brief below is a map, not a task: wait for the user, then answer in their language. This session is the Loomr lead for repo ${repo}.`;
 export const ORCH_AGENTS = {
-  claude: ({ model, prompt, session }) => ["claude", "--disallowedTools", DENIED, ...(model ? ["--model", model] : []), ...(session ? ["--session-id", session] : []), "--append-system-prompt", prompt],
-  agy: ({ model, prompt }) => ["agy", "--settings", AGY_SETTINGS, ...(model ? ["--model", model] : []), "-i", prompt],
+  claude: ({ model, effort, prompt, session }) => ["claude", "--disallowedTools", DENIED, ...(model ? ["--model", model] : []), ...effortArgs("claude", effort), ...(session ? ["--session-id", session] : []), "--append-system-prompt", prompt],
+  agy: ({ model, effort, prompt }) => ["agy", "--settings", AGY_SETTINGS, ...(model ? ["--model", model] : []), ...effortArgs("agy", effort), "-i", prompt],
   // Codex has no flag that takes apply_patch away, and -s read-only stops loomr, hc and git too: its PreToolUse hook blocks
   // the edits, and the role sits in developer_instructions, which compaction keeps. A JSON string is a TOML one.
   // --no-daemon: in the shared background server the hook could not tell this terminal from another.
-  codex: ({ model, prompt, role }) => ["codex", "--no-daemon", "-c", "developer_instructions=" + JSON.stringify(role), ...(model ? ["-m", model] : []), prompt],
+  codex: ({ model, effort, prompt, role }) => ["codex", "--no-daemon", "-c", "developer_instructions=" + JSON.stringify(role), ...(model ? ["-m", model] : []), ...effortArgs("codex", effort), prompt],
   // Pi waits for the user when it gets no positional message, so role and brief sit in the system prompt, as with claude.
-  pi: ({ model, prompt, session }) => ["pi", "--exclude-tools", "edit,write", ...(model ? ["--model", model] : []), ...(session ? ["--session-id", session] : []), "--append-system-prompt", prompt],
+  pi: ({ model, effort, prompt, session }) => ["pi", "--exclude-tools", "edit,write", ...(model ? ["--model", model] : []), ...effortArgs("pi", effort), ...(session ? ["--session-id", session] : []), "--append-system-prompt", prompt],
 };
 
 // Guard key: the terminal the lead runs in (hc or rex, which Herdr pins by the marker's terminal);
@@ -34,9 +35,9 @@ export function codexInstructions(env) {
   try { const own = Bun.TOML.parse(readFileSync((env.CODEX_HOME || env.HOME + "/.codex") + "/config.toml", "utf8")).developer_instructions; return typeof own === "string" ? own.trim() : ""; } catch { return ""; }
 }
 
-export function orchPlan({ agent = "agy", model = null, repo, cwd, brief, guard = null, name = null, instructions = "" }) {
+export function orchPlan({ agent = "agy", model = null, effort = null, repo, cwd, brief, guard = null, name = null, instructions = "" }) {
   const role = ORCH_ROLE(repo), prompt = role + "\n\n" + brief.trim();
-  const [cmd, ...args] = ORCH_AGENTS[agent]({ model, prompt, role: (instructions ? instructions + "\n\n" : "") + role, session: guard?.own ? guard.session : null });
+  const [cmd, ...args] = ORCH_AGENTS[agent]({ model, effort, prompt, role: (instructions ? instructions + "\n\n" : "") + role, session: guard?.own ? guard.session : null });
   return { agent, cwd, repo, cmd, args, briefChars: brief.length, guard: guard && { session: guard.session, terminal: guard.terminal }, ...(name ? { name } : {}) };
 }
 

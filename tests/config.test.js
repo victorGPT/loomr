@@ -5,7 +5,9 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../cli/feed.js";
-import { modelMismatch } from "../cli/config.js";
+import { AUTO_DEFAULTS, CLAUDE_MODELS, CODEX_FALLBACK, EFFORT_LEVELS, autoSettings, discoverModels, effortArgs, effortProblem, entryName, modelMismatch, parseEntry, parseModelList, readWebConfig, saveWebConfig } from "../cli/config.js";
+import { AGENTS as LAUNCH } from "../cli/launch.js";
+import { orchPlan } from "../cli/orch.js";
 
 const ROOT = join(import.meta.dir, ".."), SRC = join(ROOT, "cli/feed.js");
 function rig({ clis = [], config, env = {} } = {}) {
@@ -136,4 +138,137 @@ test("the four setups in each README are valid config files that run as written"
     for (const config of setups) { const r = rig({ clis: ALL, config }); got.push([await r.lead(), await r.worker()]); }
     expect(got).toEqual([[["claude", "opus"], ["claude", "opus"]], [["codex", null], ["codex", null]], [["agy", null], ["agy", null]], [["agy", null], ["claude", "opus"]]]);
   }
+});
+
+test("effort: each agent's levels and flag, refused off its agent, null the agent's own default", () => {
+  expect(EFFORT_LEVELS).toEqual({ claude: ["low", "medium", "high", "max"], agy: ["none", "low", "medium", "high", "xhigh", "max"], pi: ["off", "minimal", "low", "medium", "high", "xhigh", "max"], codex: ["low", "medium", "high", "xhigh"] });
+  expect([effortArgs("claude", "high"), effortArgs("agy", "none"), effortArgs("pi", "minimal"), effortArgs("codex", "xhigh"), effortArgs("claude", null), effortArgs("codex", "")])
+    .toEqual([["--effort", "high"], ["--effort", "none"], ["--thinking", "minimal"], ["-c", "model_reasoning_effort=xhigh"], [], []]);
+  for (const [agent, levels] of Object.entries(EFFORT_LEVELS)) for (const e of [...levels, null, ""]) expect([agent, e, effortProblem(agent, e)]).toEqual([agent, e, null]);
+  expect(effortProblem("claude", "xhigh")).toBe('effort "xhigh" is not a level of claude: pick low|medium|high|max');
+  expect(effortProblem("codex", "none")).toContain('effort "none" is not a level of codex');
+  expect(effortProblem(null, "high")).toBe("effort needs an agent: each agent has its own levels");
+  expect(effortProblem("pi", 3)).toBe("effort must be a string");
+  // every launcher puts the flag in, the worker's and the lead's
+  const W = (a, e) => LAUNCH[a]("m", "go", "/w", e), L = (a, e) => orchPlan({ agent: a, model: "m", effort: e, repo: "r", cwd: "/w", brief: "b" }).args;
+  expect([W("claude", "max"), W("codex", "low"), W("pi", "off")]).toEqual([["claude", "--model", "m", "--effort", "max", "go"], ["codex", "-m", "m", "-c", "model_reasoning_effort=low", "go"], ["pi", "--model", "m", "--thinking", "off", "--approve", "go"]]);
+  expect(W("agy", "xhigh").slice(0, 5)).toEqual(["agy", "--model", "m", "--effort", "xhigh"]);
+  expect(W("claude", null)).toEqual(["claude", "--model", "m", "go"]);
+  for (const [a, flag] of [["claude", ["--effort", "high"]], ["agy", ["--effort", "high"]], ["codex", ["-c", "model_reasoning_effort=high"]], ["pi", ["--thinking", "high"]]]) {
+    const args = L(a, "high"), at = args.indexOf(flag[0], args.indexOf("m"));
+    expect([a, args.slice(at, at + 2)]).toEqual([a, flag]);
+    expect(L(a, null).join(" ")).not.toMatch(/--effort|--thinking|model_reasoning_effort/);
+  }
+});
+
+test("auto entries: agent, agent:model, agent:model:effort, agent::effort and the object form; a model may hold a colon", () => {
+  const cases = [
+    ["agy", { agent: "agy", model: null, effort: null }, "agy"],
+    ["claude:opus", { agent: "claude", model: "opus", effort: null }, "claude:opus"],
+    ["claude:opus:high", { agent: "claude", model: "opus", effort: "high" }, "claude:opus:high"],
+    ["agy::xhigh", { agent: "agy", model: null, effort: "xhigh" }, "agy::xhigh"],
+    ["pi:ollama/qwen3:8b", { agent: "pi", model: "ollama/qwen3:8b", effort: null }, "pi:ollama/qwen3:8b"],
+    ["pi:ollama/qwen3:8b:minimal", { agent: "pi", model: "ollama/qwen3:8b", effort: "minimal" }, "pi:ollama/qwen3:8b:minimal"],
+    ["claude:opus[1m]", { agent: "claude", model: "opus[1m]", effort: null }, "claude:opus[1m]"],
+  ];
+  for (const [text, entry, name] of cases) {
+    const got = autoSettings({ auto: { l0: [text] } }).l0[0];
+    expect([text, parseEntry(text).agent, got, entryName(got)]).toEqual([text, entry.agent, entry, name]);
+  }
+  expect(autoSettings({ auto: { l1: [{ agent: "codex", model: "gpt-5", effort: "xhigh" }, { agent: "agy", effort: "none" }] } }).l1).toEqual([{ agent: "codex", model: "gpt-5", effort: "xhigh" }, { agent: "agy", model: null, effort: "none" }]);
+  expect(autoSettings({}).l0).toEqual(AUTO_DEFAULTS.l0);
+  for (const [entry, why] of [["agy::turbo", 'auto.l0: effort "turbo" is not a level of agy'], ["claude:opus:xhigh", "auto.l0: claude needs"], ["codex::none", 'effort "none" is not a level of codex'], [{ agent: "pi", effort: 2 }, "effort must be a string"], ["claude::high", "claude needs a model"]]) {
+    const run = () => autoSettings({ auto: { l0: [entry] } });
+    if (entry === "claude:opus:xhigh") expect(run().l0[0]).toEqual({ agent: "claude", model: "opus:xhigh", effort: null });   // not claude's level: part of the model
+    else expect(run).toThrow(why);
+  }
+});
+
+test("lead and worker effort from the config file reach the launched argv, and stay with their agent", async () => {
+  const config = { lead: { agent: "claude", model: "opus", effort: "max" }, worker: { agent: "codex", model: "gpt-5", effort: "xhigh" } };
+  const r = rig({ clis: ALL, config });
+  const leadArgs = async (...a) => JSON.parse((await r.loomr("lead", "--dir", r.repo, "--print-cmd", ...a)).out).args;
+  expect((await leadArgs()).slice(0, 6)).toEqual(["--disallowedTools", "Edit,Write,NotebookEdit", "--model", "opus", "--effort", "max"]);
+  // another agent by flag does not take claude's effort
+  expect((await leadArgs("--agent", "agy")).join(" ")).not.toContain("--effort");
+  await r.worker();
+  const argv = r.runs.at(-1), at = argv.indexOf("codex");
+  expect(argv.slice(at, at + 5)).toEqual(["codex", "-m", "gpt-5", "-c", "model_reasoning_effort=xhigh"]);
+  await r.worker("--agent", "pi");
+  expect(r.runs.at(-1).join(" ")).not.toContain("xhigh");
+  expect((await r.loomr("config")).out).toContain("lead   claude (" + r.path + ") · model opus (" + r.path + ") · effort max\n");
+  // an effort the file pins on the wrong agent, or with none, is a clear error where the file is read
+  for (const [bad, why] of [[{ lead: { agent: "claude", effort: "none" } }, 'lead.effort "none" is not a level of claude'], [{ worker: { effort: "high" } }, "worker.effort needs an agent"]])
+    await expect(rig({ clis: ALL, config: bad }).loomr("config")).rejects.toMatchObject({ exit: 2, message: expect.stringContaining(why) });
+});
+
+test("loomr config set lead.effort checks the agent's levels; a new agent drops an effort it does not take", async () => {
+  const r = rig({ clis: ALL });
+  await expect(r.loomr("config", "set", "lead.effort", "high")).rejects.toThrow("lead.effort: effort needs an agent: each agent has its own levels — run loomr config set lead.agent first");
+  await r.loomr("config", "set", "lead.agent", "agy");
+  await r.loomr("config", "set", "lead.effort", "none");
+  await expect(r.loomr("config", "set", "lead.effort", "minimal")).rejects.toThrow('effort "minimal" is not a level of agy');
+  expect((await r.loomr("config", "set", "lead.agent", "claude")).out).toContain("dropped lead.effort none: claude takes low|medium|high|max");
+  await r.loomr("config", "set", "lead.effort", "high");
+  expect((await r.loomr("config", "set", "lead.agent", "codex")).out).not.toContain("dropped lead.effort");
+  expect(r.saved()).toEqual({ lead: { agent: "codex", effort: "high" } });
+  await r.loomr("config", "set", "lead.effort", "");
+  expect(r.saved()).toEqual({ lead: { agent: "codex" } });
+});
+
+test("parseModelList: one id per line, or a table's model column (provider/model when it names a provider)", () => {
+  expect(parseModelList("Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\nclaude-opus-5-5-low\tClaude Opus 5.5 (Low)\n\n")).toEqual(["gemini-4-neon-high", "claude-opus-5-5-low"]);
+  expect(parseModelList("provider    model              context  max-out  thinking  images\nanthropic   claude-sonnet-4-5  200K     64K      yes       yes\nopenai      gpt-5              400K     128K     yes       yes\nollama      qwen3:8b           40K      8K       no        no\n"))
+    .toEqual(["anthropic/claude-sonnet-4-5", "openai/gpt-5", "ollama/qwen3:8b"]);
+  expect(parseModelList("Model ID      Name\ngpt-5.4       GPT 5.4\no3            o3\n")).toEqual(["gpt-5.4", "o3"]);
+  expect([parseModelList(""), parseModelList(null), parseModelList("{}"), parseModelList("No models found")]).toEqual([[], [], [], []]);
+});
+
+test("discoverModels asks agy and pi with a timeout, reads codex's cache, and never throws", async () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "models-"))), bin = join(home, "bin");
+  mkdirSync(bin);
+  for (const c of ["agy", "pi"]) { writeFileSync(join(bin, c), "#!/bin/sh\n"); chmodSync(join(bin, c), 0o755); }
+  const env = { HOME: home, PATH: bin }, asked = [];
+  const answers = { "agy models": { code: 0, stdout: "gemini-5-pro\tGemini 5 Pro\n" }, "pi --list-models": { code: 0, stdout: "provider  model\nopenai    gpt-5\n" } };
+  const exec = async (argv, opts) => { asked.push([argv.join(" "), opts.timeoutMs]); return { stderr: "", ...answers[argv.join(" ")] }; };
+  const r = await discoverModels({ env, exec, timeoutMs: 500, now: () => new Date("2026-12-18T00:00:00Z") });
+  expect(r).toEqual({ ok: true, models: { claude: CLAUDE_MODELS, agy: ["gemini-5-pro"], codex: CODEX_FALLBACK, pi: ["openai/gpt-5"] },
+    sources: { claude: "claude aliases", agy: "agy models", codex: "fallback: no " + join(home, ".codex/models_cache.json"), pi: "pi --list-models" }, efforts: EFFORT_LEVELS, fetchedAt: "2026-12-18T00:00:00.000Z" });
+  expect(asked.sort()).toEqual([["agy models", 500], ["pi --list-models", 500]]);
+  // codex: the listed models of its cache by priority; CODEX_HOME moves it
+  mkdirSync(join(home, "cx"));
+  writeFileSync(join(home, "cx/models_cache.json"), JSON.stringify({ models: [{ slug: "b", priority: 2 }, { slug: "a", priority: 1 }, { slug: "hidden", visibility: "hide" }] }));
+  expect((await discoverModels({ env: { ...env, CODEX_HOME: join(home, "cx") }, exec })).models.codex).toEqual(["a", "b"]);
+  writeFileSync(join(home, "cx/models_cache.json"), "{");
+  expect((await discoverModels({ env: { ...env, CODEX_HOME: join(home, "cx") }, exec })).sources.codex).toBe("fallback: " + join(home, "cx/models_cache.json") + " is unreadable");
+  // a hang, a throw, a non-zero exit, a missing CLI: empty lists, each with its reason, and still ok
+  const hang = await discoverModels({ env, exec: (argv) => (argv[0] === "agy" ? new Promise(() => {}) : Promise.reject(new Error("no tty"))), timeoutMs: 50 });
+  expect([hang.ok, hang.models.agy, hang.sources.agy, hang.models.pi, hang.sources.pi]).toEqual([true, [], "agy models timed out after 50ms", [], "pi --list-models failed: no tty"]);
+  const exit = await discoverModels({ env, exec: async () => ({ code: 3, stdout: "gemini-x\n", stderr: "" }) });
+  expect([exit.models.agy, exit.sources.agy]).toEqual([[], "agy models exited 3"]);
+  const none = await discoverModels({ env: { HOME: home, PATH: "" }, exec: () => { throw new Error("never asked"); } });
+  expect([none.models.agy, none.sources.agy, none.models.pi]).toEqual([[], "agy is not on PATH", []]);
+  // the default exec runs the real CLI found on PATH, and kills it at the timeout
+  writeFileSync(join(bin, "agy"), "#!/bin/sh\necho 'gemini-real-1\tReal'\n");
+  writeFileSync(join(bin, "pi"), "#!/bin/sh\nsleep 5\n");
+  const real = await discoverModels({ env: { HOME: home, PATH: bin + ":/bin:/usr/bin" }, timeoutMs: 1000 });
+  expect([real.models.agy, real.models.pi, real.sources.pi]).toEqual([["gemini-real-1"], [], expect.stringMatching(/^pi --list-models (timed out|exited)/)]);
+});
+
+test("readWebConfig and saveWebConfig: the decision model round-trips, its key never leaves the file", () => {
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "webcfg-"))), path = join(home, "config.json"), env = { HOME: home, LOOMR_CONFIG: path, PATH: "", JEV_API_KEY: "jk-secret" };
+  const saved = saveWebConfig(env, { decision: { provider: "jev", model: "jev-2", light_model: "sonnet", heavy_model: "opus" } });
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ decision: { provider: "jev", model: "jev-2", light_model: "sonnet", heavy_model: "opus" } });
+  expect(saved.decision).toEqual({ provider: "jev", model: "jev-2", base_url: null, api_format: null, api_key_env: null, light_model: "sonnet", heavy_model: "opus",
+    status: { active: true, provider: "jev", from: path, keyEnv: "JEV_API_KEY", keySet: true, model: "jev-2", base_url: "https://api.typesafe.ai", api_format: "systemone", reason: null } });
+  expect(readWebConfig(env)).toEqual(saved);
+  expect(JSON.stringify(saved)).not.toContain("jk-secret");
+  // jev-omni with no base URL is saved, and says what it still needs
+  const omni = saveWebConfig(env, { decision: { provider: "jev-omni" } });
+  expect([omni.decision.provider, omni.decision.light_model, omni.decision.status.active, omni.decision.status.reason]).toEqual(["jev-omni", null, false, "jev-omni needs a base URL: set decision.base_url or JEV_OMNI_BASE_URL"]);
+  const withUrl = saveWebConfig(env, { decision: { provider: "jev-omni", base_url: "http://gpu:9000/v1/decisions" } });
+  expect(withUrl.decision.status).toMatchObject({ active: true, keySet: false, api_format: "decisions", base_url: "http://gpu:9000/v1/decisions" });
+  // the environment's provider wins, and status says so
+  expect(readWebConfig({ ...env, LOOMR_DECISION_PROVIDER: "off" }).decision.status).toMatchObject({ active: false, provider: "off", from: "LOOMR_DECISION_PROVIDER" });
+  expect(() => saveWebConfig(env, { decision: { provider: "custom", api_key: "x" } })).toThrow("not api_key");
 });

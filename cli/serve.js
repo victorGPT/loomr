@@ -2,7 +2,7 @@ import { basename, dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { realpathSync, statSync, watch } from "node:fs";
 import { readEvents, feedStamp, foldThreads, withStatus, sortThreads, liveCandidates, liveTerminals, fullBody, relTime, run, DEFAULT_FILE, Exit } from "./feed.js";
-import { readWebConfig, saveWebConfig } from "./config.js";
+import { discoverModels, readWebConfig, saveWebConfig } from "./config.js";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 import { flushNotifyQueue, recordRawSend, writeServePid, clearServePid } from "./notify-queue.js";
 import { chatHub, REPO_RE } from "./chat.js";
@@ -18,6 +18,8 @@ import PAGE from "../web/dist/index.html" with { type: "text" };
 // Which page this process serves. A header and the stream carry it, never PAGE itself: GET / is web/dist/index.html to the byte.
 const BUILD_ID = Bun.hash(PAGE).toString(36);
 const HC_TTL_MS = 1500, MARKERS_TTL_MS = 60_000;
+// GET /api/models asks the agent CLIs at most once a minute; ?refresh=1 asks again now.
+export const MODELS_TTL_MS = 60_000;
 export const ORCH_FEED_TTL_MS = 1500;
 const json = (v, status = 200, headers = {}) => Response.json(v, { status, headers });
 const bad = (status, error) => json({ ok: false, error }, status);
@@ -284,6 +286,7 @@ function stateHub({ file, build, etagsOf, onFeed, tickMs }) {
 export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, stateTickMs = STATE_TICK_MS, buildId = BUILD_ID } = {}) {
   const buildHeader = { "x-loomr-build": buildId };
   const file = env.FEED_FILE || DEFAULT_FILE, runExec = exec ?? spawnExec, respCache = new Map();
+  let models = null;
   chat ??= defaultChat(file, env, exec);
   let hcBox = null, hcFlight = null;
   const getHc = () => (hcBox && Date.now() - hcBox.at < HC_TTL_MS ? Promise.resolve(hcBox.data) : (hcFlight ??= queryHc(runExec).then((data) => { hcBox = { at: Date.now(), data }; hcFlight = null; return data; })));
@@ -430,8 +433,14 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
         try { return json({ ok: true, prompts: writePrompts(file, input?.prompts) }, 200, { "cache-control": "no-store" }); }
         catch (e) { return bad(e?.code === 400 ? 400 : 500, String(e?.message ?? e)); }
       }
+      // The Settings sheet's model picks: each agent CLI's models as it lists them now (cli/config.js discoverModels), one
+      // discovery shared by every caller within MODELS_TTL_MS; ?refresh=1 starts a new one.
+      if (req.method === "GET" && path === "/api/models") {
+        if (url.searchParams.get("refresh") === "1" || !models || Date.now() - models.at > MODELS_TTL_MS) models = { at: Date.now(), p: discoverModels({ env, ...(exec ? { exec } : {}) }) };
+        return json(await models.p, 200, { "cache-control": "no-store" });
+      }
       // Autonomous delivery as loomr auto status has it: one row per repo with an unfinished goal, or the one asked for.
-      // The Settings sheet: GET reads ~/.config/loomr/config.json (LOOMR_CONFIG), POST {lead?, worker?, auto?} validates and saves.
+      // The Settings sheet: GET reads ~/.config/loomr/config.json (LOOMR_CONFIG), POST {lead?, worker?, auto?, decision?} validates and saves.
       // A refused setting is a 400 that names it; the file is untouched then.
       if (path === "/api/config") {
         const headers = { "cache-control": "no-store" };

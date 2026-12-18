@@ -676,9 +676,9 @@ test("an older log folds as before, and repo events make no thread", () => {
 
 // --- config and CLI ---------------------------------------------------------------------------------------------------------------
 test("the auto config section: defaults, both spellings, and a clear error for each mistake", async () => {
-  expect(autoSettings({})).toEqual({ wip: 2, l0: [{ agent: "claude", model: "opus" }], l1: [{ agent: "claude", model: "opus" }, { agent: "agy", model: null }] });
+  expect(autoSettings({})).toEqual({ wip: 2, l0: [{ agent: "claude", model: "opus", effort: null }], l1: [{ agent: "claude", model: "opus", effort: null }, { agent: "agy", model: null, effort: null }] });
   const set = autoSettings({ auto: { wip: 3, l0: ["agy"], l1: ["claude:opus[1m]", { agent: "codex", model: "gpt-5" }] } });
-  expect(set).toEqual({ wip: 3, l0: [{ agent: "agy", model: null }], l1: [{ agent: "claude", model: "opus[1m]" }, { agent: "codex", model: "gpt-5" }] });
+  expect(set).toEqual({ wip: 3, l0: [{ agent: "agy", model: null, effort: null }], l1: [{ agent: "claude", model: "opus[1m]", effort: null }, { agent: "codex", model: "gpt-5", effort: null }] });
   expect([resolvePortfolio(set, "L1"), resolvePortfolio(undefined, "L0"), resolvePortfolio(set, "L2")]).toEqual([set.l1, AUTO_DEFAULTS.l0, []]);
   for (const [auto, why] of [[[], "auto must be an object"], [{ wip: 0 }, "positive integer"], [{ wip: "2" }, "positive integer"], [{ l0: [] }, "non-empty array"], [{ l0: "claude:opus" }, "non-empty array"], [{ l1: ["vim"] }, "the agent must be"], [{ l0: ["claude"] }, "claude needs a model"], [{ l0: ["claude:gemini-3"] }, "belongs to agy"], [{ l1: [5] }, "the agent must be"]]) expect(() => autoSettings({ auto })).toThrow(why);
   const r = rig({ config: { auto: { wip: 1, l0: ["codex:gpt-5"] } } });

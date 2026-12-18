@@ -436,7 +436,7 @@ test("config: decision.* keys are set and cleared like the others; loomr config 
   expect(before).not.toContain("decision");
   expect(JSON.parse((await r.loomr("config", "--json")).out).decision).toEqual({ provider: null, from: null, active: false, keyEnv: null, light_model: null, heavy_model: null, routes: false, problems: [] });
   await expect(r.loomr("config", "set", "decision.provider", "oracle-9")).rejects.toThrow('decision.provider must be gemini-decision-2|jev|jev-omni|custom, or "" to turn the decision model off');
-  await expect(r.loomr("config", "set", "decision.model", "x")).rejects.toThrow("config set takes lead.agent, lead.model, worker.agent, worker.model, decision.provider, decision.light_model, decision.heavy_model, not decision.model");
+  await expect(r.loomr("config", "set", "decision.model", "x")).rejects.toThrow("config set takes lead.agent, lead.model, lead.effort, worker.agent, worker.model, worker.effort, decision.provider, decision.light_model, decision.heavy_model, not decision.model");
   await r.loomr("config", "set", "decision.provider", "gemini-decision-2");
   expect((await r.loomr("config")).out).toContain(" · on · light unset · heavy unset\n  ! --launch routing needs both decision.light_model and decision.heavy_model\n");
   await r.loomr("config", "set", "decision.light_model", "haiku");

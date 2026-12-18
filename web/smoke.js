@@ -20,7 +20,9 @@
 // HERDR_HOME paste folder and sends image-only and text+image messages as Herdr's withFiles text.
 // Prompts: the manager writes the one library (prompts.json beside the feed), a pinned prompt is a button over the composer
 // that inserts or sends, and "/" expands any of them.
-// Settings: the sheet edits the config file through /api/config, refuses what the CLI would, and keeps what it does not show.
+// Settings: the sheet edits the config file through /api/config, refuses what the CLI would, and keeps what it does not show:
+// Lead, Worker and fleet rows of agent, model (a datalist of the CLIs' live models from /api/models, Refresh asks again) and
+// effort, and the decision model's provider, format and fields.
 // Uses Playwright's cached chrome-headless-shell (never the user's Chrome, so no keychain prompt); CHROME_PATH overrides.
 import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, renameSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { deflateSync } from "node:zlib";
@@ -3771,11 +3773,17 @@ scenes.prompts = async () => {
 scenes.settings = async () => {
   const cfgDir = join(HOME, ".config/loomr"), cfgPath = join(cfgDir, "config.json"), cfg = () => JSON.parse(readFileSync(cfgPath, "utf8"));
   const START = { decision: { provider: "off" }, lead: { agent: "agy" }, worker: { agent: "claude", model: "opus" } };
-  const SAVED = { ...START, worker: { agent: "claude", model: "sonnet" }, auto: { wip: 3, l0: ["claude:sonnet"], l1: ["claude:opus", "codex:gpt-5"] } };
+  const DECISION = { provider: "custom", model: "jev-omni-local", base_url: "http://127.0.0.1:9/v1", api_format: "openai-chat", api_key_env: "BOX_DECISION_KEY", light_model: "sonnet", heavy_model: "opus" };
+  const SAVED = { decision: DECISION, lead: { agent: "agy", effort: "xhigh" }, worker: { agent: "claude", model: "sonnet", effort: "high" }, auto: { wip: 3, l0: ["claude:sonnet"], l1: ["claude:opus", "codex:gpt-5:xhigh"] } };
+  // codex's own models cache in the servers' HOME: what /api/models reads for codex (agy and pi are not on the servers' PATH).
+  const codexCache = (slugs) => { mkdirSync(join(HOME, ".codex"), { recursive: true }); writeFileSync(join(HOME, ".codex/models_cache.json"), JSON.stringify({ models: slugs.map((slug, priority) => ({ slug, priority, visibility: "list" })) })); };
+  const listed = (page, agent) => page.locator("#settings-models-" + agent + " option").evaluateAll((els) => els.map((o) => o.value));
+  const boxOf = (loc) => loc.evaluate((el) => { const r = (el.closest("[data-slot], div:has(> select)") ?? el).getBoundingClientRect(); return { top: Math.round(r.top), left: Math.round(r.left), width: Math.round(r.width) }; });
   for (const [name, opts] of [["desktop", { viewport: { width: 1440, height: 900 }, colorScheme: "light" }], ["phone", { viewport: { width: 390, height: 844 }, colorScheme: "light", isMobile: true, hasTouch: true }]]) {
     const phone = name === "phone";
     mkdirSync(cfgDir, { recursive: true });
     writeFileSync(cfgPath, JSON.stringify(START));
+    codexCache(["gpt-6-luna", "gpt-5.6-luna"]);
     const page = await open(opts);
     const press = (loc) => (phone ? loc.tap() : loc.click());
     const sheet = page.getByRole("dialog", { name: "Settings" }), loaded = sheet.locator("[data-settings][data-loaded]");
@@ -3828,14 +3836,72 @@ scenes.settings = async () => {
       await assertInkOnly(page, "the settings sheet");
       await page.screenshot({ path: join(out, name + "-settings-refused.png") });
     });
-    await step(name + " settings: a valid save writes lead, worker and auto and keeps decision; Esc closes; a reload shows the saved values; unsaved changes warn once", async () => {
+    await step(name + " settings: each row is agent | model | effort" + (phone ? " (agent and effort on one line, the model whole below)" : " on one line") + "; models come from the CLIs live, Refresh asks again; an effort follows its agent's levels", async () => {
+      for (const role of ["Lead", "Worker", "L0 entry 1", "L1 entry 3"]) {
+        const [a, m, e] = await Promise.all([boxOf(field(role + " agent")), boxOf(field(role + " model")), boxOf(field(role + " effort"))]);
+        if (phone ? !(a.top === e.top && m.top > a.top && m.width > a.width + e.width) : !(a.top === m.top && m.top === e.top && a.left < m.left && m.left < e.left))
+          throw new Error(role + " row is not agent | model | effort: " + JSON.stringify({ a, m, e }));
+      }
+      // live picks: the model field of each agent offers that agent's list, and still takes any id typed
+      same(await field("Worker model").getAttribute("list"), "settings-models-claude", "Worker model list");
+      same(await field("L1 entry 3 model").getAttribute("list"), "settings-models-codex", "L1 entry 3 model list");
+      same(await listed(page, "claude"), ["opus", "sonnet", "haiku"], "claude picks");
+      // The phone pass opens within the minute the server keeps the desktop pass's answer: the cached list, not the file.
+      same(await listed(page, "codex"), phone ? ["gpt-7-sol", "gpt-6-luna"] : ["gpt-6-luna", "gpt-5.6-luna"], "codex picks");
+      await sheet.locator("[data-settings-catalog-status]").getByText(/Model picks: \d+ live/).waitFor();
+      const fresh = phone ? "gpt-8-terra" : "gpt-7-sol";
+      codexCache([fresh, "gpt-6-luna"]);
+      await press(sheet.locator("[data-settings-models-refresh]"));
+      await page.waitForFunction((id) => [...document.querySelectorAll("#settings-models-codex option")].some((o) => o.value === id), fresh);
+      // effort: Default plus the agent's own levels; Auto has none; a new agent keeps only a level it has
+      same(await field("L1 entry 3 effort").locator("option").evaluateAll((els) => els.map((o) => o.value)), ["", "low", "medium", "high", "xhigh"], "codex effort levels");
+      same(await field("Lead effort").locator("option").evaluateAll((els) => els.map((o) => o.value)), ["", "none", "low", "medium", "high", "xhigh", "max"], "agy effort levels");
+      await field("L0 entry 1 effort").selectOption("max");
+      await field("L0 entry 1 agent").selectOption("codex");
+      await valueOf(field("L0 entry 1 effort"), "");
+      await field("L0 entry 1 agent").selectOption("claude");
+      await field("Lead effort").selectOption("xhigh");
+      await field("Worker effort").selectOption("high");
+      await field("L1 entry 3 effort").selectOption("xhigh");
+    });
+    await step(name + " settings: the decision model is Off until picked; a provider shows its fields (format and key variable for custom only); a bad base URL is refused beside it", async () => {
+      const status = sheet.locator("[data-settings-decision-status]");
+      await status.getByText("Off", { exact: true }).waitFor();
+      if (await sheet.locator("[data-settings-decision-fields]").count()) throw new Error("decision fields while Off");
+      await field("Decision provider").selectOption("gemini-decision-2");
+      await status.getByText("Not saved yet").waitFor();
+      same(await field("Decision base URL").getAttribute("placeholder"), "https://generativelanguage.googleapis.com", "Google base URL placeholder");
+      same(await field("Decision model ID").getAttribute("placeholder"), "gemini-decision-2", "Google model placeholder");
+      same([await field("Decision API format").count(), await field("Decision API key variable").count()], [0, 0], "format and key variable fields for Google");
+      await sheet.locator("[data-settings-decision-fields]").getByText("Key: GEMINI_API_KEY in the server's environment").waitFor();
+      await field("Decision provider").selectOption("custom");
+      same(await field("Decision API format").locator("option").evaluateAll((els) => els.map((o) => o.value)), ["", "decisions", "systemone", "openai-chat"], "API formats");
+      await field("Decision API format").selectOption("openai-chat");
+      await field("Decision base URL").fill("ftp://box");
+      await field("Decision model ID").fill(DECISION.model);
+      await field("Decision API key variable").fill(DECISION.api_key_env);
+      same(await field("Decision light model").getAttribute("list"), "settings-models-claude", "light model list");
+      await field("Decision light model").fill(DECISION.light_model);
+      await field("Decision heavy model").fill(DECISION.heavy_model);
       await field("Concurrent goals per repo").fill("3");
+      expectStatus = 400;
+      await press(sheet.locator("[data-settings-save]"));
+      await sheet.locator('[data-settings-error="decision"]').getByText("decision.base_url must be an http(s) URL").waitFor();
+      same(cfg(), START, "config.json after a refused decision");
+      for (const w of phone ? [390, 320] : [1440]) { await page.setViewportSize({ width: w, height: opts.viewport.height }); await inside(w); }
+      await page.setViewportSize(opts.viewport);
+      await assertInkOnly(page, "the settings sheet with the decision model");
+      await sheet.locator('[data-settings-section="decision"]').screenshot({ path: join(out, name + "-settings-decision.png") });
+      await field("Decision base URL").fill(DECISION.base_url);
+    });
+    await step(name + " settings: a valid save writes lead, worker, auto and the decision model with their efforts; Esc closes; a reload shows the saved values; unsaved changes warn once", async () => {
       await press(sheet.locator('[data-settings-tier="l1"] [data-settings-entry="1"] [data-settings-remove]'));
       same(await entries("l1").count(), 2, "L1 entries after a remove");
       await press(sheet.locator("[data-settings-save]"));
       await sheet.locator("[data-settings-saved]").waitFor();
       if (await sheet.locator("[data-settings-error]").count()) throw new Error("an error after a valid save: " + (await sheet.locator("[data-settings-error]").first().innerText()));
       same(cfg(), SAVED, "config.json");
+      await sheet.locator("[data-settings-decision-status=green]").getByText("Active \u00b7 " + DECISION.model).waitFor();
       await page.screenshot({ path: join(out, name + "-settings-saved.png") });
       await page.keyboard.press("Escape");
       await sheet.waitFor({ state: "detached" });
@@ -3848,6 +3914,13 @@ scenes.settings = async () => {
       same(await entries("l1").count(), 2, "L1 entries after a reload");
       await valueOf(field("L1 entry 2 agent"), "codex");
       await valueOf(field("L1 entry 2 model"), "gpt-5");
+      await valueOf(field("L1 entry 2 effort"), "xhigh");
+      await valueOf(field("Lead effort"), "xhigh");
+      await valueOf(field("Worker effort"), "high");
+      await valueOf(field("Decision provider"), "custom");
+      await valueOf(field("Decision API format"), "openai-chat");
+      await valueOf(field("Decision base URL"), DECISION.base_url);
+      await valueOf(field("Decision heavy model"), DECISION.heavy_model);
       await field("Worker model").fill("haiku");
       await page.keyboard.press("Escape");
       await sheet.getByText("Unsaved changes").waitFor();
