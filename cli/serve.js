@@ -7,7 +7,7 @@ import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 import { flushNotifyQueue, tickWorkerWatchdog, writeServePid, clearServePid } from "./notify-queue.js";
 import { chatHub, REPO_RE } from "./chat.js";
 import { guardedTerminals } from "./guard.js";
-import { terminalRepos, listLiveOrchestrators, readOrchFeed, sendToOrch, interruptOrch, sendCode, renameOrch, readOrchCard, answerOrch, approveOrch, modfeedBin, ORCH_TERMINAL_RE, FEED_LIMIT, PicRegistry, attachPics, helperCommands, readPicture, saveUpload, pasteFile, typeOfPath, IMAGE_TYPES, UPLOAD_MAX } from "./orch-bridge.js";
+import { terminalRepos, listLiveOrchestrators, readOrchFeed, sendToOrch, interruptOrch, sendKeysOrch, sendCode, renameOrch, readOrchCard, answerOrch, approveOrch, modfeedBin, ORCH_TERMINAL_RE, FEED_LIMIT, PicRegistry, attachPics, helperCommands, readPicture, saveUpload, pasteFile, typeOfPath, IMAGE_TYPES, UPLOAD_MAX } from "./orch-bridge.js";
 import { scanSkills } from "./skills.js";
 import { readPrompts, writePrompts } from "./prompts.js";
 import { runReconcileTick, autoStatus } from "./reconciler.js";
@@ -542,6 +542,14 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
         if (!r.ok) return json({ ok: false, terminal: r.terminal, error: r.error }, r.code ?? 502);
         dropFeed(r.terminal);
         return json({ ok: true, terminal: r.terminal, result: r.result });
+      }
+      // {terminal, keys}: named keys (hc keys) into a live terminal, to drive its TUI prompts.
+      if (path === "/api/orch/keys") {
+        const { input, error } = await jsonPost(req); if (error) return error;
+        const r = await sendKeysOrch({ terminal: input?.terminal, keys: input?.keys, env, exec: runExec, terminals: (await getHc()).list });
+        if (!r.ok) return json({ ok: false, terminal: r.terminal, error: r.error }, r.code ?? 502);
+        dropFeed(r.terminal);
+        return json({ ok: true, terminal: r.terminal, keys: r.keys });
       }
       // What the lead waits for (an approval or a question; card null for none). GET reads it, no keys go out; POST
       // {terminal, all?, answers?, question?} is `card --all` (walks the picker's tabs: keys go out) or a re-check of

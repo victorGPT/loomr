@@ -503,6 +503,8 @@ function FullCard(props) {
   );
 }
 
+const KEYPAD = [["\u2191", "up"], ["\u2193", "down"], ["Enter", "enter"], ["1", "1"], ["2", "2"], ["Tab", "tab"], ["Esc", "esc"], ["Ctrl+C", "ctrl+c"]];
+
 export function TerminalSheet(props) {
   const s = createTerminal(() => props.id);
   let pre;
@@ -511,19 +513,26 @@ export function TerminalSheet(props) {
     <Sheet open={Boolean(props.id)} onClose={() => props.onClose()} title={"Terminal " + props.id}>
       <div class="flex h-13 shrink-0 items-center gap-2 px-4">
         <SquareTerminal class="size-4 shrink-0 text-ink-3" /><span class="whitespace-nowrap text-[13.5px] font-[620]">Terminal</span>
-        <span class="font-mono text-[12px] text-ink-2">@{props.id}</span><span class="hidden whitespace-nowrap text-[12px] text-ink-3 sm:inline">· Read-only</span>
-        <div class="ml-auto flex shrink-0 items-center gap-1">
+        <span class="font-mono text-[12px] text-ink-2">@{props.id}</span>        <div class="ml-auto flex shrink-0 items-center gap-1">
           <button type="button" class="ghost" onClick={() => s.read()} disabled={s.loading}><RotateCw class={cn(s.loading && "animate-spin")} />Refresh</button>
           <button type="button" class="icon-btn" aria-label="Close" onClick={() => props.onClose()}><X /></button>
         </div>
       </div>
-      <ScrollArea ref={(el) => (pre = el)} class="mx-3 mb-3 min-h-0 flex-1 rounded-xl bg-[var(--term-bg)]">
+      <ScrollArea ref={(el) => (pre = el)} class="mx-3 min-h-0 flex-1 rounded-xl bg-[var(--term-bg)]">
         <Show when={!(s.loading && !s.text)} fallback={<div class="flex flex-col gap-2 p-4"><For each={[80, 65, 90, 40, 70]}>{(w) => <Skeleton class="h-3 bg-fill-2" style={{ width: w + "%" }} />}</For></div>}>
           <Show when={!s.error} fallback={<div class="flex items-center gap-2 p-4 font-mono text-xs text-ink"><span class="dot red" />Read failed · {s.error}</div>}>
             <pre class="p-4 font-mono text-[12px] leading-[1.7] whitespace-pre text-[var(--term-ink)]">{s.text}</pre>
           </Show>
         </Show>
       </ScrollArea>
+      <div data-keypad class="flex shrink-0 flex-col gap-1.5 px-3 pt-2 pb-[max(env(safe-area-inset-bottom),12px)]">
+        <Show when={s.keysError}>
+          <p role="alert" class="px-1 text-[12px] text-ink-2">Key not sent · {s.keysError}</p>
+        </Show>
+        <div role="group" aria-label="Terminal keys" class="flex flex-wrap gap-1.5">
+          <For each={KEYPAD}>{([label, key]) => <Button variant="outline" class="h-10 min-w-11 px-3 font-mono max-lg:h-10 lg:h-9" disabled={s.keysBusy} onClick={() => s.sendKeys([key])}>{label}</Button>}</For>
+        </div>
+      </div>
     </Sheet>
   );
 }

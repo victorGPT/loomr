@@ -595,19 +595,39 @@ export function createOrch(repo, terms) {
   };
 }
 
+const KEYS_SETTLE_MS = 250;
+
 export function createTerminal(id) {
   const [s, setS] = createSignal({ text: "", error: null, loading: false });
+  const [k, setK] = createSignal({ busy: false, error: null });
+  // turn: only the newest read lands; sending: the terminal whose key send is in flight.
+  let turn = 0, sending = null;
   const read = async () => {
     const t = untrack(id);
     if (!t) return;
+    const my = ++turn;
     setS((o) => ({ ...o, loading: true }));
     try {
       const j = await api("/api/terminal?id=" + encodeURIComponent(t));
-      if (untrack(id) === t) setS({ text: j.text || "(empty screen)", error: null, loading: false });
-    } catch (err) { if (untrack(id) === t) setS((o) => ({ ...o, error: err.message, loading: false })); }
+      if (my === turn && untrack(id) === t) setS({ text: j.text || "(empty screen)", error: null, loading: false });
+    } catch (err) { if (my === turn && untrack(id) === t) setS((o) => ({ ...o, error: err.message, loading: false })); }
   };
-  createEffect(id, (t) => { setS({ text: "", error: null, loading: Boolean(t) }); read(); });
-  return { get text() { return s().text; }, get error() { return s().error; }, get loading() { return s().loading; }, read };
+  const sendKeys = async (keys) => {
+    const t = untrack(id);
+    if (!t || sending === t) return;
+    sending = t;
+    setK({ busy: true, error: null });
+    let error = null;
+    try {
+      await api("/api/orch/keys", { terminal: t, keys });
+      await new Promise((r) => setTimeout(r, KEYS_SETTLE_MS));
+      if (untrack(id) === t) await read();
+    } catch (err) { error = err.message; }
+    if (sending === t) sending = null;
+    if (untrack(id) === t) setK({ busy: false, error });
+  };
+  createEffect(id, (t) => { setS({ text: "", error: null, loading: Boolean(t) }); setK({ busy: false, error: null }); sending = null; read(); });
+  return { get text() { return s().text; }, get error() { return s().error; }, get loading() { return s().loading; }, get keysBusy() { return k().busy; }, get keysError() { return k().error; }, read, sendKeys };
 }
 
 export function copyText(text) {

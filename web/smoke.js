@@ -41,7 +41,7 @@ const out = process.argv[2] ?? join(tmpdir(), "loomr-web-deliv-shots");
 mkdirSync(out, { recursive: true });
 
 // Every scene runs at once, in a process with a feed, servers and a browser of its own. LOOMR_SMOKE_SCENE=<name> runs one alone.
-const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts", "settings"];
+const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts", "settings", "keys"];
 const only = process.env.LOOMR_SMOKE_SCENE;
 const report = (checks) => {
   const failed = checks.filter(([, ok]) => !ok).length;
@@ -159,6 +159,8 @@ const orchSend = (t, text) => {
 // hc interrupt: each stop is logged (interrupts) and, like the real stop key, leaves the agent idle; hcOrder: interrupts and
 // orchestrator sends in the order hc got them.
 const interrupts = [], hcOrder = [];
+const keySends = []; // every hc keys, as [terminal, ...keys]; the screen hc read answers then shows the last one
+let failKeys = false; // the next hc keys fails once
 let queueNextSend = false; // the next hc send to an orchestrator is only queued in the agent: no echo, and a stop drops it
 let failNextSend = false, expectStatus = 0; // failNextSend: the next hc send to an orchestrator fails once (an offline Herdr), so the inline Retry shows
 const hcExec = (hc) => async (cmd) => {
@@ -171,7 +173,12 @@ const hcExec = (hc) => async (cmd) => {
     return { code: 0, stdout: JSON.stringify({ terminal: t, effect: "stopped", status: "idle" }), stderr: "" };
   }
   if (cmd[0] === "hc" && cmd[1] === "send" && cmd.length === 4 && ORCH_ROWS[cmd[2]]) { hcOrder.push("send " + cmd[2]); if (queueNextSend) queueNextSend = false; else orchSend(cmd[2], cmd[3]); }
-  return cmd[1] === "read" ? { code: 0, stdout: TERM, stderr: "" } : cmd[1] === "ls" ? { code: 0, stdout: JSON.stringify(hc), stderr: "" } : { code: 0, stdout: "", stderr: "" };
+  if (cmd[0] === "hc" && cmd[1] === "keys") {
+    if (failKeys) { failKeys = false; return { code: 1, stdout: "", stderr: "hc: the pane refused the key" }; }
+    keySends.push(cmd.slice(3));
+  }
+  const screen = keySends.length ? TERM + "pressed " + keySends.at(-1).slice(1).join(" ") : TERM;
+  return cmd[1] === "read" ? { code: 0, stdout: screen, stderr: "" } : cmd[1] === "ls" ? { code: 0, stdout: JSON.stringify(hc), stderr: "" } : { code: 0, stdout: "", stderr: "" };
 };
 const exec = hcExec(HC);
 // Same desk without any live top-level agent: Chat falls back to the local /api/chat/* orchestrator.
@@ -4059,6 +4066,44 @@ scenes.settings = async () => {
     });
     await page.context().close();
   }
+};
+scenes.keys = async () => {
+  const page = await open({ viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+  const sheet = page.getByRole("dialog"), pad = sheet.locator("[data-keypad]");
+  const key = (name) => pad.getByRole("button", { name, exact: true });
+  await step("TerminalSheet renders the keypad: \u2191 \u2193 Enter 1 2 Tab Esc Ctrl+C, paper and ink only", async () => {
+    await page.locator('[data-terminal="t9"]').click();
+    await page.locator('section[data-worker="t9"]').getByRole("button", { name: "Terminal", exact: true }).click();
+    await sheet.getByText("158 pass").waitFor();
+    same(await pad.getByRole("button").allInnerTexts(), ["\u2191", "\u2193", "Enter", "1", "2", "Tab", "Esc", "Ctrl+C"], "the keys");
+    await assertInkOnly(page, "1440 keypad");
+    await page.screenshot({ path: join(out, "desktop-terminal-keys.png") });
+  });
+  await step("Enter posts /api/orch/keys, reaches hc keys and refreshes the screen", async () => {
+    const [res] = await Promise.all([page.waitForResponse((r) => r.url().endsWith("/api/orch/keys")), key("Enter").click()]);
+    same({ method: res.request().method(), body: res.request().postDataJSON() }, { method: "POST", body: { terminal: "t9", keys: ["enter"] } }, "the keys request");
+    same(keySends, [["t9", "enter"]], "hc keys");
+    await sheet.getByText("pressed enter").waitFor();
+  });
+  await step("a refused key shows its error inline and the keypad stays usable", async () => {
+    failKeys = true; expectStatus = 502;
+    await key("Esc").click();
+    await pad.getByRole("alert").getByText("hc: the pane refused the key").waitFor();
+    await key("Esc").click();
+    await sheet.getByText("pressed esc").waitFor();
+    await pad.getByRole("alert").waitFor({ state: "detached" });
+  });
+  await step("the keypad fits the sheet at 390px and 320px with 40px touch targets", async () => {
+    for (const width of [390, 320]) {
+      await page.setViewportSize({ width, height: 700 });
+      await page.waitForTimeout(300);
+      const bad = await pad.evaluate((el) => { const box = el.closest('[role="dialog"]').getBoundingClientRect(); return [...el.querySelectorAll("button")].map((b) => [b.textContent, b.getBoundingClientRect()]).filter(([, r]) => r.left < box.left || r.right > box.right || r.bottom > box.bottom || r.height < 40).map(([t]) => t); });
+      same(bad, [], width + "px keys outside the sheet or under 40px");
+      await assertInkOnly(page, width + " keypad");
+      await page.screenshot({ path: join(out, "phone-terminal-keys-" + width + ".png") });
+    }
+  });
+  await page.context().close();
 };
 try {
   if (Object.keys(scenes).join() !== SCENES.join()) throw new Error("SCENES lists " + SCENES + ", the scenes are " + Object.keys(scenes));

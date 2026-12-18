@@ -294,6 +294,23 @@ export async function interruptOrch({ terminal, timeout = INTERRUPT_TIMEOUT, env
   } catch (e) { return no(502, errOf(e)); }
 }
 
+export const ALLOWED_KEYS = new Set(["up", "down", "left", "right", "enter", "esc", "tab", "space", "backspace", "ctrl+c", "ctrl+d", "1", "2", "3", "4", "5", "y", "n"]);
+export const SEND_KEYS_MAX = 8;
+
+// hc keys to a live terminal: named keys only, for driving a TUI prompt. code: 400 bad input, 404 not live, 502 hc failed.
+export async function sendKeysOrch({ terminal, keys, env = process.env, exec = spawnExec, terminals = null } = {}) {
+  const id = typeof terminal === "string" ? bare(terminal) : "", no = (code, error) => ({ ok: false, code, terminal: id, error });
+  if (!ORCH_TERMINAL_RE.test(id)) return no(400, "terminal must match " + ORCH_TERMINAL_RE.source);
+  if (!Array.isArray(keys) || !keys.length || keys.length > SEND_KEYS_MAX || !keys.every((k) => ALLOWED_KEYS.has(k))) return no(400, "keys must be 1 to " + SEND_KEYS_MAX + " of: " + [...ALLOWED_KEYS].join(", "));
+  try {
+    const list = terminals ?? (await hcTerminals(exec));
+    if (!list.some((t) => t?.state === "live" && (bare(t.address) === id || t.name === id))) return no(404, "terminal not live in hc: " + id);
+    const r = await exec(["hc", "keys", "--json", id, ...keys]);
+    if (r?.code === 0) return { ok: true, terminal: id, keys };
+    return no(502, String(r?.stderr || r?.stdout || "").trim().split("\n")[0] || "hc keys exited " + r?.code);
+  } catch (e) { return no(502, errOf(e)); }
+}
+
 // ── Cards ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 // What a lead waits for, an approval ("Do you want to run …?") or a question, read and answered through the same helper
 // commands the Herdr card asks (mods/loomr/cards.js, sidecar.js): `card` (`--all` walks the picker's tabs: keys go out),

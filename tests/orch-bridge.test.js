@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { run } from "../cli/feed.js";
 import { isOrchestrator, guardedTerminals, markerOf, setRole } from "../cli/guard.js";
 import { SEND_NOTE, makeRuntime, sendOutcome } from "../cli/runtime.js";
-import { listLiveOrchestrators, readOrchFeed, sendToOrch, interruptOrch, sendCode, parseModfeed, foldOrch, isNote, modfeedBin, herdrHome, readOrchCard, answerOrch, approveOrch, cleanAnswers, parseHelper } from "../cli/orch-bridge.js";
+import { listLiveOrchestrators, readOrchFeed, sendToOrch, interruptOrch, sendKeysOrch, ALLOWED_KEYS, sendCode, parseModfeed, foldOrch, isNote, modfeedBin, herdrHome, readOrchCard, answerOrch, approveOrch, cleanAnswers, parseHelper } from "../cli/orch-bridge.js";
 import { serve, handler, ORCH_FEED_TTL_MS } from "../cli/serve.js";
 
 const MODFEED = "/fake/flockbook-modfeed";
@@ -43,11 +43,12 @@ const jsonl = (xs) => xs.map((x) => JSON.stringify(x)).join("\n") + "\n";
 // hc + modfeed mock; every call recorded. modfeed knows only t10 and t11.
 // send: what hc send answers ({ code, stdout, stderr }), else success (or sendFails' plain failure).
 // interrupt: what hc interrupt answers, else a stop that took.
-function fakeExec({ terms = TERMS, modfeed = jsonl(ROWS), sendFails = false, send = null, modfeedThrows = false, interrupt = null } = {}) {
+function fakeExec({ terms = TERMS, modfeed = jsonl(ROWS), sendFails = false, send = null, modfeedThrows = false, interrupt = null, keys = null } = {}) {
   const box = { calls: [], sends: [], interrupts: [] };
   box.exec = async (cmd) => {
     box.calls.push(cmd);
     if (cmd[0] === "hc" && cmd[1] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: terms }), stderr: "" };
+    if (cmd[0] === "hc" && cmd[1] === "keys") return keys ?? { code: 0, stdout: "{}", stderr: "" };
     if (cmd[0] === "hc" && cmd[1] === "interrupt") { box.interrupts.push(cmd.slice(2)); return interrupt ?? { code: 0, stdout: JSON.stringify(HC_STOPPED), stderr: "" }; }
     if (cmd[0] === "hc" && cmd[1] === "send") { box.sends.push(cmd.slice(2)); return send ?? (sendFails ? { code: 1, stdout: "", stderr: "hc: send failed" } : { code: 0, stdout: "", stderr: "" }); }
     if (cmd[0] === MODFEED) {
@@ -506,4 +507,40 @@ test("isNote: a <loomr> notice with the Lead's Delta Digest as its first line is
   expect(isNote({ k: "user", text: digest + "status?" })).toBe(false);
   expect(isNote({ k: "user", text: "[since last turn: B1 shipped abc1234] <loomr> not on its own line" })).toBe(false);
   expect(foldOrch([{ id: "n", k: "user", text: digest + "<loomr> T evidence ready (x) · loomr show T" }]).map((r) => [r.k, r.notes])).toEqual([["quiet", 1]]);
+});
+
+test("sendKeysOrch: whitelisted keys reach hc keys on a live terminal; 400 bad input, 404 not live, 502 hc error", async () => {
+  expect([...ALLOWED_KEYS]).toEqual(["up", "down", "left", "right", "enter", "esc", "tab", "space", "backspace", "ctrl+c", "ctrl+d", "1", "2", "3", "4", "5", "y", "n"]);
+  const box = fakeExec(), sent = () => box.calls.filter((c) => c[1] === "keys");
+  expect(await sendKeysOrch({ terminal: "hc:t11", keys: ["down", "enter"], exec: box.exec })).toEqual({ ok: true, terminal: "t11", keys: ["down", "enter"] });
+  expect(sent()).toEqual([["hc", "keys", "--json", "t11", "down", "enter"]]);
+  for (const keys of [undefined, "enter", [], ["f5"], ["enter", "--help"], [1], Array(9).fill("up")]) expect(await sendKeysOrch({ terminal: "t11", keys, exec: box.exec })).toMatchObject({ ok: false, code: 400 });
+  expect(await sendKeysOrch({ terminal: "t11;id", keys: ["enter"], exec: box.exec })).toMatchObject({ ok: false, code: 400 });
+  for (const terminal of ["t15", "t77"]) expect(await sendKeysOrch({ terminal, keys: ["enter"], exec: box.exec })).toMatchObject({ ok: false, code: 404 });
+  expect(sent().length).toBe(1);
+  const failing = fakeExec({ keys: { code: 1, stdout: "", stderr: "hc: no such pane\nmore" } });
+  expect(await sendKeysOrch({ terminal: "t11", keys: Array(8).fill("up"), exec: failing.exec })).toEqual({ ok: false, code: 502, terminal: "t11", error: "hc: no such pane" });
+});
+
+test("serve: POST /api/orch/keys sends the keys and drops the cached feed, behind the POST guards", async () => {
+  const file = await feedFile(), box = fakeExec();
+  const server = serve({ port: 0, env: { FEED_FILE: file, FLOCKBOOK_MODFEED: MODFEED, HOME: "/h" }, exec: box.exec, chat: quietChat, nudgeEveryMs: 0, notifyFlushMs: 0 });
+  servers.push(server);
+  const base = "http://127.0.0.1:" + server.port;
+  const post = (body, headers = {}) => fetch(base + "/api/orch/keys", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) });
+  const body = { terminal: "t11", keys: ["enter"] }, modfeedRuns = () => box.calls.filter((c) => c[0] === MODFEED && c[3] === "t11").length;
+
+  expect((await fetch(base + "/api/orch/keys")).status).toBe(405);
+  expect((await post(body, { "content-type": "text/plain" })).status).toBe(415);
+  expect((await post(body, { origin: "https://evil.example" })).status).toBe(403);
+  expect((await post({ terminal: "t11", keys: ["rm"] })).status).toBe(400);
+  expect((await post({ terminal: "t77", keys: ["enter"] })).status).toBe(404);
+  expect(box.calls.filter((c) => c[1] === "keys")).toEqual([]);
+
+  await fetch(base + "/api/orch/feed?terminal=t11&limit=4");
+  const ok = await post(body);
+  expect(ok.status).toBe(200);
+  expect(await ok.json()).toEqual({ ok: true, ...body });
+  await fetch(base + "/api/orch/feed?terminal=t11&limit=4");
+  expect(modfeedRuns()).toBe(2);
 });
