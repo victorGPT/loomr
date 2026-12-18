@@ -308,13 +308,25 @@ export default function App() {
     tree.pickOrch(repo, terminal || null);
     if (!wide()) setTab("chat");
   };
-  // Configure with Lead (Settings): the sheet closes and the Lead Chat opens, its composer focused and holding text to finish.
-  // The text goes in a frame later, once the sheet has handed focus back, so the composer keeps it; with no project picked it
-  // waits in the Chat until one is.
-  const askLead = (text) => {
+  // Configure with Lead (Settings): the sheet closes, the Chat opens, and the server hands the live Lead a CONFIG request (POST
+  // /api/config/handoff: the Chat's own Lead, else the repo's, else any; else the repo's web Chat). The Chat then follows the
+  // Lead that took it. When none did, the request waits in the composer instead, a frame later, once the sheet has handed focus
+  // back, so the composer keeps it; the toast says why.
+  const askLead = async () => {
     setSettings(false); setFocus(null);
     if (!wide()) { closeOutline(); setTab("chat"); } else if (expanded()) setExpanded(false);
-    if (!chat.repo) notify(false, "Pick a project in Chat first, then ask the Lead");
+    const repo = chat.repo || feed.repo() || null;
+    let j;
+    try { j = await api("/api/config/handoff", { repo, terminal: (repo && repo === chat.repo && orch.terminal) || null }); }
+    catch (err) { j = { delivered: null, path: null, reason: err.message }; }
+    const d = j.delivered;
+    if (d) {
+      if (d.repo) tree.pickOrch(d.repo, d.terminal);
+      if (!wide()) setTab("chat");
+      return notify(true, "Sent to the Lead " + (d.terminal ? "\u2192 " + d.terminal : "\u00b7 " + d.repo + " Chat"));
+    }
+    notify(false, "No Lead took it \u00b7 " + j.reason + " \u00b7 the request is in the composer");
+    const text = "Configure loomr with me: run loomr config --schema, show me my current setup and options, then apply what I ask with loomr config apply." + (j.path ? " Config file: " + j.path : "");
     requestAnimationFrame(() => setQuote({ text, at: Date.now() }));
   };
   const outlineRepos = () => (feed.all()?.repos ?? []).map((r) => ({ value: r.repo, label: tree.label(r.repo) }));

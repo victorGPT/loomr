@@ -2,7 +2,7 @@ import { basename, dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { realpathSync, statSync, watch } from "node:fs";
 import { readEvents, feedStamp, foldThreads, withStatus, sortThreads, liveCandidates, liveTerminals, fullBody, relTime, run, staleApproval, DEFAULT_FILE, Exit } from "./feed.js";
-import { discoverModels, readWebConfig, saveWebConfig } from "./config.js";
+import { configPath, discoverModels, readWebConfig, saveWebConfig } from "./config.js";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 import { flushNotifyQueue, recordRawSend, writeServePid, clearServePid } from "./notify-queue.js";
 import { chatHub, REPO_RE } from "./chat.js";
@@ -283,6 +283,37 @@ function stateHub({ file, build, etagsOf, onFeed, tickMs }) {
   };
 }
 
+// Configure with Lead (Settings): the Lead learns the config from the code itself (loomr config --schema), shows the human
+// where it stands, and writes what they ask through loomr config apply, which holds every rule the sheet does.
+export const configHandoffText = (path) => [
+  "<loomr> CONFIG: the human opened Settings and asked you to configure loomr with them.",
+  "1. Run loomr config --schema: every section, field, rule and live model the config file takes, an example, and its current values.",
+  "2. Show the human, briefly and in their language: the Lead, the Worker, the worker profiles, the autonomous fleet and the decision model as they are now, and the main options for each.",
+  "3. Ask what to change. Write it with loomr config apply (a JSON object on stdin, each section whole). It writes all of it or nothing; on exit 2, fix what it names and apply again.",
+  "4. Run loomr config and tell them what changed. Never edit the file by hand.",
+  "Config file: " + path,
+].join("\n");
+// Which Lead gets it, first that holds: the terminal the page names when it is a live Lead; the repo's live Lead (guarded first,
+// as an Outline promote picks it); any live guarded Lead; the repo's web Chat. Never an error: with no one to take it, or a
+// send that fails, delivered is null and reason says why, for the page to fall back on its own composer.
+// delivered: { terminal (null for the web Chat), repo, mode: terminal|repo_lead|any_lead|chat }.
+export async function configHandoff({ file, env, exec, repo = null, terminal = null, terminals = null, chat = null }) {
+  const path = configPath(env), text = configHandoffText(path), id = terminal?.replace(/^hc:/, "") ?? null;
+  const leads = await listLiveOrchestrators({ file, env, exec, terminals });
+  const [lead, mode] = [[id && leads.find((o) => o.terminal === id), "terminal"], [repo && leads.find((o) => o.repo === repo), "repo_lead"], [leads.find((o) => o.guarded), "any_lead"]].find(([o]) => o) ?? [];
+  if (lead) {
+    const r = await sendToOrch({ terminal: lead.terminal, text, env, exec, terminals });
+    // not_started: the text reached the terminal but the agent did not start on it; a resend would give it twice.
+    if (r.ok || r.kind === "not_started") return { ok: true, delivered: { terminal: lead.terminal, repo: lead.repo, mode, ...(r.ok ? {} : { note: r.error }) }, path };
+    return { ok: true, delivered: null, path, reason: "the send to Lead " + lead.terminal + " failed: " + r.error };
+  }
+  if (repo && chat?.send) {
+    try { await chat.send(repo, text); return { ok: true, delivered: { terminal: null, repo, mode: "chat" }, path }; }
+    catch (e) { return { ok: true, delivered: null, path, reason: "the web Chat of " + repo + " did not start: " + String(e?.message ?? e) }; }
+  }
+  return { ok: true, delivered: null, path, reason: repo ? "no live Lead, and no web Chat for " + repo : "no live Lead, and no project picked" };
+}
+
 export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, stateTickMs = STATE_TICK_MS, buildId = BUILD_ID } = {}) {
   const buildHeader = { "x-loomr-build": buildId };
   const file = env.FEED_FILE || DEFAULT_FILE, runExec = exec ?? spawnExec, respCache = new Map();
@@ -440,8 +471,9 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
         return json(await models.p, 200, { "cache-control": "no-store" });
       }
       // Autonomous delivery as loomr auto status has it: one row per repo with an unfinished goal, or the one asked for.
-      // The Settings sheet: GET reads ~/.config/loomr/config.json (LOOMR_CONFIG), POST {lead?, worker?, auto?, decision?} validates and saves.
-      // A refused setting is a 400 that names it; the file is untouched then.
+      // The Settings sheet: GET reads ~/.config/loomr/config.json (LOOMR_CONFIG), POST {lead?, worker?, workers?, auto?, decision?} validates
+      // and saves. A refused setting is a 400 that names it; the file is untouched then. POST /api/config/handoff {repo?, terminal?} is
+      // Configure with Lead (configHandoff): always a 200, delivered null with a reason when no Lead took it.
       if (path === "/api/config") {
         const headers = { "cache-control": "no-store" };
         if (req.method === "GET") {
@@ -452,6 +484,15 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
         if (error) return error;
         try { return json({ ok: true, ...saveWebConfig(env, input) }, 200, headers); }
         catch (e) { if (e instanceof Exit) return json({ ok: false, error: e.message }, 400, headers); throw e; }
+      }
+      if (path === "/api/config/handoff") {
+        const { input, error } = await jsonPost(req); if (error) return error;
+        const repo = input?.repo ?? null, terminal = input?.terminal ?? null;
+        if (repo !== null && (typeof repo !== "string" || !REPO_RE.test(repo))) return bad(400, "repo must match " + REPO_RE.source);
+        if (terminal !== null && (typeof terminal !== "string" || !ORCH_TERMINAL_RE.test(terminal.replace(/^hc:/, "")))) return bad(400, "terminal must match " + ORCH_TERMINAL_RE.source);
+        const r = await configHandoff({ file, env, exec: runExec, repo, terminal, terminals: (await getHc()).list, chat });
+        if (r.delivered?.terminal) dropFeed(r.delivered.terminal);
+        return json(r, 200, { "cache-control": "no-store" });
       }
       if (req.method === "GET" && path === "/api/auto/status") {
         const repo = url.searchParams.get("repo") || null;

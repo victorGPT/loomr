@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, readFileSync, writeFileSync, appendFileSync, openSync, closeSync, realpathSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, readdirSync, writeFileSync, appendFileSync, openSync, closeSync, realpathSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { dlopen, FFIType } from "bun:ffi";
@@ -1712,4 +1712,52 @@ test("versioned approval keys are checked: blocked_head on a blocked only, appro
   expect(makeEvent({ ...base, role: "human", kind: "reply", body: "ok", approval_of: "e1", approved_head: "abc1234" })).toMatchObject({ approval_of: "e1", approved_head: "abc1234" });
   // An old log line without the keys folds as before.
   expect(reduceThreads([makeEvent({ ...base, role: "worker", kind: "blocked", blocked_kind: "needs_input", body: "?" })])[0]).toMatchObject({ blocked_kind: "needs_input", blocked_head: null, approval: null });
+});
+
+// loomr config apply is how an agent writes the config file: all of a patch holds, or the file is not touched at all, byte for
+// byte, and the refusal is named on stderr with exit 2. Run as its own process, as an agent runs it.
+test("loomr config apply: invalid JSON, unknown keys, another vendor's model, a bad effort or a duplicate worker name exit 2 naming it on stderr, and config.json stays byte for byte", () => {
+  const dir = mkdtempSync(join(tmpdir(), "apply-")), path = join(dir, "config.json");
+  const before = '{"lead":{"agent":"claude","model":"opus"},  "note": "hand-written, kept as typed"}\n';
+  writeFileSync(path, before);
+  const env = { HOME: mkdtempSync(join(tmpdir(), "apply-home-")), LOOMR_CONFIG: path, PATH: "" };
+  const apply = (input, ...args) => {
+    const p = Bun.spawnSync([process.execPath, SRC, "config", "apply", ...args], { env, stdin: new TextEncoder().encode(input) });
+    return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() };
+  };
+  const refused = [
+    ['{"lead": {"agent": "claude",', "config apply: not valid JSON: "],
+    ["", "config apply needs a JSON object on stdin or --file, e.g. {"],
+    ["[]", "config apply needs a non-empty JSON object with any of lead, worker, workers, auto, decision"],
+    ["{}", "config apply needs a non-empty JSON object with any of lead, worker, workers, auto, decision"],
+    ['{"leed": {"agent": "claude"}}', "settings take lead, worker, workers, auto, decision, not leed"],
+    ['{"lead": {"agent": "claude", "efort": "high"}}', "lead takes agent, model, effort, not efort"],
+    ['{"auto": {"wip": 2, "l2": ["claude:opus"]}}', "auto takes wip, l0, l1, not l2"],
+    ['{"auto": {"l0": [{"agent": "claude", "model": "opus", "tier": "L0"}]}}', "auto.l0[0] takes agent, model, effort, not tier"],
+    ['{"workers": [{"name": "docs", "agent": "claude", "model": "sonnet", "whne": "docs"}]}', "workers[0] takes name, agent, model, effort, when, not whne"],
+    ['{"decision": {"provider": "custom", "api_key": "sk-x"}}', "decision takes provider, model, base_url, api_format, api_key_env, light_model, heavy_model, not api_key"],
+    ['{"worker": {"agent": "claude", "model": "gpt-5"}}', 'worker: model "gpt-5" belongs to codex, not claude'],
+    ['{"workers": [{"name": "deep", "agent": "agy", "model": "opus"}]}', 'workers.deep: model "opus" belongs to claude, not agy'],
+    ['{"lead": {"agent": "codex", "effort": "max"}}', 'lead.effort "max" is not a level of codex: pick low|medium|high|xhigh'],
+    ['{"auto": {"l1": ["claude:opus", "codex::max"]}}', 'auto.l1: effort "max" is not a level of codex: pick low|medium|high|xhigh, got "codex::max"'],
+    ['{"workers": [{"name": "docs", "agent": "claude", "model": "sonnet"}, {"name": "Docs", "agent": "codex"}]}', "workers.Docs: the name is taken twice (names ignore case)"],
+    ['{"worker": {"agent": "claude"}}', "worker: claude workers need a model"],
+  ];
+  for (const [input, reason] of refused) {
+    const r = apply(input);
+    expect([input, r.code, r.out, r.err.startsWith("feed: " + reason) || r.err]).toEqual([input, 2, "", true]);
+    expect([input, readFileSync(path, "utf8")]).toEqual([input, before]);
+  }
+  const missing = apply("", "--file", join(dir, "nope.json"));
+  expect([missing.code, missing.err.startsWith("feed: config apply: cannot read " + join(dir, "nope.json"))]).toEqual([2, true]);
+  expect([apply("{}", "extra").code, readFileSync(path, "utf8"), readdirSync(dir)]).toEqual([2, before, ["config.json"]]);
+  // A patch that holds: its sections replace the file's, the rest (lead, note) stays, and the summary names what it applied.
+  const ok = apply('{"worker": {"agent": "codex", "model": "gpt-5", "effort": "high"}, "workers": [{"name": "docs", "agent": "claude", "model": "sonnet", "when": "docs and small fixes"}]}');
+  expect([ok.code, ok.err, ok.out.split("\n")[0]]).toEqual([0, "", "applied worker, workers to " + path]);
+  expect(ok.out).toContain("profile docs · claude:sonnet · docs and small fixes");
+  expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ lead: { agent: "claude", model: "opus" }, note: "hand-written, kept as typed", worker: { agent: "codex", model: "gpt-5", effort: "high" }, workers: [{ name: "docs", agent: "claude", model: "sonnet", when: "docs and small fixes" }] });
+  writeFileSync(join(dir, "patch.json"), '{"auto": {"wip": 3, "l0": ["claude:opus:high"], "l1": ["claude:opus", "agy::low"]}}');
+  const viaFile = apply("", "--file", join(dir, "patch.json"), "--json"), j = JSON.parse(viaFile.out);
+  expect([viaFile.code, j.ok, j.applied, j.path, j.auto.wip, j.auto.l0]).toEqual([0, true, ["auto"], path, 3, [{ agent: "claude", model: "opus", effort: "high" }]]);
+  expect(readdirSync(dir).sort()).toEqual(["config.json", "patch.json"]);
 });

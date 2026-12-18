@@ -22,7 +22,8 @@
 // that inserts or sends, and "/" expands any of them.
 // Settings: the sheet edits the config file through /api/config, refuses what the CLI would, and keeps what it does not show:
 // Lead, Worker and fleet rows of agent, model (a datalist of the CLIs' live models from /api/models, Refresh asks again) and
-// effort, and the decision model's provider, format and fields.
+// effort, and the decision model's provider, format and fields. Configure with Lead posts /api/config/handoff: the sheet
+// closes, the Chat opens, and the live Lead t1 gets the <loomr> CONFIG: request.
 // Uses Playwright's cached chrome-headless-shell (never the user's Chrome, so no keychain prompt); CHROME_PATH overrides.
 import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, renameSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { deflateSync } from "node:zlib";
@@ -3975,16 +3976,22 @@ scenes.settings = async () => {
       await valueOf(field("Profile 2 agent"), PROFILES[1].agent);
       await valueOf(field("Profile 2 model"), PROFILES[1].model);
     });
-    await step(name + " settings: Configure with Lead closes the sheet, opens the Lead Chat" + (phone ? " tab" : "") + ", focuses its composer and fills it with the config file's path", async () => {
+    await step(name + " settings: Configure with Lead posts /api/config/handoff, closes the sheet, opens the Lead Chat" + (phone ? " tab" : "") + " and hands alpha's live Lead t1 a <loomr> CONFIG: request naming the config file; the composer stays empty", async () => {
       const lead = sheet.locator("[data-settings-lead]");
       await lead.getByText("Configure with Lead").waitFor();
       const top = await lead.evaluate((el) => el.getBoundingClientRect().top - el.closest("[data-settings]").getBoundingClientRect().top);
       if (top > 160) throw new Error("Configure with Lead is not near the top of the sheet: " + top + "px down");
+      const before = ORCH_ROWS.t1.length, answer = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/config/handoff");
       await press(lead);
+      const res = await answer;
+      same({ method: res.request().method(), body: res.request().postDataJSON() }, { method: "POST", body: { repo: "alpha", terminal: "t1" } }, "the handoff request");
+      same((await res.json()).delivered, { terminal: "t1", repo: "alpha", mode: "terminal" }, "the handoff answer");
       await sheet.waitFor({ state: "detached" });
-      const want = "Update " + cfgPath + ": ";
-      await page.waitForFunction((w) => { const el = document.activeElement; return Boolean(el?.matches("[data-composer]")) && el.value === w; }, want);
+      const sent = ORCH_ROWS.t1.slice(before).filter((r) => r.k === "user").map((r) => r.text);
+      if (sent.length !== 1 || !sent[0].startsWith("<loomr> CONFIG:") || !sent[0].includes("loomr config --schema") || !sent[0].includes("loomr config apply") || !sent[0].endsWith("Config file: " + cfgPath)) throw new Error("t1 got " + JSON.stringify(sent));
+      await page.locator('[role="status"]').getByText("Sent to the Lead \u2192 t1").waitFor();
       await page.locator('section[aria-label="Lead chat"] [data-composer]:visible').waitFor();
+      same(await page.locator('section[aria-label="Lead chat"] [data-composer]:visible').inputValue(), "", "the composer after a delivered handoff");
       if (phone && (await page.locator('[role="tabpanel"][data-panel]:visible').count())) throw new Error("the phone still shows a board, not the Lead Chat");
       await assertNoOverflow(page);
       await page.screenshot({ path: join(out, name + "-settings-lead.png") });

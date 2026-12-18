@@ -2,7 +2,7 @@
 // first agent CLI on PATH. Only lead, post|dispatch --launch, decide and config read the file, so a broken one stops
 // nothing else. The optional decision model (decision.*, cli/decide.js) is read loosely: whatever is wrong with it turns
 // it off, never the lead or a launch. The "auto" section (autonomous delivery) is read by loomr auto alone.
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { Exit } from "./feed.js";
 import { API_FORMATS, PROVIDERS, PROVIDER_NAMES, decisionSettings } from "./decide.js";
@@ -67,7 +67,8 @@ export function readConfig(path) {
 // when: a short note on what the profile is for. no(message) reports a breach: readConfig names the file, the web does not.
 export const WORKER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 export const WHEN_MAX = 160;
-const PROFILE_EXAMPLE = '{"name": "docs", "agent": "claude", "model": "sonnet", "when": "docs and small fixes"}';
+export const PROFILE_FIELDS = ["name", "agent", "model", "effort", "when"];
+const PROFILE_SAMPLE = { name: "docs", agent: "claude", model: "sonnet", when: "docs and small fixes" }, PROFILE_EXAMPLE = JSON.stringify(PROFILE_SAMPLE);
 export function workerProfiles(data, no = bad) {
   const list = data?.workers ?? [], seen = new Set();
   if (!Array.isArray(list)) no("workers must be an array like [" + PROFILE_EXAMPLE + "]");
@@ -151,8 +152,9 @@ export function parseEntry(x) {
 }
 // The shorthand an entry is saved as: "claude:opus", "claude:opus:high", "agy::high", "agy".
 export const entryName = ({ agent, model, effort }) => agent + (model || effort ? ":" + (model ?? "") : "") + (effort ? ":" + effort : "");
-export function autoSettings(data, path = "file") {
-  const auto = data?.auto ?? {}, no = (m) => bad(`config ${path}: ${m}`);
+// no(message) reports a breach: the file's own section names the file, a section sent to be saved does not.
+export function autoSettings(data, path = "file", no = (m) => bad(`config ${path}: ${m}`)) {
+  const auto = data?.auto ?? {};
   if (!isObj(auto)) no('auto must be an object like {"wip": 2, "l0": ["claude:opus"], "l1": ["claude:opus", "agy"]}');
   const wip = auto.wip ?? AUTO_DEFAULTS.wip;
   if (!Number.isInteger(wip) || wip < 1) no("auto.wip must be a positive integer");
@@ -227,12 +229,13 @@ export function setConfig(env, key, value) {
     + (droppedEffort ? `dropped ${role}.effort ${droppedEffort}: ${next.agent} takes ${EFFORT_LEVELS[next.agent]?.join("|") ?? "no effort"}\n` : "");
 }
 
-// The whole file at once: a temp file beside it, then a rename, so a reader never sees half of one.
+// The whole file at once: a temp file beside it, then a rename, so a reader never sees half of one, and a failed write
+// leaves neither the file changed nor the temp file behind.
 function writeConfig(path, data) {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
-  writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
-  renameSync(tmp, path);
+  try { writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n"); renameSync(tmp, path); }
+  catch (e) { rmSync(tmp, { force: true }); throw new Exit(1, `cannot write config ${path}: ${e.message}`); }
 }
 
 // The web page's Settings: the agents it can pick and each one's effort levels, lead and worker as the file sets them (null:
@@ -262,10 +265,13 @@ export function readWebConfig(env) {
     decision: decisionWebView(env, data, path), decisionProviders: DECISION_PROVIDERS, apiFormats: API_FORMATS };
 }
 
-// POST /api/config: { lead?, worker?, workers?, auto?, decision? }, each section whole. The same rules as loomr config set, a launch,
-// loomr auto and cli/decide.js; every other key of the file (decision.api_key, anything newer) stays as it is. Nothing is
+// POST /api/config and loomr config apply: { lead?, worker?, workers?, auto?, decision? }, each section whole. The same rules as
+// loomr config set, a launch, loomr auto and cli/decide.js; every other key of the file (decision.api_key, anything newer)
+// stays as it is. What is sent is held to the keys each section takes, so a typo is refused, never dropped. Nothing is
 // written unless all of it holds. The web never takes an API key: decision names the variable that holds it.
 const ROLE_KEYS = ["lead", "worker"], WEB_KEYS = [...ROLE_KEYS, "workers", "auto", "decision"];
+export const ROLE_FIELDS = ["agent", "model", "effort"], AUTO_FIELDS = ["wip", "l0", "l1"], ENTRY_FIELDS = ROLE_FIELDS;
+const onlyKeys = (o, keys, at) => { const extra = Object.keys(o).filter((k) => !keys.includes(k)); if (extra.length) bad(`${at} takes ${keys.join(", ")}, not ${extra.join(", ")}`); };
 const HTTP_URL = /^https?:\/\/[^\s/?#]+(\/[^\s?#]*)?$/i, ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 function decisionInput(d, old) {
   if (!isObj(d)) bad('decision must be an object like {"provider": "gemini-decision-2"}');
@@ -298,6 +304,7 @@ export function saveWebConfig(env, input) {
   for (const role of ROLE_KEYS.filter((r) => r in input)) {
     const r = input[role];
     if (!isObj(r)) bad(`${role} must be an object like {"agent": "claude", "model": "opus", "effort": "high"}`);
+    onlyKeys(r, ROLE_FIELDS, role);
     const agent = blank(r.agent) ? null : r.agent, model = blank(r.model) ? null : r.model, effort = blank(r.effort) ? null : r.effort;
     if (agent !== null && !AGENTS.includes(agent)) bad(`${role}.agent must be ${AGENTS.join("|")}, got ${JSON.stringify(agent)}`);
     if (model !== null && typeof model !== "string") bad(`${role}.model must be a string`);
@@ -311,11 +318,16 @@ export function saveWebConfig(env, input) {
     if (Object.keys(held).length) next[role] = held; else delete next[role];
   }
   if ("workers" in input) {
+    if (Array.isArray(input.workers)) input.workers.forEach((w, i) => { if (isObj(w)) onlyKeys(w, PROFILE_FIELDS, `workers[${i}]`); });
     const workers = workerProfiles({ workers: input.workers ?? [] }).map((w) => Object.fromEntries(Object.entries(w).filter(([, x]) => x !== null)));
     if (workers.length) next.workers = workers; else delete next.workers;
   }
   if ("auto" in input) {
-    const auto = autoSettings({ auto: input.auto ?? {} }, path);
+    if (isObj(input.auto)) {
+      onlyKeys(input.auto, AUTO_FIELDS, "auto");
+      for (const k of ["l0", "l1"]) if (Array.isArray(input.auto[k])) input.auto[k].forEach((e, i) => { if (isObj(e)) onlyKeys(e, ENTRY_FIELDS, `auto.${k}[${i}]`); });
+    }
+    const auto = autoSettings({ auto: input.auto ?? {} }, path, bad);
     next.auto = { ...(isObj(data.auto) ? data.auto : {}), wip: auto.wip, l0: auto.l0.map((e) => entryName({ ...e, model: e.model?.trim() })), l1: auto.l1.map((e) => entryName({ ...e, model: e.model?.trim() })) };
   }
   if ("decision" in input) {
@@ -388,4 +400,86 @@ export async function discoverModels({ env = process.env, exec = runCli, timeout
   const codex = codexModels(env, read), claude = { models: CLAUDE_MODELS, source: "claude aliases" };
   return { ok: true, models: { claude: claude.models, agy: agy.models, codex: codex.models, pi: pi.models },
     sources: { claude: claude.source, agy: agy.source, codex: codex.source, pi: pi.source }, efforts: EFFORT_LEVELS, fetchedAt: now().toISOString() };
+}
+
+// ── The agent's guide ────────────────────────────────────────────────────────────────────────────────────────────
+// loomr config --schema: what the file takes, written from the constants and checks above, so the guide cannot say anything
+// the validation does not hold. Each section: its shape, its rules, and an example that saveWebConfig takes as it is.
+// current: what the file holds now, in the shape config apply takes, and status what it comes to (the decision model, a broken
+// auto section); both null, and problem set, when the file cannot be read. models: each
+// agent CLI's live models (discoverModels), when the caller asked them.
+const sample = (agent) => ({ agent, model: agent === "claude" ? CLAUDE_MODELS[0] : null, effort: null });
+export function configSchema({ env, models = null } = {}) {
+  const path = configPath(env), worker = ROLES.worker.order[0], lead = ROLES.lead.order[0];
+  const vendors = Object.entries(VENDORS).map(([a, v]) => a + " takes " + v.pick).join(", ");
+  const entryForms = '"agent", "agent:model", "agent:model:effort", "agent::effort", or {"agent", "model", "effort"}';
+  const role = (name) => ({
+    shape: { agent: AGENTS, model: "string", effort: "one of the agent's efforts" },
+    rules: [
+      "each field null or left out is unset: " + (name === "lead" ? "the first agent CLI on PATH in the order " + ROLES.lead.order.join(", ") : "the first agent CLI on PATH in the order " + ROLES.worker.order.join(", ")) + ", the agent's own model and effort",
+      "a flag (--agent, --model, --effort) or " + [...ROLES[name].agentEnv, ...ROLES[name].modelEnv].join(", ") + " still wins over the file",
+      "model must not belong to another vendor: " + vendors + "; pi takes any",
+      ...(name === "worker" ? ["claude needs a model"] : []),
+      "effort needs an agent and must be one of its levels (efforts)",
+    ],
+    example: name === "lead" ? { ...sample(lead), effort: EFFORT_LEVELS[lead].includes("high") ? "high" : null } : sample(worker),
+  });
+  const providers = DECISION_PROVIDERS.map((p) => ({ name: p.name, about: p.about, keyEnv: p.keyEnv, keyOptional: p.keyOptional, defaultBase: p.defaultBase, defaultModel: p.defaultModel, format: p.format, ownKey: p.ownKey }));
+  const own = providers.filter((p) => p.ownKey).map((p) => p.name);
+  const sections = {
+    lead: role("lead"),
+    worker: role("worker"),
+    workers: {
+      shape: [Object.fromEntries(PROFILE_FIELDS.map((k) => [k, k === "agent" ? AGENTS : k === "name" ? WORKER_NAME.source : k === "when" ? "string, at most " + WHEN_MAX + " characters" : k === "effort" ? "one of the agent's efforts" : "string"]))],
+      rules: ["the whole roster: send every profile to keep, [] removes them all", "name: unique whatever its case; a launch picks one with --worker <name>", "agent required; model and effort follow the worker's rules (claude needs a model)"],
+      example: [PROFILE_SAMPLE],
+    },
+    auto: {
+      shape: { wip: "integer >= 1", l0: "entries", l1: "entries" },
+      rules: ["wip: how many goals of one repo run at once", "l0, l1: what a goal of that tier launches, one attempt per entry, a non-empty list", "an entry: " + entryForms, "each entry follows the worker's rules (claude needs a model)", "a field left out keeps its default: " + JSON.stringify({ wip: AUTO_DEFAULTS.wip, l0: AUTO_DEFAULTS.l0.map(entryName), l1: AUTO_DEFAULTS.l1.map(entryName) })],
+      example: { wip: AUTO_DEFAULTS.wip, l0: AUTO_DEFAULTS.l0.map(entryName), l1: AUTO_DEFAULTS.l1.map(entryName) },
+    },
+    decision: {
+      shape: { ...Object.fromEntries(DECISION_FIELDS.map((k) => [k, "string"])), provider: ["off", ...PROVIDER_NAMES], api_format: API_FORMATS },
+      rules: ["optional cheap classifier; off unless provider names one and its key is set in the environment", "apply never takes an API key: " + own.join(", ") + " names its variable in api_key_env, every other provider reads its own (providers[].keyEnv)",
+        "base_url: an http(s) URL; api_format only where the provider has no fixed format", "light_model, heavy_model: worker models; with both set, a --launch without --model asks it which to take"],
+      example: { provider: PROVIDER_NAMES[0], light_model: CLAUDE_MODELS[1], heavy_model: CLAUDE_MODELS[0] },
+    },
+  };
+  let current = null, status = null, problem = null;
+  try {
+    const w = readWebConfig(env);
+    current = { lead: w.lead, worker: w.worker, workers: w.workers.map((p) => Object.fromEntries(Object.entries(p).filter(([, x]) => x !== null))),
+      auto: { wip: w.auto.wip, l0: w.auto.l0.map(entryName), l1: w.auto.l1.map(entryName) }, decision: Object.fromEntries(DECISION_FIELDS.map((k) => [k, w.decision[k]])) };
+    status = { decision: w.decision.status, autoProblem: w.autoProblem };
+  } catch (e) { problem = e.message; }
+  return {
+    path, apply: "loomr config apply < patch.json, or --file <path>",
+    applyRules: ["a JSON object with any of " + WEB_KEYS.join(", ") + "; each section sent replaces that section whole, one left out stays as it is",
+      "every key is checked first: one refusal exits 2 naming it, and the file stays byte for byte as it was", "keys the file holds that no section shows (decision.api_key, newer ones) are kept"],
+    agents: AGENTS, installed: onPath(env), efforts: EFFORT_LEVELS, providers, apiFormats: API_FORMATS, sections,
+    example: { lead: sections.lead.example, worker: sections.worker.example }, current, status, problem, models: models?.models ?? null,
+  };
+}
+const compact = (v) => JSON.stringify(v);
+export function formatSchema(s) {
+  const W = 10, list = (k, lines) => lines.map((l, i) => (i ? "" : k).padEnd(W) + l + "\n").join("");
+  return list("file", [s.path]) + list("apply", [s.apply, ...s.applyRules])
+    + list("agents", [s.agents.join(", ") + " · on PATH: " + (s.installed.join(", ") || "none")])
+    + list("efforts", Object.entries(s.efforts).map(([a, l]) => a + " " + l.join("|")))
+    + (s.models ? list("models", Object.entries(s.models).map(([a, l]) => a + " " + (l.join(", ") || "none listed"))) : "")
+    + Object.entries(s.sections).map(([k, sec]) => list(k, [compact(sec.shape), ...sec.rules.map((r) => "- " + r), "e.g. " + compact(sec.example)])).join("")
+    + list("providers", s.providers.map((p) => p.name + " · key " + p.keyEnv + (p.keyOptional ? " (optional)" : "") + (p.defaultModel ? " · model " + p.defaultModel : "") + (p.format ? " · format " + p.format : "")))
+    + list("example", [compact(s.example)])
+    + list("current", [s.current ? compact(s.current) : "unreadable: " + s.problem])
+    + (s.status ? list("status", ["decision " + (s.status.decision.active ? "active · " + s.status.decision.model : "off · " + s.status.decision.reason), ...(s.status.autoProblem ? ["auto cannot run, the defaults stand in: " + s.status.autoProblem] : [])]) : "");
+}
+// loomr config apply: the patch as text (stdin or --file). Exit(2) on anything but a non-empty JSON object that saveWebConfig takes.
+export function applyConfig(env, text) {
+  const src = String(text ?? "").trim();
+  if (!src) bad("config apply needs a JSON object on stdin or --file, e.g. " + compact(configSchema({ env: {} }).example));
+  let patch;
+  try { patch = JSON.parse(src); } catch (e) { bad("config apply: not valid JSON: " + e.message); }
+  if (!isObj(patch) || !Object.keys(patch).length) bad("config apply needs a non-empty JSON object with any of " + WEB_KEYS.join(", "));
+  return { applied: Object.keys(patch), config: saveWebConfig(env, patch) };
 }

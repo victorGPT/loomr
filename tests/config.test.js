@@ -5,7 +5,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../cli/feed.js";
-import { AUTO_DEFAULTS, CLAUDE_MODELS, CODEX_FALLBACK, EFFORT_LEVELS, autoSettings, discoverModels, effortArgs, effortProblem, entryName, modelMismatch, parseEntry, parseModelList, readConfig, readWebConfig, resolveWorkerProfile, saveWebConfig, workerProfiles } from "../cli/config.js";
+import { API_FORMATS, PROVIDER_NAMES } from "../cli/decide.js";
+import { AUTO_DEFAULTS, CLAUDE_MODELS, CODEX_FALLBACK, EFFORT_LEVELS, ROLES, autoSettings, discoverModels, effortArgs, effortProblem, entryName, modelMismatch, parseEntry, parseModelList, readConfig, readWebConfig, resolveWorkerProfile, saveWebConfig, workerProfiles } from "../cli/config.js";
 import { AGENTS as LAUNCH } from "../cli/launch.js";
 import { orchPlan } from "../cli/orch.js";
 
@@ -328,4 +329,31 @@ test("loomr config lists the worker profiles, one line each", async () => {
   const out = (await r.loomr("config")).out;
   expect(out).toContain("profile docs · claude:sonnet:low · docs and small fixes\nprofile scout · agy\n");
   expect(JSON.parse((await r.loomr("config", "--json")).out).workers.map((w) => w.name)).toEqual(["docs", "scout"]);
+});
+
+// The agent's config guide is written from the code: nothing it lists can drift from what the checks hold, and every example
+// it gives, and the current values it shows, go through loomr config apply (the real CLI, a process of its own) as they are.
+test("loomr config --schema names every agent, effort level, decision provider and wire format from the code, and its examples pass loomr config apply", async () => {
+  const r = rig({ clis: ["claude", "codex"], config: { lead: { agent: "agy", effort: "xhigh" }, workers: [{ name: "docs", agent: "claude", model: "sonnet", when: "docs" }], note: "mine" } });
+  const s = JSON.parse((await r.loomr("config", "--schema", "--json")).out), text = (await r.loomr("config", "--schema")).out;
+  expect([...s.agents].sort()).toEqual([...new Set([...ROLES.lead.order, ...ROLES.worker.order])].sort());
+  expect([s.efforts, s.providers.map((p) => p.name), s.apiFormats]).toEqual([EFFORT_LEVELS, PROVIDER_NAMES, API_FORMATS]);
+  expect(Object.keys(s.sections)).toEqual(["lead", "worker", "workers", "auto", "decision"]);
+  expect([s.sections.lead.shape.agent, s.sections.workers.shape[0].agent, s.sections.decision.shape.provider, s.sections.decision.shape.api_format]).toEqual([s.agents, s.agents, ["off", ...PROVIDER_NAMES], API_FORMATS]);
+  expect(s.sections.auto.example).toEqual({ wip: AUTO_DEFAULTS.wip, l0: AUTO_DEFAULTS.l0.map(entryName), l1: AUTO_DEFAULTS.l1.map(entryName) });
+  for (const a of s.agents) expect(text).toContain(a + " " + EFFORT_LEVELS[a].join("|"));
+  for (const word of [...PROVIDER_NAMES, ...API_FORMATS, r.path, "loomr config apply"]) expect(text).toContain(word);
+  expect([s.path, s.installed, s.models.claude, s.problem]).toEqual([r.path, ["claude", "codex"], CLAUDE_MODELS, null]);
+  expect(s.current).toMatchObject({ lead: { agent: "agy", model: null, effort: "xhigh" }, workers: [{ name: "docs", agent: "claude", model: "sonnet", when: "docs" }], auto: s.sections.auto.example });
+  const apply = (patch) => { const p = Bun.spawnSync([process.execPath, SRC, "config", "apply"], { env: r.env, stdin: new TextEncoder().encode(JSON.stringify(patch)) }); return [p.exitCode, p.stderr.toString()]; };
+  expect(apply(s.example)).toEqual([0, ""]);
+  const set = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null));
+  expect(r.saved()).toEqual({ lead: set(s.example.lead), worker: set(s.example.worker), workers: [{ name: "docs", agent: "claude", model: "sonnet", when: "docs" }], note: "mine" });
+  for (const [k, sec] of Object.entries(s.sections)) expect([k, ...apply({ [k]: sec.example })]).toEqual([k, 0, ""]);
+  expect(apply(s.current)).toEqual([0, ""]);
+  expect(r.saved().note).toBe("mine");
+  // A broken file: the guide still comes, and says why there are no current values.
+  writeFileSync(r.path, "{");
+  const broken = JSON.parse((await r.loomr("config", "--schema", "--json")).out);
+  expect([broken.current, broken.problem]).toEqual([null, expect.stringContaining("is not valid JSON")]);
 });

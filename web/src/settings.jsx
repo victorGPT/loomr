@@ -2,8 +2,8 @@
 // picks with --worker <name>, the autonomous fleet's portfolio (auto.wip, L0, L1) and the optional decision model, read from and saved to the one config file through GET and POST
 // /api/config. Model fields offer each agent CLI's live model list (GET /api/models, Refresh asks the CLIs again) and still
 // take any id typed. The server holds every rule (cli/config.js): the sheet sends what was typed and shows a refusal beside
-// the section it names. The config file is the one source; the Lead is its main author: Configure with Lead closes the sheet
-// and opens the Lead Chat with the file's path in the composer (onLead), for a change said in plain words.
+// the section it names. The config file is the one source; the Lead is its main author: Configure with Lead (onLead) hands the
+// live Lead a CONFIG request through POST /api/config/handoff, closes the sheet and opens the Chat, for a change said in plain words.
 import { For, Show, createSignal, onSettled } from "solid-js";
 import { RotateCw, X } from "./icons.jsx";
 import { Input, Modal, ScrollArea, Select, cn } from "./ui.jsx";
@@ -99,7 +99,7 @@ function Form(props) {
   const reveal = () => requestAnimationFrame(() => box?.querySelector("[data-settings-error]")?.scrollIntoView({ block: "nearest" }));
   const leave = () => { if (dirty() && !warned()) setWarned(true); else props.onClose(); };
   // Unsaved changes warn first here too: the Lead writes the file, and this sheet's edits would be lost.
-  const askLead = () => { if (dirty() && !warned()) setWarned(true); else props.onLead?.("Update " + view().path + ": "); };
+  const askLead = () => { if (dirty() && !warned()) setWarned(true); else props.onLead?.(); };
   const save = async () => {
     if (busy() || !form()) return;
     setBusy(true); setError("");
@@ -201,7 +201,7 @@ function Form(props) {
           <div data-settings-lead-card class="flex min-w-0 items-center gap-3 rounded-xl bg-subtle py-2.5 pr-2.5 pl-3.5 max-sm:flex-col max-sm:items-stretch">
             <div class="flex min-w-0 flex-1 flex-col gap-0.5">
               <p class="text-[13px] font-[620] text-ink">Say it in plain words</p>
-              <p class="text-[12px] leading-snug text-ink-3">The Lead edits the config file for you and checks it; this sheet shows what it holds.</p>
+              <p class="text-[12px] leading-snug text-ink-3">The Lead reads every option from loomr itself, shows you where you stand and applies what you ask; this sheet shows what the file holds.</p>
             </div>
             <button type="button" data-settings-lead class="confirm ml-0! shrink-0" onClick={askLead}>Configure with Lead</button>
           </div>
@@ -279,5 +279,5 @@ function Form(props) {
 
 // Esc, the scrim, \u00d7 and Close leave at once when nothing changed; with unsaved changes the first one warns, the second discards.
 // theme: the theme toggle, on a phone only (its top bar gives the toggle's place to Settings).
-// onLead(text): Configure with Lead, the text to start the Lead's composer with.
+// onLead(): Configure with Lead.
 export const SettingsSheet = (props) => <Show when={props.open}><Form onClose={props.onClose} onSaved={props.onSaved} onLead={props.onLead} theme={props.theme} /></Show>;

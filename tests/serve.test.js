@@ -3,7 +3,8 @@ import { chmodSync, mkdtempSync, mkdirSync, existsSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { run, readEvents, reduceThreads, foldThreads } from "../cli/feed.js";
-import { serve, handler, hostOk, state, terminalsView } from "../cli/serve.js";
+import { serve, handler, hostOk, state, terminalsView, configHandoffText } from "../cli/serve.js";
+import { setRole } from "../cli/guard.js";
 import { chatHub, spawnAgent } from "../cli/chat.js";
 import { deliverableGroups, quoteTextFor, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, compactRow, isCompactGroup, withLive } from "../mods/spec01-panel/panel.js";
 import { mergeQuoteText } from "../mods/loomr-flockbook/pure.js";
@@ -969,4 +970,63 @@ test("POST /api/reply: the row carries a pinned head, and an answer naming it ap
   const r = await post({ thread: "B1", text: "A", expected_event_id: row.blocked_event_id, expected_head: row.blocked_head });
   expect(r.status).toBe(200);
   expect((await readEvents(file)).at(-1)).toMatchObject({ approval_of: row.blocked_event_id, approved_head: "1234567abc" });
+});
+
+// Configure with Lead: POST /api/config/handoff hands a live Lead the <loomr> CONFIG: request, found at the time of the click
+// (the terminal the page names, the repo's Lead, any guarded Lead, the repo's web Chat), and is never an error when none takes it.
+function handoffRig({ terminals = [], sendFails = false, chat = { watch: () => {}, close: async () => {} } } = {}) {
+  const home = mkdtempSync(join(tmpdir(), "serve-handoff-")), file = join(home, "feed-v2.jsonl"), path = join(home, "config.json"), sends = [];
+  const exec = async (cmd) => {
+    if (cmd[0] === "hc" && cmd[1] === "ls") return { code: 0, stdout: JSON.stringify({ terminals }), stderr: "" };
+    if (cmd[0] === "hc" && cmd[1] === "send") { if (sendFails) return { code: 1, stdout: "", stderr: "herdr-core is not running" }; sends.push([cmd[2], cmd[3]]); }
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const h = handler({ env: { FEED_FILE: file, LOOMR_CONFIG: path, HOME: home, PATH: "" }, exec, chat });
+  const call = async (body, { method = "POST", headers = {} } = {}) => {
+    const r = await h(new Request("http://127.0.0.1:4200/api/config/handoff", { method, headers: { host: "127.0.0.1:4200", "content-type": "application/json", ...headers }, body: method === "POST" ? JSON.stringify(body) : undefined }));
+    return [r.status, await r.json()];
+  };
+  return { file, path, sends, call };
+}
+const liveAgent = (address, cwd, agent = "claude") => ({ address, state: "live", agent, cwd });
+
+test("POST /api/config/handoff delivers <loomr> CONFIG: to the live Lead it finds now: the named terminal, else the repo's Lead, else any guarded Lead", async () => {
+  const r = handoffRig({ terminals: [liveAgent("t5", "/w/alpha"), liveAgent("t6", "/w/alpha"), liveAgent("t7", "/w/gamma", "agy"), liveAgent("t8", "/w/alpha", "zsh")] });
+  setRole(r.file, "S-guard", true, { terminal: "t7", agent: "agy", repo: "gamma" });
+  const text = configHandoffText(r.path);
+  expect(text.split("\n")[0]).toStartWith("<loomr> CONFIG:");
+  for (const s of ["loomr config --schema", "loomr config apply", "Config file: " + r.path]) expect(text).toContain(s);
+  const cases = [
+    [{ repo: "alpha" }, { terminal: "t5", repo: "alpha", mode: "repo_lead" }],
+    [{ repo: "alpha", terminal: "t6" }, { terminal: "t6", repo: "alpha", mode: "terminal" }],
+    [{ repo: "alpha", terminal: "hc:t6" }, { terminal: "t6", repo: "alpha", mode: "terminal" }],
+    [{ repo: "alpha", terminal: "t9" }, { terminal: "t5", repo: "alpha", mode: "repo_lead" }],
+    [{ repo: "beta" }, { terminal: "t7", repo: "gamma", mode: "any_lead" }],
+    [{}, { terminal: "t7", repo: "gamma", mode: "any_lead" }],
+  ];
+  for (const [body, delivered] of cases) {
+    const before = r.sends.length;
+    expect([body, ...(await r.call(body))]).toEqual([body, 200, { ok: true, delivered, path: r.path }]);
+    expect(r.sends.slice(before)).toEqual([[delivered.terminal, text]]);
+  }
+  for (const [body, opts, status] of [[{ repo: "../x" }, {}, 400], [{ terminal: 5 }, {}, 400], [{ terminal: "a b" }, {}, 400], [null, { method: "GET" }, 405],
+    [{}, { headers: { origin: "http://evil.example" } }, 403], [{}, { headers: { "content-type": "text/plain" } }, 415]]) expect([body, (await r.call(body, opts))[0]]).toEqual([body, status]);
+  expect(r.sends.length).toBe(cases.length);
+});
+
+test("POST /api/config/handoff falls back to the repo's web Chat, and with no Lead and no Chat (or a failed send) answers delivered: null with a reason, never a 500", async () => {
+  const gone = [{ address: "t3", state: "finished", agent: "claude", cwd: "/w/alpha" }, liveAgent("t4", "/w/alpha", "zsh")];
+  const none = handoffRig({ terminals: gone });
+  expect(await none.call({ repo: "alpha" })).toEqual([200, { ok: true, delivered: null, path: none.path, reason: "no live Lead, and no web Chat for alpha" }]);
+  expect(await none.call({})).toEqual([200, { ok: true, delivered: null, path: none.path, reason: "no live Lead, and no project picked" }]);
+  expect(none.sends).toEqual([]);
+  const got = [], chatty = handoffRig({ terminals: gone, chat: { watch: () => {}, close: async () => {}, send: async (repo, text) => { got.push([repo, text]); } } });
+  expect(await chatty.call({ repo: "alpha" })).toEqual([200, { ok: true, delivered: { terminal: null, repo: "alpha", mode: "chat" }, path: chatty.path }]);
+  expect(got).toEqual([["alpha", configHandoffText(chatty.path)]]);
+  expect((await chatty.call({}))[1].delivered).toBe(null);
+  const broken = handoffRig({ chat: { watch: () => {}, close: async () => {}, send: async () => { throw new Error("claude is not on PATH"); } } });
+  expect(await broken.call({ repo: "alpha" })).toEqual([200, { ok: true, delivered: null, path: broken.path, reason: "the web Chat of alpha did not start: claude is not on PATH" }]);
+  const down = handoffRig({ terminals: [liveAgent("t5", "/w/alpha")], sendFails: true });
+  const [code, body] = await down.call({ repo: "alpha" });
+  expect([code, body.ok, body.delivered, body.reason]).toEqual([200, true, null, expect.stringMatching(/^the send to Lead t5 failed: /)]);
 });
