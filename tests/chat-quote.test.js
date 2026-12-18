@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { extractAnchor, formatQuotePayload, hhmm, messageQuote, selectionQuote, truncate } from "../web/src/quote.js";
-import { orchNames, sharedKind } from "../web/src/orch.js";
+import { orchNames, pendingOf, settled, sharedKind, splitDeltaDigest } from "../web/src/orch.js";
 
 const at = (h, m) => new Date(2026, 11, 11, h, m, 30).getTime();
 
@@ -84,4 +84,23 @@ test("orchNames: a plain session never reads Lead: its explicit name, else Sessi
   const mixed = [{ terminal: "t2rb", agent: "antigravity", orch: true }, { terminal: "t2qk", agent: "antigravity", name: "t2qk", orch: false }, { terminal: "t2vy", agent: "claude-code", name: "nightly-1211", orch: false }, { terminal: "t2x", agent: "antigravity" }];
   expect(orchNames(mixed)).toEqual({ t2rb: "Lead · agy", t2qk: "Session · agy #1", t2vy: "nightly-1211", t2x: "Session · agy #2" });
   expect([sharedKind(mixed), sharedKind(mixed.slice(0, 1)), sharedKind(mixed.slice(1))]).toEqual([null, "Lead", "Session"]);
+});
+
+test("splitDeltaDigest takes the single bracketed first line off the body: one item, many, the overflow", () => {
+  expect(splitDeltaDigest("[since last turn: t1 shipped 6a8ba32]\nhello")).toEqual({ digestLine: "[since last turn: t1 shipped 6a8ba32]", items: ["t1 shipped 6a8ba32"], body: "hello" });
+  expect(splitDeltaDigest("[since last turn: t1 shipped 6a8ba32 · t2 verified abc1234]\nhello").items).toEqual(["t1 shipped 6a8ba32", "t2 verified abc1234"]);
+  expect(splitDeltaDigest("[since last turn: t1 shipped a · t2 shipped b · t3 shipped c · +4 more (loomr ls)]\ngo").items).toEqual(["t1 shipped a", "t2 shipped b", "t3 shipped c", "+4 more (loomr ls)"]);
+});
+
+test("splitDeltaDigest leaves plain text alone and keeps a multiline body whole", () => {
+  for (const text of ["hello", "[since last turn: t1 shipped a] same line", "hi\n[since last turn: t1 shipped a]\n", "[since last turn: broken\nacross]\nx", ""])
+    expect(splitDeltaDigest(text)).toEqual({ digestLine: null, items: [], body: text });
+  expect(splitDeltaDigest("[since last turn: t1 shipped a]\nfirst\n\n  second [x]\n").body).toBe("first\n\n  second [x]\n");
+});
+
+test("a send settles on an echo that carries a Delta Digest, not on an older one", () => {
+  const echo = (id) => ({ id, k: "user", text: "[since last turn: t1 shipped a]\nstatus?" });
+  const p = pendingOf([echo("u1")], "status?");
+  expect(settled(p, [echo("u1")])).toBe(false);
+  expect(settled(p, [echo("u1"), echo("u2")])).toBe(true);
 });

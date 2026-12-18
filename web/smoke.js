@@ -2926,6 +2926,37 @@ scenes.sends = async () => {
     if (await ime(box)) throw new Error("the reply box let an IME Enter through (keydown not cancelled)");
     if ((await box.inputValue()) !== "选字中") throw new Error("the reply box lost its text on an IME Enter");
   });
+  await step("a turn's Delta Digest folds into a muted line above the bubble, the raw prefix stays out, a click expands it", async () => {
+    const pane = page.locator('section[aria-label="Lead chat"]'), text = "digest check, what is next?";
+    let letGo;
+    const held = new Promise((r) => (letGo = r));
+    await page.route("**/api/orch/send", async (route) => {
+      await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, synced: [{ thread: "t1", kind: "shipped", summary: "", sha: "6a8ba32c0ffee" }] }) });
+      await held;
+    });
+    await page.getByLabel("Ask Lead").fill(text);
+    await page.getByLabel("Ask Lead").press("Enter");
+    const row = pane.locator('[data-row="user"]').filter({ hasText: text }), toggle = row.getByRole("button", { name: "Synced 1 background update" });
+    await toggle.waitFor(); // before the echo: from the send's answer
+    ORCH_ROWS.t1.push({ id: "u-digest", k: "user", text: "[since last turn: t1 shipped 6a8ba32 · t2 verified abc1234]\n" + text, ts: 90 });
+    const two = row.getByRole("button", { name: "Synced 2 background updates" });
+    await two.waitFor();
+    await row.and(pane.locator(":not([data-pending])")).waitFor();
+    same(await row.count(), 1, "bubbles once the prefixed echo lands");
+    same(await row.locator("[data-quotable]").innerText(), text, "the bubble text");
+    same(await two.getAttribute("aria-expanded"), "false", "collapsed by default");
+    same(await row.locator("[data-synced-detail]").count(), 0, "items while collapsed");
+    const above = await row.evaluate((r) => r.querySelector("[data-synced]").getBoundingClientRect().bottom <= r.querySelector("[data-quotable]").getBoundingClientRect().top);
+    if (!above) throw new Error("the disclosure is not above the bubble");
+    await two.click();
+    same(await row.locator("[data-synced-detail] li").allInnerTexts(), ["t1 shipped 6a8ba32", "t2 verified abc1234"], "expanded items");
+    if ((await pane.innerText()).includes("since last turn")) throw new Error("the raw prefix shows in the chat");
+    same(await two.locator("span").evaluate((e) => e.scrollWidth > e.clientWidth), false, "the summary is cut off");
+    await assertInkOnly(page, "with the digest open");
+    await page.screenshot({ path: join(out, "sends-digest.png") });
+    letGo();
+    await page.unroute("**/api/orch/send");
+  });
   await page.context().close();
   const clocked = await open({ viewport: { width: 1440, height: 900 }, colorScheme: "light", before: (p) => p.clock.install() });
   await step("a Lead send the feed never echoes turns failed after PENDING_TTL_MS: Not confirmed, with Retry that delivers it", async () => {

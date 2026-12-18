@@ -448,9 +448,9 @@ export function createOrch(repo, terms) {
   const mark = (id, p) => patch((o) => ({ pending: o.pending.map((x) => (x.id === id ? { ...x, ...p } : x)) }));
   const fire = async (p) => {
     try {
-      await api("/api/orch/send", { terminal: p.terminal, text: p.raw, ...(p.files?.length ? { files: p.files.map((f) => f.path) } : {}) });
+      const { synced } = await api("/api/orch/send", { terminal: p.terminal, text: p.raw, ...(p.files?.length ? { files: p.files.map((f) => f.path) } : {}) });
       // The echo's clock starts once hc took the text, not when the send began.
-      if (terminal() === p.terminal) mark(p.id, { at: Date.now() });
+      if (terminal() === p.terminal) mark(p.id, { at: Date.now(), synced });
       etag = null; pull(p.terminal, true); setTimeout(() => pull(p.terminal, true), 900);
     } catch (err) { if (terminal() === p.terminal) mark(p.id, { failed: true, error: err.message }); }
   };

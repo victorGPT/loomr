@@ -6,7 +6,7 @@ import { CopyButton } from "./copy.jsx";
 import { ChatPending } from "./work.jsx";
 import { LED_COLOR, leadState } from "../../mods/spec01-panel/panel.js";
 import { mergeQuoteText } from "../../mods/loomr-flockbook/pure.js";
-import { ATTACH_MAX, PICS_SHOWN, attachError, bareName, chatMode, composing, imageCount, imagesLabel, orchAgent, orchKind, orchNames, orchNote, orchStale, picsOf, quietDetail, quietText, sharedKind, withPending, withoutPaths } from "./orch.js";
+import { ATTACH_MAX, PICS_SHOWN, attachError, bareName, chatMode, composing, imageCount, imagesLabel, orchAgent, orchKind, orchNames, orchNote, orchStale, picsOf, quietDetail, quietText, sharedKind, splitDeltaDigest, withPending, withoutPaths } from "./orch.js";
 import { createPrompts, loadSkills, uploadImage } from "./data.js";
 import { appendPrompt, applySlashCompletion, expandPrompt, fuzzyMatchSkills, promptItem, slashToken } from "./slash.js";
 import { PinnedPrompts, PromptsIcon, PromptsManager } from "./prompts.jsx";
@@ -314,20 +314,44 @@ function Quiet(props) {
   );
 }
 
+// The background updates a turn carried to the Lead (its Delta Digest): one muted line, folded until clicked. The wire
+// lists three and "+N more" past the cap, so the count reads through it.
+function Synced(props) {
+  const [open, setOpen] = createSignal(false);
+  const count = () => props.items.reduce((n, l) => n + Number(/^\+(\d+) more/.exec(l)?.[1] ?? 1), 0);
+  return (
+    <div data-synced class="flex max-w-[82%] min-w-0 flex-col items-end gap-0.5">
+      <button type="button" aria-expanded={open() ? "true" : "false"} onClick={() => setOpen(!open())}
+        class="inline-flex h-6 max-w-full min-w-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-lg pl-1.5 text-[12px] text-ink-3 transition-colors hover:bg-soft hover:text-ink">
+        <ChevronRight class={cn("size-3 shrink-0 text-ink-4 transition-transform", open() && "rotate-90")} /><span class="min-w-0 truncate">Synced {count()} background update{count() === 1 ? "" : "s"}</span>
+      </button>
+      <Show when={open()}>
+        <ul data-synced-detail class="flex max-w-full min-w-0 flex-col items-end gap-0.5 text-[12px] leading-relaxed text-ink-3">
+          <For each={props.items}>{(l) => <li class="max-w-full min-w-0 break-words [overflow-wrap:anywhere]">{l}</li>}</For>
+        </ul>
+      </Show>
+    </div>
+  );
+}
+
 // The human's turn: its pictures right-aligned above the bubble (no bubble for a pictures-only send); the paths of
 // uploaded pictures it names are left out of the text, they show as the pictures. A send still on its way shows at once,
 // faded; one that failed stays, with Retry and ×: "Not delivered" when the server said so, "Not confirmed" when the feed never
 // echoed it (it may be in the agent's box).
 function Human(props) {
+  const turn = createMemo(() => splitDeltaDigest(props.text));
+  // What the turn carried: the echoed row's digest line, or, before the echo, what the send answered with.
+  const items = () => (turn().items.length ? turn().items : (props.synced ?? []).map((u) => [u.thread, u.kind, u.sha?.slice(0, 7)].filter(Boolean).join(" ")));
   const shown = createMemo(() => {
-    const pics = props.row ? picsOf(props.row) : [];
-    return pics.some((p) => p.paste) ? withoutPaths(props.text, pics.filter((p) => p.paste).map((p) => p.file)) : props.text;
+    const pics = props.row ? picsOf(props.row) : [], body = turn().body;
+    return pics.some((p) => p.paste) ? withoutPaths(body, pics.filter((p) => p.paste).map((p) => p.file)) : body;
   });
   const quotable = () => Boolean(props.onQuote && !props.pending);
   return (
     <div data-row="user" data-pending={props.pending ? "true" : undefined} data-failed={props.failed ? "true" : undefined}
       class={cn("group/msg relative flex min-w-0 flex-col items-end gap-1.5 transition-opacity duration-300", props.pending && !props.failed && "opacity-70", props.pending && "animate-in fade-in-0 slide-in-from-bottom-1 duration-200")}>
       <Show when={props.row}><RowPics row={props.row} onOpen={props.onOpen} align="end" class="flex max-w-[82%] min-w-0 justify-end" /></Show>
+      <Show when={items().length}><Synced items={items()} /></Show>
       <Show when={shown()}>
         <div data-quotable={quotable() ? "" : undefined} class={cn("max-w-[82%] min-w-0 rounded-[18px_18px_6px_18px] bg-bubble px-[15px] py-[9px] text-[14px] leading-[1.6] text-ink whitespace-pre-wrap break-words [overflow-wrap:anywhere]", props.failed && "shadow-[inset_0_0_0_1.25px_var(--hair-2)]")}>{shown()}</div>
       </Show>
@@ -515,7 +539,7 @@ function OrchRow(props) {
   return (
     <Switch fallback={<Show when={r().text}><div data-row={r().k} class="text-[12px] text-ink-3 break-words">{r().text}</div></Show>}>
       <Match when={r().k === "user"}>
-        <Human text={r().text} pending={r().pending} failed={r().failed} unconfirmed={r().unconfirmed} error={r().error} row={r()} onOpen={props.onOpen} qid={r().id}
+        <Human text={r().text} pending={r().pending} failed={r().failed} unconfirmed={r().unconfirmed} error={r().error} synced={r().synced} row={r()} onOpen={props.onOpen} qid={r().id}
           onQuote={(shown) => props.onQuote(messageQuote(shown, r().ts, imageCount(r())))} onRetry={() => props.onRetry(r().id)} onDiscard={() => props.onDiscard(r().id)} />
       </Match>
       <Match when={r().k === "assistant"}>

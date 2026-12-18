@@ -49,7 +49,13 @@ export const quietDetail = (q) => [
 ].filter(Boolean);
 
 const norm = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
-const userIds = (rows, text) => rows.filter((r) => r.k === "user" && norm(r.text) === text).map((r) => r.id);
+
+// The Delta Digest the server piggybacks on a turn: one bracketed first line, apart from what the human typed.
+export const splitDeltaDigest = (text) => {
+  const s = String(text ?? ""), m = /^\[since last turn: ([^\n]*)\]\n/.exec(s);
+  return m ? { digestLine: m[0].slice(0, -1), items: m[1].split(" · "), body: s.slice(m[0].length) } : { digestLine: null, items: [], body: s };
+};
+const userIds = (rows, text) => rows.filter((r) => r.k === "user" && norm(splitDeltaDigest(r.text).body) === text).map((r) => r.id);
 
 // An optimistic send: remembered with the ids of identical user rows already in the feed, so only a new one settles it.
 // With pictures (`files`: the uploads, {path, url}) the echo's text is the agent's (paths, "[Image #1]"), so any new user row settles it.
@@ -74,7 +80,7 @@ export const prunePending = (pending, rows, now = Date.now()) => {
   return changed ? out : pending;
 };
 // Feed rows, then the sends the lead has not echoed yet as soft user bubbles.
-export const withPending = (rows, pending) => [...rows, ...pending.map((p) => ({ id: p.id, k: "user", text: p.text, pending: true, ...(p.failed ? { failed: true, error: p.error ?? "", ...(p.unconfirmed ? { unconfirmed: true } : {}) } : {}), ...(p.files?.length ? { pics: p.files.map((f) => ({ url: f.url, view: f.url, file: f.path, paste: true })) } : {}) }))];
+export const withPending = (rows, pending) => [...rows, ...pending.map((p) => ({ id: p.id, k: "user", text: p.text, pending: true, ...(p.synced?.length ? { synced: p.synced } : {}), ...(p.failed ? { failed: true, error: p.error ?? "", ...(p.unconfirmed ? { unconfirmed: true } : {}) } : {}), ...(p.files?.length ? { pics: p.files.map((f) => ({ url: f.url, view: f.url, file: f.path, paste: true })) } : {}) }))];
 
 // An Enter that only ends an IME composition (a Chinese or Japanese candidate picked) must not send. Safari reports that
 // Enter after compositionend, with isComposing false but keyCode 229, so both are checked.
