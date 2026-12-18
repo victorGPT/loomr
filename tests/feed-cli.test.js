@@ -1590,8 +1590,8 @@ test("firstPrompt: every launched worker gets the body of skills/loomr/SKILL.md,
   expect(p).toStartWith(WORKER_PROTOCOL + "\n");
   const lines = p.slice(WORKER_PROTOCOL.length + 1).split("\n");
   expect(lines[0]).toBe("You are the worker for thread T. Note: x");
-  expect(lines[1]).toStartWith("Run loomr show T first:");
-  expect(lines[1]).toContain("harness-friction --tool");
+  expect(lines[1]).toBe('Run loomr show T first. Non-blocking environment or tool fault: log it with harness-friction --tool <name> "<symptom>" and keep going.');
+  expect(p.slice(WORKER_PROTOCOL.length)).not.toContain("loomr reply"); // the protocol already carries the CLI syntax
   expect(p.split("\n").filter((l) => l.startsWith("> You own the implementation")).length).toBe(1); // the axis comes once, from the skill
   expect(p).toEndWith("Related threads (loomr show <ID> as needed):\n- [parent] P: Parent\nDead ends (do NOT retry these failed paths):\n- tried X");
 });
