@@ -461,7 +461,7 @@ export function compactThread(t, list = [], hit = null) {
   return present({
     thread: t.thread, title: t.title, repo: t.repo, status: t.status, terminal: t.terminal, updated: t.updated, event_count: list.length || t.events || 0,
     needs: t.needs, needs_open: t.needs_open, verified: isVerified(t) || null, verify: isVerified(t) && t.verify ? { ts: t.verify.ts, exit: t.verify.exit } : null,
-    blocked_kind: t.blocked_kind, blocked_at: t.blocked_at, blocked_options: t.blocked_options, ask: ask && present({ id: ask.id, body: ask.body, body_ref: refOf(ask) }),
+    blocked_kind: t.blocked_kind, blocked_at: t.blocked_at, blocked_options: t.blocked_options, blocked_event_id: t.blocked_event_id, blocked_head: t.blocked_head, ask: ask && present({ id: ask.id, body: ask.body, body_ref: refOf(ask) }),
     artifacts: artifactsOf(t, list).filter((a) => a.url !== shown).slice(0, 2).map((a) => present({ url: a.url, label: a.label || null })), past_worker: t.terminal ? null : pastWorker(t, null, list), latest, hit: compactEvent(hit),
   });
 }

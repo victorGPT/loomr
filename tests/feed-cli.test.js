@@ -1621,3 +1621,58 @@ test("post rejects a stray positional (a thread id missing its --thread) with ex
   const ok = await feed(file, ["post", "--repo", "r", "--title", "t", "--thread", "MY-THREAD"]);
   expect([ok.code, ok.out.trim().split(" ")[2]]).toEqual([0, "MY-THREAD"]);
 });
+
+
+test("versioned approval: a blocked pins its head, a human reply approves that one question and head, and a newer question voids it", async () => {
+  const file = tempFile();
+  await seed(file);
+  await feed(file, ["reply", "C", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "aaaaaaa1111", "built"], { author: "w1", terminal: "t9" });
+  // awaiting_approval with no --head asks about the evidence head; --head names another; needs_input pins nothing by default.
+  const ask = await feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "Ship", "--option", "Wait", "ship it?"], { author: "w1", terminal: "t9" });
+  expect(ask.code).toBe(0);
+  const snap = async () => reduceThreads(await readEvents(file)).find((t) => t.thread === "C");
+  expect(await snap()).toMatchObject({ blocked_event_id: idOf(ask), blocked_head: "aaaaaaa1111", approval: null });
+  expect((await readEvents(file)).at(-1)).toMatchObject({ kind: "blocked", blocked_head: "aaaaaaa1111" });
+  expect((await readEvents(file)).at(-1).evidence).toBeNull();
+
+  // A stale pin writes nothing and exits 2: another event id, another head.
+  const before = lines(file).length;
+  for (const pin of [["--for-event", "enot"], ["--for-head", "bbbbbbb2222"]]) {
+    const r = await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", ...pin, "Ship"]);
+    expect(r.code).toBe(2);
+    expect(r.err).toStartWith("approval stale: C ");
+  }
+  expect(lines(file).length).toBe(before);
+  expect((await feed(file, ["reply", "C", "--kind", "progress", "--for-event", idOf(ask), "x"])).err).toContain("--for-event and --for-head go with --kind reply --role human only");
+
+  const ok = await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", "--for-event", idOf(ask), "--for-head", "aaaaaaa", "Ship"], { author: "victor", terminal: null });
+  expect(ok.code).toBe(0);
+  expect((await readEvents(file)).at(-1)).toMatchObject({ kind: "reply", role: "human", approval_of: idOf(ask), approved_head: "aaaaaaa1111" });
+  const approved = await snap();
+  expect(approved).toMatchObject({ blocked_kind: null, blocked_event_id: null, blocked_head: null, approval: { event_id: idOf(ask), head: "aaaaaaa1111", reply_id: idOf(ok), author: "victor" } });
+  expect((await feed(file, ["show", "C"])).out).toContain("approves " + idOf(ask) + "@aaaaaaa");
+  // The same answer again names a question that is gone.
+  expect((await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", "--for-event", idOf(ask), "Ship"])).err).toBe("approval stale: C asks nothing now, not " + idOf(ask));
+
+  // A newer question voids the approval until a human answers it; --head pins it explicitly.
+  const again = await feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--head", "ccccccc3333", "and now?"], { author: "w1", terminal: "t9" });
+  expect(await snap()).toMatchObject({ blocked_event_id: idOf(again), blocked_head: "ccccccc3333", approval: null });
+  expect((await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", "--for-event", idOf(ask), "Ship"])).err).toBe("approval stale: C now asks " + idOf(again) + ", not " + idOf(ask));
+  // A needs_input question is answered, not approved: no stamp, no approval.
+  await feed(file, ["reply", "C", "--kind", "decision", "go on"]);
+  const q = await feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", "needs_input", "which file?"], { author: "w1", terminal: "t9" });
+  expect(await snap()).toMatchObject({ blocked_event_id: idOf(q), blocked_head: null });
+  await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", "--for-event", idOf(q), "a.js"]);
+  const answer = (await readEvents(file)).at(-1);
+  expect([answer.approval_of, answer.approved_head, (await snap()).approval]).toEqual([undefined, undefined, null]);
+});
+
+test("versioned approval keys are checked: blocked_head on a blocked only, approval_of on a human reply only, approved_head beside it", () => {
+  const base = { repo: "r", author: "a", thread: "T" };
+  expect(() => makeEvent({ ...base, role: "worker", kind: "progress", blocked_head: "abc1234" })).toThrow("blocked_head is a non-empty string, on blocked events only");
+  expect(() => makeEvent({ ...base, role: "worker", kind: "reply", approval_of: "e1" })).toThrow("approval_of is a non-empty string, on a human reply only");
+  expect(() => makeEvent({ ...base, role: "human", kind: "reply", approved_head: "abc1234" })).toThrow("approved_head is a non-empty string, next to approval_of only");
+  expect(makeEvent({ ...base, role: "human", kind: "reply", body: "ok", approval_of: "e1", approved_head: "abc1234" })).toMatchObject({ approval_of: "e1", approved_head: "abc1234" });
+  // An old log line without the keys folds as before.
+  expect(reduceThreads([makeEvent({ ...base, role: "worker", kind: "blocked", blocked_kind: "needs_input", body: "?" })])[0]).toMatchObject({ blocked_kind: "needs_input", blocked_head: null, approval: null });
+});

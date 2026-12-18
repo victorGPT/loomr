@@ -212,17 +212,21 @@ export default function App() {
       catch (err) { notify(false, "Expand failed " + id + " · " + err.message); }
     },
     send: (thread, text) => deliver(thread, "/api/reply", { thread, text }, replied(thread)),
-    // An Inbox answer (an option or a custom reply): the card leaves at once; a failed send brings it back with a toast.
-    async answer(thread, text) {
+    // An Inbox answer (an option or a custom reply): the card leaves at once; a failed send brings it back with a toast. The
+    // answer names the question it saw (its blocked event and head): if the thread asks something else by now, serve refuses it
+    // (409 stale) and the reload shows the new question.
+    async answer(t, text) {
+      const thread = t.thread;
       text = String(text ?? "").trim();
       if (!text || held(thread)) return false;
       hold(thread, true);
       setAnswered((m) => new Map(m).set(thread, Date.now()));
-      try { notify(true, replied(thread)(await api("/api/reply", { thread, text }))); return true; }
+      const pin = { ...(t.blocked_event_id ? { expected_event_id: t.blocked_event_id } : {}), ...(t.blocked_head ? { expected_head: t.blocked_head } : {}) };
+      try { notify(true, replied(thread)(await api("/api/reply", { thread, text, ...pin }))); return true; }
       catch (err) {
         if (err.sent) { notify(false, unlogged(err)); return true; }
         setAnswered((m) => { const n = new Map(m); n.delete(thread); return n; });
-        notify(false, failed(thread, err));
+        notify(false, err.stale ? "Not sent → " + thread + " · the question changed, here is the new one (" + err.message + ")" : failed(thread, err));
         return false;
       } finally { hold(thread, false); feed.reload(); }
     },

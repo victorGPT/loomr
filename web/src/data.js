@@ -16,7 +16,7 @@ export async function api(path, body, { keepalive = false } = {}) {
   const r = await fetch(path, body === undefined ? undefined : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), keepalive });
   const j = await r.json().catch(() => ({ ok: false, error: "HTTP " + r.status }));
   // step: which step failed; kind: why a send was refused (runtime.js SEND_NOTE); sent: the terminal the text reached even so.
-  if (!r.ok || j.ok === false) throw Object.assign(new Error(j.error || "HTTP " + r.status), { step: j.step, kind: j.kind ?? null, sent: j.sent ?? null });
+  if (!r.ok || j.ok === false) throw Object.assign(new Error(j.error || "HTTP " + r.status), { step: j.step, kind: j.kind ?? null, sent: j.sent ?? null, stale: j.stale === true });
   return j;
 }
 

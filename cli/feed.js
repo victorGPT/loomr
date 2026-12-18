@@ -17,7 +17,9 @@ export const FIELDS = ["id", "ts", "thread", "parent_thread", "needs", "repo", "
 // Optional keys: present only on the events that carry them. dead_ends: failed paths, on replies. The rest belong to autonomous
 // delivery (cli/reconciler.js folds them): tier and owns on an intent; attempt (which try of the goal) on the events about
 // one, with its branch on the dispatch and the refusing gate on its attempt_fail; proof, what cli/kernel.js vouched for.
-export const OPTIONAL_FIELDS = ["dead_ends", "tier", "owns", "attempt", "branch", "gate", "proof"], AUTO_TIERS = ["L0", "L1", "L2"];
+// Versioned approval: blocked_head, the commit a blocked question is about; approval_of and approved_head, on a human reply, the
+// blocked event it answered and that event's head. An approval binds to that one snapshot: a newer question or head voids it.
+export const OPTIONAL_FIELDS = ["dead_ends", "tier", "owns", "attempt", "branch", "gate", "proof", "blocked_head", "approval_of", "approved_head"], AUTO_TIERS = ["L0", "L1", "L2"];
 export const INLINE_BYTES = 1024, BRIEF_BYTES = 3072, SHOW_TAIL = 3, IDLE_MS = 3600e3;
 export const BRIEF_HINT = "L1: loomr show <T> --since <cursor> · L2: loomr body <event_id>";
 export const DEFAULT_FILE = process.env.HOME + "/loomr/.state/feed-v2.jsonl";
@@ -34,6 +36,8 @@ const SHA64 = /^[0-9a-f]{64}$/, LINK = /https?:\/\/[^\s"'<>()[\]{}\uff0c\u3002\u
 const dirname = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
 
 export class Exit extends Error { constructor(code, message, usage = false) { super(message); this.exit = code; this.usage = usage; } }
+// A human answer named a question, or a head, the thread no longer asks about: nothing is written.
+export class Stale extends Exit { constructor(message) { super(2, message); this.stale = true; } }
 const fail = (m) => { throw new Exit(2, m); };
 const usage = (m) => { throw new Exit(2, m, true); };
 
@@ -89,6 +93,9 @@ export function checkEvent(e) {
   if (e.attempt !== undefined && !isText(e.attempt)) fail("attempt is a non-empty string when set");
   if (e.branch !== undefined && (e.kind !== "dispatch" || !isText(e.branch))) fail("branch is a non-empty string, on dispatch events only");
   if (e.gate !== undefined && (e.kind !== "attempt_fail" || !isText(e.gate))) fail("gate is a non-empty string, on attempt_fail events only");
+  if (e.blocked_head !== undefined && (e.kind !== "blocked" || !isText(e.blocked_head))) fail("blocked_head is a non-empty string, on blocked events only");
+  if (e.approval_of !== undefined && (e.kind !== "reply" || e.role !== "human" || !isText(e.approval_of))) fail("approval_of is a non-empty string, on a human reply only");
+  if (e.approved_head !== undefined && (e.approval_of === undefined || !isText(e.approved_head))) fail("approved_head is a non-empty string, next to approval_of only");
   if ((e.kind === "proof") !== (e.proof !== undefined) || (e.proof !== undefined && (!isObj(e.proof) || !isText(e.proof.branch) || !isText(e.proof.head) || !isText(e.attempt)))) fail("proof is {branch, head, ...} with an attempt, on proof events and only there");
   if ((e.kind === "supersede") !== isText(e.successor)) fail("successor is set on supersede events and only there");
   if (e.evidence !== null) {
@@ -238,7 +245,7 @@ export function artifactOf(e) {
 const blankThread = (thread, e) => ({
   thread, status: "OPEN", repo: e.repo, title: null, parent_thread: null, needs: [], needs_open: [], children: [],
   author: e.author, created: e.ts, updated: e.ts, events: 0, terminal: null, runtime: null, worker: null, worktree: null, dispatcher_terminal: null,
-  blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_at: null, dispatched_at: null, delivered_at: null, terminal_status: null, evidence_head: null, verified: false, verify: null, retired: null, needs_retired: {}, artifacts: [], dead_ends: [],
+  blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_at: null, blocked_event_id: null, blocked_head: null, approval: null, dispatched_at: null, delivered_at: null, terminal_status: null, evidence_head: null, verified: false, verify: null, retired: null, needs_retired: {}, artifacts: [], dead_ends: [],
 });
 
 function foldOne(state, e) {
@@ -262,8 +269,12 @@ function foldOne(state, e) {
   else if (k === "reparent") t.parent_thread = e.parent_thread;
   else if (RETIRE_SET.has(k)) t.retired = { event: e.id, ts: e.ts, successor: e.successor };
   if (e.role !== "system") {
-    if (k === "blocked") { t.blocked_kind = e.blocked_kind; t.blocked_reason = e.body; t.blocked_options = e.options; t.blocked_at = e.ts; state.seq.set(t, ++state.n); }
-    else if (UNBLOCK_SET.has(k)) { t.blocked_kind = null; t.blocked_reason = null; t.blocked_options = null; }
+    // approval: the last awaiting_approval a human answered, bound to that question and its head. A newer question voids it.
+    if (k === "blocked") { Object.assign(t, { blocked_kind: e.blocked_kind, blocked_reason: e.body, blocked_options: e.options, blocked_at: e.ts, blocked_event_id: e.id, blocked_head: e.blocked_head ?? null, approval: null }); state.seq.set(t, ++state.n); }
+    else if (UNBLOCK_SET.has(k)) {
+      if (k === "reply" && e.role === "human" && t.blocked_kind === "awaiting_approval") t.approval = { event_id: t.blocked_event_id, head: t.blocked_head, reply_id: e.id, ts: e.ts, author: e.author };
+      unblock(t);
+    }
     // Delivered: the worker's latest evidence with no dispatch or human reply after it.
     if (k === "evidence" && e.role === "worker") t.delivered_at = e.ts;
     else if (k === "dispatch" || (k === "reply" && e.role === "human")) t.delivered_at = null;
@@ -274,6 +285,8 @@ function foldOne(state, e) {
     const pin = artifactOf(e); if (pin) t.artifacts = pinArtifacts([pin, ...t.artifacts]);
   }
 }
+
+const unblock = (t) => Object.assign(t, { blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_event_id: null, blocked_head: null });
 
 function finalizeFold(state) {
   const byId = new Map(), baseSnaps = [], indexById = new Map();
@@ -291,7 +304,7 @@ function finalizeFold(state) {
       }
       t.verify = hit || own.list[own.list.length - 1] || null;
       t.verified = Boolean(t.evidence_head && t.verify?.exit === 0 && sameHead(t.evidence_head, t.verify.head));
-      if (t.verified && t.blocked_kind && state.seq.get(t.verify) > state.seq.get(state.threads.get(t.thread))) { t.blocked_kind = null; t.blocked_reason = null; t.blocked_options = null; }
+      if (t.verified && t.blocked_kind && state.seq.get(t.verify) > state.seq.get(state.threads.get(t.thread))) unblock(t);
     }
     if (t.parent_thread) byId.get(t.parent_thread)?.children.push(t.thread);
   }
@@ -489,7 +502,7 @@ export function formatShow({ thread: t, events, cursor }, { since = null, now = 
   if (t.dead_ends.length) lines.push("Dead ends:", ...t.dead_ends.map((d) => "- " + (full ? oneLine(d.text) : clip(d.text, 200)) + " (" + d.author + " " + d.id + ")"));
   let cut = 0, hiddenBytes = 0;
   events.forEach((e, i) => {
-    lines.push([e.id, relTime(e.ts, now), `[${shownRole(e.role)}/${e.kind}]`, e.author + (e.terminal ? "@" + e.terminal : ""), e.blocked_kind, e.assignee && "→ " + e.assignee.worker + (e.assignee.terminal ? "@" + e.assignee.terminal : ""), e.successor && "→ " + e.successor, e.kind === "reparent" && "→ ^" + (e.parent_thread ?? "none")].filter(Boolean).join(" "));
+    lines.push([e.id, relTime(e.ts, now), `[${shownRole(e.role)}/${e.kind}]`, e.author + (e.terminal ? "@" + e.terminal : ""), e.blocked_kind, e.blocked_head && "@" + shortHead(e.blocked_head), e.approval_of && "approves " + e.approval_of + (e.approved_head ? "@" + shortHead(e.approved_head) : ""), e.assignee && "→ " + e.assignee.worker + (e.assignee.terminal ? "@" + e.assignee.terminal : ""), e.successor && "→ " + e.successor, e.kind === "reparent" && "→ ^" + (e.parent_thread ?? "none")].filter(Boolean).join(" "));
     if (e.body) {
       const kept = KEEP_KINDS.has(e.kind) || i >= events.length - SHOW_TAIL;
       const total = !full && e.body_ref ? e.body_ref.bytes : Buffer.byteLength(e.body);
@@ -522,7 +535,7 @@ const USAGE = [
   "loomr auto status [--repo <r>] [--json] | auto tick [--repo <r>] [--repo-dir <d>] [--dry-run] [--json] | auto hold <t> --reason <s> | auto resume <t> | auto pause --repo <r> [--reason <s>] | auto unpause --repo <r>   autonomous delivery of the goals posted with --auto. tick takes one step, then exits: fail an attempt whose terminal died, probe a delivered branch, deliver a proven one, prove a finished one (critical paths, OWNS, weakened tests, then the check), or launch the next ready goal. The critical paths and the check, deliver and probe commands come from .loomr/contract.json on the repo's main (loomr init writes one); without it nothing launches. status shows each goal's energy: E4 open, E3 candidate, E2 proven, E1 delivered, E0 verified. A failed goal is held until resume; an L0 goal with a dead end or a failed attempt launches next as L1; a BLOCKED thread, a pause or 2 failed ships in a row stop the whole repo, and unpause also closes that circuit. Config file section: {\"auto\": {\"wip\": 2, \"l0\": [\"claude:opus\"], \"l1\": [\"claude:opus\", \"agy\"]}}",
   "loomr init [--dir <path>] [--force] [--json]   write .loomr/contract.json for the git repo at --dir (default: here) from the stack found there: critical (paths only a human may merge), check (run in the branch's worktree before its proof), deliver (run in the main checkout, must be safe to run twice), probe (optional, run after deliver; the goal is verified only when it exits 0). deliver and probe get LOOMR_BRANCH, LOOMR_HEAD, LOOMR_THREAD and LOOMR_REPO. Review it and commit it to main, the only place it is read from; an existing one is kept unless --force",
   "loomr dispatch <t> (--worker <w> --terminal <id> --accept <t>|- | --launch --model <m> [--repo-dir <d>] [--agent claude|agy|codex|pi] [--cmd <c>]) [--runtime auto|hc|rex] [--force]",
-  "loomr reply <t> --kind progress|evidence|decision|blocked|reply [--role worker|lead|human] [--blocked-kind needs_input|awaiting_approval] [--option <a> ... [--recommend <a>]] [--cmd <c> --exit <n> --head <h> | --file <p>] [--summary <s>] [--url <u>] [--dead-end <tried X; failed because Y> ...] <text>|-   --dead-end records a failed path (not with --kind reply): show lists them all, --launch hands the worker the last 5",
+  "loomr reply <t> --kind progress|evidence|decision|blocked|reply [--role worker|lead|human] [--blocked-kind needs_input|awaiting_approval [--head <sha>]] [--option <a> ... [--recommend <a>]] [--for-event <id>] [--for-head <sha>] [--cmd <c> --exit <n> --head <h> | --file <p>] [--summary <s>] [--url <u>] [--dead-end <tried X; failed because Y> ...] <text>|-   --dead-end records a failed path (not with --kind reply): show lists them all, --launch hands the worker the last 5. A blocked's --head pins the commit it asks about (awaiting_approval: the evidence head by default); a human reply approves that one question and head, and --for-event / --for-head refuse it (exit 2) once the thread asks something else",
   "loomr verify --repo <r> --head <h> (--cmd <c> --exit <n> | --file <p>) [--summary <s>] [--retire] [--json]   a passing verify also runs the ratchet on the threads it verifies and prints one line for each that struck (--json: ratchet[])",
   "loomr ratchet <t> [--files <a,b>] [--repo-dir <d>] [--json]   2-strike detector: a dead end, 2+ evidence heads or 2+ lead rejections on the thread, or one of its changed files (--files, else its evidence head's diff in --repo-dir) fixed 3+ times in 14 days (git log of --repo-dir, and fix threads); prints the verdict and, when it strikes, a worker brief to lock the pitfall into a red-before-green test",
   "loomr withdraw|supersede|reparent <t> [--by <t>|--parent <t>|none] [<reason>|-] | retire [<t>|--all] [--dry-run] [--force] | prune [--repo <r>] [--older-than 48h] [--dry-run]",
@@ -533,7 +546,7 @@ const USAGE = [
 ].join("\n");
 
 const FLAGS = new Set(["json", "force", "help", "full", "all", "launch", "dry-run", "retire", "ready", "stale", "raw", "print-cmd", "queue", "auto"]);
-const VALUES = new Set(["repo", "filter", "since", "title", "thread", "parent", "needs", "role", "idempotency-key", "body", "worker", "terminal", "accept", "runtime", "kind", "blocked-kind", "cmd", "exit", "head", "summary", "file", "by", "repo-dir", "agent", "model", "limit", "option", "recommend", "dead-end", "session", "settings", "host", "port", "url", "older-than", "cwd", "dir", "name", "files", "tier", "owns", "reason"]);
+const VALUES = new Set(["repo", "filter", "since", "title", "thread", "parent", "needs", "role", "idempotency-key", "body", "worker", "terminal", "accept", "runtime", "kind", "blocked-kind", "cmd", "exit", "head", "summary", "file", "by", "repo-dir", "agent", "model", "limit", "option", "recommend", "dead-end", "session", "settings", "host", "port", "url", "older-than", "cwd", "dir", "name", "files", "tier", "owns", "reason", "for-event", "for-head"]);
 export function parseArgv(args) {
   const values = {}, positionals = [];
   for (let i = 0; i < args.length; i++) {
@@ -564,6 +577,13 @@ function routeReply({ kind, role, target, body, summary, blockedKind }) {
   return null;
 }
 const REPLY_KINDS = ["progress", "evidence", "decision", "blocked", "reply"];
+// Why a human answer pinned to forEvent (a blocked event id) or forHead (its head) no longer fits the thread t, or null. A thread
+// that asks nothing now is stale too: the question was answered, withdrawn or replaced.
+export function staleApproval(t, forEvent = null, forHead = null) {
+  if (forEvent && t.blocked_event_id !== forEvent) return "approval stale: " + t.thread + (t.blocked_event_id ? " now asks " + t.blocked_event_id : " asks nothing now") + ", not " + forEvent;
+  if (forHead && !sameHead(t.blocked_head, forHead)) return "approval stale: " + t.thread + " asks about " + (t.blocked_head ? shortHead(t.blocked_head) : "no head") + ", not " + shortHead(forHead);
+  return null;
+}
 const textArg = async (v, stdin) => (v === "-" ? await stdin() : v ?? null);
 const parseExit = (v) => (v === undefined ? null : /^-?\d+$/.test(v) ? Number(v) : usage("--exit must be an integer"));
 // --role orchestrator, the old name, is still taken.
@@ -887,10 +907,22 @@ export async function run(argv, deps = {}) {
   if (command === "reply") {
     if (!REPLY_KINDS.includes(v.kind)) usage("reply needs --kind " + REPLY_KINDS.join("|"));
     if ((v.kind === "blocked") !== Boolean(v["blocked-kind"])) usage("--blocked-kind goes with --kind blocked, and only there");
-    const role = pickRole("reply", v.role, "worker"), evidence = await evidenceFrom(v), options = optionsFrom(v), deadEnds = deadEndsFrom(v), body = await textArg(positionals[1], stdin);
+    const role = pickRole("reply", v.role, "worker"), pinned = v["for-event"] !== undefined || v["for-head"] !== undefined;
+    if (pinned && (v.kind !== "reply" || role !== "human")) usage("--for-event and --for-head go with --kind reply --role human only");
+    // A blocked's --head is the commit it asks about, not evidence.
+    const blocking = v.kind === "blocked", evidence = await evidenceFrom(blocking ? { ...v, head: undefined } : v), options = optionsFrom(v), deadEnds = deadEndsFrom(v), body = await textArg(positionals[1], stdin);
     if (!body) usage("reply needs a body (text or -)");
     let target = null, prevUpdated = null;
-    const written = await write((events) => { target = threadIn(events, positionals[0]); prevUpdated = target.updated; return { kind: v.kind, role, thread: target.thread, repo: target.repo, blocked_kind: v["blocked-kind"] ?? null, body, evidence, options, dead_ends: deadEnds, attempt: env.FEED_THREAD === target.thread ? env.FEED_ATTEMPT || null : null }; });
+    const written = await write((events) => {
+      target = threadIn(events, positionals[0]); prevUpdated = target.updated;
+      // Checked under the feed's lock: a question asked since the caller read the thread is never approved by its answer.
+      const stale = pinned && staleApproval(target, v["for-event"], v["for-head"]);
+      if (stale) throw new Stale(stale);
+      const approves = v.kind === "reply" && role === "human" && target.blocked_kind === "awaiting_approval";
+      return { kind: v.kind, role, thread: target.thread, repo: target.repo, blocked_kind: v["blocked-kind"] ?? null, body, evidence, options, dead_ends: deadEnds, attempt: env.FEED_THREAD === target.thread ? env.FEED_ATTEMPT || null : null,
+        blocked_head: blocking ? v.head ?? (v["blocked-kind"] === "awaiting_approval" ? target.evidence_head : null) : null,
+        approval_of: approves ? target.blocked_event_id : null, approved_head: approves ? target.blocked_head : null };
+    });
     const done = signed(evidence, written);
     const clock = !written.duplicate && target && env.FEED_THREAD === target.thread ? workerClockLine(target, now, prevUpdated) : null;
     const tail = clock ? clock + "\n" : "";

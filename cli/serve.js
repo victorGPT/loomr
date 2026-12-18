@@ -1,7 +1,7 @@
 import { basename, dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { realpathSync, statSync, watch } from "node:fs";
-import { readEvents, feedStamp, foldThreads, withStatus, sortThreads, liveCandidates, liveTerminals, fullBody, relTime, run, DEFAULT_FILE, Exit } from "./feed.js";
+import { readEvents, feedStamp, foldThreads, withStatus, sortThreads, liveCandidates, liveTerminals, fullBody, relTime, run, staleApproval, DEFAULT_FILE, Exit } from "./feed.js";
 import { discoverModels, readWebConfig, saveWebConfig } from "./config.js";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 import { flushNotifyQueue, recordRawSend, writeServePid, clearServePid } from "./notify-queue.js";
@@ -597,8 +597,13 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
         const { input, error } = await jsonPost(req); if (error) return error;
         const thread = str(input, "thread"), text = str(input, "text", true);
         if (!thread || !text) return bad(400, "reply needs JSON {thread, text} with non-empty strings");
+        // The version of the question the page showed: an answer to an older one, from a stale tab or a late click, approves nothing.
+        const pin = {};
+        for (const k of ["expected_event_id", "expected_head"]) if (input[k] != null) { if (!str(input, k)) return bad(400, k + " is a non-empty string when set"); pin[k] = input[k]; }
         const snapshots = foldThreads(await readEvents(file)), t = snapshots.find((x) => x.thread === thread && !x.retired);
         if (!t) return bad(404, "unknown or retired thread: " + thread);
+        const stale = staleApproval(t, pin.expected_event_id, pin.expected_head);
+        if (stale) return json({ ok: false, stale: true, error: stale }, 409);
         // To the worker's terminal first when it is live (a BLOCKED thread too: its worker may have exited while it waited),
         // then into the log. A terminal that is gone, found by the liveness check or by a send that says not_found, is no
         // failure: the answer still goes into the log, which is what unblocks the thread. `sent` names the terminal the text
@@ -617,8 +622,9 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
         }
         // The writer is the human in the browser, not the terminal serve was started from: a lead that runs serve still gets its copy.
         const human = { ...env, FEED_TERMINAL: "", HC_TERMINAL_ID: "", REX_BLOCK: "" };
-        try { await run(["reply", t.thread, "--kind", "reply", "--role", "human", "-"], { env: human, exec, stdin: () => text }); }
-        catch (e) { return json({ ok: false, step: "reply", sent, error: String(e?.message ?? e) }, 500); }
+        const pinArgs = [...(pin.expected_event_id ? ["--for-event", pin.expected_event_id] : []), ...(pin.expected_head ? ["--for-head", pin.expected_head] : [])];
+        try { await run(["reply", t.thread, "--kind", "reply", "--role", "human", ...pinArgs, "-"], { env: human, exec, stdin: () => text }); }
+        catch (e) { return json({ ok: false, step: "reply", sent, ...(e?.stale ? { stale: true } : {}), error: String(e?.message ?? e) }, e?.stale ? 409 : 500); }
         states.poke();
         return json({ ok: true, thread, sent });
       }

@@ -2,7 +2,7 @@ import { test, expect, afterAll, setSystemTime } from "bun:test";
 import { chmodSync, mkdtempSync, mkdirSync, existsSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { run, readEvents, reduceThreads } from "../cli/feed.js";
+import { run, readEvents, reduceThreads, foldThreads } from "../cli/feed.js";
 import { serve, handler, hostOk, state, terminalsView } from "../cli/serve.js";
 import { chatHub, spawnAgent } from "../cli/chat.js";
 import { deliverableGroups, quoteTextFor, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, compactRow, isCompactGroup, withLive } from "../mods/spec01-panel/panel.js";
@@ -901,4 +901,44 @@ test("GET /api/models: each CLI's live models, cached for a minute, asked again 
   const broken = configRig(undefined, { exec: async () => { throw new Error("boom"); } });
   const [okCode, b] = await broken.models();
   expect([okCode, b.ok, b.models.agy, b.sources.agy, b.models.codex, b.sources.codex]).toEqual([200, true, [], "agy models failed: boom", CODEX_FALLBACK, expect.stringContaining("fallback: no ")]);
+});
+
+
+test("POST /api/reply with the question's version: a match approves it, a stale event id or head is a 409 that sends and writes nothing", async () => {
+  const { base, file, hc, post } = await setup();
+  const row = (await (await fetch(base + "/api/state")).json()).threads.find((t) => t.thread === "B1");
+  const ask = (await readEvents(file)).findLast((e) => e.thread === "B1" && e.kind === "blocked");
+  expect(row.blocked_event_id).toBe(ask.id);
+  const before = (await readEvents(file)).length;
+  hc.calls.length = 0;
+  for (const pin of [{ expected_event_id: "eolder" }, { expected_event_id: ask.id, expected_head: "abcdef1" }]) {
+    const r = await post({ thread: "B1", text: "A", ...pin });
+    expect(r.status).toBe(409);
+    const j = await r.json();
+    expect(j).toMatchObject({ ok: false, stale: true });
+    expect(j.error).toStartWith("approval stale: B1 ");
+  }
+  expect((await post({ thread: "B1", text: "A", expected_event_id: 7 })).status).toBe(400);
+  expect(hc.calls.some((c) => c[1] === "send")).toBe(false);
+  expect((await readEvents(file)).length).toBe(before);
+
+  const r = await post({ thread: "B1", text: "A", expected_event_id: ask.id });
+  expect(r.status).toBe(200);
+  expect((await readEvents(file)).at(-1)).toMatchObject({ kind: "reply", role: "human", body: "A", approval_of: ask.id });
+  expect(foldThreads(await readEvents(file)).find((t) => t.thread === "B1").approval).toMatchObject({ event_id: ask.id, head: null });
+  // The tab that still shows the answered question is refused, not taken as a second approval.
+  const late = await post({ thread: "B1", text: "B", expected_event_id: ask.id });
+  expect(late.status).toBe(409);
+  expect((await late.json()).error).toBe("approval stale: B1 asks nothing now, not " + ask.id);
+});
+
+test("POST /api/reply: the row carries a pinned head, and an answer naming it approves that head", async () => {
+  const { base, file, post } = await setup();
+  const env = { FEED_FILE: file, FEED_AUTHOR: "w1", FEED_TERMINAL: "t9" };
+  await run(["reply", "B1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--head", "1234567abc", "new ask"], { env, stdin: () => "" });
+  const row = (await (await fetch(base + "/api/state")).json()).threads.find((t) => t.thread === "B1");
+  expect(row.blocked_head).toBe("1234567abc");
+  const r = await post({ thread: "B1", text: "A", expected_event_id: row.blocked_event_id, expected_head: row.blocked_head });
+  expect(r.status).toBe(200);
+  expect((await readEvents(file)).at(-1)).toMatchObject({ approval_of: row.blocked_event_id, approved_head: "1234567abc" });
 });

@@ -159,7 +159,7 @@ function SnoozeMenu(props) {
 // chat: a slide of the Chat lane. Its own attribute keeps it apart from its Inbox twin on a desk, where both are on screen.
 function PendingCard(props) {
   const ask = () => props.t.ask;
-  const answer = (text) => props.act.answer(props.t.thread, text);
+  const answer = (text) => props.act.answer(props.t, text);
   const choices = () => choicesOf(props.t);
   const pick = createPick(() => props.t.blocked_at, choices, answer);
   const [allOpts, setAllOpts] = createSignal(false);
@@ -203,6 +203,7 @@ function PendingCard(props) {
       </div>
       <div data-pending-actions class="foot mt-1">
         <Show when={props.t.terminal}><TermBadge id={props.t.terminal} prefix="@" onPeek={props.act.peek} /></Show>
+        <Show when={props.t.blocked_head}><span data-pending-head class="font-mono text-[11.5px] text-ink-3" title={"Your answer approves this commit only: " + props.t.blocked_head}>{props.t.blocked_head.slice(0, 7)}</span></Show>
         <div class="ml-auto flex shrink-0 items-center gap-0.5">
           <QuoteButton t={props.t} act={props.act} />
           <SnoozeMenu t={props.t} act={props.act} up={props.chat} />

@@ -164,6 +164,32 @@ test("a branch that moved after its proof goes back to the kernel instead of shi
   expect((await r.auto("M")).held).not.toBeNull();
 });
 
+test("an approval binds to its head: a branch proven at another commit is asked again and held, and ships once that head is approved", async () => {
+  const r = rig();
+  await r.goal("V"); await r.tick();
+  const h1 = await r.deliver("V", 1), a = (await r.auto("V")).attempts[0];
+  await r.cli(["reply", "V", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "ok to ship this?"], { FEED_THREAD: "V", FEED_ATTEMPT: a.id, FEED_AUTHOR: a.worker, FEED_TERMINAL: a.terminal });
+  expect((await r.thread("V")).blocked_head).toBe(h1);
+  expect(await r.tick()).toMatchObject({ action: "noop", reason: "blocked: V waits for an answer" });
+  await r.cli(["reply", "V", "--kind", "reply", "--role", "human", "Approve"]);
+  expect((await r.thread("V")).approval).toMatchObject({ head: h1 });
+  // The code changes after the approval: the kernel proves the new head, and the ship is refused.
+  const h2 = await r.deliver("V", 1, "src/later.js", "later\n");
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: true, proof: { head: h2 } });
+  const reason = "approval stale: branch head " + h2.slice(0, 7) + " differs from approved snapshot " + h1.slice(0, 7);
+  expect(await r.tick()).toMatchObject({ action: "stale_approval", thread: "V", reason, held: reason });
+  expect(r.ships()).toEqual([]);
+  expect(await r.thread("V")).toMatchObject({ status: "BLOCKED:awaiting_approval", blocked_head: h2, approval: null });
+  expect((await r.auto("V")).held).toMatchObject({ reason });
+  expect(await r.tick()).toMatchObject({ action: "noop" });
+  // Approving the new head and resuming earns the proof again, and then it ships.
+  await r.cli(["reply", "V", "--kind", "reply", "--role", "human", "--for-head", h2, "Approve"]);
+  await r.cli(["auto", "resume", "V"]);
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: true, proof: { head: h2 } });
+  expect(await r.tick()).toMatchObject({ action: "ship", thread: "V", ok: true });
+  expect(r.ships()).toEqual(["ship --merge wt/v-a1"]);
+});
+
 test("L2 is parked in the Inbox once its needs are met, never launched, and not parked twice", async () => {
   const r = rig();
   await r.goal("Z", "--tier", "L2");
@@ -727,4 +753,17 @@ test("loomr auto: status, tick --dry-run, hold, resume, pause and unpause", asyn
   await r.cli(["post", "--repo", "app", "--title", "plain", "--thread", "P"]);
   for (const bad of [[], ["nope"], ["hold", "B"], ["hold", "P", "--reason", "x"], ["resume"], ["pause"], ["status", "A"], ["resume", "A", "B"]]) await expect(auto(...bad)).rejects.toMatchObject({ exit: 2 });
   expect(await autoStatus({ file: r.file, repo: "none", env: r.env, exec: r.exec })).toMatchObject([{ repo: "none", goals: [], next: { action: "noop" } }]);
+});
+
+test("plan: a proof at the approved head ships, one at another head asks again, and a goal nobody approved by head ships as before", () => {
+  const ask = (head) => ev({ kind: "blocked", role: "worker", thread: "S", blocked_kind: "awaiting_approval", body: "ship?", ...(head ? { blocked_head: head } : {}) });
+  const yes = ev({ kind: "reply", role: "human", thread: "S", body: "Approve" });
+  const proven = [intent("S"), dispatch("S", "a1"), evidence("S")];
+  const ship = { action: "ship", thread: "S", attempt: "a1", proof: { branch: "wt/Sa1", head: "abcdef1" } };
+  expect(plan([...proven, ask("abcdef1"), yes, proof("S", "a1")])).toEqual(ship);
+  expect(plan([...proven, ask(null), yes, proof("S", "a1")])).toEqual(ship);
+  expect(plan([...proven, proof("S", "a1")])).toEqual(ship);
+  expect(plan([...proven, ask("1234567"), yes, proof("S", "a1")])).toEqual({ ...ship, action: "stale_approval", reason: "approval stale: branch head abcdef1 differs from approved snapshot 1234567" });
+  // A newer question voids the approval: it stops the repo until a human answers it.
+  expect(plan([...proven, ask("1234567"), yes, ask("abcdef1"), proof("S", "a1")])).toEqual({ action: "noop", reason: "blocked: S waits for an answer" });
 });

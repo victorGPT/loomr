@@ -4,7 +4,8 @@
 // Every step lowers one goal's energy (energyOf): 4 open, 3 candidate, 2 proven, 1 delivered, 0 verified. How a repo checks,
 // delivers and probes is its own .loomr/contract.json, read from its main; a repo without one gets no such step.
 // Tiers, set on the intent: L0 launches one model, L1 several at once and the first proven one wins, L2 never launches and
-// waits for a human. An L0 goal that already failed once launches as L1. A branch is delivered only with a proof from cli/kernel.js.
+// waits for a human. An L0 goal that already failed once launches as L1. A branch is delivered only with a proof from cli/kernel.js,
+// and, once a human approved one head of the goal, only at that head.
 // Two callers: loomr auto tick takes one step in the repo it runs in; serve ticks every repo with an unfinished goal.
 import { closeSync, existsSync, mkdirSync, openSync } from "node:fs";
 import { homedir } from "node:os";
@@ -154,6 +155,9 @@ export function planReconcile({ threads, autoState, liveTerminals, wipLimit = 2,
   for (const g of auto) {
     const won = provenOf(g);
     if (!won) continue;
+    // A human approved one commit. A proof for another one is code nobody approved: it is asked again instead of shipped.
+    const approved = byId.get(g.thread)?.approval?.head;
+    if (approved && !sameHead(won.proof.head, approved)) return { action: "stale_approval", thread: g.thread, attempt: won.id, proof: won.proof, reason: "approval stale: branch head " + won.proof.head.slice(0, 7) + " differs from approved snapshot " + approved.slice(0, 7) };
     const split = orthogonalGoals(goals, g.repo);
     return { action: "ship", thread: g.thread, attempt: won.id, proof: won.proof, ...(split.batch.length + split.serial.length > 1 ? { orthogonal_batch: split } : {}) };
   }
@@ -359,6 +363,17 @@ const STEPS = {
       }
     }
     return { launched, failed, ...(launched.length ? {} : await settle(c)) };
+  },
+  // The proven head is not the approved one: the question goes back to the human, pinned to the new head, and the goal is held, so
+  // only a human who saw it resumes it. An answer that came in since the plan, or a question already open, leaves it alone.
+  async stale_approval(c, { proof, reason }) {
+    await c.write((events) => {
+      const t = foldThreads(events).find((x) => x.thread === c.t.thread);
+      if (t.blocked_kind || !t.approval?.head || sameHead(t.approval.head, proof.head)) throw new Moved(c.t.thread + " was asked or answered since the plan");
+      return { kind: "blocked", role: LEAD_ROLE, blocked_kind: "awaiting_approval", blocked_head: proof.head, options: ["Approve", "Not now"].map((label) => ({ label, recommended: false })),
+        body: reason + "\nThe approval was for " + t.approval.head.slice(0, 7) + "; " + proof.branch + " is now proven at " + proof.head.slice(0, 7) + ". Approve this head, then loomr auto resume " + c.t.thread + " ships it." };
+    });
+    return hold(c, reason);
   },
   async park_l2(c) {
     await c.write((events) => {
