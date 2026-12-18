@@ -20,6 +20,7 @@
 // HERDR_HOME paste folder and sends image-only and text+image messages as Herdr's withFiles text.
 // Prompts: the manager writes the one library (prompts.json beside the feed), a pinned prompt is a button over the composer
 // that inserts or sends, and "/" expands any of them.
+// Settings: the sheet edits the config file through /api/config, refuses what the CLI would, and keeps what it does not show.
 // Uses Playwright's cached chrome-headless-shell (never the user's Chrome, so no keychain prompt); CHROME_PATH overrides.
 import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, renameSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { deflateSync } from "node:zlib";
@@ -37,7 +38,7 @@ const out = process.argv[2] ?? "/tmp/loomr-web-deliv-shots";
 mkdirSync(out, { recursive: true });
 
 // Every scene runs at once, in a process with a feed, servers and a browser of its own. LOOMR_SMOKE_SCENE=<name> runs one alone.
-const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts"];
+const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts", "settings"];
 const only = process.env.LOOMR_SMOKE_SCENE;
 const report = (checks) => {
   const failed = checks.filter(([, ok]) => !ok).length;
@@ -152,7 +153,7 @@ const orchSend = (t, text) => {
   sends.push([t, text]);
   if (rows) rows.push({ id: "u" + n, k: "user", text, ts: n }, { id: "t" + n, k: "tools", ts: n, calls: [{ name: "Read" }] }, { id: "a" + n, k: "assistant", text: "收到：" + text, ts: n + 1 }, { id: "f" + n, k: "footer", text: "16:30 · Worked 3s · 1 tool" });
 };
-let failNextSend = false, expect502 = false; // set: the next hc send to an orchestrator fails once (an offline Herdr), so the inline Retry shows
+let failNextSend = false, expectStatus = 0; // failNextSend: the next hc send to an orchestrator fails once (an offline Herdr), so the inline Retry shows
 const hcExec = (hc) => async (cmd) => {
   if (cmd[0] === MODFEED) return modfeedCmd(cmd);
   if (failNextSend && cmd[0] === "hc" && cmd[1] === "send" && ORCH_ROWS[cmd[2]]) { failNextSend = false; return { code: 1, stdout: "", stderr: "herdr-core is not running" }; }
@@ -319,8 +320,9 @@ const open = async ({ theme, url = base, before, restarts = false, ...opts }) =>
   if (theme) await ctx.addInitScript((m) => localStorage.setItem("loomr.theme", m), theme);
   const page = await ctx.newPage();
   if (before) await before(page);
-  // The one 502 the smoke provokes on purpose (a send while Herdr is down, then Retry) is the only expected error.
-  page.on("console", (m) => { if (restarts && /^Failed to load resource: (?!the server responded)/.test(m.text())) return; if (m.type() === "error" && !(expect502 && /status of 502/.test(m.text()))) errors.push("console: " + m.text()); else if (m.type() === "error") expect502 = false; });
+  // The error statuses the smoke provokes on purpose, one at a time (expectStatus: a send while Herdr is down, then Retry, is a
+  // 502; a Settings save the server refuses is a 400) are the only expected errors.
+  page.on("console", (m) => { if (restarts && /^Failed to load resource: (?!the server responded)/.test(m.text())) return; if (m.type() === "error" && !(expectStatus && m.text().includes("status of " + expectStatus))) errors.push("console: " + m.text()); else if (m.type() === "error") expectStatus = 0; });
   page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
   page.on("response", (r) => { if (r.url().includes("/api/orch/feed")) feedStatus.push(r.status()); });
   await page.goto(url);
@@ -1077,7 +1079,7 @@ scenes.scroll = async () => {
     await chatPane.getByText("滚动填充第 0 段").waitFor({ state: "detached" });
   });
   await step("optimistic send: the bubble shows at once; a failed send stays with an inline Retry that delivers it", async () => {
-    failNextSend = true; expect502 = true;
+    failNextSend = true; expectStatus = 502;
     const text = "这条第一次会发送失败";
     await page.getByLabel("Ask Lead").fill(text);
     await page.keyboard.press("Enter");
@@ -3297,14 +3299,14 @@ scenes.outlinePhone = async () => {
   const T = page.locator("[data-outline]");
   const rowOf = (text) => T.locator('[data-node]:has(> .otl-body > .otl-grow[data-value="' + text + '"])');
   try {
-    await step("phone Outline: a top-bar Outline button right beside the theme toggle, clear of Chat | Inbox | Threads; it opens a browse view with Back and no keyboard", async () => {
+    await step("phone Outline: a top-bar Outline button right beside Settings, clear of Chat | Inbox | Threads; it opens a browse view with Back and no keyboard", async () => {
       await page.getByRole("tab", { name: /Chat/ }).click();
       await page.getByLabel("Ask Lead").fill("a phone draft");
       const btn = page.locator("[data-outline-open]");
       await btn.waitFor();
       if ((await btn.getAttribute("aria-label")) !== "Outline") throw new Error("button named " + (await btn.getAttribute("aria-label")));
       const next = await btn.evaluate((el) => el.nextElementSibling?.getAttribute("aria-label"));
-      if (!/^(Dark|Light) mode$/.test(next ?? "")) throw new Error("beside " + next);
+      if (next !== "Settings") throw new Error("beside " + next);
       const tabs = await page.getByRole("tablist").first().locator('[role="tab"]').evaluateAll((els) => els.map((e) => e.dataset.tab).join(" "));
       if (tabs !== "chat pending deliverables") throw new Error("phone tabs " + tabs);
       const [b, tl] = await Promise.all([btn.boundingBox(), page.getByRole("tablist").first().boundingBox()]);
@@ -3759,6 +3761,99 @@ scenes.prompts = async () => {
       await page.keyboard.press("Escape");
       await manager.waitFor({ state: "detached" });
       same(library().map((p) => p.id), ["go-ahead", "elsewhere"], "prompts.json");
+    });
+    await page.context().close();
+  }
+};
+
+// Settings: the sheet reads and writes the one config file (HOME/.config/loomr/config.json beside the servers), a refusal is
+// named beside its field with the file untouched, every other key survives a save, and a reload shows what was saved.
+scenes.settings = async () => {
+  const cfgDir = join(HOME, ".config/loomr"), cfgPath = join(cfgDir, "config.json"), cfg = () => JSON.parse(readFileSync(cfgPath, "utf8"));
+  const START = { decision: { provider: "off" }, lead: { agent: "agy" }, worker: { agent: "claude", model: "opus" } };
+  const SAVED = { ...START, worker: { agent: "claude", model: "sonnet" }, auto: { wip: 3, l0: ["claude:sonnet"], l1: ["claude:opus", "codex:gpt-5"] } };
+  for (const [name, opts] of [["desktop", { viewport: { width: 1440, height: 900 }, colorScheme: "light" }], ["phone", { viewport: { width: 390, height: 844 }, colorScheme: "light", isMobile: true, hasTouch: true }]]) {
+    const phone = name === "phone";
+    mkdirSync(cfgDir, { recursive: true });
+    writeFileSync(cfgPath, JSON.stringify(START));
+    const page = await open(opts);
+    const press = (loc) => (phone ? loc.tap() : loc.click());
+    const sheet = page.getByRole("dialog", { name: "Settings" }), loaded = sheet.locator("[data-settings][data-loaded]");
+    const field = (label) => sheet.getByLabel(label, { exact: true }), entries = (tier) => sheet.locator('[data-settings-tier="' + tier + '"] [data-settings-entry]');
+    const openSheet = async () => {
+      const buttons = page.locator("[data-settings-open]:visible");
+      await buttons.first().waitFor();
+      if ((await buttons.count()) !== 1) throw new Error((await buttons.count()) + " Settings buttons in sight, want 1");
+      await press(buttons.first());
+      await loaded.waitFor();
+    };
+    const inside = async (w) => {
+      await assertNoOverflow(page);
+      const m = await sheet.evaluate((el) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, h: innerHeight, wide: [...el.querySelectorAll("*")].filter((x) => x.getBoundingClientRect().width > 0 && x.getBoundingClientRect().right > r.right + 1).length }; });
+      if (m.left < 0 || m.right > w || m.top < 0 || m.bottom > m.h || m.wide) throw new Error("the sheet does not fit " + w + "px: " + JSON.stringify(m));
+    };
+
+    await step(name + " settings: one Settings button opens the sheet on the file's values" + (phone ? " (it holds the theme toggle)" : "") + "; a refused wip is named beside its field and the file stays as it was", async () => {
+      await page.locator("[data-panel]").waitFor();
+      await openSheet();
+      await valueOf(field("Lead agent"), "agy");
+      await valueOf(field("Worker agent"), "claude");
+      await valueOf(field("Worker model"), "opus");
+      await valueOf(field("Concurrent goals per repo"), "2");
+      same(await entries("l0").count(), 1, "L0 entries");
+      same(await entries("l1").count(), 2, "L1 entries");
+      if (phone) {
+        // The phone's top bar gives the theme toggle's place to Settings; the sheet carries it, and it still switches.
+        if (await page.locator('[data-shell] [aria-label$=" mode"]').count()) throw new Error("a theme toggle in the phone's top bar");
+        const dark = () => page.evaluate(() => document.documentElement.classList.contains("dark"));
+        await press(sheet.getByLabel("Dark mode", { exact: true }));
+        if (!(await dark())) throw new Error("no .dark after the sheet's toggle");
+        await press(sheet.getByLabel("Light mode", { exact: true }));
+        if (await dark()) throw new Error("still .dark after the sheet's toggle");
+        const small = await sheet.locator("input, select").evaluateAll((els) => els.map((e) => [e.getAttribute("aria-label"), parseFloat(getComputedStyle(e).fontSize)]).filter(([, px]) => px < 16));
+        if (small.length) throw new Error("fields under 16px on a phone (iOS zooms): " + JSON.stringify(small));
+      }
+      await field("Worker model").fill("sonnet");
+      await field("Concurrent goals per repo").fill("0");
+      await field("L0 entry 1 model").fill("sonnet");
+      await press(sheet.locator('[data-settings-add="l1"]'));
+      await field("L1 entry 3 agent").selectOption("codex");
+      await field("L1 entry 3 model").fill("gpt-5");
+      expectStatus = 400;
+      await press(sheet.locator("[data-settings-save]"));
+      await sheet.locator('[data-settings-error="wip"]').getByText("auto.wip must be a positive integer").waitFor();
+      same(cfg(), START, "config.json after a refused save");
+      for (const w of phone ? [390, 320] : [1440]) { await page.setViewportSize({ width: w, height: opts.viewport.height }); await inside(w); }
+      await page.setViewportSize(opts.viewport);
+      await assertInkOnly(page, "the settings sheet");
+      await page.screenshot({ path: join(out, name + "-settings-refused.png") });
+    });
+    await step(name + " settings: a valid save writes lead, worker and auto and keeps decision; Esc closes; a reload shows the saved values; unsaved changes warn once", async () => {
+      await field("Concurrent goals per repo").fill("3");
+      await press(sheet.locator('[data-settings-tier="l1"] [data-settings-entry="1"] [data-settings-remove]'));
+      same(await entries("l1").count(), 2, "L1 entries after a remove");
+      await press(sheet.locator("[data-settings-save]"));
+      await sheet.locator("[data-settings-saved]").waitFor();
+      if (await sheet.locator("[data-settings-error]").count()) throw new Error("an error after a valid save: " + (await sheet.locator("[data-settings-error]").first().innerText()));
+      same(cfg(), SAVED, "config.json");
+      await page.screenshot({ path: join(out, name + "-settings-saved.png") });
+      await page.keyboard.press("Escape");
+      await sheet.waitFor({ state: "detached" });
+      await page.reload();
+      await page.locator("[data-panel]").waitFor();
+      await openSheet();
+      await valueOf(field("Worker model"), "sonnet");
+      await valueOf(field("Concurrent goals per repo"), "3");
+      await valueOf(field("L0 entry 1 model"), "sonnet");
+      same(await entries("l1").count(), 2, "L1 entries after a reload");
+      await valueOf(field("L1 entry 2 agent"), "codex");
+      await valueOf(field("L1 entry 2 model"), "gpt-5");
+      await field("Worker model").fill("haiku");
+      await page.keyboard.press("Escape");
+      await sheet.getByText("Unsaved changes").waitFor();
+      await page.keyboard.press("Escape");
+      await sheet.waitFor({ state: "detached" });
+      same(cfg(), SAVED, "config.json after a discarded change");
     });
     await page.context().close();
   }

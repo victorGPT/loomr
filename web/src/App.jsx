@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
-import { Check, FolderGit2, Layers, ListTree, Menu, Moon, PanelLeftOpen, RotateCw, Search, Sun, X } from "./icons.jsx";
+import { Check, FolderGit2, Layers, ListTree, Menu, Moon, PanelLeftOpen, RotateCw, Search, Settings, Sun, X } from "./icons.jsx";
 import { clip, isPending, quoteTextFor } from "../../mods/spec01-panel/panel.js";
 import { Drawer, ScrollArea, Select, Skeleton, TabsList, TabsTrigger, cn } from "./ui.jsx";
 import { Chat } from "./chat.jsx";
@@ -11,6 +11,7 @@ import { leadsOf, readSide, writeSide } from "./rail.js";
 import { createTree } from "./tree.js";
 import { threadRefs } from "./outline-model.js";
 import { createScroller } from "./scroll.js";
+import { SettingsSheet } from "./settings.jsx";
 
 // Same mental model as Herdr's right column: Inbox | Threads | Outline on a desk; on a phone Chat joins Inbox | Threads, and
 // the Outline is a view of its own behind the top bar's Outline button.
@@ -51,7 +52,7 @@ export default function App() {
   const [open, setOpen] = createSignal(new Set()), [sending, setSending] = createSignal(new Set()), [toast, setToast] = createSignal(null);
   const [groups, setGroups] = createSignal(new Set()), [quote, setQuote] = createSignal(null), [unfolded, setUnfolded] = createSignal(new Set());
   const [answered, setAnswered] = createSignal(new Map()), [drawer, setDrawer] = createSignal(false);
-  const [refreshing, setRefreshing] = createSignal(false);
+  const [refreshing, setRefreshing] = createSignal(false), [settings, setSettings] = createSignal(false);
   let search, shell;
   const drafts = {};
   let started = false;
@@ -271,7 +272,12 @@ export default function App() {
       <Show when={theme.dark()} fallback={<Moon />}><Sun /></Show>
     </button>
   );
-  const sidebar = (extra) => <Sidebar data={feed.all()} scoped={d()} error={feed.error()} repo={feed.repo()} chat={chat} orch={orch} tree={tree} {...extra} />;
+  // Settings: in the sidebar's footer on a desk (the rail's top row while the sidebar is shut), in the top bar on a phone, where
+  // it takes the theme toggle's place and the sheet carries the toggle instead.
+  const settingsBtn = () => (
+    <button type="button" data-settings-open class="icon-btn max-lg:size-10" onClick={() => setSettings(true)} aria-label="Settings" title="Settings \u00b7 Lead, Worker and Autonomous fleet"><Settings /></button>
+  );
+  const sidebar = (extra) => <Sidebar data={feed.all()} scoped={d()} error={feed.error()} repo={feed.repo()} chat={chat} orch={orch} tree={tree} onSettings={() => setSettings(true)} {...extra} />;
   const outlineBtn = () => (
     <button type="button" data-outline-open class="icon-btn max-lg:size-10" onClick={() => jumpOutline()} aria-label="Outline" title={"Outline \u00b7 " + OUTLINE_KEYS}>
       <span class="relative flex"><ListTree /><Show when={outline.queued()}><span class="dot hollow absolute -top-0.5 -right-1" /></Show></span>
@@ -356,7 +362,8 @@ export default function App() {
               <span data-here class="min-w-0 truncate" title={here()}>{here()}</span>
             </button>
             <TabsList class="shrink-0 [&_.seg-btn]:!gap-1 [&_.seg-btn]:!px-2">{TABS.map((t) => <Trigger t={t} />)}</TabsList>
-            <div class="-mr-1 flex flex-[1_0_auto] justify-end">{outlineBtn()}{themeBtn()}</div>
+            {/* No room for a third icon at 390px beside a whole project name: on a phone the theme toggle lives in Settings. */}
+            <div class="-mr-1 flex flex-[1_0_auto] justify-end">{outlineBtn()}{settingsBtn()}</div>
           </div>
           <Show when={tab() === "chat"} fallback={<Board />}>
             <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden rounded-t-[16px] bg-sheet shadow-[var(--shadow)]">{center()}</div>
@@ -374,7 +381,7 @@ export default function App() {
             <div class="flex h-13 min-w-0 shrink-0 items-center gap-2 px-3">
               <TabsList class="shrink-0">{DESK_TABS.map((t) => <Trigger t={t} desk />)}</TabsList>
               <Show when={!sideOpen() && !railOutline()}><ScopeSelect feed={feed} label={tree.label} onPick={tree.scope} class="max-w-40 min-w-0" /></Show>
-              <div class="ml-auto flex shrink-0 items-center">{themeBtn()}</div>
+              <div class="ml-auto flex shrink-0 items-center"><Show when={!sideOpen()}>{settingsBtn()}</Show>{themeBtn()}</div>
             </div>
             <Show when={railOutline()} fallback={<Board />}>{outlineView("rail")}</Show>
           </div>
@@ -382,9 +389,10 @@ export default function App() {
       </Show>
 
       <Drawer open={!wide() && drawer()} onClose={() => setDrawer(false)} title="Workspaces">
-        {sidebar({ class: "min-h-0 flex-1 px-3 pt-[max(0.75rem,env(safe-area-inset-top))]", onPicked: () => { setDrawer(false); setTab("chat"); } })}
+        {sidebar({ class: "min-h-0 flex-1 px-3 pt-[max(0.75rem,env(safe-area-inset-top))]", onPicked: () => { setDrawer(false); setTab("chat"); }, onSettings: () => { setDrawer(false); setSettings(true); } })}
       </Drawer>
       <TerminalSheet id={peek()} onClose={() => setPeek(null)} />
+      <SettingsSheet open={settings()} onClose={() => setSettings(false)} onSaved={() => notify(true, "Settings saved")} theme={wide() ? null : themeBtn} />
       <For each={toast() ? [toast()] : []}>{(t) => (
         <div role="status" aria-live="polite" class="fixed bottom-24 left-1/2 z-50 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-full bg-sheet px-4 py-2 text-[13px] text-ink shadow-[var(--shadow-pop),0_0_0_1px_var(--hair)] animate-in fade-in-0 slide-in-from-bottom-2 lg:top-16 lg:bottom-auto lg:px-3.5 lg:py-1.5 lg:text-[12.5px] lg:slide-in-from-top-1">
           <Show when={t.ok} fallback={<span class="dot red" />}><Check class="size-3.5 shrink-0 text-ink-3" /></Show>

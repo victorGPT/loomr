@@ -1,5 +1,5 @@
 import { test, expect, afterAll, setSystemTime } from "bun:test";
-import { mkdtempSync, mkdirSync, existsSync, readFileSync, renameSync, rmdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, existsSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { run, readEvents, reduceThreads } from "../cli/feed.js";
@@ -10,6 +10,7 @@ import { mergeQuoteText } from "../mods/loomr-flockbook/pure.js";
 import { SNOOZE_KEY, snoozeStore } from "../web/src/snooze.js";
 import { chatMode, orchLabel, pickOrch, quietText, quietDetail, pendingOf, settled, prunePending, withPending, orchKey, orchNote, orchStale, composing, NO_ECHO, PENDING_TTL_MS } from "../web/src/orch.js";
 import { SEND_NOTE } from "../cli/runtime.js";
+import { AUTO_DEFAULTS } from "../cli/config.js";
 
 // hc mock: "ls" lists t9 as live (with `status` when set); "send" fails when sendFails is set, answers sendAnswer when set,
 // and calls onSend after it. Every call is recorded.
@@ -726,3 +727,86 @@ test("memory budget with 320 threads and 2,560 events: a 25 KB state, a 4 KB ter
   expect((await get("/api/threads?ids=tmx0003,nope,tmx0312")).body.threads.map((t) => t.thread)).toEqual(["tmx0003", "tmx0312"]);
   for (const bad of ["group=old", "limit=0", "limit=x", "offset=-1"]) expect((await get("/api/threads?" + bad)).status).toBe(400);
 }, 20_000);
+
+// The Settings sheet's API: ~/.config/loomr/config.json (here LOOMR_CONFIG in a temp dir) read and written whole-section,
+// every other key of the file kept, and a refused setting a 400 that leaves the file as it was.
+function configRig(initial) {
+  const home = mkdtempSync(join(tmpdir(), "serve-config-")), bin = join(home, "bin"), path = join(home, "config.json");
+  mkdirSync(bin);
+  for (const c of ["claude", "agy"]) { writeFileSync(join(bin, c), "#!/bin/sh\n"); chmodSync(join(bin, c), 0o755); }
+  if (initial !== undefined) writeFileSync(path, JSON.stringify(initial));
+  const h = handler({ env: { FEED_FILE: join(home, "feed-v2.jsonl"), LOOMR_CONFIG: path, PATH: bin, HOME: home }, exec: async () => ({ code: 0, stdout: "{}", stderr: "" }), chat: { watch: () => {}, close: async () => {} } });
+  const call = async (method, body, headers = {}) => {
+    const r = await h(new Request("http://127.0.0.1:4200/api/config", { method, headers: { host: "127.0.0.1:4200", ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) }));
+    return [r.status, await r.json()];
+  };
+  return { path, get: () => call("GET"), post: (body, headers) => call("POST", body, headers), saved: () => JSON.parse(readFileSync(path, "utf8")) };
+}
+
+test("GET /api/config: the file's lead and worker, auto as it runs (defaults where unset), the CLIs on PATH and the defaults", async () => {
+  const empty = configRig();
+  const [code, view] = await empty.get();
+  expect(code).toBe(200);
+  expect(view).toEqual({ ok: true, path: empty.path, agents: ["agy", "claude", "codex", "pi"], installed: ["agy", "claude"], lead: { agent: null, model: null }, worker: { agent: null, model: null },
+    auto: AUTO_DEFAULTS, autoProblem: null, defaults: AUTO_DEFAULTS });
+  const set = configRig({ lead: { agent: "agy" }, worker: { agent: "claude", model: "opus" }, auto: { wip: 3, l0: ["claude:sonnet"], l1: ["claude:opus", { agent: "agy" }] } });
+  const [, v] = await set.get();
+  expect([v.lead, v.worker, v.auto]).toEqual([{ agent: "agy", model: null }, { agent: "claude", model: "opus" },
+    { wip: 3, l0: [{ agent: "claude", model: "sonnet" }], l1: [{ agent: "claude", model: "opus" }, { agent: "agy", model: null }] }]);
+  // An auto section that cannot run is named, and the sheet starts from the defaults; a file that is no JSON is a 500.
+  const [, broken] = await configRig({ auto: { wip: 0 } }).get();
+  expect([broken.auto, broken.autoProblem]).toEqual([AUTO_DEFAULTS, expect.stringContaining("auto.wip must be a positive integer")]);
+  const notJson = configRig();
+  writeFileSync(notJson.path, "{");
+  const [badCode, bad] = await notJson.get();
+  expect([badCode, bad.ok, bad.error]).toEqual([500, false, expect.stringContaining("is not valid JSON")]);
+});
+
+test("POST /api/config saves lead, worker and auto, keeps every other key (decision), and reads back the same", async () => {
+  const c = configRig({ decision: { provider: "gemini-decision-2", light_model: "flash" }, lead: { agent: "claude", model: "opus", note: "mine" }, auto: { wip: 2, extra: true } });
+  const body = { lead: { agent: "agy", model: "" }, worker: { agent: "claude", model: " sonnet " }, auto: { wip: 4, l0: [{ agent: "claude", model: "opus" }], l1: [{ agent: "claude", model: "opus" }, { agent: "agy", model: null }, "codex:gpt-5"] } };
+  const [code, out] = await c.post(body);
+  expect(code).toBe(200);
+  expect(c.saved()).toEqual({ decision: { provider: "gemini-decision-2", light_model: "flash" }, lead: { agent: "agy", note: "mine" }, worker: { agent: "claude", model: "sonnet" },
+    auto: { wip: 4, extra: true, l0: ["claude:opus"], l1: ["claude:opus", "agy", "codex:gpt-5"] } });
+  const [, back] = await c.get();
+  expect(out).toEqual(back);
+  expect([back.lead, back.worker, back.auto.wip, back.auto.l1.map((x) => x.agent)]).toEqual([{ agent: "agy", model: null }, { agent: "claude", model: "sonnet" }, 4, ["claude", "agy", "codex"]]);
+  // One section alone leaves the others as they are; an unset agent and model drop the role.
+  await c.post({ lead: { agent: null, model: null } });
+  expect(c.saved().lead).toEqual({ note: "mine" });
+  expect(c.saved().worker).toEqual({ agent: "claude", model: "sonnet" });
+  const fresh = configRig();
+  await fresh.post({ worker: { agent: "", model: "" } });
+  expect(fresh.saved()).toEqual({});
+  expect(readdirSync(dirname(c.path)).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+});
+
+test("POST /api/config refuses a mismatched model, an unknown agent, wip < 1, an empty or bad portfolio, with a 400 and the file untouched", async () => {
+  const start = { decision: { provider: "off" }, worker: { agent: "claude", model: "opus" } };
+  const c = configRig(start);
+  const cases = [
+    [{ lead: { agent: "claude", model: "gpt-5" } }, 'lead: model "gpt-5" belongs to codex, not claude'],
+    [{ worker: { agent: "agy", model: "opus" } }, 'worker: model "opus" belongs to claude, not agy'],
+    [{ worker: { agent: "cursor", model: "x" } }, "worker.agent must be agy|claude|codex|pi"],
+    [{ worker: { agent: "claude", model: "" } }, "worker: claude workers need a model"],
+    [{ lead: "claude" }, "lead must be an object"],
+    [{ auto: { wip: 0, l0: ["claude:opus"], l1: ["agy"] } }, "auto.wip must be a positive integer"],
+    [{ auto: { wip: 1.5 } }, "auto.wip must be a positive integer"],
+    [{ auto: { wip: 2, l0: [], l1: ["agy"] } }, "auto.l0 must be a non-empty array"],
+    [{ auto: { wip: 2, l0: ["claude:opus"], l1: [{ agent: "claude", model: null }] } }, "auto.l1: claude needs a model"],
+    [{ auto: { wip: 2, l0: [{ agent: "agy", model: "opus" }], l1: ["agy"] } }, 'auto.l0: model "opus" belongs to claude, not agy'],
+    [{ auto: { wip: 2, l0: ["vim"], l1: ["agy"] } }, "auto.l0: the agent must be agy|claude|codex|pi"],
+    [{ decision: { provider: "off" } }, "settings take lead, worker, auto, not decision"],
+    [null, "settings must be an object"],
+  ];
+  for (const [body, error] of cases) {
+    const [code, out] = await c.post(body);
+    expect([JSON.stringify(body), code, out.ok, out.error]).toEqual([JSON.stringify(body), 400, false, expect.stringContaining(error)]);
+  }
+  expect(c.saved()).toEqual(start);
+  // A write from another origin, or not as JSON, never reaches the file.
+  expect((await c.post({ lead: { agent: "agy" } }, { origin: "http://evil.example" }))[0]).toBe(403);
+  expect((await c.post({ lead: { agent: "agy" } }, { "content-type": "text/plain" }))[0]).toBe(415);
+  expect(c.saved()).toEqual(start);
+});

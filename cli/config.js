@@ -2,7 +2,7 @@
 // first agent CLI on PATH. Only lead, post|dispatch --launch, decide and config read the file, so a broken one stops
 // nothing else. The optional decision model (decision.*, cli/decide.js) is read loosely: whatever is wrong with it turns
 // it off, never the lead or a launch. The "auto" section (autonomous delivery) is read by loomr auto alone.
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { Exit } from "./feed.js";
 import { PROVIDER_NAMES, decisionSettings } from "./decide.js";
@@ -138,7 +138,54 @@ export function setConfig(env, key, value) {
   if (dropped) delete next.model;
   const no = modelMismatch(next.agent, next.model);
   if (no) bad(`${no.split(" — ")[0]} — run loomr config set ${role}.agent first`);
-  mkdirSync(dirname(path), { recursive: true });
-  writeFileSync(path, JSON.stringify({ ...data, [role]: next }, null, 2) + "\n");
+  writeConfig(path, { ...data, [role]: next });
   return `${value ? `set ${key} ${value}` : "cleared " + key} in ${path}\n` + (dropped ? `dropped ${role}.model ${dropped}: it was set for ${old.agent ?? "another agent"}\n` : "");
+}
+
+// The whole file at once: a temp file beside it, then a rename, so a reader never sees half of one.
+function writeConfig(path, data) {
+  mkdirSync(dirname(path), { recursive: true });
+  const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
+  writeFileSync(tmp, JSON.stringify(data, null, 2) + "\n");
+  renameSync(tmp, path);
+}
+
+// The web page's Settings: the agents it can pick, lead and worker as the file sets them (null: unset, the PATH and env rules
+// decide), auto as it runs (AUTO_DEFAULTS where unset). autoProblem: why the file's auto section cannot run; the page then starts from the defaults.
+export function readWebConfig(env) {
+  const path = configPath(env), data = readConfig(path);
+  const role = (r) => ({ agent: data[r]?.agent || null, model: data[r]?.model || null });
+  let auto, autoProblem = null;
+  try { auto = autoSettings(data, path); } catch (e) { auto = autoSettings({}, path); autoProblem = e.message; }
+  return { path, agents: AGENTS, installed: onPath(env), lead: role("lead"), worker: role("worker"), auto, autoProblem, defaults: AUTO_DEFAULTS };
+}
+
+// POST /api/config: { lead?, worker?, auto? }, each section whole. The same rules as loomr config set, a launch and loomr auto;
+// every other key of the file (decision.*, anything newer) stays as it is. Nothing is written unless all of it holds.
+const ROLE_KEYS = ["lead", "worker"], WEB_KEYS = [...ROLE_KEYS, "auto"];
+const blank = (v) => v === null || v === undefined || (typeof v === "string" && !v.trim());
+export function saveWebConfig(env, input) {
+  if (!isObj(input)) bad('settings must be an object like {"lead": {...}, "worker": {...}, "auto": {...}}');
+  const extra = Object.keys(input).filter((k) => !WEB_KEYS.includes(k));
+  if (extra.length) bad(`settings take ${WEB_KEYS.join(", ")}, not ${extra.join(", ")}`);
+  const path = configPath(env), data = readConfig(path), next = { ...data };
+  for (const role of ROLE_KEYS.filter((r) => r in input)) {
+    const r = input[role];
+    if (!isObj(r)) bad(`${role} must be an object like {"agent": "claude", "model": "opus"}`);
+    const agent = blank(r.agent) ? null : r.agent, model = blank(r.model) ? null : r.model;
+    if (agent !== null && !AGENTS.includes(agent)) bad(`${role}.agent must be ${AGENTS.join("|")}, got ${JSON.stringify(agent)}`);
+    if (model !== null && typeof model !== "string") bad(`${role}.model must be a string`);
+    const mismatch = modelMismatch(agent, model?.trim());
+    if (mismatch) bad(`${role}: ${mismatch.split(" — ")[0]}`);
+    if (role === "worker" && agent === "claude" && !model) bad('worker: claude workers need a model, e.g. "opus"');
+    const { agent: _a, model: _m, ...rest } = isObj(data[role]) ? data[role] : {};
+    const held = { ...rest, ...(agent ? { agent } : {}), ...(model ? { model: model.trim() } : {}) };
+    if (Object.keys(held).length) next[role] = held; else delete next[role];
+  }
+  if ("auto" in input) {
+    const auto = autoSettings({ auto: input.auto ?? {} }, path), name = ({ agent, model }) => agent + (model ? ":" + model.trim() : "");
+    next.auto = { ...(isObj(data.auto) ? data.auto : {}), wip: auto.wip, l0: auto.l0.map(name), l1: auto.l1.map(name) };
+  }
+  writeConfig(path, next);
+  return readWebConfig(env);
 }

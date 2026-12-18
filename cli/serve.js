@@ -1,7 +1,8 @@
 import { basename, dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { realpathSync, statSync, watch } from "node:fs";
-import { readEvents, feedStamp, foldThreads, withStatus, sortThreads, liveCandidates, liveTerminals, fullBody, relTime, run, DEFAULT_FILE } from "./feed.js";
+import { readEvents, feedStamp, foldThreads, withStatus, sortThreads, liveCandidates, liveTerminals, fullBody, relTime, run, DEFAULT_FILE, Exit } from "./feed.js";
+import { readWebConfig, saveWebConfig } from "./config.js";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 import { flushNotifyQueue, recordRawSend, writeServePid, clearServePid } from "./notify-queue.js";
 import { chatHub, REPO_RE } from "./chat.js";
@@ -430,6 +431,19 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
         catch (e) { return bad(e?.code === 400 ? 400 : 500, String(e?.message ?? e)); }
       }
       // Autonomous delivery as loomr auto status has it: one row per repo with an unfinished goal, or the one asked for.
+      // The Settings sheet: GET reads ~/.config/loomr/config.json (LOOMR_CONFIG), POST {lead?, worker?, auto?} validates and saves.
+      // A refused setting is a 400 that names it; the file is untouched then.
+      if (path === "/api/config") {
+        const headers = { "cache-control": "no-store" };
+        if (req.method === "GET") {
+          try { return json({ ok: true, ...readWebConfig(env) }, 200, headers); }
+          catch (e) { if (e instanceof Exit) return json({ ok: false, error: e.message }, 500, headers); throw e; }
+        }
+        const { input, error } = await jsonPost(req);
+        if (error) return error;
+        try { return json({ ok: true, ...saveWebConfig(env, input) }, 200, headers); }
+        catch (e) { if (e instanceof Exit) return json({ ok: false, error: e.message }, 400, headers); throw e; }
+      }
       if (req.method === "GET" && path === "/api/auto/status") {
         const repo = url.searchParams.get("repo") || null;
         if (repo && !REPO_RE.test(repo)) return bad(400, "repo must match " + REPO_RE.source);

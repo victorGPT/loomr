@@ -1,5 +1,5 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onSettled } from "solid-js";
-import { ArrowLeft, ChevronRight, Layers, PanelLeftClose, Pencil, LoomrMark, LoomrWordmark, SquareTerminal } from "./icons.jsx";
+import { ArrowLeft, ChevronRight, Layers, PanelLeftClose, Pencil, LoomrMark, LoomrWordmark, Settings, SquareTerminal } from "./icons.jsx";
 import { plain, clip, isPending, taskStatus, terminalState, leadState, LED_COLOR, age, handleOf, withLive } from "../../mods/spec01-panel/panel.js";
 import { ScrollArea, Skeleton, cn } from "./ui.jsx";
 import { Bang, Body, ConfirmPick, DecisionOptions, Dot, createPick } from "./bits.jsx";
@@ -238,7 +238,12 @@ export function Sidebar(props) {
           </Show>
         </div>
       </ScrollArea>
-      <div class="flex h-10 shrink-0 items-center px-2"><SyncState data={props.scoped} error={props.error} /></div>
+      <div class="flex h-10 shrink-0 items-center gap-2 px-2 max-lg:h-12">
+        <SyncState data={props.scoped} error={props.error} />
+        <Show when={props.onSettings}>
+          <button type="button" data-settings-open class="icon-btn ml-auto max-lg:size-10" onClick={() => props.onSettings()} aria-label="Settings" title="Settings \u00b7 Lead, Worker and Autonomous fleet"><Settings /></button>
+        </Show>
+      </div>
     </aside>
   );
 }
