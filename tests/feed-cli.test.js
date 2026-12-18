@@ -883,6 +883,40 @@ test("verify --retire closes the probe and removes the clean worktree; a failing
   expect(existsSync(ctx.worktree)).toBe(false);
 });
 
+test("verify --thread binds to the thread's evidence head, marks it VERIFIED and retires it", async () => {
+  const ctx = await repoWithThread();
+  const head = await headOf(ctx.worktree);
+  await ctx.r(["reply", "T1", "--kind", "evidence", "--cmd", "true", "--exit", "0", "--head", head, "ok"]);
+  const done = await ctx.r(["verify", "--thread", "T1", "--cmd", "true", "--exit", "0", "--retire", "--json"]);
+  expect(done.code).toBe(0);
+  const out = JSON.parse(done.out);
+  expect([out.repo, out.head, out.threads]).toEqual(["app", head, ["T1"]]);
+  expect(out.retired).toContain("retired T1 · closed " + ctx.terminal);
+  const event = (await readEvents(ctx.file)).find((e) => e.id === out.id);
+  expect([event.kind, event.role, event.thread, event.repo, event.evidence.head]).toEqual(["verify", "system", null, "app", head]);
+  expect(JSON.parse((await ctx.r(["ls", "--all", "--json"])).out)[0].verified).toBe(true);
+  expect(ctx.fake.live.has(ctx.terminal)).toBe(false);
+  expect(existsSync(ctx.worktree)).toBe(false);
+});
+
+test("verify --thread exits 2 and records nothing without an evidence head, on an unknown thread, or on a conflicting --head or --repo", async () => {
+  const ctx = await repoWithThread();
+  const verify = (...args) => ctx.r(["verify", ...args, "--cmd", "true", "--exit", "0"]);
+  const refused = async (args, message) => {
+    const before = await eventCount(ctx), r = await verify(...args);
+    expect([r.code, r.err]).toEqual([2, expect.stringContaining(message)]);
+    expect(await eventCount(ctx)).toBe(before);
+  };
+  await refused(["--thread", "T1"], "thread T1 has no evidence head to verify");
+  await refused(["--thread", "NOPE"], "unknown thread: NOPE");
+  const head = await headOf(ctx.worktree);
+  await ctx.r(["reply", "T1", "--kind", "evidence", "--cmd", "true", "--exit", "0", "--head", head, "ok"]);
+  await refused(["--thread", "T1", "--head", (head[0] === "0" ? "1" : "0") + head.slice(1)], "conflicts with thread T1 evidence head");
+  await refused(["--thread", "T1", "--repo", "other"], "conflicts with thread T1 in repo app");
+  expect((await verify("--thread", "T1", "--repo", "app", "--head", head.slice(0, 7))).code).toBe(0);
+  expect((await readEvents(ctx.file)).at(-1).evidence.head).toBe(head);
+});
+
 test("runtime close: hc kills then removes, rex closes its block", async () => {
   const calls = [];
   const exec = async (cmd) => { calls.push(cmd); return { code: 0, stdout: "", stderr: "" }; };
