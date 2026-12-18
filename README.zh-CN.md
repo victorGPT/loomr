@@ -350,6 +350,9 @@ loomr verify --repo your-repo --head <sha> --cmd "bun test" --exit 0 --retire
 - **[Herdr](https://herdr.dev) 与 [`herdr-core`（`hc`）](https://github.com/herdrdev/herdr-core)** —— 持久终端运行时与桌面宿主，托起实时 Agent 会话与原生 `loomr` mod。
 - **[Flockbook](https://github.com/minchenlee/flockbook)**，作者 Minchen Lee（MIT，[`mods/loomr/LICENSE`](mods/loomr/LICENSE)）—— 原生 `mods/loomr` 的上游基石及经 SHA256 校验的 `flockbook-modfeed` 会话辅助程序。
 - **[Kubai Icons](https://github.com/kubai087/kubai-icons)**，作者 Kubai087 —— 桌面端与 Web 工作台共用的线性 UI 图标系统。
+- **[lody.ai](https://lody.ai)** —— Loomr 键盘优先大纲工作流的灵感来源。
+- **[Amp](https://ampcode.com)** —— 自定义命名提示词与固定于输入框的一键按钮的灵感来源。
+- **[MiniMax Code](https://arxiv.org/abs/2612.13801)** —— 前缀缓存友好的提示词布局与 harness 效率工程的灵感来源。
 
 ---
 

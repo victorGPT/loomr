@@ -350,6 +350,9 @@ It removes **only** what Loomr installed — symlinks into a Loomr checkout, `lo
 - **[Herdr](https://herdr.dev) & [`herdr-core` (`hc`)](https://github.com/herdrdev/herdr-core)** — the persistent terminal runtime and desktop host keeping live agent sessions and the native `loomr` mod aloft.
 - **[Flockbook](https://github.com/minchenlee/flockbook)** by Minchen Lee (MIT, [`mods/loomr/LICENSE`](mods/loomr/LICENSE)) — upstream foundation for `mods/loomr` and the SHA256-verified `flockbook-modfeed` session helper.
 - **[Kubai Icons](https://github.com/kubai087/kubai-icons)** by Kubai087 — the line-style UI icon system shared across desktop and web.
+- **[lody.ai](https://lody.ai)** — inspiration for Loomr's keyboard-first outliner workflow.
+- **[Amp](https://ampcode.com)** — inspiration for custom named prompts and pinned one-tap composer buttons.
+- **[MiniMax Code](https://arxiv.org/abs/2612.13801)** — inspiration for prefix-cache-friendly prompt layout and harness efficiency engineering.
 
 ---
 
