@@ -1,9 +1,9 @@
 import { test, expect } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { run } from "../cli/feed.js";
-import { installPi, hook, verdict, bashTargets, bareHcSend, install, asksHuman, asksToContinue, pseudoPromptVerdict, stopVerdict, PIPELINE_REASON, STOP_REASON, isOrchestrator, preToolUse, installAgent, uninstall, AGENT_HOOKS, customNames, guardedTerminals, markerOf, nameTerminal, HOOK_MATCHER, BRIEF_MATCHER } from "../cli/guard.js";
+import { installPi, hook, verdict, bashTargets, bareHcSend, install, asksHuman, asksToContinue, pseudoPromptVerdict, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, PIPELINE_REASON, STOP_REASON, isOrchestrator, preToolUse, installAgent, uninstall, AGENT_HOOKS, customNames, guardedTerminals, markerOf, nameTerminal, HOOK_MATCHER, BRIEF_MATCHER } from "../cli/guard.js";
 
 const box = () => {
   const home = mkdtempSync(join(tmpdir(), "guard-home-"));
@@ -224,7 +224,7 @@ async function pipeline() {
   const goal = (id, ...more) => cli(b, ["post", "--repo", "proj", "--title", id, "--thread", id, "--tier", "L0", "--owns", "src/", ...more]);
   await goal("A"); await goal("B", "--needs", "A"); await cli(b, ["post", "--repo", "proj", "--title", "C", "--thread", "C", "--tier", "L2", "--needs", "B"]);
   const verify = async (id, head) => { await cli(b, ["reply", id, "--kind", "evidence", "--cmd", "t", "--exit", "0", "--head", head, "done"]); expect((await cli(b, ["verify", "--repo", "proj", "--head", head, "--cmd", "t", "--exit", "0"])).code).toBe(0); };
-  const said = async (msg, now = Date.now()) => stopVerdict(stop(b, msg), b.feed, {}, now);
+  const said = async (msg, now = Date.now()) => (await stopVerdict(stop(b, msg), b.feed, {}, now))?.reason ?? null;
   return { b, goal, verify, said, cli: (...a) => cli(b, a) };
 }
 const LATER = () => Date.now() + 11 * 60 * 1000; // past the window in which any blocked card lets the lead stop
@@ -288,7 +288,7 @@ test("stop: the plan is the one of the lead's own repo; with no autonomous goal 
   expect(await stopVerdict(stop(p.b, continues[0], { session_id: "W9" }), p.b.feed, {}, Date.now())).toBeNull(); // not a lead
   const other = join(p.b.home, "other");
   mkdirSync(join(other, ".git"), { recursive: true });
-  const from = (cwd, msg) => stopVerdict(stop(p.b, msg, { cwd }), p.b.feed, {}, Date.now());
+  const from = async (cwd, msg) => (await stopVerdict(stop(p.b, msg, { cwd }), p.b.feed, {}, Date.now()))?.reason ?? null;
   expect(await from(other, continues[0])).toBe(STOP_REASON);
   expect(await from(other, "B is verified. Ready for step C.")).toBeNull();
   writeFileSync(markerOf(p.b.feed, "S1"), JSON.stringify({ repo: "proj", terminal: null, cwd: other })); // loomr lead records the repo
@@ -477,22 +477,97 @@ test("Codex's shared background server: its env names another terminal, so only 
   expect(under("app-server", "--listen", "unix://")).toBe(2);
 });
 
+// AGY 1.6.0's Stop hook: camelCase input that names a JSONL transcript; its last PLANNER_RESPONSE is what the lead said.
+const agySteps = (said) => [
+  { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "<USER_REQUEST>\nship the plan\n</USER_REQUEST>" },
+  { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "Checking the plan.", tool_calls: [{ name: "run_command", args: { CommandLine: "loomr auto status" } }] },
+  { step_index: 2, source: "MODEL", type: "GENERIC", status: "DONE", content: "Created At: 2026-12-18T07:00:00Z\nOutput: ok" },
+  { step_index: 3, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: said },
+];
+const jsonl = (path, lines) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, lines.map((l) => (typeof l === "string" ? l : JSON.stringify(l))).join("\n") + "\n"); return path; };
+const agyStop = (b, said, extra = {}) => JSON.stringify({ conversationId: "A1", rootConversationId: "A1", cwd: b.repo, workspacePaths: [b.repo], hookEventName: "Stop", executionNum: 0,
+  terminationReason: "NO_TOOL_CALL", fullyIdle: true, continuationActive: false, transcriptPath: jsonl(join(b.home, "agy-logs", "transcript.jsonl"), agySteps(said)), ...extra });
+const goOn = (reason) => ({ code: 0, out: JSON.stringify({ decision: "continue", reason }) + "\n", err: "" });
+const STOPS = [["guard", "stop", "--agent", "agy"], ["guard", "stop"]]; // the payload's camelCase keys name AGY too
+
+test("lastAssistantText: AGY's last PLANNER_RESPONSE or the last role=assistant line, from the file's tail; \"\" when there is none", () => {
+  const b = box(), at = (name, lines) => lastAssistantText(jsonl(join(b.home, "t", name), lines));
+  expect(at("agy.jsonl", agySteps("Should I continue to step C?"))).toBe("Should I continue to step C?");
+  expect(at("role.jsonl", [{ role: "user", content: "go" }, { role: "assistant", content: "First." }, { role: "tool", content: "x" }, { role: "assistant", content: [{ type: "text", text: "A or B?" }, { type: "tool_use", name: "x" }, "\u7b49\u4f60\u62cd\u677f"] }])).toBe("A or B?\n\u7b49\u4f60\u62cd\u677f");
+  expect(at("message.jsonl", [{ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "Your call." }] } }, "not json", ""])).toBe("Your call.");
+  // a user turn after the last reply, a reply with tool calls only, no reply: nothing was said this turn
+  expect(at("user-last.jsonl", [...agySteps("Should I continue?"), { source: "USER_EXPLICIT", type: "USER_INPUT", content: "yes" }])).toBe("");
+  expect(at("tools-only.jsonl", [{ source: "MODEL", type: "PLANNER_RESPONSE", content: "Should I continue?" }, { source: "MODEL", type: "PLANNER_RESPONSE", tool_calls: [{ name: "x" }] }])).toBe("");
+  expect(at("empty.jsonl", [])).toBe("");
+  for (const missing of [join(b.home, "nope.jsonl"), b.home, ""]) expect(lastAssistantText(missing)).toBe("");
+  // only the tail is read: a step that starts before the last TRANSCRIPT_TAIL bytes is never parsed, the reply after it is
+  const big = { source: "MODEL", type: "PLANNER_RESPONSE", content: "Should I continue? " + "x".repeat(TRANSCRIPT_TAIL) };
+  expect(at("big-first.jsonl", [big, { source: "MODEL", type: "GENERIC", content: "ok" }, { source: "MODEL", type: "PLANNER_RESPONSE", content: "Done." }])).toBe("Done.");
+  expect(at("big-last.jsonl", [{ source: "MODEL", type: "PLANNER_RESPONSE", content: "Done." }, big])).toBe("");
+});
+
+test("AGY stop: an armed lead that asks in chat with no Inbox card is sent on by {decision: continue} on stdout, exit 0; reports stop", async () => {
+  const b = box(), at = { HC_TERMINAL_ID: "t42" };
+  for (const args of STOPS) expect(await cli(b, args, agyStop(b, asks[0]), at)).toEqual({ code: 0, out: "", err: "" }); // nobody armed
+  await cli(b, ["guard", "on"], "", at);
+  for (const args of STOPS) for (const m of asks) expect([m, await cli(b, args, agyStop(b, m), at)]).toEqual([m, goOn(STOP_REASON)]);
+  for (const m of reports) expect([m, await cli(b, STOPS[0], agyStop(b, m), at)]).toEqual([m, { code: 0, out: "", err: "" }]);
+  // Claude's payload in the same armed terminal keeps exit 2 with the reason on stderr and nothing on stdout
+  expect(await cli(b, ["guard", "stop"], stop(b, asks[0]), at)).toEqual({ code: 2, out: "", err: STOP_REASON });
+  // armed by the conversation's own id, or its root's, with no terminal at all
+  const c = box();
+  await cli(c, ["guard", "on", "--session", "R1"]);
+  expect(await cli(c, STOPS[0], agyStop(c, asks[0], { conversationId: "A9", rootConversationId: "R1" }))).toEqual(goOn(STOP_REASON));
+  expect(await cli(c, STOPS[0], agyStop(c, asks[0], { conversationId: "R1", rootConversationId: "R0" }))).toEqual(goOn(STOP_REASON));
+  expect((await cli(c, STOPS[0], agyStop(c, asks[0], { conversationId: "A9", rootConversationId: "A8" }))).out).toBe("");
+  expect(await cli(b, STOPS[0], agyStop(b, asks[0]), { REX_BLOCK: "t42" })).toEqual(goOn(STOP_REASON));
+});
+
+test("AGY stop: asking to go on mid-plan while an E > 0 goal moves is sent on with the pipeline reason; at E = 0 it may stop", async () => {
+  const p = await pipeline(), at = { HC_TERMINAL_ID: "t42" };
+  await cli(p.b, ["guard", "on"], "", at);
+  for (const m of continues) expect([m, await cli(p.b, STOPS[0], agyStop(p.b, m), at)]).toEqual([m, goOn(PIPELINE_REASON)]);
+  for (const m of summaries) expect([m, (await cli(p.b, STOPS[0], agyStop(p.b, m), at)).out]).toEqual([m, ""]);
+  await p.verify("A", "a".repeat(40)); await p.verify("B", "b".repeat(40)); // only the L2 goal is left: a human starts it
+  for (const m of continues) expect([m, (await cli(p.b, STOPS[0], agyStop(p.b, m), at)).out]).toEqual([m, ""]);
+  expect(await cli(p.b, STOPS[0], agyStop(p.b, asks[0]), at)).toEqual(goOn(STOP_REASON));
+});
+
+test("AGY stop: continuationActive, a stop it did not choose, another lead, a fresh Inbox card, no transcript or junk all let it stop", async () => {
+  const p = await pipeline(), at = { HC_TERMINAL_ID: "t42" }, none = { code: 0, out: "", err: "" };
+  await cli(p.b, ["guard", "on"], "", at);
+  const said = (msg, extra = {}, env = at) => cli(p.b, STOPS[0], agyStop(p.b, msg, extra), env);
+  for (const msg of [asks[0], continues[0]]) {
+    expect(await said(msg, { continuationActive: true, executionNum: 1 })).toEqual(none); // one nudge per turn, no loop
+    for (const terminationReason of ["USER_CANCELED", "ERROR", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED", "TERMINAL_STEP_TYPE"]) expect([terminationReason, await said(msg, { terminationReason })]).toEqual([terminationReason, none]);
+    for (const env of [{ HC_TERMINAL_ID: "t43" }, {}]) expect(await said(msg, {}, env)).toEqual(none); // not an armed lead
+    expect(await said(msg, { transcriptPath: join(p.b.home, "missing.jsonl") })).toEqual(none);
+    expect(await said(msg, { transcriptPath: undefined })).toEqual(none);
+  }
+  expect(await said(asks[0], { terminationReason: undefined })).toEqual(goOn(STOP_REASON)); // a payload without the field is a normal end
+  for (const junk of ["", "{", "null", "[]", "{}", '{"continuationActive":false}']) expect(await cli(p.b, STOPS[0], junk, at)).toEqual(none);
+  await p.cli("reply", "A", "--role", "lead", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "A", "--option", "B", "drop the table?");
+  for (const msg of [asks[0], continues[0]]) expect(await said(msg)).toEqual(none);
+});
+
 test("guard install/uninstall: AGY's and Codex's hooks come and go, the user's own stay byte for byte, positions too", async () => {
   const b = box(), j = (x) => JSON.stringify(x, null, 2) + "\n", bin = b.home + "/.local/bin/loomr";
   const ag = join(b.home, ".gemini/config/hooks.json"), cx = join(b.home, ".codex/hooks.json"), real = join(b.home, "dotfiles-hooks.json");
   mkdirSync(join(b.home, ".gemini/config"), { recursive: true });
   mkdirSync(join(b.home, ".codex"));
   const mine = (c) => ({ hooks: [{ type: "command", command: c }] });
-  const agUser = j({ "user-hook": { enabled: false, PreToolUse: [{ matcher: "*", ...mine("user-agy") }] } }), cxUser = j({ hooks: { PreToolUse: [{ matcher: "Bash", ...mine("user-codex") }], Stop: [mine("user-stop")] } }).trimEnd();
+  const agUser = j({ "user-hook": { enabled: false, PreToolUse: [{ matcher: "*", ...mine("user-agy") }], Stop: [{ type: "command", command: "user-agy-stop" }] } }), cxUser = j({ hooks: { PreToolUse: [{ matcher: "Bash", ...mine("user-codex") }], Stop: [mine("user-stop")] } }).trimEnd();
   writeFileSync(ag, agUser);
   writeFileSync(real, cxUser, { mode: 0o600 });
   symlinkSync(real, cx);
   const first = await cli(b, ["guard", "install"]);
-  expect(first.out).toContain("installed PreToolUse loomr guard in " + ag + "\n");
+  expect(first.out).toContain("installed PreToolUse+Stop loomr guard in " + ag + "\n");
   expect(first.out).toContain("installed PreToolUse loomr guard in " + cx + "\n");
   expect(first.out).toContain("only after you trust it");
   const entry = (a) => ({ matcher: AGENT_HOOKS[a].matcher, hooks: [{ type: "command", command: bin + " guard --agent " + a, timeout: 5 }] });
-  expect(JSON.parse(readFileSync(ag, "utf8"))).toEqual({ ...JSON.parse(agUser), "loomr-guard": { PreToolUse: [entry("agy")] } });
+  // AGY's Stop list is flat: handlers with no matcher group
+  const agyStopHook = { type: "command", command: bin + " guard stop --agent agy", timeout: 5 };
+  expect(JSON.parse(readFileSync(ag, "utf8"))).toEqual({ ...JSON.parse(agUser), "loomr-guard": { PreToolUse: [entry("agy")], Stop: [agyStopHook] } });
   expect(JSON.parse(readFileSync(cx, "utf8")).hooks).toEqual({ PreToolUse: [{ matcher: "Bash", ...mine("user-codex") }, entry("codex")], Stop: [mine("user-stop")] });
   expect([lstatSync(cx).isSymbolicLink(), statSync(real).mode & 0o777]).toEqual([true, 0o600]);
   const texts = () => [ag, cx].map((p) => readFileSync(p, "utf8")), installed = texts();
@@ -504,8 +579,16 @@ test("guard install/uninstall: AGY's and Codex's hooks come and go, the user's o
   writeFileSync(old, j({ hooks: { PreToolUse: [{ matcher: "Bash", ...mine("/old/loomr guard --agent codex") }, after] } }));
   expect(installAgent(old, bin, "codex")).toBe(true);
   expect(JSON.parse(readFileSync(old, "utf8")).hooks.PreToolUse).toEqual([entry("codex"), after]);
+  const oldAgy = join(b.home, "old-agy.json"), userStop = { type: "command", command: "user-stop-in-ours" };
+  writeFileSync(oldAgy, j({ "loomr-guard": { PreToolUse: [entry("agy")], Stop: [{ type: "command", command: "/old/loomr guard stop --agent agy" }, userStop] } }));
+  expect(installAgent(oldAgy, bin, "agy")).toBe(true);
+  expect(JSON.parse(readFileSync(oldAgy, "utf8"))["loomr-guard"].Stop).toEqual([agyStopHook, userStop]);
+  expect(uninstall(oldAgy, { key: "loomr-guard", drop: true })).toEqual(["PreToolUse: " + bin + " guard --agent agy", "Stop: " + bin + " guard stop --agent agy"]);
+  expect(JSON.parse(readFileSync(oldAgy, "utf8"))).toEqual({ "loomr-guard": { Stop: [userStop] } });
   const dry = await cli(b, ["guard", "uninstall", "--dry-run"]);
   for (const a of ["agy", "codex"]) expect(dry.out).toContain("would  unhook PreToolUse: " + bin + " guard --agent " + a);
+  expect(dry.out).toContain("would  unhook Stop: " + bin + " guard stop --agent agy in " + ag);
+  expect(dry.out).not.toContain("user-agy-stop");
   expect(texts()).toEqual(installed);
   expect((await cli(b, ["guard", "uninstall"])).code).toBe(0);
   expect(texts()).toEqual([agUser, cxUser]);

@@ -1,12 +1,12 @@
-import { existsSync, mkdirSync, writeFileSync, rmSync, readFileSync, renameSync, readdirSync, realpathSync, statSync } from "node:fs";
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, writeFileSync, rmSync, readFileSync, renameSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
 
 export const HOOK_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash";
 export const BRIEF_MATCHER = "compact|clear";
-// The PreToolUse hook of the other leads' CLIs: the file's top-level key it lives under and the tools it matches.
-// AGY groups hooks by name, so the key is the owner mark; Codex has Claude's shape, where the command is the mark.
+// The hooks of the other leads' CLIs: the file's top-level key they live under, the tools PreToolUse matches, and whether a
+// Stop hook goes beside it. AGY groups hooks by name, so the key is the owner mark; Codex has Claude's shape, where the command is the mark.
 export const AGENT_HOOKS = {
-  agy: { key: "loomr-guard", matcher: "edit_file|write_file|run_command" },
+  agy: { key: "loomr-guard", matcher: "edit_file|write_file|run_command", stop: true },
   codex: { key: "hooks", matcher: "apply_patch|Bash" },
 };
 export const STOP_WINDOW_MS = 600_000;
@@ -248,13 +248,13 @@ export function preToolUse(text, feedFile, home, env = {}, agent = null, shared 
 }
 
 // The repo an armed lead drives: its marker's, else the one its marker's or its session's directory is in.
-async function leadRepo(input, feedFile, env, known) {
-  const own = [input.session_id, env.HC_TERMINAL_ID, env.REX_BLOCK].filter(validSession).map((k) => readMarker(markerOf(feedFile, k))).filter((m) => m && m.guard !== false);
+async function leadRepo({ ids, cwd }, feedFile, env, known) {
+  const own = [...ids, env.HC_TERMINAL_ID, env.REX_BLOCK].filter(validSession).map((k) => readMarker(markerOf(feedFile, k))).filter((m) => m && m.guard !== false);
   const named = own.find((m) => typeof m.repo === "string" && m.repo);
   if (named) return named.repo;
   const { repoOfCwd } = await import("./feed.js");
-  for (const cwd of [...own.map((m) => m.cwd), input.cwd]) { const repo = typeof cwd === "string" && repoOfCwd(cwd, known); if (repo) return repo; }
-  return typeof input.cwd === "string" && input.cwd ? (await import("./outline.js")).cwdRepo(input.cwd) : null;
+  for (const dir of [...own.map((m) => m.cwd), cwd]) { const repo = typeof dir === "string" && repoOfCwd(dir, known); if (repo) return repo; }
+  return typeof cwd === "string" && cwd ? (await import("./outline.js")).cwdRepo(cwd) : null;
 }
 
 // Where a repo's autonomous goals stand: "moving" while one can go on with no human (an attempt under way, or ready to launch),
@@ -275,17 +275,60 @@ async function pipelineOf(feedFile, repo) {
 // Why a lead may not stop on "shall I continue?": its plan can go on without an answer. Null when it asks no such thing, or cannot.
 export const pseudoPromptVerdict = async (text, feedFile, repo) => (repo && asksToContinue(text) && (await pipelineOf(feedFile, repo)) === "moving" ? PIPELINE_REASON : null);
 
-export async function stopVerdict(text, feedFile, env, now) {
-  const input = armed(text, feedFile, env), said = input?.last_assistant_message, goesOn = asksToContinue(said);
-  if (!input || input.stop_hook_active || !(goesOn || asksHuman(said))) return null;
+// The text of the last model reply in a JSONL transcript, read from its last TRANSCRIPT_TAIL bytes only: AGY's PLANNER_RESPONSE
+// step, or a line whose role (or type) is "assistant". "" when the file is missing or unreadable, the reply holds no text, or a
+// user turn comes after it.
+export const TRANSCRIPT_TAIL = 32 * 1024;
+const textOf = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.flatMap((b) => (typeof b === "string" ? [b] : b?.type === "text" && typeof b.text === "string" ? [b.text] : [])).join("\n") : "");
+export function lastAssistantText(path) {
+  let fd, text;
+  try {
+    fd = openSync(path, "r");
+    const size = fstatSync(fd).size, start = Math.max(0, size - TRANSCRIPT_TAIL), buf = Buffer.alloc(size - start);
+    text = buf.toString("utf8", 0, readSync(fd, buf, 0, buf.length, start));
+    if (start) text = text.slice(text.indexOf("\n") + 1);
+  } catch { return ""; } finally { if (fd !== undefined) closeSync(fd); }
+  for (const line of text.split("\n").reverse()) {
+    let step;
+    try { step = JSON.parse(line); } catch { continue; }
+    const who = isObject(step) ? step.role ?? step.message?.role ?? step.type : null;
+    if (who === "user" || who === "USER_INPUT") return "";
+    if (who === "assistant" || who === "PLANNER_RESPONSE") return textOf(step.content ?? step.message?.content ?? step.text);
+  }
+  return "";
+}
+
+// An armed lead's stop as {ids, cwd, said, agy}; null when it is none of the guard's business. Claude's and Pi's payload carries
+// the last message and stop_hook_active. AGY's is camelCase and names its transcript; continuationActive says a Stop hook already
+// sent it on this turn, and only a turn that ended on its own (terminationReason NO_TOOL_CALL) is held, never an error, a cancel or a cap.
+function stopping(text, feedFile, env, agent) {
+  let input;
+  try { input = JSON.parse(text); } catch { return null; }
+  if (!isObject(input)) return null;
+  if (agent === "agy" || ["conversationId", "rootConversationId", "continuationActive", "transcriptPath"].some((k) => k in input)) {
+    if (input.continuationActive === true || (input.terminationReason && input.terminationReason !== "NO_TOOL_CALL")) return null;
+    const ids = [input.conversationId, input.rootConversationId];
+    if (![...ids, env.HC_TERMINAL_ID, env.REX_BLOCK].some((k) => isOrchestrator(feedFile, k))) return null;
+    const said = typeof input.transcriptPath === "string" && input.transcriptPath ? lastAssistantText(resolve(input.cwd || "/", input.transcriptPath)) : "";
+    return { ids, cwd: input.cwd, said, agy: true };
+  }
+  const lead = armed(text, feedFile, env);
+  return lead && !lead.stop_hook_active ? { ids: [lead.session_id], cwd: lead.cwd, said: lead.last_assistant_message, agy: false } : null;
+}
+
+// `loomr guard stop`: null lets the lead stop, else {reason, agy}. AGY is sent on by {"decision": "continue"} on stdout (exit 0),
+// Claude and Pi by exit 2 with the reason on stderr.
+export async function stopVerdict(text, feedFile, env, now, agent = null) {
+  const s = stopping(text, feedFile, env, agent), said = s?.said, goesOn = asksToContinue(said);
+  if (!s || !(goesOn || asksHuman(said))) return null;
   const { readEvents, foldThreads } = await import("./feed.js"), events = await readEvents(feedFile), threads = foldThreads(events);
   const fresh = new Set(events.filter((e) => e.kind === "blocked" && now - Date.parse(e.ts) <= STOP_WINDOW_MS).map((e) => e.thread));
   if (threads.some((t) => fresh.has(t.thread) && t.blocked_kind && !t.retired)) return null;
-  const repo = goesOn ? await leadRepo(input, feedFile, env, new Set(threads.map((t) => t.repo))) : null, pseudo = await pseudoPromptVerdict(said, feedFile, repo);
-  if (pseudo) return pseudo;
+  const repo = goesOn ? await leadRepo(s, feedFile, env, new Set(threads.map((t) => t.repo))) : null, pseudo = await pseudoPromptVerdict(said, feedFile, repo);
   // A settled plan leaves nothing to push, so asking to go on is fair there. Any other question still needs its Inbox card.
-  const rest = repo && (await pipelineOf(feedFile, repo)) === "settled" ? said.replace(CONTINUE, " ") : said;
-  return asksHuman(rest) ? STOP_REASON : null;
+  const rest = !pseudo && repo && (await pipelineOf(feedFile, repo)) === "settled" ? said.replace(CONTINUE, " ") : said;
+  const reason = pseudo ?? (asksHuman(rest) ? STOP_REASON : null);
+  return reason && { reason, agy: s.agy };
 }
 
 function inherit(text, feedFile, env) {
@@ -349,10 +392,11 @@ function replaceFile(path, text, next, dryRun) {
 const writeHooks = (path, { text, json }, dryRun = false) => replaceFile(path, text, JSON.stringify(json, null, 2) + (text === null || text.endsWith("\n") ? "\n" : ""), dryRun);
 
 // The exact inverse of install and installAgent: drops only the hooks whose command ends in "loomr guard", "loomr guard
-// stop", "loomr guard brief" or "loomr guard --agent agy|codex", then the entries and events that held nothing else (and
-// `key` itself if it ends up empty). Every other hook, matcher, key and order is kept. No file, or no loomr hook: nothing
-// written. Bad JSON throws, untouched. `drop` removes a file left with nothing in it.
-const OURS = /\bloomr guard( stop| brief| --agent (agy|codex))?$/;
+// stop", "loomr guard brief", "loomr guard --agent agy|codex" or "loomr guard stop --agent agy", grouped under a matcher or
+// flat (AGY's Stop), then the entries and events that held nothing else (and `key` itself if it ends up empty). Every other
+// hook, matcher, key and order is kept. No file, or no loomr hook: nothing written. Bad JSON throws, untouched. `drop`
+// removes a file left with nothing in it.
+const OURS = /\bloomr guard( stop| brief| --agent (agy|codex)| stop --agent agy)?$/;
 const isOurs = (h) => OURS.test(String(h?.command ?? "").trim());
 export function uninstall(settingsPath, { dryRun = false, key = "hooks", drop = false } = {}) {
   const doc = readHooks(settingsPath), hooks = doc.json[key], removed = [];
@@ -362,6 +406,7 @@ export function uninstall(settingsPath, { dryRun = false, key = "hooks", drop = 
     const kept = [];
     let changed = false;
     for (const e of list) {
+      if (isOurs(e)) { changed = true; removed.push(event + ": " + e.command); continue; }
       const hs = Array.isArray(e?.hooks) ? e.hooks : null, mine = hs?.filter(isOurs) ?? [];
       if (!mine.length) { kept.push(e); continue; }
       changed = true;
@@ -392,10 +437,11 @@ export function install(settingsPath, bin, { dryRun = false } = {}) {
   return writeHooks(settingsPath, doc, dryRun);
 }
 
-// The AGY or Codex PreToolUse hook. An older loomr entry is rewritten where it stands and a new one goes last: Codex
-// keeps its trust in a hook by position, so moving an entry would switch off the user's own hooks.
+// The AGY or Codex PreToolUse hook, and AGY's Stop hook, whose list holds handlers flat with no matcher. An older loomr
+// entry is rewritten where it stands and a new one goes last: Codex keeps its trust in a hook by position, so moving an
+// entry would switch off the user's own hooks.
 export function installAgent(path, bin, agent, { dryRun = false } = {}) {
-  const doc = readHooks(path), { key, matcher } = AGENT_HOOKS[agent];
+  const doc = readHooks(path), { key, matcher, stop } = AGENT_HOOKS[agent];
   const hooks = (doc.json[key] ??= {}), list = isObject(hooks) ? (hooks.PreToolUse ??= []) : null;
   if (!Array.isArray(list)) throw new Error("unexpected " + key);
   const handler = { type: "command", command: `${bin} guard --agent ${agent}`, timeout: 5 };
@@ -404,6 +450,11 @@ export function installAgent(path, bin, agent, { dryRun = false } = {}) {
   else {
     if (mine.hooks.every(isOurs)) mine.matcher = matcher;
     mine.hooks = mine.hooks.map((h) => (isOurs(h) ? handler : h));
+  }
+  if (stop) {
+    const stops = (hooks.Stop ??= []), at = Array.isArray(stops) ? stops.findIndex(isOurs) : -1;
+    if (!Array.isArray(stops)) throw new Error("unexpected " + key + ".Stop");
+    stops[at < 0 ? stops.length : at] = { type: "command", command: `${bin} guard stop --agent ${agent}`, timeout: 5 };
   }
   return writeHooks(path, doc, dryRun);
 }
