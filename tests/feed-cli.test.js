@@ -849,14 +849,16 @@ test("retire --all reclaims finished threads and skips unfinished ones silently"
   expect(ctx.fake.live.size).toBe(0);
 });
 
-test("retire refuses a withdrawn thread's live terminal and clean worktree", async () => {
+test("withdraw reclaims the live terminal and clean worktree, leaving retire nothing to do", async () => {
   const ctx = await repoWithThread();
-  expect((await ctx.r(["withdraw", "T1", "dropped"])).code).toBe(0);
-  const done = await ctx.r(["retire", "T1"]);
-  expect(done.code).toBe(0);
-  expect(done.out).toContain("retired T1");
+  const gone = await ctx.r(["withdraw", "T1", "dropped"]);
+  expect(gone.code).toBe(0);
+  expect(gone.out).toContain("retired T1 · closed " + ctx.terminal + " · removed " + ctx.worktree);
   expect(ctx.fake.calls).toContainEqual(["kill", ctx.terminal]);
   expect(existsSync(ctx.worktree)).toBe(false);
+  const done = await ctx.r(["retire", "T1"]);
+  expect(done.code).toBe(0);
+  expect(done.out).toContain("nothing to reclaim T1");
 });
 
 test("worktreeGuard never plans to remove the main checkout", async () => {

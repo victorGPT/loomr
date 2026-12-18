@@ -824,8 +824,27 @@ export async function run(argv, deps = {}) {
   };
   const reclaim = async (targets, opts = {}) => {
     const { retireOne, retireLine } = await import("./retire.js"), results = [];
-    for (const t of targets) results.push(await retireOne(t, { exec, env, ...opts, record: (x, body) => write(() => ({ kind: "progress", role: "system", thread: x.thread, repo: x.repo, body })) }));
+    for (const t of targets) results.push(await retireOne(t, { exec, env, ...opts, record: (x, body) => write(() => ({ kind: "progress", role: "system", thread: x.thread, repo: x.repo, body }), null) }));
     return { results, retireLine, text: results.filter((r) => r.action !== "skip" && r.action !== "nothing").map(retireLine).join("\n") };
+  };
+  // The reclaim that follows a withdraw or a supersede. A window or worktree another thread still works in stays, and so does
+  // the caller's own window. A worktree retire refuses to delete is kept, but its window still closes. Never fatal: the
+  // retire event is already written.
+  const reclaimRetired = async (ids) => {
+    const snapshots = foldThreads(await readEvents(file)), held = snapshots.filter((t) => !t.retired), lines = new Set();
+    for (const id of ids) {
+      const t = snapshots.find((x) => x.thread === id);
+      const target = { ...t, terminal: t.terminal === terminal || held.some((x) => x.terminal === t.terminal) ? null : t.terminal,
+        worktree: held.some((x) => x.worktree === t.worktree) ? null : t.worktree };
+      try {
+        const first = await reclaim([target]);
+        if (first.text) lines.add(first.text);
+        if (first.results[0].action !== "kept" || !target.worktree) continue;
+        const window = await reclaim([{ ...target, worktree: null }]);
+        if (window.text) lines.add(window.text);
+      } catch (err) { lines.add(`kept ${id} · ${oneLine(err.message)}`); }
+    }
+    return [...lines].join("\n");
   };
   // Says whether the worker has the human's answer; "already sent" needs the receipt of a raw send, a live worker is not enough.
   const workerGotIt = async (t, text, rt, live) => {
@@ -1040,7 +1059,9 @@ export async function run(argv, deps = {}) {
       for (let p = parent, n = 0; p && n <= byId.size; p = byId.get(p)?.parent_thread, n++) if (p === t.thread) usage(p === parent ? "a thread cannot be its own parent" : `cycle: ${parent} is under ${t.thread}`);
       return { kind: "reparent", role, thread: t.thread, repo: t.repo, parent_thread: parent, body };
     });
-    return done;
+    if (command === "reparent") return done;
+    const retired = await reclaimRetired([done.event.thread]);
+    return emit({ id: done.event.id, duplicate: done.duplicate, thread: done.event.thread, retired: retired || null }, done.out + (retired ? retired + "\n" : ""));
   }
   if (command === "prune") {
     const dur = v["older-than"] ?? "48h", olderThan = parseDuration(dur) ?? usage("--older-than must be <N>m|<N>h|<N>d, e.g. 48h");
@@ -1050,7 +1071,8 @@ export async function run(argv, deps = {}) {
     if (v["dry-run"]) return { code: 0, out: `would prune ${stale.length} threads idle > ${dur} (dry run, nothing written)\n${rows}` };
     let out = `pruned ${stale.length} threads idle > ${dur}\n${rows}`;
     for (const t of stale) out += (await write(() => ({ kind: "withdraw", role: LEAD_ROLE, thread: t.thread, repo: t.repo, body: `pruned: stale thread > ${dur}` }), "prune:" + t.thread)).out;
-    return { code: 0, out };
+    const retired = await reclaimRetired(stale.map((t) => t.thread));
+    return { code: 0, out: out + (retired ? retired + "\n" : "") };
   }
   if (command === "retire") {
     const all = v.all !== undefined;
