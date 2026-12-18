@@ -199,8 +199,6 @@ export function Outline(props) {
   // Another workspace's outline: a Send panel or a line being written belonged to the one left behind.
   createEffect(() => s.repo(), () => { setSendAt(null); setEditing(null); });
   const sendRepos = () => (s.repo() && !props.repos.some((r) => r.value === s.repo()) ? [{ value: s.repo(), label: props.label(s.repo()) }, ...props.repos] : props.repos);
-  // How much of the Outline's bottom the soft keyboard covers: padded away, so the toolbar and the line stay above it.
-  const [covered, setCovered] = createSignal(false);
   const byId = createMemo(() => new Map((props.threads ?? []).map((t) => [t.thread, t])));
   const tree = () => s.tree() ?? [];
   const hoisted = createMemo(() => {
@@ -371,18 +369,13 @@ export function Outline(props) {
     ["Focus", Target, (id) => hoistTo(id)], // last: the one that scrolls off a very narrow screen
   ];
 
-  // The app shell shrinks to what the soft keyboard leaves: keep the line being written in view.
+  // The soft keyboard resizes the layout viewport: keep the line being written in view.
   createEffect(() => phone() && Boolean(editing()), (on) => {
-    const vv = window.visualViewport;
-    if (!on || !vv) return;
-    const track = () => {
-      setCovered(window.innerHeight - vv.height > 1); // under a keyboard there is no home indicator to clear
-      requestAnimationFrame(() => { if (root.contains(document.activeElement)) document.activeElement.closest("[data-node],[data-hoist-title]")?.scrollIntoView({ block: "nearest" }); });
-    };
-    vv.addEventListener("resize", track);
-    vv.addEventListener("scroll", track);
+    if (!on) return;
+    const track = () => requestAnimationFrame(() => { if (root.contains(document.activeElement)) document.activeElement.closest("[data-node],[data-hoist-title]")?.scrollIntoView({ block: "nearest" }); });
+    window.addEventListener("resize", track);
     track();
-    return () => { vv.removeEventListener("resize", track); vv.removeEventListener("scroll", track); setCovered(false); };
+    return () => window.removeEventListener("resize", track);
   });
 
   // The keyboard's way in: the end of the last line (or of the hoisted line's last child).
@@ -474,7 +467,7 @@ export function Outline(props) {
       </ScrollArea>
 
       <Show when={phone() && editing()}>
-        <div data-outline-toolbar role="toolbar" aria-label="Outline tools" class={cn("no-scrollbar flex shrink-0 items-center overflow-x-auto bg-sheet shadow-[0_-1px_0_var(--hair)]", !covered() && "pb-[env(safe-area-inset-bottom)]")}>
+        <div data-outline-toolbar role="toolbar" aria-label="Outline tools" class="no-scrollbar flex shrink-0 items-center overflow-x-auto bg-sheet pb-[env(safe-area-inset-bottom)] shadow-[0_-1px_0_var(--hair)]">
           <For each={TOOLS} keyed={(t) => t[0]}>{(t) => {
             const [label, Icon, fn] = t();
             return <button type="button" aria-label={label} title={label} data-tool={label} onPointerDown={keep} onMouseDown={keep} onClick={tool(fn)} class={cn("flex h-11 min-w-10 flex-1 cursor-pointer items-center justify-center rounded-lg", label === "Send to Lead" ? "bg-ink text-sheet active:opacity-80" : "text-ink-2 active:bg-soft")}><Icon class="size-[18px]" /></button>;

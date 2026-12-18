@@ -2315,27 +2315,17 @@ scenes.phone = async () => {
     await phone.getByText(/Delivered → WEB-GPU/).waitFor();
     await phone.getByText("No pending decisions").waitFor();
   });
-  await step("phone 390px: the app shell tracks the visual viewport under a keyboard, and a blur undoes Safari's page scroll so the top bar is back", async () => {
+  await step("phone 390px: the app shell follows the layout viewport as a keyboard resizes it", async () => {
     await phone.getByRole("tab", { name: /Chat/ }).click();
     await phone.getByLabel("Ask Lead").focus();
     same(await phone.getByLabel("Ask Lead").evaluate((el) => getComputedStyle(el).fontSize), "16px", "the composer's size: under 16px iOS zooms in");
-    const keyboard = (box) => phone.evaluate((box) => {
-      const vv = window.visualViewport;
-      for (const k of ["height", "offsetTop"]) if (box) Object.defineProperty(vv, k, { configurable: true, get: () => box[k] }); else delete vv[k];
-      vv.dispatchEvent(new Event("resize"));
-    }, box);
     const shell = () => phone.locator("[data-shell]").evaluate((el) => { const r = el.getBoundingClientRect(); return [Math.round(r.top), Math.round(r.height)]; });
-    await keyboard({ height: 500, offsetTop: 120 });
-    same(await shell(), [120, 500], "the shell under a keyboard");
-    // What Safari does to the page under a keyboard: a layout scroll nobody asked for.
-    same(await phone.evaluate(() => { document.documentElement.insertAdjacentHTML("beforeend", '<div id="spacer" style="height:2000px"></div>'); window.scrollTo(0, 120); return window.scrollY; }), 120, "the page scrolled");
+    const full = phone.viewportSize();
+    await phone.setViewportSize({ width: full.width, height: 500 });
+    same(await shell(), [0, 500], "the shell under a keyboard");
+    await phone.setViewportSize(full);
+    same(await shell(), [0, full.height], "the shell after the keyboard");
     await phone.evaluate(() => document.activeElement.blur());
-    await phone.waitForFunction(() => window.scrollY === 0);
-    await keyboard(null);
-    same(await shell(), [0, 844], "the shell after the keyboard");
-    const top = await phone.getByRole("tablist").first().evaluate((el) => el.getBoundingClientRect().top);
-    if (top < 0) throw new Error("the top bar is off screen: " + top);
-    await phone.evaluate(() => document.getElementById("spacer").remove());
   });
   await step("phone Chat & Threads tabs fit cleanly with zero overflow", async () => {
     await phone.getByRole("tab", { name: /Threads/ }).click();
@@ -3543,21 +3533,15 @@ scenes.outlinePhone = async () => {
       await eqRows(page, ["Groceries", "  Milk", "  Eggs", "  Tea", "  Jam", "  "], "after Indent");
       await focused("", "after Outdent and Indent");
     });
-    await step("phone Outline: the toolbar rides above the soft keyboard as the visual viewport shrinks, and settles back", async () => {
+    await step("phone Outline: the toolbar rides above the soft keyboard as the layout viewport shrinks, and settles back", async () => {
       const bar = T.locator("[data-outline-toolbar]");
       const bottom = () => bar.evaluate((el) => Math.round(el.getBoundingClientRect().bottom));
-      const rest = await bottom();
-      const keyboard = (h) => page.evaluate((h) => {
-        const vv = window.visualViewport;
-        if (h) Object.defineProperty(vv, "height", { configurable: true, get: () => h }); else delete vv.height;
-        vv.dispatchEvent(new Event("resize"));
-      }, h);
-      await keyboard(500);
+      const rest = await bottom(), full = page.viewportSize();
+      await page.setViewportSize({ width: full.width, height: 500 });
       await page.waitForFunction(() => Math.round(document.querySelector("[data-outline-toolbar]").getBoundingClientRect().bottom) === 500);
-      const line = await page.evaluate(() => document.activeElement.getBoundingClientRect().bottom);
-      if (line > (await bar.boundingBox()).y) throw new Error("the line being written is under the toolbar: " + line);
-      await page.screenshot({ path: join(out, "outline-phone-keyboard-390.png"), clip: { x: 0, y: 0, width: 390, height: 500 } });
-      await keyboard(0);
+      await page.waitForFunction(() => document.activeElement.getBoundingClientRect().bottom <= document.querySelector("[data-outline-toolbar]").getBoundingClientRect().top);
+      await page.screenshot({ path: join(out, "outline-phone-keyboard-390.png") });
+      await page.setViewportSize(full);
       await page.waitForFunction((y) => Math.round(document.querySelector("[data-outline-toolbar]").getBoundingClientRect().bottom) === y, rest);
     });
     await step("phone Outline: Send to Lead from the toolbar is a bottom sheet; Queue for idle shows Queued · alpha; Back returns to the tabs with the Chat's draft intact", async () => {

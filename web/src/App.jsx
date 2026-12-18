@@ -53,7 +53,7 @@ export default function App() {
   const [groups, setGroups] = createSignal(new Set()), [quote, setQuote] = createSignal(null), [unfolded, setUnfolded] = createSignal(new Set());
   const [answered, setAnswered] = createSignal(new Map()), [drawer, setDrawer] = createSignal(false);
   const [refreshing, setRefreshing] = createSignal(false), [settings, setSettings] = createSignal(false);
-  let search, shell;
+  let search;
   const drafts = {};
   let started = false;
   const d = () => feed.data();
@@ -122,32 +122,6 @@ export default function App() {
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  });
-  // The shell is the visual viewport: iOS Safari shrinks and scrolls that, not the layout, for the soft keyboard, and can
-  // leave the page scrolled after it closes, the top bar off screen. A pinch zoom is the reader's own: the shell stays put.
-  onSettled(() => {
-    const vv = window.visualViewport;
-    if (!vv) return;
-    const writing = () => document.activeElement?.matches("input, textarea, [contenteditable]");
-    const sync = () => {
-      const zoomed = vv.scale > 1.01;
-      if (!zoomed && (!writing() || vv.height >= window.innerHeight)) window.scrollTo(0, 0);
-      shell.style.top = zoomed ? "" : vv.offsetTop + "px";
-      shell.style.height = zoomed ? "" : vv.height + "px";
-    };
-    // Focus moves between two fields through a moment on none: look one tick later.
-    let tick;
-    const left = () => { clearTimeout(tick); tick = setTimeout(sync, 50); };
-    vv.addEventListener("resize", sync);
-    vv.addEventListener("scroll", sync);
-    document.addEventListener("focusout", left);
-    sync();
-    return () => {
-      clearTimeout(tick);
-      vv.removeEventListener("resize", sync);
-      vv.removeEventListener("scroll", sync);
-      document.removeEventListener("focusout", left);
-    };
   });
   createEffect(toast, (t) => { if (!t) return; const id = setTimeout(() => setToast(null), 4000); return () => clearTimeout(id); });
   // A fresh feed settles the optimistic answers: a thread it no longer lists as blocked leaves the hold. It reads the whole feed:
@@ -364,7 +338,7 @@ export default function App() {
   );
 
   return (
-    <div ref={(el) => (shell = el)} data-shell class="fixed inset-x-0 top-0 flex h-dvh w-full max-w-full min-w-0 flex-col overflow-hidden overflow-x-hidden bg-canvas pt-[env(safe-area-inset-top)]">
+    <div data-shell class="fixed inset-x-0 top-0 flex h-dvh w-full max-w-full min-w-0 flex-col overflow-hidden overflow-x-hidden bg-canvas pt-[env(safe-area-inset-top)]">
       {/* The shell's own top row, over every layout and view: no sidebar, tab or Outline can hide it. */}
       <Show when={feed.staleBuild()}>
         <div class="shrink-0 px-2 pt-2">
