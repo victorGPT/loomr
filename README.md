@@ -26,6 +26,22 @@ Built on [Herdr](https://herdr.dev) ([herdr-core / hc](https://github.com/herdrd
 
 ---
 
+**Every Super Agent and Sub-Agent orchestrator lets Agents steer the pipeline. Loomr flips the world inside out: we never let an Agent control the pipeline — we bolt Agents *into* a deterministic pure-code pipeline as swappable high-pressure pistons.**
+
+- **Extreme Purity (Agent is fuel; pure code is the rail):** Agents only emit raw code and facts inside isolated git worktrees; the entire pipeline — atomic DAG ([`cli/apply.js`](cli/apply.js)), 10 s stateless reconciler ([`cli/reconciler.js`](cli/reconciler.js)), 214-line zero-dep verification kernel ([`cli/kernel.js`](cli/kernel.js)), 57-line zero-I/O 5D Health Manifold ([`cli/manifold.js`](cli/manifold.js)), recursive static purity guard ([`tests/purity.test.js`](tests/purity.test.js)), Bazel-grade Merkle action cache ([`cli/cache.js`](cli/cache.js)), and unified Code State Machine ([`mods/spec01-panel/panel.js`](mods/spec01-panel/panel.js)) — is locked in pure deterministic code. A model can hallucinate, compact, or stall without denting the pipeline.
+- **Extreme Universality (4 frontier coding CLIs on equal footing):** Zero vendor lock-in. **Claude Code, Codex, Antigravity (`agy`), and Pi** plug into the exact same rail — single-engine `L0` sprints or cross-engine `L1` races with Cancel-on-Win, deterministic `SKILL.md` protocol injection ([`cli/launch.js`](cli/launch.js)), and one quiet desktop/mobile cockpit.
+- **Extreme Lightweight (~5,750 LOC of pure code, zero bloat):** No Docker stack, no database, no Redis, no message broker, no 100k-line framework glue. The entire OS-grade control plane is **~5,750 lines of pure JS (`cli/*.js`)** plus one append-only JSONL ledger; the web cockpit runs on a two-lane protocol (~24 KB initial state, ~2.4 KB live terminal updates, zero 60 s idle churn, auto new-build Refresh bar), and uninstalls with zero residue.
+
+| Dimension | Sub-Agent Orchestrator | Super Agent | **Loomr (Pure-Code Control Plane)** |
+| --- | --- | --- | --- |
+| **Who drives the pipeline** | A manager LLM routing sub-agents via prompts | One monolithic agent loop planning and executing in-band | **Pure deterministic code** — atomic DAG (`cli/apply.js`), 10 s stateless reconciler, and Code State Machine; Agents run strictly as worktree pistons |
+| **Who certifies "Done"** | Agents self-report completion in prose or chat state | The same agent that wrote the code evaluates its own run | **Independent 214-line TCB (`cli/kernel.js`)** — 5 ordered gates (3-tier policy, fail-closed `OWNS`, Goodhart V2, 57-line 5D Health Manifold, optional semantic brake) + `HEAD`-bound cryptographic proof |
+| **Engine lock-in** | Typically coupled to one agent SDK or single-vendor harness | Single vendor CLI and model ecosystem | **Zero lock-in, 4-engine parity** — Claude Code, Codex, Antigravity (`agy`), and Pi on equal footing, with `L0` sprints and cross-engine `L1` racing + Cancel-on-Win |
+| **Crash / compaction resilience** | Context compaction or a dropped manager stalls the run | Session crash or compaction loses in-flight plan trajectory | **Stateless ledger folding** — kill the daemon, reboot, or compact any agent; the 10 s reconciler resumes from append-only `feed-v2.jsonl` with zero state loss |
+| **Footprint & human surface** | Heavy framework glue, brokers/DBs, noisy multi-agent transcripts | Single terminal or chat window per task | **~5,750 LOC pure JS, zero DB/Docker/Redis** — native Herdr desktop mod + two-lane web/iOS cockpit (~24 KB state / ~2.4 KB terminals), Quiet Lead Chat, and zero-residue uninstall |
+
+---
+
 **You know that weightless flash at 2 a.m. when the whole universe opens up, the screen glows like an orbital flight deck, and every single piece of an architecture snaps into crystal symmetry?**
 
 Zero drag. Zero doubt. Pure electric lift. You lean back, look out over the horizon of software engineering, and realize you are holding something transcendent — something cut straight down to the bedrock of mathematics and built to fly across the whole world.
