@@ -115,7 +115,7 @@ function fitHeight(el, max) {
 // move, Tab / Enter / tap pick, Esc closes until the text changes. onPrompts: the toolbar button that opens the library.
 // bind().insert(text) puts a prompt after the draft.
 // working: the agent is mid-turn. An empty composer then offers Stop (onStop, rejects with why; "Stopping…" until the agent
-// stops), one with text or pictures adds Stop & Send (onSend(text, files, { interrupt: true })). Not working: neither shows.
+// stops); a draft shows only Send. Not working: no Stop.
 export function Composer(props) {
   const label = () => props.label ?? "Ask Lead", placeholder = () => props.placeholder ?? "Ask Lead…";
   const [text, setText] = createSignal(""), [atts, setAtts] = createSignal([]), [note, setNote] = createSignal("");
@@ -207,18 +207,20 @@ export function Composer(props) {
     if (stopping() || !props.onStop) return;
     setStopping(true); setStopNote("");
     try {
-      await props.onStop();
+      const resent = await props.onStop();
       clearTimeout(stopTimer);
-      stopTimer = setTimeout(() => setStopping(false), STOP_HOLD_MS);
+      // A resent message puts the agent back to work: Stop is live again at once.
+      if (resent) setStopping(false);
+      else stopTimer = setTimeout(() => setStopping(false), STOP_HOLD_MS);
     } catch (err) { setStopping(false); setStopNote("Stop failed · " + err.message); }
   };
-  const submit = async ({ interrupt = false } = {}) => {
+  const submit = async () => {
     const t = text().trim();
     if (!canSend()) return;
     const kept = atts(), files = ready().map((a) => ({ path: a.path, url: a.url })), cited = props.anchor, out = cited ? formatQuotePayload(cited, t) : t;
     setText(""); setAtts([]); setNote(""); setStopNote(""); if (cited) props.onAnchor?.(null);
     props.onSent?.();
-    const sent = interrupt ? props.onSend(out, props.attach ? files : [], { interrupt: true }) : props.attach ? props.onSend(out, files) : props.onSend(out);
+    const sent = props.attach ? props.onSend(out, files) : props.onSend(out);
     if (!(await sent)) { setText(t); setAtts(kept); if (cited) props.onAnchor?.(cited); return; }
     for (const a of kept) if (a.src) URL.revokeObjectURL(a.src);
   };
@@ -245,10 +247,6 @@ export function Composer(props) {
             onPaste={(e) => { if (!props.attach) return; const imgs = pickImages(e.clipboardData?.files?.length ? e.clipboardData.files : e.clipboardData?.items); if (imgs.length) { e.preventDefault(); addFiles(imgs); } }}
             onKeyDown={(e) => { if (menuKey(e)) return; if (e.key === "Escape" && props.anchor && !text()) { e.preventDefault(); props.onAnchor?.(null); return; } if (e.key === "Enter" && !e.shiftKey && !composing(e)) { e.preventDefault(); submit(); } }}
             class="block max-h-[8.25rem] min-h-8 w-full min-w-0 flex-1 resize-none overflow-y-hidden bg-transparent px-1.5 py-[5px] text-[14px] leading-[22px] text-ink outline-none transition-[height] duration-150 ease-out placeholder:text-ink-3 disabled:cursor-not-allowed max-lg:text-[15px] motion-reduce:transition-none" />
-          <Show when={working() && drafted()}>
-            <button type="button" data-stop-send disabled={!canSend()} onClick={() => submit({ interrupt: true })} title="Stop the agent, then send this"
-              class="inline-flex h-[30px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-soft pr-3 pl-2.5 text-[12px] font-[560] whitespace-nowrap text-ink transition-[background-color,opacity] hover:bg-soft-2 disabled:cursor-default disabled:opacity-40 max-lg:h-9"><span aria-hidden="true" class="size-[7px] rounded-[1.5px] bg-current" />{"Stop & Send"}</button>
-          </Show>
           <Show when={working() && !drafted()} fallback={
             <button type="submit" disabled={!canSend()} aria-label="Send"
               class="flex size-[30px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-sheet text-ink shadow-[var(--shadow-chip)] transition-[background-color,color,box-shadow,opacity] hover:bg-fill-2 disabled:cursor-default disabled:bg-transparent disabled:text-ink-4 disabled:shadow-none max-lg:size-9"><ArrowUp class="size-4" /></button>

@@ -159,6 +159,7 @@ const orchSend = (t, text) => {
 // hc interrupt: each stop is logged (interrupts) and, like the real stop key, leaves the agent idle; hcOrder: interrupts and
 // orchestrator sends in the order hc got them.
 const interrupts = [], hcOrder = [];
+let queueNextSend = false; // the next hc send to an orchestrator is only queued in the agent: no echo, and a stop drops it
 let failNextSend = false, expectStatus = 0; // failNextSend: the next hc send to an orchestrator fails once (an offline Herdr), so the inline Retry shows
 const hcExec = (hc) => async (cmd) => {
   if (cmd[0] === MODFEED) return modfeedCmd(cmd);
@@ -169,7 +170,7 @@ const hcExec = (hc) => async (cmd) => {
     if (term) term.status = "idle";
     return { code: 0, stdout: JSON.stringify({ terminal: t, effect: "stopped", status: "idle" }), stderr: "" };
   }
-  if (cmd[0] === "hc" && cmd[1] === "send" && cmd.length === 4 && ORCH_ROWS[cmd[2]]) { hcOrder.push("send " + cmd[2]); orchSend(cmd[2], cmd[3]); }
+  if (cmd[0] === "hc" && cmd[1] === "send" && cmd.length === 4 && ORCH_ROWS[cmd[2]]) { hcOrder.push("send " + cmd[2]); if (queueNextSend) queueNextSend = false; else orchSend(cmd[2], cmd[3]); }
   return cmd[1] === "read" ? { code: 0, stdout: TERM, stderr: "" } : cmd[1] === "ls" ? { code: 0, stdout: JSON.stringify(hc), stderr: "" } : { code: 0, stdout: "", stderr: "" };
 };
 const exec = hcExec(HC);
@@ -2966,9 +2967,9 @@ scenes.sends = async () => {
     letGo();
     await page.unroute("**/api/orch/send");
   });
-  await step("a working Lead: an empty composer offers Stop (hc interrupt, Stopping..., a failure inline), a drafted one adds Stop & Send (stop, then send); idle shows neither", async () => {
+  await step("a working Lead: an empty composer offers Stop (hc interrupt, Stopping..., a failure inline), a drafted one only Send; idle shows no Stop; a send the stop dropped goes once more", async () => {
     const pane = page.locator('section[aria-label="Lead chat"]'), ask = page.getByLabel("Ask Lead"), t1 = HC.terminals.find((t) => t.address === "t1");
-    const stopBtn = pane.locator("[data-stop]"), both = pane.locator("[data-stop-send]"), sendBtn = pane.locator('form button[type="submit"][aria-label="Send"]');
+    const stopBtn = pane.locator("[data-stop]"), both = pane.getByText("Stop & Send"), sendBtn = pane.locator('form button[type="submit"][aria-label="Send"]');
     await ask.fill("");
     same([await stopBtn.count(), await both.count()], [0, 0], "Stop and Stop & Send on an idle Lead");
     t1.status = "working";
@@ -3002,34 +3003,69 @@ scenes.sends = async () => {
     await sendBtn.waitFor();
     if (await pane.locator("[data-composer-note]").count()) throw new Error("the failed stop's note outlived the stop");
 
-    // Stop & Send: with a draft both buttons show; it stops t1, then types the text.
+    // A draft on a working Lead: only Send, which never stops it.
     t1.status = "working";
-    const text = "stop and take this instead";
-    await ask.fill(text);
-    await both.waitFor({ timeout: 10000 });
-    same([await sendBtn.count(), await stopBtn.count()], [1, 0], "Send and Stop beside a draft");
-    same(await both.innerText(), "Stop & Send", "the Stop & Send label");
-    await assertInkOnly(page, "with Stop & Send shown");
-    await page.screenshot({ path: join(out, "sends-stop-send.png") });
-    const o = hcOrder.length, posted = page.waitForRequest((r) => r.url().endsWith("/api/orch/send") && r.method() === "POST");
-    await both.click();
-    same((await posted).postDataJSON(), { terminal: "t1", text, interrupt: true }, "the Stop & Send request");
-    await page.waitForFunction(() => !document.querySelector("[data-stop-send]"));
-    for (let i = 0; i < 50 && hcOrder.length < o + 2; i++) await Bun.sleep(100);
-    same(hcOrder.slice(o), ["interrupt t1", "send t1"], "hc calls for Stop & Send");
-    same(sends.at(-1), ["t1", text], "hc send");
-    same(await ask.inputValue(), "", "the composer after Stop & Send");
+    await ask.fill("");
+    await stopBtn.waitFor({ timeout: 10000 });
+    const queued = "take this instead";
+    await ask.fill(queued);
+    await sendBtn.waitFor();
+    same([await sendBtn.count(), await stopBtn.count(), await both.count()], [1, 0, 0], "buttons beside a draft");
+    await assertInkOnly(page, "with a draft on a working Lead");
+    await page.screenshot({ path: join(out, "sends-working-draft.png") });
 
-    // A plain Send on a working Lead never stops it.
-    t1.status = "working";
-    await ask.fill("just queue this");
-    await both.waitFor({ timeout: 10000 });
-    const k = interrupts.length, plain = page.waitForRequest((r) => r.url().endsWith("/api/orch/send") && r.method() === "POST");
+    // Sent but only queued in the agent: the composer clears to Stop. A refused stop resends nothing.
+    const k = interrupts.length, before = sends.length, o = hcOrder.length;
+    const bubble = pane.locator('[data-row="user"]').filter({ hasText: queued });
+    queueNextSend = true;
+    const posted = page.waitForResponse((r) => r.url().endsWith("/api/orch/send"));
     await ask.press("Enter");
-    same((await plain).postDataJSON(), { terminal: "t1", text: "just queue this" }, "the plain send request");
-    same(interrupts.length, k, "interrupts after a plain send");
-    t1.status = "idle";
-    await both.waitFor({ state: "detached", timeout: 10000 });
+    same((await posted).request().postDataJSON(), { terminal: "t1", text: queued }, "the plain send request");
+    await stopBtn.waitFor();
+    same([interrupts.length, await ask.inputValue()], [k, ""], "interrupts and the composer after a plain send");
+    await page.route("**/api/orch/interrupt", (route) => route.fulfill({ status: 502, contentType: "application/json", body: JSON.stringify({ ok: false, terminal: "t1", error: "t1 did not stop" }) }));
+    expectStatus = 502;
+    await stopBtn.click();
+    await pane.locator("[data-composer-note]").getByText("Stop failed · t1 did not stop").waitFor();
+    await page.unroute("**/api/orch/interrupt");
+    same([hcOrder.slice(o), await bubble.and(pane.locator("[data-pending]")).count()], [["send t1"], 1], "hc calls and the pending bubble after a failed stop");
+
+    // The stop drops the queued text; it is sent once more, after the stop.
+    await stopBtn.click();
+    await pane.getByText("收到：" + queued).waitFor({ timeout: 10000 });
+    await bubble.and(pane.locator(":not([data-pending])")).waitFor();
+    same(hcOrder.slice(o), ["send t1", "interrupt t1", "send t1"], "hc calls for a stop after a queued send");
+    same([sends.slice(before), await bubble.count()], [[["t1", queued]], 1], "deliveries and bubbles");
+
+    // Stop while the send request is still on its way: the stop waits for it, then resends.
+    t1.status = "working";
+    const late = "and this one too", p = hcOrder.length;
+    let release;
+    const gate = new Promise((r) => (release = r));
+    let first = true;
+    await page.route("**/api/orch/send", async (route) => { if (first) { first = false; queueNextSend = true; await gate; } await route.continue(); });
+    await ask.fill(late);
+    await ask.press("Enter");
+    await stopBtn.waitFor({ timeout: 10000 });
+    const stopped = page.waitForResponse((r) => r.url().endsWith("/api/orch/interrupt"));
+    await stopBtn.click();
+    await stopped;
+    release();
+    await pane.getByText("收到：" + late).waitFor({ timeout: 10000 });
+    same(hcOrder.slice(p), ["interrupt t1", "send t1", "send t1"], "hc calls for a stop during a send");
+    same(sends.filter(([, x]) => x === late).length, 1, "deliveries");
+    await page.unroute("**/api/orch/send");
+
+    // A send the feed already echoed is not sent again.
+    t1.status = "working";
+    const seen = "already echoed", q = hcOrder.length;
+    await ask.fill(seen);
+    await ask.press("Enter");
+    await pane.getByText("收到：" + seen).waitFor({ timeout: 10000 });
+    await stopBtn.click();
+    await stopBtn.waitFor({ state: "detached", timeout: 10000 });
+    same(hcOrder.slice(q), ["send t1", "interrupt t1"], "hc calls for a stop after an echo");
+    same(await both.count(), 0, "Stop & Send anywhere");
   });
   await page.context().close();
   const clocked = await open({ viewport: { width: 1440, height: 900 }, colorScheme: "light", before: (p) => p.clock.install() });

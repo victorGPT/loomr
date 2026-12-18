@@ -1,8 +1,8 @@
 import { createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
-import { isSettled, lru, nextSnoozeExpiry, terminalState, withLive } from "../../mods/spec01-panel/panel.js";
+import { isSettled, lru, nextSnoozeExpiry, withLive } from "../../mods/spec01-panel/panel.js";
 import { SNOOZE_KEY, snoozeStore } from "./snooze.js";
 import { leadsOf } from "./rail.js";
-import { ORCH_FEED_LIMIT, ORCH_LIST_MS, ORCH_POLL_MS, orchKey, pendingOf, pickOrch, prunePending } from "./orch.js";
+import { ORCH_FEED_LIMIT, ORCH_LIST_MS, ORCH_POLL_MS, orchKey, pendingOf, pickOrch, prunePending, settled } from "./orch.js";
 import { cardWanted, doneNote } from "./leadcard.js";
 import { adoptMarks, blank, createHistory, fromServer, newId, promoteError, queuedCount, record, redo, toSave, undo } from "./outline-model.js";
 
@@ -446,31 +446,38 @@ export function createOrch(repo, terms) {
   });
 
   const mark = (id, p) => patch((o) => ({ pending: o.pending.map((x) => (x.id === id ? { ...x, ...p } : x)) }));
-  const fire = async (p) => {
+  // Send requests still on their way, by pending id: a Stop waits for them before it decides what to resend.
+  const inflight = new Map();
+  const post = async (p) => {
     try {
-      const { synced } = await api("/api/orch/send", { terminal: p.terminal, text: p.raw, ...(p.files?.length ? { files: p.files.map((f) => f.path) } : {}), ...(p.interrupt ? { interrupt: true } : {}) });
+      const { synced } = await api("/api/orch/send", { terminal: p.terminal, text: p.raw, ...(p.files?.length ? { files: p.files.map((f) => f.path) } : {}) });
       // The echo's clock starts once hc took the text, not when the send began.
-      if (terminal() === p.terminal) mark(p.id, { at: Date.now(), synced });
+      if (terminal() === p.terminal) mark(p.id, { at: Date.now(), ...(synced?.length ? { synced } : {}) });
       etag = null; pull(p.terminal, true); setTimeout(() => pull(p.terminal, true), 900);
     } catch (err) { if (terminal() === p.terminal) mark(p.id, { failed: true, error: err.message }); }
   };
-  // files: uploaded pictures ({path, url}); with them the text may be empty. interrupt: Stop & Send, the Lead is stopped first
-  // (a stop that fails sends nothing, and the bubble shows why with Retry). Resolves true at once (optimistic).
-  const send = async (text, files = [], { interrupt = false } = {}) => {
+  const fire = (p) => {
+    const sent = post(p).finally(() => inflight.delete(p.id));
+    inflight.set(p.id, sent);
+    return sent;
+  };
+  // files: uploaded pictures ({path, url}); with them the text may be empty. Resolves true at once (optimistic).
+  const send = async (text, files = []) => {
     const t = terminal();
     if (!t) return false;
-    const p = { ...pendingOf(s().rows, text, Date.now(), files), raw: text, terminal: t, ...(interrupt ? { interrupt: true } : {}) };
+    const p = { ...pendingOf(s().rows, text, Date.now(), files), raw: text, terminal: t };
     patch((o) => ({ pending: [...o.pending, p], note: "" }));
     fire(p);
     return true;
   };
+  const again = (p) => {
+    const q = { ...p, failed: false, unconfirmed: false, error: null, at: Date.now() };
+    mark(p.id, { failed: false, unconfirmed: false, error: null, at: q.at });
+    return fire(q);
+  };
   const retry = (id) => {
     const p = s().pending.find((x) => x.id === id);
-    if (!p || !p.failed) return;
-    // A Stop & Send retried stops again only while the Lead still works.
-    const q = { ...p, failed: false, unconfirmed: false, error: null, at: Date.now(), interrupt: Boolean(p.interrupt) && terminalState({ status: status() }).tone === "working" };
-    mark(id, { failed: false, unconfirmed: false, error: null, at: q.at });
-    fire(q);
+    if (p?.failed) again(p);
   };
   const discard = (id) => patch((o) => ({ pending: o.pending.filter((x) => x.id !== id) }));
   const select = (t) => {
@@ -480,14 +487,25 @@ export function createOrch(repo, terms) {
   };
   const live = createMemo(() => list().find((o) => o.terminal === terminal()) ?? null);
   const status = () => view().status ?? live()?.status ?? null;
-  // Stop: hc interrupt on the Lead; rejects with the server's error. The feed and the live lists are read again after.
+  // Stop: hc interrupt on the Lead; rejects with the server's error. The stop may drop input the agent had queued, so each
+  // send still waiting for its echo as Stop was clicked goes once more, unless a fresh read of the feed shows it. Resolves
+  // whether any did. The feed and the live lists are read again after.
   const interrupt = async () => {
     const t = terminal();
-    if (!t) return null;
-    const j = await api("/api/orch/interrupt", { terminal: t });
+    if (!t) return false;
+    const waiting = s().pending.filter((p) => p.terminal === t && !p.failed);
+    await api("/api/orch/interrupt", { terminal: t });
+    await Promise.all(waiting.map((p) => inflight.get(p.id)));
+    let rows = [];
+    if (waiting.length) {
+      try { rows = (await (await fetch("/api/orch/feed?terminal=" + encodeURIComponent(t) + "&limit=" + ORCH_FEED_LIMIT)).json()).rows ?? []; }
+      catch { /* unread feed: nothing is confirmed, so they go again */ }
+    }
+    const lost = waiting.filter((p) => !settled(p, rows));
+    for (const p of lost) await again(p);
     etag = null; pull(t, true); setTimeout(() => pull(t, true), 900);
     Promise.all([...relist].map((load) => load())).catch(() => {});
-    return j;
+    return lost.length > 0;
   };
 
   // The lead's card (an approval or a question), read only while it is wanted: the lead shows blocked, or its log ends with a
