@@ -229,16 +229,19 @@ async function liveOf(autoState, env, exec) {
   return out;
 }
 
-// Best effort, like every notice: the hold itself is in the feed.
+// Best effort, like every notice: the hold itself is in the feed. Only a hold (high-entropy: the goal stopped and needs a
+// person) interrupts a Lead, with the digest of what shipped meanwhile in front. A routine ship or verify writes its event and
+// tells nobody: the Lead reads it in its next digest (cli/notify-queue.js buildDeltaDigest), so a batch that finishes never wakes it.
 async function notifyLead({ file, env, exec, t, text }) {
   if (env.LOOM_NO_NOTIFY === "1") return null;
   try {
-    const { liveSnapshot, holds, serveAlive, enqueueNotification } = await import("./notify-queue.js");
+    const { liveSnapshot, holds, serveAlive, enqueueNotification, deliverToLead } = await import("./notify-queue.js");
     const dest = await liveSnapshot({ file, env, exec }).lead({ repo: t.repo, preferred: t.dispatcher_terminal, since: t.dispatched_at });
     if (!dest || bare(dest.to) === bare(env.FEED_TERMINAL || env.HC_TERMINAL_ID)) return null;
     const msg = "<loomr> " + t.thread + " " + text + " · loomr show " + t.thread;
     if (holds(dest.status) && serveAlive(file)) { enqueueNotification(file, { to: dest.to, runtime: dest.runtime, thread: t.thread, repo: t.repo, kind: "hold", summary: clip(text, 80), text, msg }); return "queued " + dest.to; }
-    return (await makeRuntime(dest.runtime, { env, exec }).send(dest.to, msg)).ok ? "notified " + dest.to : null;
+    const rt = makeRuntime(dest.runtime, { env, exec });
+    return (await deliverToLead({ file, repo: t.repo, terminal: dest.to, msg, send: (line) => rt.send(dest.to, line) })).ok ? "notified " + dest.to : null;
   } catch { return null; }
 }
 

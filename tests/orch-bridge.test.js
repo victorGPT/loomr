@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { run } from "../cli/feed.js";
 import { isOrchestrator, guardedTerminals, markerOf, setRole } from "../cli/guard.js";
 import { SEND_NOTE, makeRuntime, sendOutcome } from "../cli/runtime.js";
-import { listLiveOrchestrators, readOrchFeed, sendToOrch, sendCode, parseModfeed, foldOrch, modfeedBin, herdrHome, readOrchCard, answerOrch, approveOrch, cleanAnswers, parseHelper } from "../cli/orch-bridge.js";
+import { listLiveOrchestrators, readOrchFeed, sendToOrch, sendCode, parseModfeed, foldOrch, isNote, modfeedBin, herdrHome, readOrchCard, answerOrch, approveOrch, cleanAnswers, parseHelper } from "../cli/orch-bridge.js";
 import { serve, handler, ORCH_FEED_TTL_MS } from "../cli/serve.js";
 
 const MODFEED = "/fake/flockbook-modfeed";
@@ -203,7 +203,7 @@ test("serve: GET /api/orch/list, GET /api/orch/feed (TTL cache + ETag 304), POST
   expect(box.sends).toEqual([]);
   const ok = await send({ terminal: "t10", text: "手机上发的" });
   expect(ok.status).toBe(200);
-  expect(await ok.json()).toEqual({ ok: true, terminal: "t10" });
+  expect(await ok.json()).toEqual({ ok: true, terminal: "t10", synced: [] }); // nothing completed since the Lead's cursor started
   expect(box.sends).toEqual([["t10", "手机上发的"]]);
   // a send drops the cached feed: the next poll re-reads modfeed
   await fetch(base + "/api/orch/feed?terminal=t10&limit=4");
@@ -415,4 +415,13 @@ test("serve: GET/POST /api/orch/card, POST /api/orch/answer and /api/orch/approv
   box.helperError = "no terminal t10 in herdr-core";
   const f = await post("/api/orch/answer", { terminal: "t10", request: "toolu_q", answers: [{ picks: [0] }] });
   expect([f.status, await f.json()]).toEqual([502, { ok: false, terminal: "t10", error: "no terminal t10 in herdr-core" }]);
+});
+
+test("isNote: a <loomr> notice with the Lead's Delta Digest as its first line is still a notice; a human text behind one is not", () => {
+  const digest = "[since last turn: B1 shipped abc1234 \u00b7 B2 verified def5678]\n";
+  expect(isNote({ k: "user", text: digest + "<loomr> T BLOCKED:needs_input (A or B?) · loomr show T" })).toBe(true);
+  expect(isNote({ k: "user", text: digest + "<hc> t9 finished" })).toBe(true);
+  expect(isNote({ k: "user", text: digest + "status?" })).toBe(false);
+  expect(isNote({ k: "user", text: "[since last turn: B1 shipped abc1234] <loomr> not on its own line" })).toBe(false);
+  expect(foldOrch([{ id: "n", k: "user", text: digest + "<loomr> T evidence ready (x) · loomr show T" }]).map((r) => [r.k, r.notes])).toEqual([["quiet", 1]]);
 });

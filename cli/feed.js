@@ -1,6 +1,6 @@
 import { openSync, closeSync, readSync, writeSync, ftruncateSync, readFileSync, statSync, mkdirSync, existsSync, writeFileSync, renameSync } from "node:fs";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
-import { enqueueNotification, holds, liveSnapshot, recordRawSend, serveAlive, wasRawSent } from "./notify-queue.js";
+import { classifyInterrupt, deliverToLead, enqueueNotification, holds, liveSnapshot, recordRawSend, serveAlive, wasRawSent } from "./notify-queue.js";
 import { pinArtifacts, hrefOf, clip, oneLine, isLive, isReady, isStale } from "../mods/spec01-panel/panel.js";
 
 export { pinArtifacts, hrefOf, clip, oneLine };
@@ -971,9 +971,11 @@ export async function run(argv, deps = {}) {
         blocked_head: blocking ? v.head ?? (v["blocked-kind"] === "awaiting_approval" ? target.evidence_head : null) : null });
       return signed(evidence, { code: 0, out: "outbox " + path.slice(path.lastIndexOf("/") + 1, -5) + " " + target.thread + "\n" });
     }
-    let target = null, prevUpdated = null;
+    let target = null, prevUpdated = null, routine = false;
     const written = await write((events) => {
       target = threadIn(events, positionals[0]); prevUpdated = target.updated;
+      // An L0/L1 goal's evidence is the reconciler's to prove and ship: the Lead hears of it in its next digest, not now.
+      routine = events.some((e) => e.kind === "intent" && e.thread === target.thread && (e.tier === "L0" || e.tier === "L1"));
       // Checked under the feed's lock: a question asked since the caller read the thread is never approved by its answer.
       const stale = pinned && staleApproval(target, v["for-event"], v["for-head"]);
       if (stale) throw new Stale(stale);
@@ -986,7 +988,8 @@ export async function run(argv, deps = {}) {
     const clock = !written.duplicate && target && env.FEED_THREAD === target.thread ? workerClockLine(target, now, prevUpdated) : null;
     const tail = clock ? clock + "\n" : "";
     if (!written.duplicate && target && env.LOOM_NO_NOTIFY !== "1") {
-      const note = routeReply({ kind: v.kind, role, target, body, summary: evidence?.summary, blockedKind: v["blocked-kind"] });
+      const routed = routeReply({ kind: v.kind, role, target, body, summary: evidence?.summary, blockedKind: v["blocked-kind"] });
+      const note = routed?.lead && classifyInterrupt({ kind: routed.kind, auto: routine }) === "piggyback" ? null : routed;
       if (note) {
         try {
           const snap = liveSnapshot({ file, env, exec }), bare = (t) => String(t ?? "").replace(/^hc:/, "");
@@ -1004,7 +1007,8 @@ export async function run(argv, deps = {}) {
               enqueueNotification(file, { to, runtime: rt.name, thread: target.thread, repo: target.repo, role: "lead", kind: note.kind, summary: note.summary, text: note.text, msg });
               return { code: 0, out: done.out + `queued ${to} (${live.get(to)})\n` + tail };
             }
-            if ((await rt.send(to, msg)).ok) return { code: 0, out: done.out + `notified ${to}\n` + tail };
+            const sent = note.lead ? await deliverToLead({ file, repo: target.repo, terminal: to, msg, send: (text) => rt.send(to, text) }) : await rt.send(to, msg);
+            if (sent.ok) return { code: 0, out: done.out + `notified ${to}\n` + tail };
           }
         } catch {}
       }

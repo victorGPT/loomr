@@ -88,14 +88,14 @@ test("flushNotifyQueue: empty is free; waits while working; merges once idle; ma
   markServe(file);
   for (const s of ["a1", "a2", "a3"]) expect((await evidence("A", s)).out).toContain("queued t1 (working)");
   hc.calls.length = 0;
-  // Still working → nothing sent, all kept.
-  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 0, pending: 3 });
+  // Still working → nothing sent; multi-AC evidence on one thread coalesces to its latest, the older two are dropped.
+  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 2, pending: 1 });
   expect(hc.sends()).toEqual([]);
-  expect(queued(file).length).toBe(3);
-  // Idle → one merged line with ×3, queue emptied.
+  expect(queued(file).map((i) => i.summary)).toEqual(["a3"]);
+  // Idle → the one latest notice, queue emptied.
   hc.status.t1 = "idle";
-  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 3, dropped: 0, pending: 0 });
-  expect(hc.sends()).toEqual([["send", "t1", "<loomr> A evidence ready (a3) ×3 · loomr show A"]]);
+  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
+  expect(hc.sends()).toEqual([["send", "t1", "<loomr> A evidence ready (a3) · loomr show A"]]);
   expect(existsSync(queuePath(file))).toBe(false);
   // Two threads → one message.
   hc.status.t1 = "working";

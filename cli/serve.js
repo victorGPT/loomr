@@ -533,10 +533,11 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
       }
       if (path === "/api/orch/send") {
         const { input, error } = await jsonPost(req); if (error) return error;
-        const r = await sendToOrch({ terminal: input?.terminal, text: input?.text, files: input?.files, env, exec: runExec, terminals: (await getHc()).list });
+        // A human's message: what completed in the background since the Lead's last turn rides in front of it (synced).
+        const r = await sendToOrch({ terminal: input?.terminal, text: input?.text, files: input?.files, env, exec: runExec, terminals: (await getHc()).list, feed: file });
         if (!r.ok) return json({ ok: false, terminal: r.terminal, ...(r.kind ? { kind: r.kind } : {}), error: r.error }, r.code ?? 502);
         dropFeed(r.terminal);
-        return json({ ok: true, terminal: r.terminal });
+        return json({ ok: true, terminal: r.terminal, synced: r.synced ?? [] });
       }
       // What the lead waits for (an approval or a question; card null for none). GET reads it, no keys go out; POST
       // {terminal, all?, answers?, question?} is `card --all` (walks the picker's tabs: keys go out) or a re-check of

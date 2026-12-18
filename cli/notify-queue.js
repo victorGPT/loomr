@@ -136,6 +136,103 @@ export function liveSnapshot({ file, env = process.env, exec } = {}) {
   return { live, lead };
 }
 
+// --- Delta Digest ------------------------------------------------------------------------------------------------------
+// State sync is decoupled from interrupts. A routine background completion (an autonomous ship, a passing verify, a thread
+// retired by someone else) never wakes a Lead: it waits in the log, and rides as one line, "[since last turn: ...]", in front of
+// the next text that reaches that Lead anyway (a human's chat send, or a high-entropy notice). Each (repo, Lead terminal) keeps a
+// monotonic cursor, the last event it was told about, in <feed dir>/lead-cursors.json; it moves only after a send succeeded.
+// The digest is Turn Input only, never part of a system prompt, so the Lead's prompt prefix stays byte-identical.
+export const cursorPath = (file) => join(dirname(file), "lead-cursors.json");
+export const leadKey = (repo, terminal) => repo + "@" + bare(terminal);
+const readCursors = (file) => { try { const o = JSON.parse(readFileSync(cursorPath(file), "utf8")); return o && typeof o === "object" && !Array.isArray(o) ? o : {}; } catch { return {}; } };
+const validCursor = (c) => Boolean(c && typeof c === "object" && Number.isInteger(c.n) && c.n >= 0 && (c.id === null || typeof c.id === "string"));
+function writeCursor(file, key, cursor) {
+  const all = readCursors(file), tmp = cursorPath(file) + "." + process.pid + "." + Math.random().toString(36).slice(2) + ".tmp";
+  all[key] = { id: cursor.id, n: cursor.n, ts: new Date().toISOString() };
+  writeFileSync(tmp, JSON.stringify(all, null, 1) + "\n");
+  renameSync(tmp, cursorPath(file)); // atomic: a reader sees the old file or the new one, never half of it
+}
+// { id, n } or null: id is the last event seen, n how many events of the log it is from the start.
+export const readLeadCursor = (file, key) => { const c = readCursors(file)[key]; return validCursor(c) ? { id: c.id, n: c.n } : null; };
+// Monotonic: a cursor at or behind the stored one changes nothing. true when it moved.
+export function commitLeadCursor(file, key, cursor) {
+  if (!validCursor(cursor)) return false;
+  const cur = readLeadCursor(file, key);
+  if (cur && cur.n >= cursor.n) return false;
+  writeCursor(file, key, cursor);
+  return true;
+}
+
+// High-entropy kinds need the Lead now; low-entropy ones only change state it will read later. Evidence on an L0/L1 goal is
+// the reconciler's to prove and ship, so it is routine too. Anything unknown interrupts: a lost notice costs more than a spare one.
+const INTERRUPT_KINDS = new Set(["blocked", "hold", "reply", "critical", "needs_unlocked", "attempt_failed"]);
+const PIGGYBACK_KINDS = new Set(["shipped", "verified", "retired"]);
+export function classifyInterrupt(item) {
+  const kind = item?.kind ?? "evidence";
+  if (INTERRUPT_KINDS.has(kind)) return "interrupt";
+  if (PIGGYBACK_KINDS.has(kind)) return "piggyback";
+  return kind === "evidence" && item?.auto ? "piggyback" : "interrupt";
+}
+
+const oneLineOf = (s, n = 120) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "\u2026" : t; };
+const byteLen = (s) => Buffer.byteLength(s, "utf8");
+const MORE = (n) => "+" + n + " more (loomr ls)";
+export function formatDigest(items, maxBytes = 400) {
+  if (!items.length) return "";
+  const part = (i) => i.thread + " " + i.kind + (i.sha ? " " + i.sha : "");
+  const line = (shown, rest) => "[since last turn: " + [...shown.map(part), ...(rest ? [MORE(rest)] : [])].join(" \u00b7 ") + "]";
+  const all = line(items, 0);
+  if (byteLen(all) <= maxBytes) return all;
+  for (let k = Math.min(3, items.length - 1); k >= 0; k--) { const s = line(items.slice(0, k), items.length - k); if (byteLen(s) <= maxBytes) return s; }
+  return line([], items.length).slice(0, maxBytes);
+}
+
+// What a Lead of repo, at terminal, has not been told yet: { text, items, nextCursor }. text "" when nothing; items are
+// { thread, kind: shipped|verified|retired, summary, sha } (sha7 or null), one per thread, its latest, sorted by thread id.
+// With no cursor yet the cursor starts at the log's tail and nothing from before is replayed. Events the Lead's own terminal
+// wrote are skipped: it already knows. Reads only; commit nextCursor after the send succeeded (deliverToLead does).
+export async function buildDeltaDigest(file, { repo, terminal, maxBytes = 400 } = {}) {
+  const none = (nextCursor) => ({ text: "", items: [], nextCursor });
+  if (!repo || !terminal) return none(null);
+  let events = [];
+  try { if (existsSync(file)) events = await (await import("./feed.js")).readEvents(file); } catch { return none(null); }
+  const key = leadKey(repo, terminal), tail = { id: events.at(-1)?.id ?? null, n: events.length };
+  let cur = readLeadCursor(file, key);
+  // A log that no longer holds the cursor's event where it was: find it again by id, else start over at the tail.
+  if (cur && cur.n > 0 && events[cur.n - 1]?.id !== cur.id) {
+    const at = cur.id ? events.findIndex((e) => e.id === cur.id) : -1;
+    cur = at >= 0 ? { id: cur.id, n: at + 1 } : null;
+    if (!cur) { writeCursor(file, key, tail); return none(tail); }
+  }
+  if (!cur) { writeCursor(file, key, tail); return none(tail); }
+  const fresh = events.slice(cur.n).filter((e) => e.repo === repo && !(e.terminal && bare(e.terminal) === bare(terminal)));
+  if (!fresh.length) return none(tail);
+  const { foldThreads, sameHead } = await import("./feed.js");
+  const snaps = new Map(foldThreads(events).map((t) => [t.thread, t])), latest = new Map();
+  const sha7 = (h) => (typeof h === "string" && h.length >= 7 ? h.slice(0, 7) : null);
+  for (const e of fresh) {
+    if (e.kind === "auto_ship_ok" && e.thread) latest.set(e.thread, { thread: e.thread, kind: "shipped", summary: oneLineOf(e.body), sha: sha7(snaps.get(e.thread)?.evidence_head) });
+    else if (e.kind === "verify" && e.evidence?.exit === 0 && e.evidence.head) {
+      for (const t of snaps.values()) if (t.repo === repo && !t.retired && t.verified && sameHead(t.evidence_head, e.evidence.head))
+        latest.set(t.thread, { thread: t.thread, kind: "verified", summary: oneLineOf(e.evidence.summary ?? e.evidence.cmd), sha: sha7(e.evidence.head) });
+    } else if ((e.kind === "withdraw" || e.kind === "supersede") && e.thread) latest.set(e.thread, { thread: e.thread, kind: "retired", summary: oneLineOf(e.body ?? e.kind), sha: null });
+  }
+  const items = [...latest.values()].sort((a, b) => (a.thread < b.thread ? -1 : a.thread > b.thread ? 1 : 0));
+  return { text: formatDigest(items, maxBytes), items, nextCursor: tail };
+}
+
+// One send to a Lead with its digest in front: send(text) is the transport, called once with the digest line (if any) and msg.
+// The cursor is committed only when the send answered ok; a failed send leaves lead-cursors.json as it was, so the next
+// send carries the same digest. msg "" sends the digest alone. → { ok, result, synced }.
+export async function deliverToLead({ file, repo, terminal, msg, send }) {
+  let digest = { text: "", items: [], nextCursor: null };
+  try { digest = await buildDeltaDigest(file, { repo, terminal }); } catch {}
+  const text = digest.text ? (msg ? digest.text + "\n" + msg : digest.text) : msg;
+  const result = await send(text);
+  if (result?.ok && digest.text && digest.nextCursor) { try { commitLeadCursor(file, leadKey(repo, terminal), digest.nextCursor); } catch {} }
+  return { ok: Boolean(result?.ok), result, synced: result?.ok ? digest.items : [] };
+}
+
 // A terminal that takes no notice now: mid-turn ("working"), or asking a question or a permission ("blocked", where hc
 // refuses text and a line typed in would land in that dialog).
 export const holds = (status) => status === "working" || status === "blocked";
@@ -151,9 +248,12 @@ export async function flushNotifyQueue({ file, env = process.env, exec, now = Da
   const items = readLines(claim), groups = new Map(), keep = [];
   let sent = 0, dropped = 0, snap = null;
   const threads = items.length ? await feedThreads(file) : new Map();
-  for (const i of items) {
+  // Multi-AC evidence: only each thread's latest evidence is still news; the older ones are dropped, not sent.
+  const lastEvidence = new Map();
+  items.forEach((i, n) => { if ((i.kind ?? "evidence") === "evidence") lastEvidence.set(i.thread, n); });
+  for (const [n, i] of items.entries()) {
     const t = threads.get(i.thread);
-    if (moot(t, i.kind)) { dropped++; continue; }
+    if (moot(t, i.kind) || classifyInterrupt(i) === "piggyback" || ((i.kind ?? "evidence") === "evidence" && lastEvidence.get(i.thread) !== n)) { dropped++; continue; }
     // Where it goes now, not where it was headed: a Lead that restarted or was handed over takes its predecessor's queue.
     let dest;
     try {
@@ -165,13 +265,17 @@ export async function flushNotifyQueue({ file, env = process.env, exec, now = Da
     if (!dest) { dropped++; continue; }
     const k = dest.runtime + "\0" + dest.to;
     if (!groups.has(k)) groups.set(k, { dest, items: [] });
-    groups.get(k).items.push({ ...i, to: dest.to, runtime: dest.runtime });
+    groups.get(k).items.push({ ...i, to: dest.to, runtime: dest.runtime, repo: i.repo ?? t?.repo ?? null });
   }
   for (const { dest: { to, runtime, status }, items: group } of groups.values()) {
     try {
       const oldest = Math.min(...group.map((i) => Date.parse(i.ts) || now));
       if (holds(status) && now - oldest < maxWaitMs) { keep.push(...group); continue; }
-      if ((await makeRuntime(runtime, { env, exec }).send(to, formatMergedNotification(group))).ok) sent += group.length; else keep.push(...group);
+      const rt = makeRuntime(runtime, { env, exec }), msg = formatMergedNotification(group);
+      // A Lead hears what completed in the background along with the interrupt: the digest of the batch's repo in front.
+      const lead = group.every((i) => (i.role ?? "lead") === "lead"), repo = lead ? [...new Set(group.map((i) => i.repo).filter(Boolean))][0] ?? null : null;
+      const ok = repo ? (await deliverToLead({ file, repo, terminal: to, msg, send: (text) => rt.send(to, text) })).ok : (await rt.send(to, msg)).ok;
+      if (ok) sent += group.length; else keep.push(...group);
     } catch { keep.push(...group); }
   }
   // An append that opened the old path just before the rename landed in the claim file after we read it: keep it too.

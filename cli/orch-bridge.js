@@ -10,6 +10,7 @@ import { cleanName, customNames, guardedTerminals, nameTerminal, terminalMarkers
 import { readEvents, foldThreads, repoOfCwd, DEFAULT_FILE } from "./feed.js";
 import { REPO_RE } from "./chat.js";
 import { agyLost, recoverAgyLog } from "../mods/loomr/agylog.js";
+import { deliverToLead } from "./notify-queue.js";
 
 export const ORCH_TERMINAL_RE = /^[A-Za-z0-9._-]{1,64}$/;
 export const SHELLS = new Set(["zsh", "bash", "fish", "sh", "shell", "nu", "pwsh", "tmux"]);
@@ -152,8 +153,10 @@ export function parseModfeed(text) {
 }
 
 // Lead mode: loomr/hc collaboration notes and tool rows collapse into one quiet chip per run; blank assistant rows drop.
+// A notice may carry the Lead's Delta Digest as its first line (cli/notify-queue.js deliverToLead): it is still a notice.
 const NOTE_RE = /^\s*<(loomr|hc)>/;
-export const isNote = (r) => r?.k === "user" && (r.from != null || NOTE_RE.test(String(r.text ?? "")));
+export const DIGEST_LINE_RE = /^\s*\[since last turn: [^\n]*\]\r?\n/;
+export const isNote = (r) => r?.k === "user" && (r.from != null || NOTE_RE.test(String(r.text ?? "").replace(DIGEST_LINE_RE, "")));
 export const isTool = (r) => r?.k === "tools" || r?.k === "tool" || r?.k === "tool_group";
 const blank = (r) => r?.k === "assistant" && !String(r.text ?? "").trim() && !r.pics?.length && !r.images;
 const calls = (r) => (r.chips?.length ? r.chips.reduce((n, c) => n + Math.max(1, c.calls?.length ?? 0), 0) : Math.max(1, r.calls?.length ?? 0));
@@ -231,7 +234,10 @@ export const sendCode = (kind) => ({ blocked: 409, box_not_empty: 409, not_start
 // person can act on, never hc's raw JSON). `files`: pictures uploaded to the
 // paste folder (each must be one of them); the text then names them the way the Herdr composer does (withFiles), so
 // the lead reads the same message whichever side sent it. With files the text may be empty.
-export async function sendToOrch({ terminal, text, files, env = process.env, exec = spawnExec, terminals = null } = {}) {
+// feed (the feed file): a human's chat send. The Lead's Delta Digest ("[since last turn: ...]", cli/notify-queue.js) goes as the
+// first line of this Turn Input, its cursor moves only when the send is ok, and the answer lists it as synced ([] for none).
+// The Lead's repo is its own (listLiveOrchestrators), else `repo`; a terminal with neither gets no digest.
+export async function sendToOrch({ terminal, text, files, env = process.env, exec = spawnExec, terminals = null, feed = null, repo = null } = {}) {
   const id = typeof terminal === "string" ? bare(terminal) : "";
   if (!ORCH_TERMINAL_RE.test(id)) return { ok: false, code: 400, terminal: id, error: "terminal must match " + ORCH_TERMINAL_RE.source };
   if (files !== undefined && files !== null && !Array.isArray(files)) return { ok: false, code: 400, terminal: id, error: "files must be an array of paths" };
@@ -248,8 +254,14 @@ export async function sendToOrch({ terminal, text, files, env = process.env, exe
   try {
     const list = terminals ?? (await hcTerminals(exec));
     if (!list.some((t) => t?.state === "live" && (bare(t.address) === id || t.name === id))) return { ok: false, code: 404, terminal: id, error: "terminal not live in hc: " + id };
-    const r = await makeRuntime("hc", { env, exec }).send(id, body);
-    return r.ok ? { ok: true, terminal: id } : { ok: false, code: sendCode(r.kind), terminal: id, ...(r.kind ? { kind: r.kind } : {}), error: r.note };
+    const hc = makeRuntime("hc", { env, exec });
+    let r, synced = null;
+    if (feed) {
+      const lead = (await listLiveOrchestrators({ file: feed, env, exec, terminals: list })).find((o) => o.terminal === id), leadRepo = lead?.repo ?? repo;
+      if (leadRepo) ({ result: r, synced } = await deliverToLead({ file: feed, repo: leadRepo, terminal: id, msg: body, send: (line) => hc.send(id, line) }));
+      else { r = await hc.send(id, body); synced = []; }
+    } else r = await hc.send(id, body);
+    return r.ok ? { ok: true, terminal: id, ...(synced ? { synced } : {}) } : { ok: false, code: sendCode(r.kind), terminal: id, ...(r.kind ? { kind: r.kind } : {}), error: r.note };
   } catch (e) { return { ok: false, code: 502, terminal: id, error: errOf(e) }; }
 }
 
