@@ -20,10 +20,10 @@
 // HERDR_HOME paste folder and sends image-only and text+image messages as Herdr's withFiles text.
 // Prompts: the manager writes the one library (prompts.json beside the feed), a pinned prompt is a button over the composer
 // that inserts or sends, and "/" expands any of them.
-// Settings: the sheet edits the config file through /api/config, refuses what the CLI would, and keeps what it does not show:
-// Lead, Worker and fleet rows of agent, model (a datalist of the CLIs' live models from /api/models, Refresh asks again) and
-// effort, and the decision model's provider, format and fields. Configure with Lead posts /api/config/handoff: the sheet
-// closes, the Chat opens, and the live Lead t1 gets the <loomr> CONFIG: request.
+// Settings: a read-only document of the config file (0 inputs, 0 selects): Lead, Worker, Worker profiles, the fleet's L0/L1,
+// the decision model, the CLIs on PATH and their live models (/api/models), the raw JSON. A change written to the file or
+// through /api/config shows on Refresh or reopen. Edit with Lead posts /api/config/handoff: the sheet closes, the Chat
+// opens, and the live Lead t1 gets the <loomr> CONFIG: request.
 // Uses Playwright's cached chrome-headless-shell (never the user's Chrome, so no keychain prompt); CHROME_PATH overrides.
 import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, renameSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { deflateSync } from "node:zlib";
@@ -324,7 +324,7 @@ const open = async ({ theme, url = base, before, restarts = false, ...opts }) =>
   const page = await ctx.newPage();
   if (before) await before(page);
   // The error statuses the smoke provokes on purpose, one at a time (expectStatus: a send while Herdr is down, then Retry, is a
-  // 502; a Settings save the server refuses is a 400) are the only expected errors.
+  // 502) are the only expected errors.
   page.on("console", (m) => { if (restarts && /^Failed to load resource: (?!the server responded)/.test(m.text())) return; if (m.type() === "error" && !(expectStatus && m.text().includes("status of " + expectStatus))) errors.push("console: " + m.text()); else if (m.type() === "error") expectStatus = 0; });
   page.on("pageerror", (e) => errors.push("pageerror: " + e.message));
   page.on("response", (r) => { if (r.url().includes("/api/orch/feed")) feedStatus.push(r.status()); });
@@ -1860,7 +1860,8 @@ scenes.threads = async () => {
     await gone.locator("[data-goal] h2").waitFor();
     if ((await gone.locator("[data-goal] h2").innerText()).trim() !== "HTTP API 契约回归") throw new Error("the past @t3 opened another thread: " + (await gone.locator("[data-goal] h2").innerText()));
     if (!(await gone.locator("[data-goal]").innerText()).includes("WEB-API")) throw new Error("the past worker view does not name WEB-API");
-    if (!(await gone.locator('ol[aria-label="Timeline"] [data-kind="evidence"]').count())) throw new Error("the past worker view has no Timeline evidence");
+    // The record's events are read on demand (GET /api/thread/<id>): the goal shows from the row first, the Timeline once they come.
+    await gone.locator('ol[aria-label="Timeline"] [data-kind="evidence"]').first().waitFor({ timeout: 5000 }).catch(() => { throw new Error("the past worker view has no Timeline evidence"); });
     same(await gone.locator("[data-led]").evaluateAll((els) => els.map((e) => e.className + " " + e.parentElement.innerText.trim())), ["dot hollow Offline"], "a gone terminal's LED");
     if (await gone.getByRole("button", { name: "Terminal" }).count()) throw new Error("an offline worker must not offer a live Terminal");
     if (await gone.locator("textarea, [data-cbox]").count()) throw new Error("an offline worker must not offer a composer");
@@ -3769,17 +3770,19 @@ scenes.prompts = async () => {
   }
 };
 
-// Settings: the sheet reads and writes the one config file (HOME/.config/loomr/config.json beside the servers), a refusal is
-// named beside its field with the file untouched, every other key survives a save, and a reload shows what was saved.
+// Settings: a read-only live document of the one config file (HOME/.config/loomr/config.json beside the servers). The sheet holds
+// no field: a change written to the file or through /api/config shows on Refresh or on reopen, and Edit with Lead hands the
+// change to the Lead, who writes it with loomr config apply. The page itself never writes the file.
 scenes.settings = async () => {
   const cfgDir = join(HOME, ".config/loomr"), cfgPath = join(cfgDir, "config.json"), cfg = () => JSON.parse(readFileSync(cfgPath, "utf8"));
   const START = { decision: { provider: "off" }, lead: { agent: "agy" }, worker: { agent: "claude", model: "opus" } };
   const DECISION = { provider: "custom", model: "jev-omni-local", base_url: "http://127.0.0.1:9/v1", api_format: "openai-chat", api_key_env: "BOX_DECISION_KEY", light_model: "sonnet", heavy_model: "opus" };
-  const SAVED = { decision: DECISION, lead: { agent: "agy", effort: "xhigh" }, worker: { agent: "claude", model: "sonnet", effort: "high" }, auto: { wip: 3, l0: ["claude:sonnet"], l1: ["claude:opus", "codex:gpt-5:xhigh"] } };
+  const PROFILES = [{ name: "docs", agent: "claude", model: "sonnet", effort: "high", when: "docs & small fixes" }, { name: "deep", agent: "codex", model: "gpt-5" }];
+  // What a loomr config apply by the Lead leaves in the file, written here the way any author outside the page would.
+  const WRITTEN = { decision: DECISION, lead: { agent: "agy", effort: "xhigh" }, worker: { agent: "claude", model: "sonnet", effort: "high" }, workers: PROFILES, auto: { wip: 3, l0: ["claude:sonnet"], l1: ["claude:opus", "codex:gpt-5:xhigh"] } };
+  const API_WORKER = { agent: "codex", model: "gpt-5", effort: "high" };
   // codex's own models cache in the servers' HOME: what /api/models reads for codex (agy and pi are not on the servers' PATH).
   const codexCache = (slugs) => { mkdirSync(join(HOME, ".codex"), { recursive: true }); writeFileSync(join(HOME, ".codex/models_cache.json"), JSON.stringify({ models: slugs.map((slug, priority) => ({ slug, priority, visibility: "list" })) })); };
-  const listed = (page, agent) => page.locator("#settings-models-" + agent + " option").evaluateAll((els) => els.map((o) => o.value));
-  const boxOf = (loc) => loc.evaluate((el) => { const r = (el.closest("[data-slot], div:has(> select)") ?? el).getBoundingClientRect(); return { top: Math.round(r.top), left: Math.round(r.left), width: Math.round(r.width) }; });
   for (const [name, opts] of [["desktop", { viewport: { width: 1440, height: 900 }, colorScheme: "light" }], ["phone", { viewport: { width: 390, height: 844 }, colorScheme: "light", isMobile: true, hasTouch: true }]]) {
     const phone = name === "phone";
     mkdirSync(cfgDir, { recursive: true });
@@ -3788,7 +3791,21 @@ scenes.settings = async () => {
     const page = await open(opts);
     const press = (loc) => (phone ? loc.tap() : loc.click());
     const sheet = page.getByRole("dialog", { name: "Settings" }), loaded = sheet.locator("[data-settings][data-loaded]");
-    const field = (label) => sheet.getByLabel(label, { exact: true }), entries = (tier) => sheet.locator('[data-settings-tier="' + tier + '"] [data-settings-entry]');
+    const section = (s) => sheet.locator('[data-settings-section="' + s + '"]');
+    const words = async (loc) => (await loc.innerText()).replace(/\s+/g, " ").trim();
+    // A section's fields as the reader sees them, polled: a Refresh lands one render after its answers.
+    const fieldsAre = async (s, want) => {
+      const end = Date.now() + 3000, read = async () => Object.fromEntries(await Promise.all(Object.keys(want).map(async (k) => [k, await words(section(s).locator('[data-settings-field="' + k + '"] dd'))])));
+      let got = await read();
+      while (JSON.stringify(got) !== JSON.stringify(want) && Date.now() < end) { await new Promise((r) => setTimeout(r, 50)); got = await read(); }
+      same(got, want, s + " fields");
+    };
+    const rawIs = async (want) => {
+      const raw = sheet.locator("[data-settings-raw]");
+      await press(raw.locator("summary"));
+      same(JSON.parse(await raw.locator("pre").innerText()), want, "the raw config");
+      await press(raw.locator("summary"));
+    };
     const openSheet = async () => {
       const buttons = page.locator("[data-settings-open]:visible");
       await buttons.first().waitFor();
@@ -3796,21 +3813,47 @@ scenes.settings = async () => {
       await press(buttons.first());
       await loaded.waitFor();
     };
+    // Zero input: no field of any kind, and the controls are Refresh, (the phone's theme toggle,) Close, Edit with Lead and the raw JSON's disclosure.
+    const readOnly = async () => {
+      same(await sheet.locator("input, select, textarea, datalist, [contenteditable]").count(), 0, "fields in the Settings sheet");
+      same(await sheet.locator('[data-settings] button, [data-settings] summary, [data-settings] a[href], [data-settings] [role="button"]').evaluateAll((els) => els.map((e) =>
+        e.hasAttribute("data-settings-lead") ? "Edit with Lead" : e.hasAttribute("data-settings-refresh") ? "Refresh" : e.tagName === "SUMMARY" ? "Raw config" : e.getAttribute("aria-label"))),
+        ["Refresh", ...(phone ? ["Dark mode"] : []), "Close", "Edit with Lead", "Raw config"], "the sheet's controls");
+    };
     const inside = async (w) => {
       await assertNoOverflow(page);
       const m = await sheet.evaluate((el) => { const r = el.getBoundingClientRect(); return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, h: innerHeight, wide: [...el.querySelectorAll("*")].filter((x) => x.getBoundingClientRect().width > 0 && x.getBoundingClientRect().right > r.right + 1).length }; });
       if (m.left < 0 || m.right > w || m.top < 0 || m.bottom > m.h || m.wide) throw new Error("the sheet does not fit " + w + "px: " + JSON.stringify(m));
     };
+    const fits = async (label) => {
+      for (const w of phone ? [390, 320] : [1440]) { await page.setViewportSize({ width: w, height: opts.viewport.height }); await inside(w); }
+      await page.setViewportSize(opts.viewport);
+      await assertInkOnly(page, label);
+    };
 
-    await step(name + " settings: one Settings button opens the sheet on the file's values" + (phone ? " (it holds the theme toggle)" : "") + "; a refused wip is named beside its field and the file stays as it was", async () => {
+    await step(name + " settings: one Settings button opens a read-only document with 0 inputs and 0 selects" + (phone ? " (it holds the theme toggle)" : "") + ": header, Read-only badge, the config path, the callout, and the file's values with Auto / Default where unset", async () => {
       await page.locator("[data-panel]").waitFor();
       await openSheet();
-      await valueOf(field("Lead agent"), "agy");
-      await valueOf(field("Worker agent"), "claude");
-      await valueOf(field("Worker model"), "opus");
-      await valueOf(field("Concurrent goals per repo"), "2");
-      same(await entries("l0").count(), 1, "L0 entries");
-      same(await entries("l1").count(), 2, "L1 entries");
+      await readOnly();
+      await sheet.getByRole("heading", { name: "Settings", exact: true }).waitFor();
+      same(await words(sheet.locator("[data-settings-readonly]")), "Read-only", "the badge");
+      same(await words(sheet.locator("[data-settings-path]")), cfgPath, "the config path");
+      same(await words(sheet.locator("[data-settings-callout] p")), "Read-only live view of your config. Click Edit with Lead to change anything in natural language \u2014 Lead validates and writes via loomr config apply.", "the callout");
+      await fieldsAre("lead", { agent: "agy", model: "Default", effort: "Default" });
+      await fieldsAre("worker", { agent: "claude", model: "opus", effort: "Default" });
+      same(await words(section("worker").locator("h3")), "## Worker (default)", "the Worker heading");
+      same(await words(section("workers").locator("[data-settings-profiles-empty]")), "No profiles: every launch takes the Worker above.", "no profiles");
+      await fieldsAre("auto", { wip: "2 concurrent goals per repo", l0: "claude:opus", l1: "claude:opus agy" });
+      same(await sheet.locator("[data-settings-decision-status]").getAttribute("data-settings-decision-status"), "off", "the decision status");
+      same(await words(sheet.locator("[data-settings-decision-status]")), "Off", "the decision badge");
+      await fieldsAre("decision", { provider: "Off" });
+      // Which CLIs are on PATH is the machine's: the document says what the server found, CLI by CLI.
+      const { installed } = await (await fetch(base + "/api/config")).json();
+      same(await sheet.locator("[data-settings-cli][data-installed]").evaluateAll((els) => els.map((e) => e.getAttribute("data-settings-cli"))), installed, "CLIs on PATH");
+      same(await words(sheet.locator("[data-settings-installed]")), installed.length ? "On PATH: " + installed.join(", ") : "No agent CLI on PATH", "the PATH summary");
+      await sheet.locator('[data-settings-cli="claude"]').getByText(/ · 3 live models$/).waitFor();
+      await sheet.locator("[data-settings-catalog-status]").getByText(/^\d+ live models from the agent CLIs/).waitFor();
+      await rawIs({ lead: { agent: "agy" }, worker: { agent: "claude", model: "opus" }, workers: [], auto: { wip: 2, l0: ["claude:opus"], l1: ["claude:opus", "agy"] }, decision: { provider: "off" } });
       if (phone) {
         // The phone's top bar gives the theme toggle's place to Settings; the sheet carries it, and it still switches.
         if (await page.locator('[data-shell] [aria-label$=" mode"]').count()) throw new Error("a theme toggle in the phone's top bar");
@@ -3819,168 +3862,60 @@ scenes.settings = async () => {
         if (!(await dark())) throw new Error("no .dark after the sheet's toggle");
         await press(sheet.getByLabel("Light mode", { exact: true }));
         if (await dark()) throw new Error("still .dark after the sheet's toggle");
-        const small = await sheet.locator("input, select").evaluateAll((els) => els.map((e) => [e.getAttribute("aria-label"), parseFloat(getComputedStyle(e).fontSize)]).filter(([, px]) => px < 16));
-        if (small.length) throw new Error("fields under 16px on a phone (iOS zooms): " + JSON.stringify(small));
       }
-      await field("Worker model").fill("sonnet");
-      await field("Concurrent goals per repo").fill("0");
-      await field("L0 entry 1 model").fill("sonnet");
-      await press(sheet.locator('[data-settings-add="l1"]'));
-      await field("L1 entry 3 agent").selectOption("codex");
-      await field("L1 entry 3 model").fill("gpt-5");
-      expectStatus = 400;
-      await press(sheet.locator("[data-settings-save]"));
-      await sheet.locator('[data-settings-error="wip"]').getByText("auto.wip must be a positive integer").waitFor();
-      same(cfg(), START, "config.json after a refused save");
-      for (const w of phone ? [390, 320] : [1440]) { await page.setViewportSize({ width: w, height: opts.viewport.height }); await inside(w); }
-      await page.setViewportSize(opts.viewport);
-      await assertInkOnly(page, "the settings sheet");
-      await page.screenshot({ path: join(out, name + "-settings-refused.png") });
+      await fits("the settings document");
+      same(cfg(), START, "config.json after reading it");
+      await page.screenshot({ path: join(out, name + "-settings-document.png") });
     });
-    await step(name + " settings: each row is agent | model | effort" + (phone ? " (agent and effort on one line, the model whole below)" : " on one line") + "; models come from the CLIs live, Refresh asks again; an effort follows its agent's levels", async () => {
-      for (const role of ["Lead", "Worker", "L0 entry 1", "L1 entry 3"]) {
-        const [a, m, e] = await Promise.all([boxOf(field(role + " agent")), boxOf(field(role + " model")), boxOf(field(role + " effort"))]);
-        if (phone ? !(a.top === e.top && m.top > a.top && m.width > a.width + e.width) : !(a.top === m.top && m.top === e.top && a.left < m.left && m.left < e.left))
-          throw new Error(role + " row is not agent | model | effort: " + JSON.stringify({ a, m, e }));
-      }
-      // live picks: the model field of each agent offers that agent's list, and still takes any id typed
-      same(await field("Worker model").getAttribute("list"), "settings-models-claude", "Worker model list");
-      same(await field("L1 entry 3 model").getAttribute("list"), "settings-models-codex", "L1 entry 3 model list");
-      same(await listed(page, "claude"), ["opus", "sonnet", "haiku"], "claude picks");
-      // The phone pass opens within the minute the server keeps the desktop pass's answer: the cached list, not the file.
-      same(await listed(page, "codex"), phone ? ["gpt-7-sol", "gpt-6-luna"] : ["gpt-6-luna", "gpt-5.6-luna"], "codex picks");
-      await sheet.locator("[data-settings-catalog-status]").getByText(/Model picks: \d+ live/).waitFor();
-      const fresh = phone ? "gpt-8-terra" : "gpt-7-sol";
-      codexCache([fresh, "gpt-6-luna"]);
-      await press(sheet.locator("[data-settings-models-refresh]"));
-      await page.waitForFunction((id) => [...document.querySelectorAll("#settings-models-codex option")].some((o) => o.value === id), fresh);
-      // effort: Default plus the agent's own levels; Auto has none; a new agent keeps only a level it has
-      same(await field("L1 entry 3 effort").locator("option").evaluateAll((els) => els.map((o) => o.value)), ["", "low", "medium", "high", "xhigh"], "codex effort levels");
-      same(await field("Lead effort").locator("option").evaluateAll((els) => els.map((o) => o.value)), ["", "none", "low", "medium", "high", "xhigh", "max"], "agy effort levels");
-      await field("L0 entry 1 effort").selectOption("max");
-      await field("L0 entry 1 agent").selectOption("codex");
-      await valueOf(field("L0 entry 1 effort"), "");
-      await field("L0 entry 1 agent").selectOption("claude");
-      await field("Lead effort").selectOption("xhigh");
-      await field("Worker effort").selectOption("high");
-      await field("L1 entry 3 effort").selectOption("xhigh");
-    });
-    await step(name + " settings: the decision model is Off until picked; a provider shows its fields (format and key variable for custom only); a bad base URL is refused beside it", async () => {
-      const status = sheet.locator("[data-settings-decision-status]");
-      await status.getByText("Off", { exact: true }).waitFor();
-      if (await sheet.locator("[data-settings-decision-fields]").count()) throw new Error("decision fields while Off");
-      await field("Decision provider").selectOption("gemini-decision-2");
-      await status.getByText("Not saved yet").waitFor();
-      same(await field("Decision base URL").getAttribute("placeholder"), "https://generativelanguage.googleapis.com", "Google base URL placeholder");
-      same(await field("Decision model ID").getAttribute("placeholder"), "gemini-decision-2", "Google model placeholder");
-      same([await field("Decision API format").count(), await field("Decision API key variable").count()], [0, 0], "format and key variable fields for Google");
-      await sheet.locator("[data-settings-decision-fields]").getByText("Key: GEMINI_API_KEY in the server's environment").waitFor();
-      await field("Decision provider").selectOption("custom");
-      same(await field("Decision API format").locator("option").evaluateAll((els) => els.map((o) => o.value)), ["", "decisions", "systemone", "openai-chat"], "API formats");
-      await field("Decision API format").selectOption("openai-chat");
-      await field("Decision base URL").fill("ftp://box");
-      await field("Decision model ID").fill(DECISION.model);
-      await field("Decision API key variable").fill(DECISION.api_key_env);
-      same(await field("Decision light model").getAttribute("list"), "settings-models-claude", "light model list");
-      await field("Decision light model").fill(DECISION.light_model);
-      await field("Decision heavy model").fill(DECISION.heavy_model);
-      await field("Concurrent goals per repo").fill("3");
-      expectStatus = 400;
-      await press(sheet.locator("[data-settings-save]"));
-      await sheet.locator('[data-settings-error="decision"]').getByText("decision.base_url must be an http(s) URL").waitFor();
-      same(cfg(), START, "config.json after a refused decision");
-      for (const w of phone ? [390, 320] : [1440]) { await page.setViewportSize({ width: w, height: opts.viewport.height }); await inside(w); }
-      await page.setViewportSize(opts.viewport);
-      await assertInkOnly(page, "the settings sheet with the decision model");
-      await sheet.locator('[data-settings-section="decision"]').screenshot({ path: join(out, name + "-settings-decision.png") });
-      await field("Decision base URL").fill(DECISION.base_url);
-    });
-    await step(name + " settings: a valid save writes lead, worker, auto and the decision model with their efforts; Esc closes; a reload shows the saved values; unsaved changes warn once", async () => {
-      await press(sheet.locator('[data-settings-tier="l1"] [data-settings-entry="1"] [data-settings-remove]'));
-      same(await entries("l1").count(), 2, "L1 entries after a remove");
-      await press(sheet.locator("[data-settings-save]"));
-      await sheet.locator("[data-settings-saved]").waitFor();
-      if (await sheet.locator("[data-settings-error]").count()) throw new Error("an error after a valid save: " + (await sheet.locator("[data-settings-error]").first().innerText()));
-      same(cfg(), SAVED, "config.json");
-      await sheet.locator("[data-settings-decision-status=green]").getByText("Active \u00b7 " + DECISION.model).waitFor();
-      await page.screenshot({ path: join(out, name + "-settings-saved.png") });
-      await page.keyboard.press("Escape");
-      await sheet.waitFor({ state: "detached" });
-      await page.reload();
-      await page.locator("[data-panel]").waitFor();
-      await openSheet();
-      await valueOf(field("Worker model"), "sonnet");
-      await valueOf(field("Concurrent goals per repo"), "3");
-      await valueOf(field("L0 entry 1 model"), "sonnet");
-      same(await entries("l1").count(), 2, "L1 entries after a reload");
-      await valueOf(field("L1 entry 2 agent"), "codex");
-      await valueOf(field("L1 entry 2 model"), "gpt-5");
-      await valueOf(field("L1 entry 2 effort"), "xhigh");
-      await valueOf(field("Lead effort"), "xhigh");
-      await valueOf(field("Worker effort"), "high");
-      await valueOf(field("Decision provider"), "custom");
-      await valueOf(field("Decision API format"), "openai-chat");
-      await valueOf(field("Decision base URL"), DECISION.base_url);
-      await valueOf(field("Decision heavy model"), DECISION.heavy_model);
-      await field("Worker model").fill("haiku");
-      await page.keyboard.press("Escape");
-      await sheet.getByText("Unsaved changes").waitFor();
-      await page.keyboard.press("Escape");
-      await sheet.waitFor({ state: "detached" });
-      same(cfg(), SAVED, "config.json after a discarded change");
-    });
-    const PROFILES = [{ name: "docs", agent: "claude", model: "sonnet", effort: "high", when: "docs & small fixes" }, { name: "deep", agent: "codex", model: "gpt-5" }];
-    await step(name + " settings: Worker profiles add a named worker (name | when, then agent | model | effort); a claude one with no model is refused beside the section; once fixed it saves to config.json beside the rest and reads back after a reload", async () => {
-      await openSheet();
-      const profiles = sheet.locator("[data-settings-profile]");
-      same(await profiles.count(), 0, "profiles at first");
-      await sheet.locator("[data-settings-profiles]").getByText("No profiles yet").waitFor();
-      await press(sheet.locator('[data-settings-add="workers"]'));
-      await field("Profile 1 name").fill(PROFILES[0].name);
-      await field("Profile 1 when").fill(PROFILES[0].when);
-      await valueOf(field("Profile 1 agent"), "claude");
-      same(await field("Profile 1 model").getAttribute("list"), "settings-models-claude", "profile model list");
-      await field("Profile 1 effort").selectOption(PROFILES[0].effort);
-      await press(sheet.locator('[data-settings-add="workers"]'));
-      await field("Profile 2 name").fill(PROFILES[1].name);
-      await field("Profile 2 agent").selectOption(PROFILES[1].agent);
-      await field("Profile 2 model").fill(PROFILES[1].model);
-      expectStatus = 400;
-      await press(sheet.locator("[data-settings-save]"));
-      await sheet.locator('[data-settings-error="workers"]').getByText("workers.docs.model: claude needs a model").waitFor();
-      same(cfg(), SAVED, "config.json after a refused profile");
-      await field("Profile 1 model").fill(PROFILES[0].model);
-      const [a, m, e] = await Promise.all([boxOf(field("Profile 1 agent")), boxOf(field("Profile 1 model")), boxOf(field("Profile 1 effort"))]);
-      if (phone ? !(a.top === e.top && m.top > a.top) : !(a.top === m.top && m.top === e.top && a.left < m.left && m.left < e.left)) throw new Error("profile row is not agent | model | effort: " + JSON.stringify({ a, m, e }));
+    await step(name + " settings: the Lead writes the file; Refresh reads it and the agent CLIs' models again (/api/models?refresh=1) and the document shows every section: Lead, Worker, a Profile | Engine | Model | Effort | When table, L0/L1, an Active decision model", async () => {
+      writeFileSync(cfgPath, JSON.stringify(WRITTEN));
+      const fresh = ["gpt-8-terra", "gpt-7-sol", "gpt-6-luna"].slice(phone ? 0 : 1).concat(phone ? ["gpt-5.6-luna"] : []);
+      codexCache(fresh);
+      const asked = page.waitForRequest((r) => { const u = new URL(r.url()); return u.pathname === "/api/models" && u.searchParams.get("refresh") === "1"; });
+      const reread = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/config");
+      await press(sheet.locator("[data-settings-refresh]"));
+      await Promise.all([asked, reread]);
+      await readOnly();
+      await fieldsAre("lead", { agent: "agy", model: "Default", effort: "xhigh" });
+      await fieldsAre("worker", { agent: "claude", model: "sonnet", effort: "high" });
+      const rows = section("workers").locator("[data-settings-profile]");
+      same(await rows.evaluateAll((els) => els.map((tr) => [...tr.querySelectorAll("td")].map((td) => td.innerText.replace(/\s+/g, " ").trim()))),
+        [["docs", "claude", "sonnet", "high", "docs & small fixes"], ["deep", "codex", "gpt-5", "Default", "\u2014"]], "the profile rows");
       if (phone) {
-        const small = await sheet.locator("[data-settings-profiles] input, [data-settings-profiles] select").evaluateAll((els) => els.map((x) => [x.getAttribute("aria-label"), parseFloat(getComputedStyle(x).fontSize)]).filter(([, px]) => px < 16));
-        if (small.length) throw new Error("profile fields under 16px on a phone (iOS zooms): " + JSON.stringify(small));
-      }
-      for (const w of phone ? [390, 320] : [1440]) { await page.setViewportSize({ width: w, height: opts.viewport.height }); await inside(w); }
-      await page.setViewportSize(opts.viewport);
-      await press(sheet.locator("[data-settings-save]"));
-      await sheet.locator("[data-settings-saved]").waitFor();
-      same(cfg(), { ...SAVED, workers: PROFILES }, "config.json with the profiles");
-      await assertInkOnly(page, "the settings sheet with worker profiles");
-      await sheet.locator('[data-settings-section="workers"]').screenshot({ path: join(out, name + "-settings-profiles.png") });
+        // On a phone each row stacks into labelled lines: one cell per line, its column name before it, no header row in sight.
+        if (await section("workers").locator("thead").isVisible()) throw new Error("the profile table's header row shows on a phone");
+        const tops = await rows.first().locator("td").evaluateAll((els) => els.map((td) => [Math.round(td.getBoundingClientRect().top), getComputedStyle(td, "::before").content]));
+        if (!tops.every(([t, label], i) => label === JSON.stringify(["Profile", "Engine", "Model", "Effort", "When"][i]) && (i === 0 || t > tops[i - 1][0]))) throw new Error("profile cells do not stack with their labels: " + JSON.stringify(tops));
+      } else same(await section("workers").locator("th").allInnerTexts(), ["Profile", "Engine", "Model", "Effort", "When"], "the profile table's columns");
+      await fieldsAre("auto", { wip: "3 concurrent goals per repo", l0: "claude:sonnet", l1: "claude:opus codex:gpt-5:xhigh" });
+      await sheet.locator("[data-settings-decision-status=green]").getByText("Active \u00b7 " + DECISION.model).waitFor();
+      await fieldsAre("decision", { provider: "custom Custom", model: DECISION.model, base_url: DECISION.base_url, api_format: DECISION.api_format, key: "BOX_DECISION_KEY not set, optional", light_model: DECISION.light_model, heavy_model: DECISION.heavy_model });
+      await sheet.locator('[data-settings-cli="codex"]').getByText(new RegExp(" \u00b7 " + fresh.length + " live models$")).waitFor();
+      await rawIs({ lead: WRITTEN.lead, worker: WRITTEN.worker, workers: PROFILES, auto: WRITTEN.auto, decision: DECISION });
+      await fits("the settings document with every section");
+      same(cfg(), WRITTEN, "config.json after a Refresh");
+      await page.screenshot({ path: join(out, name + "-settings-refreshed.png") });
+      await section("workers").screenshot({ path: join(out, name + "-settings-profiles.png") });
+      await section("decision").screenshot({ path: join(out, name + "-settings-decision.png") });
+    });
+    await step(name + " settings: Esc closes; a change made through /api/config shows when the sheet opens again, the rest of the file kept", async () => {
       await page.keyboard.press("Escape");
       await sheet.waitFor({ state: "detached" });
-      await page.reload();
-      await page.locator("[data-panel]").waitFor();
+      const res = await fetch(base + "/api/config", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ worker: API_WORKER }) });
+      same(res.status, 200, "POST /api/config");
+      same(cfg(), { ...WRITTEN, worker: API_WORKER }, "config.json after the API change");
       await openSheet();
-      same(await profiles.count(), 2, "profiles after a reload");
-      await valueOf(field("Profile 1 name"), PROFILES[0].name);
-      await valueOf(field("Profile 1 when"), PROFILES[0].when);
-      await valueOf(field("Profile 1 model"), PROFILES[0].model);
-      await valueOf(field("Profile 1 effort"), PROFILES[0].effort);
-      await valueOf(field("Profile 2 agent"), PROFILES[1].agent);
-      await valueOf(field("Profile 2 model"), PROFILES[1].model);
+      await readOnly();
+      await fieldsAre("worker", { agent: "codex", model: "gpt-5", effort: "high" });
+      await fieldsAre("lead", { agent: "agy", model: "Default", effort: "xhigh" });
+      same(await section("workers").locator("[data-settings-profile]").count(), 2, "profiles after reopening");
     });
-    await step(name + " settings: Configure with Lead posts /api/config/handoff, closes the sheet, opens the Lead Chat" + (phone ? " tab" : "") + " and hands alpha's live Lead t1 a <loomr> CONFIG: request naming the config file; the composer stays empty", async () => {
+    await step(name + " settings: Edit with Lead posts /api/config/handoff, closes the sheet, opens the Lead Chat" + (phone ? " tab" : "") + " and hands alpha's live Lead t1 a <loomr> CONFIG: request naming the config file; the composer stays empty and the file untouched", async () => {
       const lead = sheet.locator("[data-settings-lead]");
-      await lead.getByText("Configure with Lead").waitFor();
-      const top = await lead.evaluate((el) => el.getBoundingClientRect().top - el.closest("[data-settings]").getBoundingClientRect().top);
-      if (top > 160) throw new Error("Configure with Lead is not near the top of the sheet: " + top + "px down");
+      await lead.getByText("Edit with Lead", { exact: true }).waitFor();
+      // The one action comes first: in sight without a scroll, above the document's first section.
+      const place = await lead.evaluate((el) => ({ bottom: Math.round(el.getBoundingClientRect().bottom), first: Math.round(el.closest("[data-settings]").querySelector("[data-settings-section]").getBoundingClientRect().top), h: innerHeight }));
+      if (!(place.bottom <= place.h && place.bottom <= place.first)) throw new Error("Edit with Lead is not first and in sight: " + JSON.stringify(place));
       const before = ORCH_ROWS.t1.length, answer = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/config/handoff");
       await press(lead);
       const res = await answer;
@@ -3995,12 +3930,11 @@ scenes.settings = async () => {
       if (phone && (await page.locator('[role="tabpanel"][data-panel]:visible').count())) throw new Error("the phone still shows a board, not the Lead Chat");
       await assertNoOverflow(page);
       await page.screenshot({ path: join(out, name + "-settings-lead.png") });
-      same(cfg(), { ...SAVED, workers: PROFILES }, "config.json after Configure with Lead");
+      same(cfg(), { ...WRITTEN, worker: API_WORKER }, "config.json after Edit with Lead");
     });
     await page.context().close();
   }
 };
-
 try {
   if (Object.keys(scenes).join() !== SCENES.join()) throw new Error("SCENES lists " + SCENES + ", the scenes are " + Object.keys(scenes));
   await scenes[only]();
