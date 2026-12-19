@@ -963,6 +963,20 @@ test("POST /api/reply: the row carries a pinned head, and an answer naming it ap
   expect((await readEvents(file)).at(-1)).toMatchObject({ approval_of: row.blocked_event_id, approved_head: "1234567abc" });
 });
 
+test("GET /api/state: a card raised after the verify is counted, and served with the open rows rather than the verified window", async () => {
+  const { base, file, hc } = await setup();
+  const w = { FEED_FILE: file, HERDR_CORE_TERMINAL_ID: "t9", PWD: "/w/alpha" };
+  const loomr = async (...args) => expect((await run(args, { env: w, exec: hc.exec, stdin: () => "" })).code).toBe(0);
+  await loomr("reply", "B1", "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", "1234567abc", "delivered");
+  await loomr("verify", "--thread", "B1", "--cmd", "check", "--exit", "0");
+  await Bun.sleep(5);
+  await loomr("reply", "B1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "Ship", "--option", "Hold", "--recommend", "Ship", "merge it?");  const s = await (await fetch(base + "/api/state")).json();
+  expect(s.repos.find((x) => x.repo === "alpha").blocked).toBe(1);
+  expect(deliverableGroups(s.threads, new Map()).needsYou.map((c) => c.thread.thread)).toEqual(["B1"]);
+  const page = await (await fetch(base + "/api/threads?group=active")).json();
+  expect(page.threads.map((t) => t.thread)).toContain("B1");
+});
+
 test("POST /api/reply {dismiss: true}: a human decision closes the awaiting_approval card, approves nothing, and wakes nobody", async () => {
   const { base, file, hc, post } = await setup();
   const ask = (await readEvents(file)).findLast((e) => e.thread === "B1" && e.kind === "blocked");

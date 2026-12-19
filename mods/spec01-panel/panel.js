@@ -26,10 +26,12 @@ export function clip(text, max) {
   return done ? s : s.slice(0, cut) + "…";
 }
 
-// The Inbox: a thread that asks the human. A verified thread asks nothing: its delivery passed, so an approval question it
-// raised earlier and nobody answered is obsolete there, and the Inbox, the Chat lane, every count and the panel leave it out.
-// The question stays in the log (only a human closes it there, and the reconciler still ships only an approved head).
-export const isPending = (t) => t.status.startsWith("BLOCKED") && !isVerified(t);
+// The Inbox: a thread that asks the human. A passing verify makes the questions asked before it obsolete: the delivery passed,
+// so the Inbox, the Chat lane, every count and the panel leave such a card out. A question raised after the verify is new and
+// asks as usual. The old one stays in the log (only a human closes an approval question there, and the reconciler still ships
+// only an approved head). A tie or a missing timestamp keeps the card: never hide a question on a guess.
+export const isObsoleteAsk = (t) => isVerified(t) && parseMs(t.blocked_at) > 0 && parseMs(t.blocked_at) < parseMs(t.verify?.ts);
+export const isPending = (t) => t.status.startsWith("BLOCKED") && !isObsoleteAsk(t);
 export const isLive = (t) => t.status.startsWith("LIVE");
 export const isReady = (t) => !t.retired && !t.shell && t.status === "OPEN" && t.needs_open.length === 0;
 export const isStale = (t) => !t.retired && t.status === "STALE";
@@ -455,8 +457,9 @@ export function compactEvent(e) {
   const { text, clipped } = eventSummary(e);
   return present({ id: e.id, kind: e.kind, role: e.role, author: e.author, terminal: e.terminal, ts: e.ts, summary: text, clipped: clipped || null, body_ref: refOf(e), evidence: compactEvidence(e.evidence) });
 }
-// A verified thread is settled (it asks nothing, see isPending): past the newest few, the page reads those on demand.
-export const isSettled = (t) => isVerified(t);
+// A verified thread that asks nothing is settled: past the newest few, the page reads those on demand. One with a new question
+// is not: it must reach the Inbox however old its verify is.
+export const isSettled = (t) => isVerified(t) && !isPending(t);
 // `ask`: the open question itself; the latest event may be a later progress. `hit`: an event a search matched, when not the latest.
 export function compactThread(t, list = [], hit = null) {
   const latest = compactEvent(latestEventOf(list)), shown = latest?.evidence && evidenceUrl(latest.evidence);

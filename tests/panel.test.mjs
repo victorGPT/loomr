@@ -13,7 +13,7 @@ import {
   pinArtifacts, hrefOf, openTarget,
   threadRepos, defaultScope, scopeChips, RECEIPT_MS, receiptOf, liveReceipt, blockedTag,
   cardStatus, isCompactGroup, compactRow, COMPACT_GROUPS, terminalBlocked, terminalAlert, rowTerminal, pastWorker,
-  LED_COLOR, TERMINAL_STATES, terminalState, leadState, lru, compactThread, withLive,
+  LED_COLOR, TERMINAL_STATES, terminalState, leadState, lru, compactThread, withLive, isPending, isObsoleteAsk, isSettled,
 } from "../mods/spec01-panel/panel.js";
 import { SKINS, inkOf, nativeTheme } from "../mods/spec01-kit/skins.js";
 import { fake, reset } from "./loomr/stub/herdr.mjs";
@@ -919,7 +919,9 @@ test("left == right: a terminal and the thread it runs wear the same LED for eve
   const color = { working: "green", blocked: "red", error: "red" };
   for (const s of ["working", "done", "idle", null, undefined, "unauthenticated", "starting", "blocked", "error"])
     for (const status of ["LIVE:t9", "BLOCKED:needs_input", "BLOCKED:awaiting_approval"]) for (const delivered_at of [null, "2026-12-07T00:00:00Z"]) for (const verified of [false, true]) {
-      const t = snap("P", status, { terminal: "t9", terminal_status: s, delivered_at, verified }), name = JSON.stringify({ s, status, delivered_at, verified });
+      // The ask is older than the verify, so a verified thread's card is obsolete.
+      const asked = { blocked_at: "2026-12-07T00:00:00Z", verify: { exit: 0, ts: "2026-12-07T01:00:00Z" } };
+      const t = snap("P", status, { terminal: "t9", terminal_status: s, delivered_at, verified, ...asked }), name = JSON.stringify({ s, status, delivered_at, verified });
       const want = status.startsWith("BLOCKED") && !verified ? "red" : color[s] ?? "amber", left = LED_COLOR[terminalState({ address: "t9", status: s }, t).tone], right = taskStatus(t);
       assert.equal(left, want, name + " left");
       if (verified && want === "amber") assert.deepEqual([right.tone, right.mark, LED_COLOR[right.tone]], ["done", "✓", undefined], name + " right");
@@ -1079,14 +1081,16 @@ test("exhaustive truth table from real events: three states, MECE, no Done; only
   const OLD_WORDS = /^(Done|Stalled|Queued|Recent|Older|Active|Retired|Idle|Open)$/;
   let rows = 0;
   for (const alive of [false, true]) for (const rt of alive ? [null, "working", "idle", "done", "blocked", "error"] : [null])
-  for (const evidence of [false, true]) for (const verify of ["none", "fail", "pass", "other-head"]) for (const blocked of [false, true]) for (const retired of [false, true]) {
+  for (const evidence of [false, true]) for (const verify of ["none", "fail", "pass", "other-head"]) for (const blocked of [null, "before", "after"]) for (const retired of [false, true]) {
     const e = (n, kind, extra = {}) => ({ id: "e" + n, ts: at(n), thread: "X", repo: "r", role: "worker", author: "w", terminal: "t1", body: kind, evidence: null, ...extra, kind });
     const events = [
       e(1, "intent", { role: "orchestrator", title: "x", needs: [], parent_thread: null }),
       e(2, "dispatch", { role: "orchestrator", assignee: { worker: "w", terminal: "t1", runtime: "hc" } }),
       ...(evidence ? [e(3, "evidence", { evidence: { cmd: "check", exit: 0, head: HEAD } })] : []),
+      // Asked between the evidence and the verify: only an approval question survives a passing verify in the log.
+      ...(blocked === "before" ? [{ ...e(3, "blocked", { blocked_kind: "awaiting_approval", options: null }), id: "b3", ts: at(3.5) }] : []),
       ...(verify === "none" ? [] : [{ id: "v4", ts: at(4), kind: "verify", repo: "r", role: "system", evidence: { cmd: "check", exit: verify === "fail" ? 1 : 0, head: verify === "other-head" ? "fff9999aaa" : HEAD } }]),
-      ...(blocked ? [e(5, "blocked", { blocked_kind: "needs_input", options: null })] : []),
+      ...(blocked === "after" ? [e(5, "blocked", { blocked_kind: "awaiting_approval", options: null })] : []),
       ...(retired ? [e(6, "withdraw", { role: "orchestrator", successor: null })] : []),
     ];
     const [t] = withStatus(foldThreads(events), alive ? new Map([["t1", rt]]) : new Map());
@@ -1097,16 +1101,44 @@ test("exhaustive truth table from real events: three states, MECE, no Done; only
     const state = threadState(t), badge = taskStatus(t);
     assert.ok(Object.hasOwn(STATES, state), name);
     assert.ok(!OLD_WORDS.test(badge.label) && !OLD_WORDS.test(STATES[state].label), name + " " + badge.label);
-    const attested = evidence && verify === "pass", working = rt === "working", asks = blocked && !attested;
+    const attested = evidence && verify === "pass", working = rt === "working", asks = blocked === "after" || (blocked === "before" && !attested);
     assert.equal(isVerified(t), attested, name + " only a passing verify naming the evidence head attests it");
     assert.equal(state, working ? "live" : attested ? "verified" : "unverified", name + " Live is working now, then Verified, else Unverified");
-    assert.deepEqual(where, [asks ? "needsYou" : state], name + " one group: the Inbox flag (never on a verified thread), else the state");
+    assert.deepEqual(where, [asks ? "needsYou" : state], name + " one group: the Inbox flag (not for an ask the verify outdated), else the state");
     assert.equal(badge.label, asks || rt === "blocked" || rt === "error" ? "Blocked" : STATES[state].label, name);
   }
-  assert.equal(rows, 7 * 2 * 4 * 2 * 2);
+  assert.equal(rows, 7 * 2 * 4 * 3 * 2);
 });
 
-test("a verified thread never asks: its unanswered awaiting_approval stays in the log but leaves pendingOf, the Inbox, every count and the badge", async () => {
+test("a question raised after the passing verify asks again: Inbox, counts, badge and the page row, even once verified", async () => {
+  const { foldThreads, withStatus } = await import("../cli/feed.js");
+  const now = Date.parse("2026-12-09T12:00:00Z"), at = (m) => new Date(now - 3600e3 + m * 60e3).toISOString(), HEAD = "abc1234def5678";
+  const e = (id, n, kind, extra = {}) => ({ id, ts: at(n), thread: "V", repo: "r", role: "worker", author: "w", terminal: null, body: kind, evidence: null, ...extra, kind });
+  for (const blocked_kind of ["awaiting_approval", "needs_input"]) {
+    const events = [
+      e("v1", 1, "intent", { role: "orchestrator", title: "V", needs: [], parent_thread: null }),
+      e("v2", 2, "evidence", { evidence: { cmd: "check", exit: 0, head: HEAD } }),
+      { id: "v3", ts: at(3), kind: "verify", repo: "r", role: "system", evidence: { cmd: "check", exit: 0, head: HEAD } },
+      e("v4", 4, "blocked", { role: "orchestrator", blocked_kind, options: null }),
+    ];
+    const [v] = withStatus(foldThreads(events), new Map());
+    assert.deepEqual([v.verified, v.status], [true, "BLOCKED:" + blocked_kind]);
+    assert.equal(isObsoleteAsk(v), false);
+    assert.deepEqual([isPending(v), isSettled(v), taskStatus(v).label], [true, false, "Blocked"]);
+    assert.deepEqual(pendingOf([v]), [v]);
+    const g = deliverableGroups([v], new Map(), { now, snoozed: {} });
+    assert.deepEqual([g.needsYou.map((c) => c.thread.thread), g.verified], [["V"], []]);
+    assert.deepEqual(scopeChips([v]).map((c) => c.blocked), [1, 1]);
+    const row = compactThread(v, events.filter((x) => x.thread === "V"));
+    assert.deepEqual([row.ask.id, isPending(row)], ["v4", true], "the page's compact row agrees");
+  }
+  const ask = { status: "BLOCKED:needs_input", verified: true, verify: { ts: at(3) } };
+  assert.equal(isPending({ ...ask, blocked_at: at(2) }), false, "before the verify: obsolete");
+  assert.equal(isPending({ ...ask, blocked_at: at(3) }), true, "a tie keeps the card");
+  assert.equal(isPending(ask), true, "no timestamp keeps the card");
+});
+
+test("a passing verify retires the questions before it: its unanswered awaiting_approval stays in the log but leaves pendingOf, the Inbox, every count and the badge", async () => {
   const { foldThreads, withStatus } = await import("../cli/feed.js");
   const now = Date.parse("2026-12-09T12:00:00Z"), at = (m) => new Date(now - 3600e3 + m * 60e3).toISOString(), HEAD = "abc1234def5678";
   const e = (thread, n, kind, extra = {}) => ({ id: thread + n, ts: at(n), thread, repo: "r", role: "worker", author: "w", terminal: null, body: kind, evidence: null, ...extra, kind });
