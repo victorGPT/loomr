@@ -2,6 +2,7 @@ import { openSync, closeSync, readSync, writeSync, ftruncateSync, readFileSync, 
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 import { armWatchdog, classifyInterrupt, deliverToLead, enqueueNotification, holds, liveSnapshot, serveAlive, workerNotice } from "./notify-queue.js";
 import { pinArtifacts, hrefOf, clip, oneLine, isLive, isReady, isStale } from "../mods/spec01-panel/panel.js";
+import { reworkRoundsOf, breakerRefusal, REWORK_LIMIT, RETHINK_MIN } from "./ratchet.js";
 
 export { pinArtifacts, hrefOf, clip, oneLine };
 // The lead's role is stored as "orchestrator", the value every log already holds and every older reader knows (one it does not
@@ -20,7 +21,8 @@ export const FIELDS = ["id", "ts", "thread", "parent_thread", "needs", "repo", "
 // worker once); proof, what cli/kernel.js vouched for.
 // Versioned approval: blocked_head, the commit a blocked question is about; approval_of and approved_head, on a human reply, the
 // blocked event it answered and that event's head. An approval binds to that one snapshot: a newer question or head voids it.
-export const OPTIONAL_FIELDS = ["dead_ends", "tier", "owns", "attempt", "branch", "gate", "proof", "blocked_head", "approval_of", "approved_head"], AUTO_TIERS = ["L0", "L1", "L2"];
+// rethink: on a lead's reply, decision or dispatch, the root cause and new approach that reset the rework breaker (cli/ratchet.js).
+export const OPTIONAL_FIELDS = ["dead_ends", "tier", "owns", "attempt", "branch", "gate", "proof", "blocked_head", "approval_of", "approved_head", "rethink"], AUTO_TIERS = ["L0", "L1", "L2"];
 export const INLINE_BYTES = 1024, BRIEF_BYTES = 3072, SHOW_TAIL = 3, IDLE_MS = 3600e3;
 export const BRIEF_HINT = "L1: loomr show <T> --since <cursor> · L2: loomr body <event_id>";
 export const DEFAULT_FILE = process.env.HOME + "/loomr/.state/feed-v2.jsonl";
@@ -103,6 +105,7 @@ export function checkEvent(e) {
   if (e.blocked_head !== undefined && (e.kind !== "blocked" || !isText(e.blocked_head))) fail("blocked_head is a non-empty string, on blocked events only");
   if (e.approval_of !== undefined && (e.kind !== "reply" || e.role !== "human" || !isText(e.approval_of))) fail("approval_of is a non-empty string, on a human reply only");
   if (e.approved_head !== undefined && (e.approval_of === undefined || !isText(e.approved_head))) fail("approved_head is a non-empty string, next to approval_of only");
+  if (e.rethink !== undefined && ((e.kind !== "reply" && e.kind !== "decision" && e.kind !== "dispatch") || e.role !== LEAD_ROLE || !isText(e.rethink))) fail("rethink is a non-empty string, on a lead's reply, decision or dispatch only");
   if ((e.kind === "proof") !== (e.proof !== undefined) || (e.proof !== undefined && (!isObj(e.proof) || !isText(e.proof.branch) || !isText(e.proof.head) || !isText(e.attempt)))) fail("proof is {branch, head, ...} with an attempt, on proof events and only there");
   if ((e.kind === "supersede") !== isText(e.successor)) fail("successor is set on supersede events and only there");
   if (e.evidence !== null) {
@@ -565,19 +568,19 @@ const USAGE = [
   "loomr apply [<file>|-] [--repo <r>] [--dry-run] [--json]   post an approved multi-step plan as autonomous goals, all of them or none. The plan is JSON, from a file or stdin: {\"repo\": \"app\", \"steps\": [{\"id\": \"a\", \"title\": \"...\", \"body\": \"...\", \"tier\": \"L0\", \"owns\": [\"src/a.js\"], \"needs\": []}, ...]}. id is local to the plan; needs names other ids of the plan or existing threads; tier is L0 unless set, and L0 and L1 must declare owns. An unknown key or reference, a duplicate id or a cycle refuses the whole plan. --repo wins over the plan's repo; --dry-run checks the plan and prints its order, and writes nothing",
   "loomr auto status [--repo <r>] [--json] | auto tick [--repo <r>] [--repo-dir <d>] [--dry-run] [--json] | auto hold <t> --reason <s> | auto resume <t> | auto pause --repo <r> [--reason <s>] | auto unpause --repo <r>   autonomous delivery of the goals posted with --auto. tick takes one step, then exits: fail an attempt whose terminal died, probe a delivered branch, deliver a proven one, prove a finished one (critical paths, OWNS, weakened tests, then the check), or launch the next ready goal. The critical paths and the check, deliver and probe commands come from .loomr/contract.json on the repo's main (loomr init writes one); without it nothing launches. status shows each goal's energy: E4 open, E3 candidate, E2 proven, E1 delivered, E0 verified. A failed goal is held until resume; an L0 goal with a dead end or a failed attempt launches next as L1; a BLOCKED thread, a pause or 2 failed ships in a row stop the whole repo, and unpause also closes that circuit. Config file section: {\"auto\": {\"wip\": 2, \"l0\": [\"claude:opus\"], \"l1\": [\"claude:opus\", \"agy\"]}}",
   "loomr init [--dir <path>] [--force] [--json]   write .loomr/contract.json for the git repo at --dir (default: here) from the stack found there: critical (paths only a human may merge), check (run in the branch's worktree before its proof), deliver (run in the main checkout, must be safe to run twice), probe (optional, run after deliver; the goal is verified only when it exits 0). deliver and probe get LOOMR_BRANCH, LOOMR_HEAD, LOOMR_THREAD and LOOMR_REPO. Review it and commit it to main, the only place it is read from; an existing one is kept unless --force",
-  "loomr dispatch <t> (--worker <w> --terminal <id> --accept <t>|- | --launch [--worker <profile>] [--agent claude|agy|codex|pi] [--model <m>] [--effort <e>] [--repo-dir <d>] [--cmd <c>]) [--runtime auto|hc|rex] [--force]   without --launch --worker names the worker; with it a profile from the config file's workers (loomr config lists them)",
-  "loomr reply <t> --kind progress|evidence|decision|blocked|reply [--role worker|lead|human] [--blocked-kind needs_input|awaiting_approval [--head <sha>]] [--option <a> ... [--recommend <a>]] [--for-event <id>] [--for-head <sha>] [--cmd <c> --exit <n> --head <h> | --file <p>] [--summary <s>] [--url <u>] [--dead-end <tried X; failed because Y> ...] <text>|-   A lead's or a human's reply or decision reaches the thread's live worker as one notice naming the event (read it with loomr body <id>); a human's answer that no live worker takes goes to the repo's Lead. Without --role, the thread's dispatcher or a guarded Lead of its repo writes as lead, and --kind defaults to reply. --dead-end records a failed path (not with --kind reply): show lists them all, --launch hands the worker the last 5. A blocked's --head pins the commit it asks about (awaiting_approval: the evidence head by default); a human reply approves that one question and head, and --for-event / --for-head refuse it (exit 2) once the thread asks something else",
+  "loomr dispatch <t> (--worker <w> --terminal <id> --accept <t>|- | --launch [--worker <profile>] [--agent claude|agy|codex|pi] [--model <m>] [--effort <e>] [--repo-dir <d>] [--cmd <c>]) [--runtime auto|hc|rex] [--force] [--rethink <reason>]   without --launch --worker names the worker; with it a profile from the config file's workers (loomr config lists them). --rethink: see reply",
+  "loomr reply <t> --kind progress|evidence|decision|blocked|reply [--role worker|lead|human] [--blocked-kind needs_input|awaiting_approval [--head <sha>]] [--option <a> ... [--recommend <a>]] [--for-event <id>] [--for-head <sha>] [--cmd <c> --exit <n> --head <h> | --file <p>] [--summary <s>] [--url <u>] [--dead-end <tried X; failed because Y> ...] [--rethink <reason>] <text>|-   A lead's or a human's reply or decision reaches the thread's live worker as one notice naming the event (read it with loomr body <id>); a human's answer that no live worker takes goes to the repo's Lead. Without --role, the thread's dispatcher or a guarded Lead of its repo writes as lead, and --kind defaults to reply. --dead-end records a failed path (not with --kind reply): show lists them all, --launch hands the worker the last 5. A blocked's --head pins the commit it asks about (awaiting_approval: the evidence head by default); a human reply approves that one question and head, and --for-event / --for-head refuse it (exit 2) once the thread asks something else. Rework breaker: after " + REWORK_LIMIT + " rounds of worker evidence answered by lead rework with no human ruling or passing verify, a lead's reply, decision, dispatch or send on the thread exits 2 and writes nothing; file a blocked card, retire the thread, or pass --rethink \"<root cause and new approach, >=" + RETHINK_MIN + " chars>\" (recorded on the event) to reset it",
   "loomr verify --repo <r> --head <h> (--cmd <c> --exit <n> | --file <p>) [--summary <s>] [--retire] [--json] [--thread <t>]   --thread <t> may replace --repo and --head: both come from the thread's evidence head (exit 2 if it has none, or if a --repo or --head also given disagrees). a passing verify also runs the ratchet on the threads it verifies and prints one line for each that struck (--json: ratchet[])",
   "loomr ratchet <t> [--files <a,b>] [--repo-dir <d>] [--json]   2-strike detector: a dead end, 2+ evidence heads or 2+ lead rejections on the thread, or one of its changed files (--files, else its evidence head's diff in --repo-dir) fixed 3+ times in 14 days (git log of --repo-dir, and fix threads); prints the verdict and, when it strikes, a worker brief to lock the pitfall into a red-before-green test",
   "loomr withdraw|supersede|reparent <t> [--by <t>|--parent <t>|none] [<reason>|-] | retire [<t>|--all] [--dry-run] [--force] | prune [--repo <r>] [--older-than 48h] [--dry-run]",
   "loomr decide --input <text>|- (--q <question> [--choice <a,b,...>|--score <low,...,high>] ... | --questions-json <json>|-) [--json]   ask the optional decision model closed questions; with none configured, or on any failure, it prints a fallback (exit 0, --json: {ok: false, fallback: true, reason}) and you decide yourself",
   "loomr outline [read] [--repo <r>] [--json] | outline add <text>|- [--repo <r>] [--queue] [--json]   one outline per workspace, <feed dir>/outlines/<repo>.md (--repo defaults to the current git repo, a worktree's own repo, else the cwd's name); add appends a draft line, --queue marks it for the idle pull: serve hands it to the repo's lead once the repo has no BLOCKED thread, no working worker and an idle lead. Only that delivery strikes a line through (sent)",
-  "loomr send <terminal> [--runtime auto|hc|rex] [--raw] <text>|- | serve [--host 127.0.0.1] [--port 4200] | guard [on|off|status|install|uninstall [--dry-run]|check [--agent agy|codex|pi]|stop [--agent agy]|brief]",
+  "loomr send <terminal> [--runtime auto|hc|rex] [--raw] [--rethink <reason>] <text>|- | serve [--host 127.0.0.1] [--port 4200] | guard [on|off|status|install|uninstall [--dry-run]|check [--agent agy|codex|pi]|stop [--agent agy]|brief]",
   "env: FEED_FILE, FEED_AUTHOR, FEED_TERMINAL, FEED_LIVE, LOOMR_OUTBOX (a confined worker's outbox dir: reply writes a draft there, posted by the next auto tick), REX_BIN, LOOM_NO_NOTIFY=1, LOOMR_LEAD_AGENT, LOOMR_LEAD_MODEL, LOOMR_WORKER_AGENT, LOOMR_WORKER_MODEL, LOOMR_CONFIG (config file, ~/.config/loomr/config.json), LOOMR_DECISION_PROVIDER (gemini-decision-2|off), GEMINI_API_KEY, GEMINI_BASE_URL",
 ].join("\n");
 
 const FLAGS = new Set(["json", "force", "help", "full", "all", "launch", "dry-run", "retire", "ready", "stale", "raw", "print-cmd", "queue", "auto", "schema"]);
-const VALUES = new Set(["repo", "filter", "since", "title", "thread", "parent", "needs", "role", "idempotency-key", "body", "worker", "terminal", "accept", "runtime", "kind", "blocked-kind", "cmd", "exit", "head", "summary", "file", "by", "repo-dir", "agent", "model", "limit", "option", "recommend", "dead-end", "session", "settings", "host", "port", "url", "older-than", "cwd", "dir", "name", "files", "tier", "owns", "reason", "for-event", "for-head", "effort"]);
+const VALUES = new Set(["repo", "filter", "since", "title", "thread", "parent", "needs", "role", "idempotency-key", "body", "worker", "terminal", "accept", "runtime", "kind", "blocked-kind", "cmd", "exit", "head", "summary", "file", "by", "repo-dir", "agent", "model", "limit", "option", "recommend", "dead-end", "session", "settings", "host", "port", "url", "older-than", "cwd", "dir", "name", "files", "tier", "owns", "reason", "for-event", "for-head", "effort", "rethink"]);
 export function parseArgv(args) {
   const values = {}, positionals = [];
   for (let i = 0; i < args.length; i++) {
@@ -851,12 +854,13 @@ export async function run(argv, deps = {}) {
     let started = null;
     const done = await write(async (events) => {
       const t = await claimable(events, threadId), worker = `${agent}-${slugOf(t.thread)}`;
+      reworkGate(events, t.thread);
       const tree = await ensureWorktree(repo, t.thread).catch((e) => { throw new Exit(1, e.message); });
       const argv = ["env", "FEED_FILE=" + resolve(file), "FEED_THREAD=" + t.thread, "FEED_AUTHOR=" + worker, ...(v.cmd ? ["sh", "-c", v.cmd] : AGENTS[agent](model, firstPrompt(t.thread, body, relatedThreads(t, foldThreads(events)), t.dead_ends), tree.worktree, effort))];
       started = await makeRuntime(runtime, { env, exec }).launch({ cwd: tree.worktree, argv, label: t.thread, name: nameOf(t.thread), parent: env.HC_TERMINAL_ID || null });
       if (!started.ok) { await dropWorktree(repo, tree); throw new Exit(1, `launch on ${runtime} failed: ${started.note}`); }
       started.worktree = tree.worktree;
-      return { kind: "dispatch", role: LEAD_ROLE, thread: t.thread, repo: t.repo, assignee: { worker, terminal: started.id, runtime, worktree: tree.worktree }, body };
+      return { kind: "dispatch", role: LEAD_ROLE, thread: t.thread, repo: t.repo, assignee: { worker, terminal: started.id, runtime, worktree: tree.worktree }, body, rethink };
     }, k);
     // The first prompt is a delivery too: a worker that stops on it with nothing to show is kicked once by serve's watchdog.
     if (started && !done.duplicate && runtime === "hc" && env.LOOM_NO_NOTIFY !== "1")
@@ -899,6 +903,12 @@ export async function run(argv, deps = {}) {
     } catch { return []; }
   };
   const signed = (ev, done) => { if (v.file !== undefined && ev.exit) throw new Exit(1, `${ev.summary}, not ${ev.head} (${v.file}); recorded ${done.out.trim()}`); return done; };
+  // --rethink: the Lead's root cause and new approach, recorded on the event it writes. It resets the rework breaker
+  // (cli/ratchet.js), and it is the only way past a tripped one short of a human ruling or a passing verify.
+  if (v.rethink !== undefined && command !== "reply" && command !== "dispatch" && command !== "send") usage("--rethink goes with a lead's reply, decision, dispatch or send");
+  const rethink = v.rethink === undefined ? null : v.rethink.replace(/\s/g, "").length >= RETHINK_MIN ? v.rethink.trim() : usage(`--rethink needs the root cause and the new approach: at least ${RETHINK_MIN} non-space characters`);
+  // A lead's rework on a thread whose breaker tripped writes nothing and notifies no one. Called under the feed's lock.
+  const reworkGate = (events, id) => { if (rethink) return; const r = reworkRoundsOf(events, id); if (r.tripped) fail(breakerRefusal(id, r.rounds)); };
 
   if (command === "search") {
     const query = positionals.join(" ").trim() || usage("search needs <query>");
@@ -985,7 +995,7 @@ export async function run(argv, deps = {}) {
     if (v.launch) { const accept = await textArg(v.accept, stdin), picked = await launchAgent(threadTask(positionals[0], accept)); return launchThread(positionals[0], accept, picked); }
     if (!v.worker || !v.terminal || !v.accept) usage("dispatch needs --worker, --terminal and --accept");
     const runtime = pickRuntime(v.terminal, v.runtime), body = await textArg(v.accept, stdin);
-    return write(async (events) => { const t = await claimable(events); return { kind: "dispatch", role: LEAD_ROLE, thread: t.thread, repo: t.repo, assignee: { worker: v.worker, terminal: v.terminal, runtime }, body }; });
+    return write(async (events) => { const t = await claimable(events); reworkGate(events, t.thread); return { kind: "dispatch", role: LEAD_ROLE, thread: t.thread, repo: t.repo, assignee: { worker: v.worker, terminal: v.terminal, runtime }, body, rethink }; });
   }
   if (command === "reply") {
     // A Lead answering its worker need not say so: a caller that is not the thread's worker but its dispatcher, or a guarded Lead
@@ -998,6 +1008,8 @@ export async function run(argv, deps = {}) {
     if ((v.kind === "blocked") !== Boolean(v["blocked-kind"])) usage("--blocked-kind goes with --kind blocked, and only there");
     const role = pickRole("reply", v.role, "worker"), pinned = v["for-event"] !== undefined || v["for-head"] !== undefined;
     if (pinned && (v.kind !== "reply" || role !== "human")) usage("--for-event and --for-head go with --kind reply --role human only");
+    const rework = role === LEAD_ROLE && (v.kind === "reply" || v.kind === "decision");
+    if (rethink && !rework) usage("--rethink goes with a lead's --kind reply or decision only");
     // A blocked's --head is the commit it asks about, not evidence.
     const blocking = v.kind === "blocked", evidence = await evidenceFrom(blocking ? { ...v, head: undefined } : v), options = optionsFrom(v), deadEnds = deadEndsFrom(v), body = await textArg(positionals[1], stdin);
     if (!body) usage("reply needs a body (text or -)");
@@ -1015,6 +1027,7 @@ export async function run(argv, deps = {}) {
     let target = null, prevUpdated = null, routine = false;
     const written = await write((events) => {
       target = threadIn(events, positionals[0]); prevUpdated = target.updated;
+      if (rework) reworkGate(events, target.thread);
       // An L0/L1 goal's evidence is the reconciler's to prove and ship: the Lead hears of it in its next digest, not now.
       routine = events.some((e) => e.kind === "intent" && e.thread === target.thread && (e.tier === "L0" || e.tier === "L1"));
       // Checked under the feed's lock: a question asked since the caller read the thread is never approved by its answer.
@@ -1023,7 +1036,7 @@ export async function run(argv, deps = {}) {
       const approves = v.kind === "reply" && role === "human" && target.blocked_kind === "awaiting_approval" && !refusesApproval(body);
       return { kind: v.kind, role, thread: target.thread, repo: target.repo, blocked_kind: v["blocked-kind"] ?? null, body, evidence, options, dead_ends: deadEnds, attempt: env.FEED_THREAD === target.thread ? env.FEED_ATTEMPT || null : null,
         blocked_head: blocking ? v.head ?? (v["blocked-kind"] === "awaiting_approval" ? target.evidence_head : null) : null,
-        approval_of: approves ? target.blocked_event_id : null, approved_head: approves ? target.blocked_head : null };
+        approval_of: approves ? target.blocked_event_id : null, approved_head: approves ? target.blocked_head : null, rethink };
     });
     const done = signed(evidence, written);
     const clock = !written.duplicate && target && env.FEED_THREAD === target.thread ? workerClockLine(target, now, prevUpdated) : null;
@@ -1207,13 +1220,14 @@ export async function run(argv, deps = {}) {
     const target = positionals[0] || usage("send needs <terminal>"), text = (await textArg(positionals[1], stdin)) || usage("send needs a text (or -)");
     guardMod ??= await import("./guard.js");
     if (!v.raw && !guardMod.ENVELOPE.test(text)) throw new Exit(2, "refused: agent-to-agent message must start with <hc> or <loomr> (pass --raw for raw input)");
+    // A message to a thread's terminal is logged on that thread as a reply, so a lead's counts as rework: checked before it is sent.
+    const role = pickRole("reply", v.role, LEAD_ROLE), events = v.raw ? [] : await readEvents(file);
+    const bound = v.raw ? null : sortThreads(foldThreads(events).filter((t) => !t.retired && t.terminal === target))[0] ?? null;
+    if (rethink && !(bound && role === LEAD_ROLE)) usage("--rethink goes with a lead's send that a thread logs (not --raw, and the terminal holds a thread)");
+    if (bound && role === LEAD_ROLE) reworkGate(events, bound.thread);
     const name = pickRuntime(target, v.runtime), sent = await makeRuntime(name, { env, exec }).send(target, text);
     if (!sent.ok) throw new Exit(1, `send to ${name} ${target} failed: ${sent.note}`);
-    let logged = "";
-    if (!v.raw) {
-      const bound = sortThreads(foldThreads(await readEvents(file)).filter((t) => !t.retired && t.terminal === target))[0];
-      if (bound) logged = `logged ${(await write(() => ({ kind: "reply", role: pickRole("reply", v.role, LEAD_ROLE), thread: bound.thread, repo: bound.repo, body: text }), null)).event.id} ${bound.thread}\n`;
-    }
+    const logged = bound ? `logged ${(await write(() => ({ kind: "reply", role, thread: bound.thread, repo: bound.repo, body: text, rethink }), null)).event.id} ${bound.thread}\n` : "";
     return { code: 0, out: `sent ${name} ${target}\n${logged}` };
   }
   usage("unknown command: " + command);

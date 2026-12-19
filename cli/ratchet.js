@@ -4,6 +4,8 @@
 //             that answers delivered evidence)
 //   strike 2, cross thread:  3+ fix commits or fix threads in the repo touched the same production file within the window
 // Pure but for fixHistory and filesOf, which read git through an injected exec.
+// Also the rework circuit breaker (reworkRoundsOf): the rounds of worker evidence answered by more lead rework, with no human
+// ruling in between. cli/feed.js refuses the Lead's next rework reply, decision, dispatch or send once it trips.
 
 // cli/policy.js's critical set, named in the brief. Not imported: policy.js has a top-level await, which the --bytecode
 // binary cannot bundle. tests/ratchet.test.js holds the two lists equal.
@@ -92,6 +94,37 @@ export function formatRatchet(id, r) {
     ...(r.brief ? ["", "brief:", r.brief] : []),
   ].join("\n") + "\n";
 }
+
+// --- rework circuit breaker ---------------------------------------------------------------------------------------------
+// One round: worker evidence (any number of evidence events in a row), then lead rework (a reply, decision or dispatch; any
+// number in a row). Three rounds are allowed; after the third the Lead may not rework again until a human rules (a human reply
+// or decision), a passing verify names the thread's evidence head, or the Lead records a rethink (an event with `rethink`).
+export const REWORK_LIMIT = 3, RETHINK_MIN = 20;
+const REWORK_KINDS = new Set(["reply", "decision", "dispatch"]);
+
+// {rounds, state: IDLE|SUBMITTED, tripped}. events in log order; verify events (repo-wide, thread null) count when they pass
+// and name the thread's latest evidence head in its repo.
+export function reworkRoundsOf(events = [], threadId) {
+  let rounds = 0, state = "IDLE", repo = null, head = null;
+  const reset = () => { rounds = 0; state = "IDLE"; };
+  for (const e of events) {
+    if (e.kind === "verify") {
+      if ((e.thread ?? threadId) === threadId && e.evidence?.exit === 0 && repo !== null && e.repo === repo && samePrefix(e.evidence.head, head)) reset();
+      continue;
+    }
+    if (e.thread !== threadId) continue;
+    repo ??= e.repo;
+    if (e.rethink || (e.role === "human" && (e.kind === "reply" || e.kind === "decision"))) reset();
+    else if (e.kind === "evidence" && e.role === "worker") { state = "SUBMITTED"; head = e.evidence?.head || head; }
+    else if (state === "SUBMITTED" && e.role === LEAD_ROLE && REWORK_KINDS.has(e.kind)) { rounds++; state = "IDLE"; }
+  }
+  return { rounds, state, tripped: rounds >= REWORK_LIMIT };
+}
+
+// What the CLI prints when it refuses a rework on a tripped thread.
+export const breakerRefusal = (id, rounds) => `rework circuit breaker tripped on ${id} (${rounds} rounds of evidence -> rework without human ruling). ` +
+  `Stop patching symptoms: file a blocked card for the human (loomr reply ${id} --kind blocked --blocked-kind awaiting_approval ...), ` +
+  `withdraw/supersede the thread, or pass --rethink "<architectural root cause and new approach (>=${RETHINK_MIN} chars)>" to reset the breaker.`;
 
 export const ratchetNotice = (id, r) => `ratchet: 2-strike triggered (${r.reasons.join("; ")}) — run: loomr ratchet ${id}`;
 
