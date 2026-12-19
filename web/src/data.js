@@ -20,6 +20,10 @@ export async function api(path, body, { keepalive = false } = {}) {
   return j;
 }
 
+// The version of the question a card shows, sent with its answer or its Dismiss: serve refuses either (409 stale) once the
+// thread asks something else, so a stale tab never settles a newer question.
+export const questionPin = (t) => ({ ...(t.blocked_event_id ? { expected_event_id: t.blocked_event_id } : {}), ...(t.blocked_head ? { expected_head: t.blocked_head } : {}) });
+
 // One picture into the paste folder (POST /api/orch/upload, raw body). XHR for upload progress: onProgress(0..1).
 // Resolves {path, name, url}; rejects with the server's error. `signal` aborts it.
 export function uploadImage(file, { onProgress, signal } = {}) {

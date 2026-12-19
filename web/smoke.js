@@ -1,6 +1,6 @@
 // Headless smoke & geometric regression suite of the built page against a seeded throwaway feed:
 // renders the Inbox | Threads workbench (Chat | Inbox | Threads on a phone), streams a chat turn, peeks a terminal,
-// answers blocked cards (including long-copy options), snoozes 1d/3d with auto-rebound, quotes a thread into the Lead composer,
+// answers blocked cards (including long-copy options), snoozes 1d/3d with auto-rebound, dismisses obsolete ones, quotes a thread into the Lead composer,
 // filters Threads by search, quotes a message inline (hover Quote / selection pill → "Re" chip → a minimal Re [HH:MM] "anchor" — text send),
 // asserts zero horizontal overflow / zero right-edge clipping / zero bounding-box overlap at 1440px, 1280px, 1080px, 1040px, 390px, 375px, 360px and 320px,
 // the Chat bar: no project picker on a phone or beside an open rail, no bar at all over a phone's lone session,
@@ -30,7 +30,7 @@ import { deflateSync } from "node:zlib";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import { chromium, webkit } from "playwright-core";
-import { run } from "../cli/feed.js";
+import { run, readEvents } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 import { chatHub, spawnAgent } from "../cli/chat.js";
 import { setRole } from "../cli/guard.js";
@@ -41,7 +41,7 @@ const out = process.argv[2] ?? join(tmpdir(), "loomr-web-deliv-shots");
 mkdirSync(out, { recursive: true });
 
 // Every scene runs at once, in a process with a feed, servers and a browser of its own. LOOMR_SMOKE_SCENE=<name> runs one alone.
-const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts", "settings", "keys"];
+const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "deckDismiss", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts", "settings", "keys"];
 const only = process.env.LOOMR_SMOKE_SCENE;
 const report = (checks) => {
   const failed = checks.filter(([, ok]) => !ok).length;
@@ -2771,6 +2771,68 @@ scenes.deckConfirm = async () => {
     await assertNoOverflow(deck);
     await deck.context().close();
   });
+};
+
+// Dismiss: an obsolete card closes for good from either surface, approving nothing and waking nobody. A failed one comes back
+// with the reason on it. Phones keep the extra button inside the card, paper and ink only.
+scenes.deckDismiss = async () => {
+  const card = (p, t) => p.locator('[data-chat-card="' + t + '"]');
+  const decided = async (t) => (await readEvents(fileDeck)).filter((e) => e.thread === t && e.kind === "decision" && e.role === "human").map((e) => e.body);
+  for (const w of [375, 320]) {
+    await step(`Dismiss, phone ${w}px: the button sits whole in every card's footer in Inbox and Chat, zero overflow, paper and ink only`, async () => {
+      const p = await open({ url: baseDeck, viewport: { width: w, height: w === 320 ? 640 : 844 }, colorScheme: "light", isMobile: true, hasTouch: true });
+      await p.getByRole("tab", { name: /Inbox/ }).click();
+      await p.locator('[data-pending-card="WEB-GPU"] [data-dismiss="WEB-GPU"]').waitFor();
+      await settle(p);
+      await assertNoOverflow(p); await assertCardFoot(p); await assertInkOnly(p, w + " inbox dismiss"); await assertAllWhite(p, w + " inbox dismiss");
+      await p.getByRole("tab", { name: "Chat" }).click();
+      await laneIs(p, { ids: "WEB-DIST WEB-GPU WEB-NAME" }, w + "px lane");
+      await card(p, "WEB-DIST").locator("[data-dismiss]").waitFor();
+      await settle(p);
+      await assertNoOverflow(p); await assertCardFoot(p); await assertInkOnly(p, w + " chat dismiss"); await assertAllWhite(p, w + " chat dismiss");
+      await p.screenshot({ path: join(out, "phone-" + w + "-dismiss.png") });
+      await p.context().close();
+    });
+  }
+  const deck = await open({ url: baseDeck, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+  await step("Dismiss: a failed one keeps the card in Chat and Inbox with an inline reason; a good one takes it out of both at once, logs a human decision that approves nothing, and sends nothing to any terminal", async () => {
+    await laneIs(deck, { ids: "WEB-DIST WEB-GPU WEB-NAME" }, "the lane");
+    if ((await deckInbox(deck)) !== "BETA-ASK WEB-DIST WEB-GPU WEB-NAME") throw new Error("the Inbox lists " + (await deckInbox(deck)));
+    const gpu = (await (await deck.request.get(baseDeck + "/api/state")).json()).threads.find((t) => t.thread === "WEB-GPU");
+    const posted = [];
+    let mode = "fail";
+    await deck.route("**/api/reply", async (route) => {
+      posted.push(route.request().postDataJSON());
+      if (mode === "fail") return route.fulfill({ status: 200, contentType: "application/json", body: '{"ok":false,"step":"dismiss","error":"feed is locked"}' });
+      return route.continue();
+    });
+    const sendsBefore = deckSends.length;
+    await card(deck, "WEB-GPU").locator("[data-dismiss]").click();
+    await card(deck, "WEB-GPU").locator("[data-dismiss-error]").getByText("Dismiss failed · feed is locked").waitFor();
+    await deck.locator('[data-pending-card="WEB-GPU"] [data-dismiss-error]').waitFor();
+    await laneIs(deck, { ids: "WEB-DIST WEB-GPU WEB-NAME" }, "after a failed Dismiss");
+    same(posted, [{ thread: "WEB-GPU", dismiss: true, expected_event_id: gpu.blocked_event_id }], "the Dismiss request");
+    await assertNoOverflow(deck); await assertCardFoot(deck); await assertInkOnly(deck, "desktop dismiss error");
+    await deck.screenshot({ path: join(out, "desktop-dismiss-error.png") });
+    mode = "pass";
+    await card(deck, "WEB-GPU").locator("[data-dismiss]").click();
+    await laneIs(deck, { ids: "WEB-DIST WEB-NAME" }, "after Dismiss in Chat");
+    if ((await deckInbox(deck)) !== "BETA-ASK WEB-DIST WEB-NAME") throw new Error("the Inbox after a Chat Dismiss lists " + (await deckInbox(deck)));
+    await deck.getByText(/Dismissed → /).waitFor();
+    same(await decided("WEB-GPU"), ["dismissed: obsolete"], "the decision in the log");
+    await deck.locator('[data-pending-card="WEB-DIST"] [data-dismiss="WEB-DIST"]').click();
+    await laneIs(deck, { ids: "WEB-NAME", page: null }, "after Dismiss in the Inbox");
+    if ((await deckInbox(deck)) !== "BETA-ASK WEB-NAME") throw new Error("the Inbox after an Inbox Dismiss lists " + (await deckInbox(deck)));
+    await deck.unroute("**/api/reply");
+    await deck.reload();
+    await laneIs(deck, { ids: "WEB-NAME", page: null }, "after a reload");
+    if ((await deckInbox(deck)) !== "BETA-ASK WEB-NAME") throw new Error("the Inbox after a reload lists " + (await deckInbox(deck)));
+    const ev = (await readEvents(fileDeck)).filter((e) => (e.thread === "WEB-GPU" || e.thread === "WEB-DIST") && e.kind === "decision");
+    if (ev.length !== 2 || ev.some((e) => e.approval_of)) throw new Error("a Dismiss recorded an approval: " + JSON.stringify(ev));
+    if (deckSends.length !== sendsBefore) throw new Error("a Dismiss woke a terminal: " + JSON.stringify(deckSends.slice(sendsBefore)));
+    await assertNoOverflow(deck); await assertInkOnly(deck, "desktop after dismiss");
+  });
+  await deck.context().close();
 };
 
 scenes.cards = async () => {

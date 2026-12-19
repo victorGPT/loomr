@@ -5,7 +5,7 @@ import { Drawer, ScrollArea, Select, Skeleton, TabsList, TabsTrigger, cn } from 
 import { Chat } from "./chat.jsx";
 import { Deliverables, Pending, TerminalSheet, livePending } from "./work.jsx";
 import { REPO_RE, Sidebar, WorkerView } from "./herd.jsx";
-import { api, copyText, createChat, createFeed, createMedia, createOrch, createOrchs, createOutline, createSnooze, createTheme, createThreadEvents, createThreadRows } from "./data.js";
+import { api, copyText, questionPin, createChat, createFeed, createMedia, createOrch, createOrchs, createOutline, createSnooze, createTheme, createThreadEvents, createThreadRows } from "./data.js";
 import { OUTLINE_KEYS, Outline } from "./outline.jsx";
 import { leadsOf, readSide, writeSide } from "./rail.js";
 import { createTree } from "./tree.js";
@@ -52,6 +52,8 @@ export default function App() {
   const [open, setOpen] = createSignal(new Set()), [sending, setSending] = createSignal(new Set()), [toast, setToast] = createSignal(null);
   const [groups, setGroups] = createSignal(new Set()), [quote, setQuote] = createSignal(null), [unfolded, setUnfolded] = createSignal(new Set());
   const [answered, setAnswered] = createSignal(new Map()), [drawer, setDrawer] = createSignal(false);
+  // thread -> why its last Dismiss failed, shown on its card until the next try.
+  const [dismissErr, setDismissErr] = createSignal({});
   const [refreshing, setRefreshing] = createSignal(false), [settings, setSettings] = createSignal(false);
   let search;
   const drafts = {};
@@ -162,7 +164,7 @@ export default function App() {
     get wide() { return wide(); },
     past: (thread, id) => { if (wide()) setFocus({ id, thread }); },
     toggle: (id) => setOpen((s) => toggled(s, id)),
-    get snoozed() { return snz.map(); }, get groups() { return groups(); }, get unfolded() { return unfolded(); }, get answered() { return answered(); },
+    get snoozed() { return snz.map(); }, get groups() { return groups(); }, get unfolded() { return unfolded(); }, get answered() { return answered(); }, get dismissErr() { return dismissErr(); },
     // A compact Threads row opens into its full card; folding it again also closes its history.
     unfold: (id) => {
       const folding = unfolded().has(id);
@@ -195,12 +197,26 @@ export default function App() {
       if (!text || held(thread)) return false;
       hold(thread, true);
       setAnswered((m) => new Map(m).set(thread, Date.now()));
-      const pin = { ...(t.blocked_event_id ? { expected_event_id: t.blocked_event_id } : {}), ...(t.blocked_head ? { expected_head: t.blocked_head } : {}) };
-      try { notify(true, replied(thread)(await api("/api/reply", { thread, text, ...pin }))); return true; }
+      try { notify(true, replied(thread)(await api("/api/reply", { thread, text, ...questionPin(t) }))); return true; }
       catch (err) {
         if (err.sent) { notify(false, unlogged(err)); return true; }
         setAnswered((m) => { const n = new Map(m); n.delete(thread); return n; });
         notify(false, err.stale ? "Not sent → " + thread + " · the question changed, here is the new one (" + err.message + ")" : failed(thread, err));
+        return false;
+      } finally { hold(thread, false); feed.reload(); }
+    },
+    // Dismiss an obsolete card: it leaves Chat and Inbox at once, like an answer; serve logs a human decision that approves
+    // nothing and wakes nobody. A failed one brings the card back with the reason on it.
+    async dismiss(t) {
+      const thread = t.thread;
+      if (held(thread)) return false;
+      hold(thread, true);
+      setDismissErr(({ [thread]: _, ...rest }) => rest);
+      setAnswered((m) => new Map(m).set(thread, Date.now()));
+      try { await api("/api/reply", { thread, dismiss: true, ...questionPin(t) }); notify(true, "Dismissed → " + clip(t.title ?? thread, 24)); return true; }
+      catch (err) {
+        setAnswered((m) => { const n = new Map(m); n.delete(thread); return n; });
+        setDismissErr((m) => ({ ...m, [thread]: "Dismiss failed · " + (err.stale ? "the question changed, here is the new one" : err.message) }));
         return false;
       } finally { hold(thread, false); feed.reload(); }
     },

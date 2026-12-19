@@ -12,7 +12,7 @@ import { scanSkills } from "./skills.js";
 import { readPrompts, writePrompts } from "./prompts.js";
 import { runReconcileTick, autoStatus } from "./reconciler.js";
 import { outlineView, saveOutline, promoteOutlineNode, flushOutlineQueue, OUTLINE_FLUSH_MS } from "./outline.js";
-import { firstLine, isSettled, byActivity, compactThread, streamCards } from "../mods/spec01-panel/panel.js";
+import { firstLine, isPending, isSettled, byActivity, compactThread, streamCards } from "../mods/spec01-panel/panel.js";
 import PAGE from "../web/dist/index.html" with { type: "text" };
 
 // Which page this process serves. A header and the stream carry it, never PAGE itself: GET / is web/dist/index.html to the byte.
@@ -84,11 +84,13 @@ const hasRex = (ix) => liveCandidates(ix.snapshots).some((t) => t.runtime === "r
 // that moved last; `verified_total` counts them all and GET /api/threads pages through the rest. `held`: terminals still live,
 // whose settled threads stay in too, for the rail and the WorkerView show them. No event and no liveness is in it.
 export const VERIFIED_WINDOW = 20;
+// The body of the human decision a Dismiss writes (POST /api/reply {dismiss: true}).
+export const DISMISS_TEXT = "dismissed: obsolete";
 export async function state(file, { repo = null, held = new Set() } = {}) {
   const ix = await feedIndex(file), stats = new Map();
   for (const t of ix.current) {
     const s = stats.get(t.repo) ?? stats.set(t.repo, { blocked: 0, verified: 0, latest: "" }).get(t.repo);
-    if (t.status.startsWith("BLOCKED")) s.blocked++;
+    if (isPending(t)) s.blocked++;
     if (isSettled(t)) s.verified++;
     if ((t.updated ?? "") > s.latest) s.latest = t.updated ?? "";
   }
@@ -671,21 +673,31 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
         const { code, ...out } = r;
         return json(out, 200, { "cache-control": "no-store" });
       }
+      // {thread, text}: the human's answer. {thread, dismiss: true}: the human closes an obsolete card, approving nothing (a
+      // human decision closes an awaiting_approval question and never records an approval, cli/feed.js) and waking nobody.
       if (path === "/api/reply") {
         const { input, error } = await jsonPost(req); if (error) return error;
-        const thread = str(input, "thread"), text = str(input, "text", true);
-        if (!thread || !text) return bad(400, "reply needs JSON {thread, text} with non-empty strings");
+        const dismiss = input?.dismiss, thread = str(input, "thread"), text = str(input, "text", true);
+        if (dismiss !== undefined && dismiss !== true) return bad(400, "dismiss is true when set");
+        if (dismiss && input.text !== undefined) return bad(400, "dismiss takes no text");
+        if (!thread || (!dismiss && !text)) return bad(400, "reply needs JSON {thread, text} or {thread, dismiss: true} with non-empty strings");
         // The version of the question the page showed: an answer to an older one, from a stale tab or a late click, approves nothing.
         const pin = {};
         for (const k of ["expected_event_id", "expected_head"]) if (input[k] != null) { if (!str(input, k)) return bad(400, k + " is a non-empty string when set"); pin[k] = input[k]; }
         const snapshots = foldThreads(await readEvents(file)), t = snapshots.find((x) => x.thread === thread && !x.retired);
         if (!t) return bad(404, "unknown or retired thread: " + thread);
-        const stale = staleApproval(t, pin.expected_event_id, pin.expected_head);
+        const stale = staleApproval(t, pin.expected_event_id, pin.expected_head) || (dismiss && !t.blocked_kind ? "dismiss: " + thread + " asks nothing now" : null);
         if (stale) return json({ ok: false, stale: true, error: stale }, 409);
         // One bus with the CLI: the answer goes into the log, and `loomr reply` alone tells whoever can act on it (the live
         // worker, as one notice naming the event; else the repo's Lead). `sent` names the worker terminal it reached, or null.
         // The writer is the human in the browser, not the terminal serve was started from.
         const human = { ...env, FEED_TERMINAL: "", HC_TERMINAL_ID: "", REX_BLOCK: "" };
+        if (dismiss) {
+          try { await run(["reply", t.thread, "--kind", "decision", "--role", "human", "-"], { env: { ...human, LOOM_NO_NOTIFY: "1" }, exec, stdin: () => DISMISS_TEXT }); }
+          catch (e) { return json({ ok: false, step: "dismiss", error: String(e?.message ?? e) }, 500); }
+          states.poke();
+          return json({ ok: true, thread, dismissed: true, sent: null });
+        }
         const pinArgs = [...(pin.expected_event_id ? ["--for-event", pin.expected_event_id] : []), ...(pin.expected_head ? ["--for-head", pin.expected_head] : [])];
         let sent = null;
         try { sent = (await run(["reply", t.thread, "--kind", "reply", "--role", "human", ...pinArgs, "-"], { env: human, exec, stdin: () => text })).delivered ?? null; }

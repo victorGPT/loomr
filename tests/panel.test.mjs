@@ -920,7 +920,7 @@ test("left == right: a terminal and the thread it runs wear the same LED for eve
   for (const s of ["working", "done", "idle", null, undefined, "unauthenticated", "starting", "blocked", "error"])
     for (const status of ["LIVE:t9", "BLOCKED:needs_input", "BLOCKED:awaiting_approval"]) for (const delivered_at of [null, "2026-12-07T00:00:00Z"]) for (const verified of [false, true]) {
       const t = snap("P", status, { terminal: "t9", terminal_status: s, delivered_at, verified }), name = JSON.stringify({ s, status, delivered_at, verified });
-      const want = status.startsWith("BLOCKED") ? "red" : color[s] ?? "amber", left = LED_COLOR[terminalState({ address: "t9", status: s }, t).tone], right = taskStatus(t);
+      const want = status.startsWith("BLOCKED") && !verified ? "red" : color[s] ?? "amber", left = LED_COLOR[terminalState({ address: "t9", status: s }, t).tone], right = taskStatus(t);
       assert.equal(left, want, name + " left");
       if (verified && want === "amber") assert.deepEqual([right.tone, right.mark, LED_COLOR[right.tone]], ["done", "✓", undefined], name + " right");
       else assert.equal(LED_COLOR[right.tone], want, name + " right");
@@ -1097,13 +1097,38 @@ test("exhaustive truth table from real events: three states, MECE, no Done; only
     const state = threadState(t), badge = taskStatus(t);
     assert.ok(Object.hasOwn(STATES, state), name);
     assert.ok(!OLD_WORDS.test(badge.label) && !OLD_WORDS.test(STATES[state].label), name + " " + badge.label);
-    const attested = evidence && verify === "pass", working = rt === "working";
+    const attested = evidence && verify === "pass", working = rt === "working", asks = blocked && !attested;
     assert.equal(isVerified(t), attested, name + " only a passing verify naming the evidence head attests it");
     assert.equal(state, working ? "live" : attested ? "verified" : "unverified", name + " Live is working now, then Verified, else Unverified");
-    assert.deepEqual(where, [blocked ? "needsYou" : state], name + " one group: the Inbox flag, else the state");
-    assert.equal(badge.label, blocked || rt === "blocked" || rt === "error" ? "Blocked" : STATES[state].label, name);
+    assert.deepEqual(where, [asks ? "needsYou" : state], name + " one group: the Inbox flag (never on a verified thread), else the state");
+    assert.equal(badge.label, asks || rt === "blocked" || rt === "error" ? "Blocked" : STATES[state].label, name);
   }
   assert.equal(rows, 7 * 2 * 4 * 2 * 2);
+});
+
+test("a verified thread never asks: its unanswered awaiting_approval stays in the log but leaves pendingOf, the Inbox, every count and the badge", async () => {
+  const { foldThreads, withStatus } = await import("../cli/feed.js");
+  const now = Date.parse("2026-12-09T12:00:00Z"), at = (m) => new Date(now - 3600e3 + m * 60e3).toISOString(), HEAD = "abc1234def5678";
+  const e = (thread, n, kind, extra = {}) => ({ id: thread + n, ts: at(n), thread, repo: "r", role: "worker", author: "w", terminal: null, body: kind, evidence: null, ...extra, kind });
+  const asks = (thread) => [
+    e(thread, 1, "intent", { role: "orchestrator", title: thread, needs: [], parent_thread: null }),
+    e(thread, 2, "evidence", { evidence: { cmd: "check", exit: 0, head: HEAD } }),
+    e(thread, 3, "blocked", { blocked_kind: "awaiting_approval", blocked_head: HEAD, options: null }),
+  ];
+  const events = [...asks("V"), { id: "v4", ts: at(4), kind: "verify", repo: "r", role: "system", evidence: { cmd: "check", exit: 0, head: HEAD } }, ...asks("Q").map((x) => ({ ...x, repo: "q" }))];
+  const threads = withStatus(foldThreads(events), new Map()), v = threads.find((t) => t.thread === "V"), q = threads.find((t) => t.thread === "Q");
+  // The ledger keeps the question (only a human closes an approval question) and records no approval.
+  assert.deepEqual([v.status, v.verified, v.blocked_kind, v.approval], ["BLOCKED:awaiting_approval", true, "awaiting_approval", null]);
+  assert.deepEqual([q.status, q.verified], ["BLOCKED:awaiting_approval", false]);
+  assert.deepEqual(pendingOf(threads).map((t) => t.thread), ["Q"]);
+  const g = deliverableGroups(threads, new Map(), { now, snoozed: {} });
+  assert.deepEqual([g.needsYou.map((c) => c.thread.thread), g.verified.map((c) => c.thread.thread)], [["Q"], ["V"]]);
+  assert.deepEqual(scopeChips(threads).map((c) => [c.label, c.blocked]), [["All", 1], ["q", 1], ["r", 0]]);
+  assert.equal(offScopeBlocked(threads, "q"), 0);
+  assert.deepEqual([taskStatus(v).label, taskStatus(q).label], ["Verified", "Blocked"]);
+  assert.equal(compactThread(v, events.filter((x) => x.thread === "V")).ask, undefined, "the page gets no ask to draw a card from");
+  assert.equal(withLive([v], { t1: "idle" })[0], v, "no live terminal: the row is the same object");
+  assert.equal(withLive([{ ...v, terminal: "t1" }], { t1: "idle" })[0].status, "LIVE:t1", "a live verified thread reads Live, not Blocked");
 });
 
 test("Unverified colours: an amber dot on every Herdr skin and the web, set apart from red / green / grey; ✓ stays grey", async () => {

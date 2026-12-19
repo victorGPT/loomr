@@ -201,12 +201,14 @@ function PendingCard(props) {
           <ReplyBox thread={props.t.thread} act={props.act} onSend={answer} autofocus={!props.chat || own() === "now"} />
         </Show>
       </div>
+      <Show when={props.act.dismissErr?.[props.t.thread]}>{(why) => <p data-dismiss-error role="alert" class="min-w-0 text-[12.5px] text-ink-2 break-words [overflow-wrap:anywhere]">{why()}</p>}</Show>
       <div data-pending-actions class="foot mt-1">
         <Show when={props.t.terminal}><TermBadge id={props.t.terminal} prefix="@" onPeek={props.act.peek} /></Show>
         <Show when={props.t.blocked_head}><span data-pending-head class="font-mono text-[11.5px] text-ink-3" title={"Your answer approves this commit only: " + props.t.blocked_head}>{props.t.blocked_head.slice(0, 7)}</span></Show>
         <div class="ml-auto flex shrink-0 items-center gap-0.5">
           <QuoteButton t={props.t} act={props.act} />
           <SnoozeMenu t={props.t} act={props.act} up={props.chat} />
+          <button type="button" class="ghost" data-dismiss={props.t.thread} disabled={props.act.sending(props.t.thread)} title="Dismiss: close this obsolete card for good, approving nothing and waking nobody" onClick={() => props.act.dismiss(props.t)}><X /><span class="max-[359px]:sr-only">Dismiss</span></button>
         </div>
       </div>
     </article>

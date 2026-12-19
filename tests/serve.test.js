@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, mkdirSync, existsSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { run, readEvents, reduceThreads, foldThreads } from "../cli/feed.js";
-import { serve, handler, hostOk, state, terminalsView, configHandoffText } from "../cli/serve.js";
+import { serve, handler, hostOk, state, terminalsView, configHandoffText, DISMISS_TEXT } from "../cli/serve.js";
 import { setRole } from "../cli/guard.js";
 import { chatHub, spawnAgent } from "../cli/chat.js";
 import { deliverableGroups, quoteTextFor, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, compactRow, isCompactGroup, withLive } from "../mods/spec01-panel/panel.js";
@@ -961,6 +961,56 @@ test("POST /api/reply: the row carries a pinned head, and an answer naming it ap
   const r = await post({ thread: "B1", text: "A", expected_event_id: row.blocked_event_id, expected_head: row.blocked_head });
   expect(r.status).toBe(200);
   expect((await readEvents(file)).at(-1)).toMatchObject({ approval_of: row.blocked_event_id, approved_head: "1234567abc" });
+});
+
+test("POST /api/reply {dismiss: true}: a human decision closes the awaiting_approval card, approves nothing, and wakes nobody", async () => {
+  const { base, file, hc, post } = await setup();
+  const ask = (await readEvents(file)).findLast((e) => e.thread === "B1" && e.kind === "blocked");
+  for (const [body, why] of [[{ thread: "B1", dismiss: "yes" }, "dismiss is true when set"], [{ thread: "B1", dismiss: true, text: "A" }, "dismiss takes no text"], [{ dismiss: true }, null]]) {
+    const r = await post(body);
+    expect(r.status).toBe(400);
+    if (why) expect((await r.json()).error).toBe(why);
+  }
+  const before = (await readEvents(file)).length;
+  hc.calls.length = 0;
+  const stale = await post({ thread: "B1", dismiss: true, expected_event_id: "eolder" });
+  expect([stale.status, (await stale.json()).stale]).toEqual([409, true]);
+  expect((await readEvents(file)).length).toBe(before);
+
+  const r = await post({ thread: "B1", dismiss: true, expected_event_id: ask.id });
+  expect(r.status).toBe(200);
+  expect(await r.json()).toEqual({ ok: true, thread: "B1", dismissed: true, sent: null });
+  const last = (await readEvents(file)).at(-1);
+  expect(last).toMatchObject({ thread: "B1", kind: "decision", role: "human", body: DISMISS_TEXT });
+  expect(last.approval_of ?? null).toBeNull();
+  const b1 = foldThreads(await readEvents(file)).find((t) => t.thread === "B1");
+  expect([b1.approval, b1.blocked_kind, b1.status.startsWith("BLOCKED")]).toEqual([null, null, false]);
+  // The live worker t9 and the Lead hear nothing: not one hc send.
+  await Bun.sleep(50);
+  expect(hc.calls.filter((c) => c[1] === "send")).toEqual([]);
+  const s = await (await fetch(base + "/api/state")).json();
+  expect(s.repos.find((x) => x.repo === "alpha").blocked).toBe(0);
+  // Nothing is left to dismiss: a second one, from a stale tab, writes nothing.
+  const again = await post({ thread: "B1", dismiss: true });
+  expect(again.status).toBe(409);
+  expect((await again.json()).error).toBe("dismiss: B1 asks nothing now");
+  expect((await readEvents(file)).length).toBe(before + 1);
+});
+
+test("GET /api/state: a verified thread with an unanswered awaiting_approval is no blocked count, and Dismiss still closes it in the log", async () => {
+  const { base, file, hc, post } = await setup();
+  const w = { FEED_FILE: file, FEED_AUTHOR: "w1", FEED_TERMINAL: "t9", LOOM_NO_NOTIFY: "1" };
+  await run(["reply", "B1", "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", "abc1234def5678", "done"], { env: w, exec: hc.exec, stdin: () => "" });
+  await run(["verify", "--thread", "B1", "--cmd", "check", "--exit", "0"], { env: w, exec: hc.exec, stdin: () => "" });
+  const b1 = foldThreads(await readEvents(file)).find((t) => t.thread === "B1");
+  expect([b1.verified, b1.blocked_kind, b1.approval]).toEqual([true, "awaiting_approval", null]);
+  const s = await (await fetch(base + "/api/state")).json();
+  expect(s.repos.find((x) => x.repo === "alpha")).toMatchObject({ blocked: 0, verified: 2 }); // B1, and its parent O1 by attestation
+  expect(deliverableGroups(s.threads, new Map()).needsYou).toEqual([]);
+  hc.calls.length = 0;
+  expect((await post({ thread: "B1", dismiss: true, expected_event_id: b1.blocked_event_id })).status).toBe(200);
+  expect(foldThreads(await readEvents(file)).find((t) => t.thread === "B1")).toMatchObject({ blocked_kind: null, approval: null, verified: true });
+  expect(hc.calls.filter((c) => c[1] === "send")).toEqual([]);
 });
 
 // Configure with Lead: POST /api/config/handoff hands a live Lead the <loomr> CONFIG: request, found at the time of the click
