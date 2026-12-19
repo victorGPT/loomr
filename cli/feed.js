@@ -27,8 +27,13 @@ export const DEFAULT_FILE = process.env.HOME + "/loomr/.state/feed-v2.jsonl";
 
 const ROLE_SET = new Set(ROLES), KIND_SET = new Set(KINDS), RETIRE_SET = new Set(RETIRE_KINDS), BLOCKED_SET = new Set(BLOCKED_KINDS);
 // Only these answer a blocked question; progress (a note), evidence and intent leave it in the Inbox. A passing verify of the
-// evidence head written after the blocked also clears it (finalizeFold).
+// evidence head written after the blocked also clears it (finalizeFold). An awaiting_approval question is a human's alone: only a
+// human's reply, or the thread's retirement, closes it (closesQuestion).
 const UNBLOCK_SET = new Set(["reply", "decision", "dispatch", "withdraw", "supersede"]);
+// A human answer that turns an approval question down: "Not now", "no", "deny", "reject", "cancel", "do not merge"... It closes
+// the question and approves nothing. Every other human answer to it approves the question and its head.
+const REFUSAL = /^(?:no|nope|nah|not|never|deny|denied|declined?|reject(?:ed)?|refused?|cancel(?:l?ed)?|abort(?:ed)?|stop|hold|wait|later|don'?t|do\s+not)\b/i;
+export const refusesApproval = (body) => REFUSAL.test(String(body ?? "").replace(/^[\s"'`*_>(\[-]+/, ""));
 const FIELD_SET = new Set([...FIELDS, ...OPTIONAL_FIELDS]);
 // About a repo, not a thread. And the facts only the reconciler may state: a worker's CLI has no way to write them.
 const REPO_KINDS = new Set(["auto_pause", "auto_unpause"]), SYSTEM_KINDS = new Set(["attempt_fail", "attempt_bounce", "attempt_cancel", "proof", "auto_delivered", "auto_ship_fail", "auto_ship_ok"]);
@@ -232,6 +237,12 @@ export async function appendEvent(path, idempotencyKey, build) {
 
 export const shortHead = (h) => (h ?? "").slice(0, 7);
 export const sameHead = (a, b) => Boolean(a && b) && (a.startsWith(b) || b.startsWith(a)) && Math.min(a.length, b.length) >= 7;
+// The heads in known that short abbreviates, one per commit: a head and its own abbreviation are one commit, two heads that
+// part after the prefix are two. More than one means short names nobody for sure.
+export function expansions(short, known) {
+  const longer = [...new Set(known)].filter((h) => h && h.length > short.length && h.startsWith(short)).sort((a, b) => b.length - a.length);
+  return longer.filter((h, i) => !longer.slice(0, i).some((x) => x.startsWith(h)));
+}
 
 export function artifactOf(e) {
   const ev = e.evidence;
@@ -247,8 +258,14 @@ export function artifactOf(e) {
 const blankThread = (thread, e) => ({
   thread, status: "OPEN", repo: e.repo, title: null, parent_thread: null, needs: [], needs_open: [], children: [],
   author: e.author, created: e.ts, updated: e.ts, events: 0, terminal: null, runtime: null, worker: null, worktree: null, dispatcher_terminal: null,
-  blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_at: null, blocked_event_id: null, blocked_head: null, approval: null, dispatched_at: null, delivered_at: null, terminal_status: null, evidence_head: null, verified: false, verify: null, retired: null, needs_retired: {}, artifacts: [], dead_ends: [],
+  blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_at: null, blocked_event_id: null, blocked_head: null, approval: null, approval_asked: false, dispatched_at: null, delivered_at: null, terminal_status: null, evidence_head: null, verified: false, verify: null, retired: null, needs_retired: {}, artifacts: [], dead_ends: [],
 });
+
+// Whether e closes t's open question, and whether it approves it. An approval is a human's reply that names the question it
+// answers (approval_of, approved_head: written under the feed's lock) and does not turn it down; nothing else records one.
+const closesQuestion = (t, e) => t.blocked_kind !== "awaiting_approval" || RETIRE_SET.has(e.kind) || ((e.kind === "reply" || e.kind === "decision") && e.role === "human");
+const approves = (t, e) => e.kind === "reply" && e.role === "human" && t.blocked_kind === "awaiting_approval" && Boolean(t.blocked_event_id) && e.approval_of === t.blocked_event_id
+  && (e.approved_head ?? null) === t.blocked_head && !refusesApproval(e.body);
 
 function foldOne(state, e) {
   if (e.kind === "verify") {
@@ -271,10 +288,14 @@ function foldOne(state, e) {
   else if (k === "reparent") t.parent_thread = e.parent_thread;
   else if (RETIRE_SET.has(k)) t.retired = { event: e.id, ts: e.ts, successor: e.successor };
   if (e.role !== "system") {
-    // approval: the last awaiting_approval a human answered, bound to that question and its head. A newer question voids it.
-    if (k === "blocked") { Object.assign(t, { blocked_kind: e.blocked_kind, blocked_reason: e.body, blocked_options: e.options, blocked_at: e.ts, blocked_event_id: e.id, blocked_head: e.blocked_head ?? null, approval: null }); state.seq.set(t, ++state.n); }
-    else if (UNBLOCK_SET.has(k)) {
-      if (k === "reply" && e.role === "human" && t.blocked_kind === "awaiting_approval") t.approval = { event_id: t.blocked_event_id, head: t.blocked_head, reply_id: e.id, ts: e.ts, author: e.author };
+    // approval: the last awaiting_approval a human approved, bound to that question and its head. A newer question voids it.
+    // approval_asked: the thread ever asked for one, so the reconciler ships it only at a head a human approved.
+    if (k === "blocked") {
+      Object.assign(t, { blocked_kind: e.blocked_kind, blocked_reason: e.body, blocked_options: e.options, blocked_at: e.ts, blocked_event_id: e.id, blocked_head: e.blocked_head ?? null, approval: null });
+      if (e.blocked_kind === "awaiting_approval") t.approval_asked = true;
+      state.seq.set(t, ++state.n);
+    } else if (UNBLOCK_SET.has(k) && closesQuestion(t, e)) {
+      if (approves(t, e)) t.approval = { event_id: t.blocked_event_id, head: t.blocked_head, reply_id: e.id, ts: e.ts, author: e.author };
       unblock(t);
     }
     // Delivered: the worker's latest evidence with no dispatch or human reply after it.
@@ -283,7 +304,7 @@ function foldOne(state, e) {
   }
   for (const text of e.dead_ends ?? []) if (!t.dead_ends.some((d) => d.text === text)) t.dead_ends = [...t.dead_ends, { id: e.id, ts: e.ts, author: e.author, text }];
   if (e.evidence) {
-    if (e.evidence.head && e.repo === t.repo) t.evidence_head = e.evidence.head;
+    if (e.evidence.head && e.repo === t.repo) { t.evidence_head = e.evidence.head; state.evidenceSeq.set(e.thread, ++state.n); }
     const pin = artifactOf(e); if (pin) t.artifacts = pinArtifacts([pin, ...t.artifacts]);
   }
 }
@@ -296,17 +317,25 @@ function finalizeFold(state) {
     const t = { ...raw, children: [], needs_open: [], needs_retired: {}, verify: null, verified: false, shell: false };
     byId.set(t.thread, t); indexById.set(t.thread, baseSnaps.length); baseSnaps.push(t);
   }
+  // A verify vouches for one commit, and only for the evidence written before it. Heads of two lengths match by prefix only when
+  // the shorter one abbreviates no other head the repo knows (expansions).
+  const known = new Map(), knownOf = (repo) => {
+    if (!known.has(repo)) known.set(repo, [...baseSnaps.filter((x) => x.repo === repo).map((x) => x.evidence_head), ...(state.verifies.get(repo)?.list ?? []).map((v) => v.head)].filter(Boolean));
+    return known.get(repo);
+  };
+  const names = (a, b, repo) => a === b || (sameHead(a, b) && expansions(a.length < b.length ? a : b, knownOf(repo)).length === 1);
   for (const t of baseSnaps) {
     const own = state.verifies.get(t.repo);
     if (own) {
       let hit = null;
       if (t.evidence_head && t.evidence_head.length >= 7) {
         const fast = own.byShort.get(t.evidence_head.slice(0, 7));
-        hit = fast && sameHead(fast.head, t.evidence_head) ? fast : own.list.findLast((v) => sameHead(v.head, t.evidence_head));
+        hit = fast && fast.head === t.evidence_head ? fast : own.list.findLast((v) => names(v.head, t.evidence_head, t.repo));
       }
       t.verify = hit || own.list[own.list.length - 1] || null;
-      t.verified = Boolean(t.evidence_head && t.verify?.exit === 0 && sameHead(t.evidence_head, t.verify.head));
-      if (t.verified && t.blocked_kind && state.seq.get(t.verify) > state.seq.get(state.threads.get(t.thread))) unblock(t);
+      t.verified = Boolean(hit && hit.exit === 0 && state.seq.get(hit) > (state.evidenceSeq.get(t.thread) ?? 0));
+      // A passing verify answers a question asked before it, except a request for approval: that one waits for a human.
+      if (t.verified && t.blocked_kind && t.blocked_kind !== "awaiting_approval" && state.seq.get(t.verify) > state.seq.get(state.threads.get(t.thread))) unblock(t);
     }
     if (t.parent_thread) byId.get(t.parent_thread)?.children.push(t.thread);
   }
@@ -365,7 +394,7 @@ export function foldThreads(events) {
       }
     } else ({ baseSnaps, indexById } = finalizeFold(state));
   } else {
-    state = { verifies: new Map(), threads: new Map(), seats: new Map(), applied: events.length, seq: new WeakMap(), n: 0 };
+    state = { verifies: new Map(), threads: new Map(), seats: new Map(), evidenceSeq: new Map(), applied: events.length, seq: new WeakMap(), n: 0 };
     for (let i = 0; i < events.length; i++) foldOne(state, events[i]);
     ({ baseSnaps, indexById } = finalizeFold(state));
   }
@@ -987,7 +1016,7 @@ export async function run(argv, deps = {}) {
       // Checked under the feed's lock: a question asked since the caller read the thread is never approved by its answer.
       const stale = pinned && staleApproval(target, v["for-event"], v["for-head"]);
       if (stale) throw new Stale(stale);
-      const approves = v.kind === "reply" && role === "human" && target.blocked_kind === "awaiting_approval";
+      const approves = v.kind === "reply" && role === "human" && target.blocked_kind === "awaiting_approval" && !refusesApproval(body);
       return { kind: v.kind, role, thread: target.thread, repo: target.repo, blocked_kind: v["blocked-kind"] ?? null, body, evidence, options, dead_ends: deadEnds, attempt: env.FEED_THREAD === target.thread ? env.FEED_ATTEMPT || null : null,
         blocked_head: blocking ? v.head ?? (v["blocked-kind"] === "awaiting_approval" ? target.evidence_head : null) : null,
         approval_of: approves ? target.blocked_event_id : null, approved_head: approves ? target.blocked_head : null };
@@ -1053,11 +1082,17 @@ export async function run(argv, deps = {}) {
       v.repo = t.repo; v.head = t.evidence_head;
     }
     if (!v.repo || !v.head || (v.file === undefined && (!v.cmd || v.exit === undefined))) usage("verify needs --thread or --repo with --head, and --cmd with --exit or --file");
+    // An abbreviated --head is written as the one evidence head of the repo it abbreviates, and refused when it could be two.
+    if (v.file === undefined) {
+      const heads = foldThreads(await readEvents(file)).filter((t) => t.repo === v.repo).map((t) => t.evidence_head), full = expansions(v.head, heads);
+      if (full.length > 1) usage("--head " + v.head + " is ambiguous in " + v.repo + ": it abbreviates " + full.join(", ") + "; give the full sha");
+      if (full.length === 1) v.head = full[0];
+    }
     const evidence = await evidenceFrom(v);
     if (v.retire && evidence.exit !== 0) usage("--retire needs a passing verify");
     const written = await write(() => ({ kind: "verify", role: "system", thread: null, repo: v.repo, evidence, body: null }));
     const events = evidence.exit === 0 ? await readEvents(file) : [], snapshots = foldThreads(events);
-    const named = snapshots.filter((t) => t.repo === v.repo && sameHead(t.evidence_head, evidence.head));
+    const named = snapshots.filter((t) => t.verified && t.verify?.id === written.event.id);
     const done = signed(evidence, written), struck = await ratchetsOf(named, snapshots, events);
     let retired = "";
     if (v.retire) { const { retirable } = await import("./retire.js"); retired = (await reclaim(named.filter(retirable))).text; }

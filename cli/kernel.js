@@ -1,6 +1,6 @@
 // The trusted computing base of autonomous delivery: the one place that decides whether a worker's branch may merge with no
 // human looking. verifyCandidate reads only git (main's contract included) and the thread's declared scope, never a worker's
-// claim, and returns a proof bound to one commit. Keep this file small, and keep it free of state, the feed and the network (bar the optional brake).
+// claim, runs main's tests on the branch through the caller's confined runner, and returns a proof bound to one commit. Keep this file small, and keep it free of state, the feed and the network (bar the optional brake).
 import { CONTRACT_PATH, loadContract } from "./contract.js";
 import { decide, decisionSettings, DEFAULT_TIMEOUT_MS } from "./decide.js";
 import { fitManifold, isTestFile, parseNumstat, scoreAnomaly } from "./manifold.js";
@@ -142,6 +142,27 @@ export function checkGoodhart(diffText) {
   return { ok: !reasons.length, reasons, stats: { tests, assertions } };
 }
 
+// --- Gate 3b: main's tests on the branch's code -------------------------------------------------------------------------
+// A test can be disarmed in endless equivalent ways (describe["skip"], an early return, a weaker matcher, a test.only beside
+// it), so the counts above are only a cheap first pass. What settles it: main's own version of every test file the branch
+// changed or deleted must still pass on the branch's code. The plan names them, with what references a changed helper and
+// main's runner config; the caller's runTests runs it confined, since it runs the worker's code. Fails closed: with no runner,
+// or a test file of a language it cannot run, the change waits for a human.
+const RUNNABLE = /\.(test|spec)\.[cm]?[jt]sx?$/, FOREIGN = /(^|\/)test_[^/]*\.py$|_test\.(py|go)$|_spec\.rb$|Tests?\.(java|kt|cs)$/, RUNNER_CONFIG = ["bunfig.toml"];
+async function baseTestPlan(git, base, changedFiles) {
+  const atBase = (await git("ls-tree", "-r", "--name-only", "-z", base)).split("\0").filter(Boolean), had = new Set(atBase);
+  const restore = changedFiles.filter((f) => had.has(f) && (isTestFile(f) || RUNNER_CONFIG.includes(f))), tests = restore.filter(isTestFile);
+  const foreign = tests.filter((f) => FOREIGN.test(f));
+  if (foreign.length) return { why: "it changes main's tests " + foreign.join(", ") + ", and only JS/TS tests run here" };
+  const files = new Set(tests.filter((f) => RUNNABLE.test(f))), stems = tests.filter((f) => !RUNNABLE.test(f)).map((f) => f.slice(f.lastIndexOf("/") + 1).replace(/\.[^.]*$/, "")).filter(Boolean);
+  const suites = atBase.filter((f) => isTestFile(f) && RUNNABLE.test(f));
+  if (stems.length && suites.length) {
+    const r = await git("grep", "-l", "-z", "-F", ...stems.flatMap((s) => ["-e", s]), base, "--", ...suites).catch(() => "");
+    for (const hit of r.split("\0").filter(Boolean)) files.add(hit.slice(base.length + 1));
+  }
+  return { base, restore, files: [...files] };
+}
+
 // --- Gate 4: the health manifold ---------------------------------------------------------------------------------------
 // A change far outside the repo's usual size, or large and untested, waits for a human (cli/manifold.js has the arithmetic).
 const HISTORY = ["log", "--no-merges", "-n", "80", "--format=%x00", "--numstat", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"];
@@ -170,17 +191,17 @@ async function brake({ changedFiles, diffStat, title, owns }, { env, decideFn, t
 // the brake runs last, so it can turn a pass into a hold and never the reverse. Anything git cannot answer is a refusal.
 // The manifold's baseline is `baseline` (null: none), else fitted from historyNumstats (one numstat text per commit), else
 // from baseRef's own last commits, which the branch cannot shape. manifold: false turns that gate off.
-export async function verifyCandidate({ repoDir, baseRef = "main", branch, thread, contract = null, manifold = true, baseline, historyNumstats, env = process.env, exec = spawnExec, decideFn, timeoutMs = DEFAULT_TIMEOUT_MS + 1000 }) {
+export async function verifyCandidate({ repoDir, baseRef = "main", branch, thread, contract = null, manifold = true, baseline, historyNumstats, env = process.env, exec = spawnExec, decideFn, runTests = null, timeoutMs = DEFAULT_TIMEOUT_MS + 1000 }) {
   const no = (gate, reason, more = {}) => ({ ok: false, gate, reason, ...more });
   const git = async (...args) => { const r = await exec(["git", "-C", repoDir, "--literal-pathspecs", "-c", "core.quotePath=false", ...args]); if (r.code !== 0) throw new Error("git " + args[0] + " failed: " + String(r.stderr || r.stdout).trim().split("\n")[0]); return r.stdout; };
   const commit = async (ref) => (await git("rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}")).trim();
   // The candidate controls attributes, so nothing it sets may hide a file from the diff.
   const diff = (...args) => git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--text", "--src-prefix=a/", "--dst-prefix=b/", ...args);
-  let head, base, changedFiles, diffStat, diffText;
+  let head, base, from, changedFiles, diffStat, diffText;
   try {
     head = await commit("refs/heads/" + branch);
     base = await commit("refs/heads/" + baseRef).catch(() => commit(baseRef));
-    const from = (await git("merge-base", base, head)).trim();
+    from = (await git("merge-base", base, head)).trim();
     changedFiles = (await diff("--name-only", "-z", from, head)).split("\0").filter(Boolean);
     diffStat = (await diff("--numstat", from, head)).trim();
     const tests = changedFiles.filter(isTestFile);
@@ -205,6 +226,14 @@ export async function verifyCandidate({ repoDir, baseRef = "main", branch, threa
     } catch (e) { return no("git", e.message); }
     const { ok, reasons, metrics } = scoreAnomaly(parseNumstat(diffStat), baseline);
     if (!ok) return no("manifold", reasons.join("; "), { reasons, metrics });
+  }
+  let plan;
+  try { plan = await baseTestPlan(git, from, changedFiles); } catch (e) { return no("git", e.message); }
+  if (plan.why) return no("tests", plan.why);
+  if (plan.files.length) {
+    if (!runTests) return no("tests", "it changes main's tests " + plan.files.join(", ") + ", and no runner was given to run them on " + branch);
+    const r = await runTests({ base: from, head, restore: plan.restore, files: plan.files });
+    if (r?.code !== 0) return no("goodhart", "main's tests fail on " + branch + ": " + plan.files.join(", ") + ". A change that breaks an existing test needs a human", { output: String((r?.stdout ?? "") + (r?.stderr ?? "")).trim().slice(-4000) });
   }
   const held = await brake({ changedFiles, diffStat, title: thread?.title ?? null, owns }, { env, decideFn, timeoutMs });
   if (held) return no("decision", held);

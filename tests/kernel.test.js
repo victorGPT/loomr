@@ -8,11 +8,13 @@ import { DOCS, checkGoodhart, checkOwns, classifyPaths, parseOwns, verifyCandida
 import { CONTRACT_PATH } from "../cli/contract.js";
 import { fitManifold, parseNumstat } from "../cli/manifold.js";
 import * as policy from "../cli/policy.js";
+import { baseTestRunner } from "../cli/reconciler.js";
 
 const OWN = readFileSync(join(import.meta.dir, "..", CONTRACT_PATH), "utf8"), CRITICAL = JSON.parse(OWN).critical;
 
+// A suite that really runs: gate 3b runs main's version of it on the branch's code.
 const SUITE = [
-  'import { test, expect } from "bun:test";', "",
+  'import { test, expect } from "bun:test";', 'import { add } from "../src/add.js";', 'const link = () => "https://x.dev/a";', "",
   'test("adds", () => {', "  expect(add(1, 2)).toBe(3);", "  expect(add(0, 0)).toBe(0);", "  expect(add(-1, 1)).toBe(0);", "});", "",
   'test("url", () => {', '  expect(link()).toBe("https://x.dev/a"); // keeps the scheme', "});", "",
 ].join("\n");
@@ -27,7 +29,7 @@ function candidate(edits, base = BASE) {
   put(base); git("checkout", "-q", "-b", "wt/t");
   put(typeof edits === "function" ? { "tests/add.test.js": edits(SUITE) } : edits);
   git("checkout", "-q", "main");
-  return { dir, git, verify: (more = {}) => verifyCandidate({ repoDir: dir, branch: "wt/t", thread: { title: "T", owns: ["*"] }, env: {}, ...more }) };
+  return { dir, git, verify: (more = {}) => verifyCandidate({ repoDir: dir, branch: "wt/t", thread: { title: "T", owns: ["*"] }, env: {}, runTests: baseTestRunner({ repoDir: dir, sandbox: "off" }), ...more }) };
 }
 const swap = (from, to) => (s) => { if (!s.includes(from)) throw new Error("no match: " + from); return s.replace(from, () => to); };
 

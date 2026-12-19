@@ -1008,15 +1008,26 @@ test("loomr auto: status, tick --dry-run, hold, resume, pause and unpause", asyn
   expect(await autoStatus({ file: r.file, repo: "none", env: r.env, exec: r.exec })).toMatchObject([{ repo: "none", goals: [], next: { action: "noop" } }]);
 });
 
-test("plan: a proof at the approved head ships, one at another head asks again, and a goal nobody approved by head ships as before", () => {
-  const ask = (head) => ev({ kind: "blocked", role: "worker", thread: "S", blocked_kind: "awaiting_approval", body: "ship?", ...(head ? { blocked_head: head } : {}) });
-  const yes = ev({ kind: "reply", role: "human", thread: "S", body: "Approve" });
+test("plan: a goal that asked for approval ships only the exact head a human approved; one never asked ships as before", () => {
+  const ask = (head, role = "worker") => ev({ kind: "blocked", role, thread: "S", blocked_kind: "awaiting_approval", body: "ship?", ...(head ? { blocked_head: head } : {}) });
+  const yes = (q, body = "Approve") => ev({ kind: "reply", role: "human", thread: "S", body, approval_of: q.id, ...(q.blocked_head ? { approved_head: q.blocked_head } : {}) });
   const proven = [intent("S"), dispatch("S", "a1"), evidence("S")];
-  const ship = { action: "ship", thread: "S", attempt: "a1", proof: { branch: "wt/Sa1", head: "abcdef1" } };
-  expect(plan([...proven, ask("abcdef1"), yes, proof("S", "a1")])).toEqual(ship);
-  expect(plan([...proven, ask(null), yes, proof("S", "a1")])).toEqual(ship);
+  const ship = { action: "ship", thread: "S", attempt: "a1", proof: { branch: "wt/Sa1", head: "abcdef1" } }, again = (reason) => ({ ...ship, action: "stale_approval", reason });
+  const needed = again("approval needed: no human approved branch head abcdef1"), blocked = { action: "noop", reason: "blocked: S waits for an answer" };
+  const q = ask("abcdef1"), q0 = ask(null), q1 = ask("1234567");
   expect(plan([...proven, proof("S", "a1")])).toEqual(ship);
-  expect(plan([...proven, ask("1234567"), yes, proof("S", "a1")])).toEqual({ ...ship, action: "stale_approval", reason: "approval stale: branch head abcdef1 differs from approved snapshot 1234567" });
+  expect(plan([...proven, q, yes(q), proof("S", "a1")])).toEqual(ship);
+  expect(plan([...proven, q1, yes(q1), proof("S", "a1")])).toEqual(again("approval stale: branch head abcdef1 differs from approved snapshot 1234567"));
+  // Approved before any head was known, turned down, or answered with no pin: nobody approved this head.
+  expect(plan([...proven, q0, yes(q0), proof("S", "a1")])).toEqual(needed);
+  expect(plan([...proven, q, yes(q, "Not now"), proof("S", "a1")])).toEqual(needed);
+  expect(plan([...proven, q, ev({ kind: "reply", role: "human", thread: "S", body: "Approve" }), proof("S", "a1")])).toEqual(needed);
+  // A question only a human closes: a worker's or a lead's reply, a decision or a dispatch leaves the repo stopped.
+  for (const role of ["worker", "orchestrator"]) {
+    const asked = ask("abcdef1", role);
+    for (const other of [ev({ kind: "reply", role: "worker", thread: "S", body: "Approve" }), ev({ kind: "reply", role: "orchestrator", thread: "S", body: "Approve" }), ev({ kind: "decision", role: "orchestrator", thread: "S", body: "go" }), dispatch("S", "a2")])
+      expect(plan([...proven, proof("S", "a1"), asked, other])).toEqual(blocked);
+  }
   // A newer question voids the approval: it stops the repo until a human answers it.
-  expect(plan([...proven, ask("1234567"), yes, ask("abcdef1"), proof("S", "a1")])).toEqual({ action: "noop", reason: "blocked: S waits for an answer" });
+  expect(plan([...proven, q1, yes(q1), ask("abcdef1"), proof("S", "a1")])).toEqual(blocked);
 });

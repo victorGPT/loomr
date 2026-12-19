@@ -2702,7 +2702,7 @@ scenes.deckConfirm = async () => {
   await feed(["reply", "WEB-NAME", "--kind", "decision", "--role", "human", "就叫工作台"], "", deckEnv, execDeck);
   const deck = await open({ url: baseDeck, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
   const card = (t) => deck.locator('[data-chat-card="' + t + '"]');
-  await step("Chat pending cards: nothing is picked at first, a pick sends nothing, Confirm sends the last pick; a confirmed card leaves Chat and Inbox before the reply returns, also when the Inbox is scoped elsewhere; a failed send brings it back; the last one settled by the orchestrator leaves no trace", async () => {
+  await step("Chat pending cards: nothing is picked at first, a pick sends nothing, Confirm sends the last pick; a confirmed card leaves Chat and Inbox before the reply returns, also when the Inbox is scoped elsewhere; a failed send brings it back; the last one settled by a human decision leaves no trace", async () => {
     // The Chat stays on alpha while the Inbox is scoped to beta: the optimistic hold must still know alpha's threads.
     await deck.evaluate(() => { localStorage.setItem("loomr.repo", "beta"); localStorage.setItem("loomr.chat.repo", "alpha"); });
     await deck.reload();
@@ -2764,7 +2764,7 @@ scenes.deckConfirm = async () => {
     await feed(["reply", "WEB-GPU", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", LONG_OPT_A, "--option", LONG_OPT_B, "--recommend", LONG_OPT_B, "-"], "asked again", deckEnv, execDeck);
     await next; await deck.waitForTimeout(200);
     await picksAre(card("WEB-GPU"), null, "the question asked again");
-    await feed(["reply", "WEB-GPU", "--kind", "decision", "--role", "orchestrator", "先不上"], "", deckEnv, execDeck);
+    await feed(["reply", "WEB-GPU", "--kind", "decision", "--role", "human", "先不上"], "", deckEnv, execDeck); // only a human settles an approval question
     await card("WEB-GPU").waitFor({ state: "detached", timeout: 8000 });
     if (await deck.locator("[data-chat-pending]").count()) throw new Error("an empty lane is left in the chat");
     if ((await deckInbox(deck)) !== "BETA-ASK") throw new Error("the Inbox after the decision lists " + (await deckInbox(deck)));

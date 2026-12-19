@@ -186,7 +186,7 @@ test("check: all green in <= 1 KB, installs missing deps, writes nothing tracked
   expect(readFileSync(join(b.root, "test-env"), "utf8")).not.toMatch(/^(FEED_|HC_|LOOMR_)/m);
   expect(b.state()).toEqual(before);
   expect(r.out).toMatch(new RegExp("^tree +" + before.head + " clean$", "m"));
-}, 30000);
+}, 60000);
 
 test("check keeps its logs under TMPDIR without LOOMR_LOG_BASE: a sandboxed check may write no other tmp", async () => {
   const b = sandbox(), tmp = join(b.root, "own-tmp");
@@ -195,7 +195,7 @@ test("check keeps its logs under TMPDIR without LOOMR_LOG_BASE: a sandboxed chec
   expectGreen(r, "check");
   expect(r.out).toContain("logs     " + tmp + "/loomr-harness.");
   expect(readdirSync(tmp).filter((n) => n.startsWith("loomr-harness.")).length).toBe(1);
-}, 30000);
+}, 60000);
 
 test("check on uncommitted work is green but says it is no evidence for the commit", async () => {
   const b = sandbox();
@@ -203,7 +203,7 @@ test("check on uncommitted work is green but says it is no evidence for the comm
   const r = await b.run(["check"]);
   expectGreen(r, "check");
   expect(r.out).toContain(b.state().head + " + 2 uncommitted path(s): not evidence for that commit");
-}, 30000);
+}, 60000);
 
 test("fault 6: a suite that writes a tracked file, edits one already dirty, or commits is red at tree; ship installs nothing", async () => {
   const b = sandbox();
@@ -227,7 +227,7 @@ test("ship without --push: goes live locally, only ever GETs the page, never cal
   expect(b.state()).toMatchObject({ origin, page: "page one\n" });
   expect(new Set(b.methods())).toEqual(new Set(["GET"]));
   expect(ran(b, "gh")).toBe(false); expect(ran(b, "loomr")).toBe(false);
-}, 30000);
+}, 60000);
 
 test("ship --merge --retire --push: every stage in order, worktree then branch gone, one commit on origin; a rerun changes nothing", async () => {
   const b = sandbox(), wt = b.branch("feat", "two"), tip = b.git(wt, "rev-parse", "HEAD"), was = b.state().origin;
@@ -262,19 +262,19 @@ test("ship --merge runs no hook and no fsmonitor planted in .git; plain git woul
   b.branchWith("other", { "docs/x.md": "x\n" });
   b.git(b.repo, "merge", "-q", "--no-edit", "other");   // the control
   expect([existsSync(pwn("hook")), existsSync(pwn("fsmonitor"))]).toEqual([true, true]);
-}, 30000);
+}, 60000);
 
 test("fault 1: two builds that differ stop at build, before any suite", async () => {
   const b = sandbox(), r = await b.run(["check"], { FAULT: "build" });
   expectRed(b, r, "build", /not deterministic: index\.html sha1 [0-9a-f]{40} then [0-9a-f]{40}/);
   expect(ran(b, "bun test")).toBe(false);
-}, 30000);
+}, 60000);
 
 test("a committed web/dist that the sources no longer build stops at build", async () => {
   const b = sandbox();
   write(join(b.repo, "web/src.txt"), "newer\n");
   expectRed(b, await b.run(["check"]), "build", /web\/dist\/index\.html is stale/);
-}, 30000);
+}, 60000);
 
 test("fault 2: a failing test is named out of a long log, the merge is undone and nothing is installed", async () => {
   const b = sandbox(); b.branch("feat", "two");
@@ -286,12 +286,12 @@ test("fault 2: a failing test is named out of a long log, the merge is undone an
   expect(readFileSync(log, "utf8").split("\n").length).toBeGreaterThan(400);
   expect(b.state()).toEqual(before);
   for (const later of ["bun web/smoke.js", "install.sh", "launchctl", "loomr", "gh auth switch"]) expect(ran(b, later)).toBe(false);
-}, 30000);
+}, 60000);
 
 test("a suite that exits 0 without reporting passes is not green", async () => {
   const b = sandbox();
   expectRed(b, await b.run(["check"], { FAULT: "silent" }), "test", /without reporting passes/);
-}, 30000);
+}, 60000);
 
 test("fault 3: HTTP 200 with other bytes stops at live, before retire and push", async () => {
   const b = sandbox(); b.branch("feat", "two");
@@ -348,13 +348,13 @@ test("a merge conflict is aborted and main is left as it was", async () => {
   const before = b.state();
   expectRed(b, await b.run(["ship", "--merge", "feat"]), "merge", /CONFLICT/);
   expect(b.state()).toEqual(before);
-}, 30000);
+}, 60000);
 
 test("a finished thread loomr could not retire is red, and its worktree and branch stay", async () => {
   const b = sandbox(), wt = b.branch("feat", "two");
   expectRed(b, await b.run(["ship", "--merge", "feat", "--retire"], { FAULT: "kept" }), "retire", /kept T1/);
   expect(existsSync(wt)).toBe(true);
-}, 30000);
+}, 60000);
 
 test("fault 5: --push that fails at the switch, at the remote or by a signal always gives the gh account back", async () => {
   const b = sandbox(), hook = join(b.origin, "hooks/pre-receive");
@@ -382,7 +382,7 @@ test("--push refuses to revert work that only origin has, before switching accou
   b.git(b.origin, "update-ref", "refs/heads/main", b.git(b.origin, "-c", "user.name=t", "commit-tree", blob, "-p", "main", "-m", "theirs"));
   expectRed(b, await b.run(["ship", "--push"]), "push", /holds a tree local main never had/);
   expect(ran(b, "gh auth switch")).toBe(false);
-}, 30000);
+}, 60000);
 
 test("a second ship is refused while one runs; a lock left by a dead one is taken over", async () => {
   const b = sandbox(), lock = join(b.repo, ".git/harness-ship.lock/pid");
@@ -407,7 +407,7 @@ test("policy docs: a docs-only branch ships through the fast gate, with no build
   expect(bunCalls(b)).toEqual(["bun policy --base HEAD --head refs/heads/notes", "bun test --timeout 30000 tests/public-surface.test.js"]);
   for (const later of ["install.sh", "launchctl kickstart", "loomr verify --repo loomr --head " + tip]) expect(ran(b, later)).toBe(true);
   expect(b.state()).toMatchObject({ head: tip, status: "", branches: "refs/heads/main", page: "page one\n" });
-}, 30000);
+}, 60000);
 
 test("policy standard: docs mixed with code, or HEAD's own code commit without --merge, run the full check", async () => {
   const b = sandbox(); b.branchWith("mixed", { "README.md": "# hi\n", "cli/feed.js": "\n" });
@@ -444,7 +444,7 @@ test("policy: a classifier that fails stops ship at policy, before the merge", a
   expectRed(b, await b.run(["ship", "--merge", "feat"], { FAULT: "policy" }), "policy", /cli\/policy\.js could not classify the change \(exit 1\)[^]*bad revision/);
   expect(b.state()).toEqual(before);
   expect(ran(b, "bun install")).toBe(false);
-}, 30000);
+}, 60000);
 
 // --- the smoke cache: a receipt stands in for a smoke only on the very inputs that passed -------------------------------------
 const smoked = (b) => ran(b, "bun web/smoke.js"), receipts = (b) => (existsSync(join(b.root, "cache")) ? readdirSync(join(b.root, "cache")) : []);

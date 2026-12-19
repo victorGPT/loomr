@@ -319,7 +319,8 @@ test("board import maps roles and kinds from explicit board signals; a completed
   expect([link.repo, link.evidence.head]).toEqual(["herdr-spec01", "abc1234"]);
   expect(ask.blocked_kind).toBe("awaiting_approval");
   expect(done.body).toBe("Completed: merged");
-  expect(reduceThreads(events).find((t) => t.thread === "FIX").status).toBe("STALE");
+  // The worker's completion is no answer to its own approval question: only a human's reply closes that.
+  expect(reduceThreads(events).find((t) => t.thread === "FIX").status).toBe("BLOCKED:awaiting_approval");
 });
 
 const sha = (data) => new Bun.CryptoHasher("sha256").update(data).digest("hex");
@@ -1487,17 +1488,20 @@ test("skills: the harness rule is one line in both SKILL.md (Golden Path, Drift 
   for (const p of [...skills, "README.md", "scripts/harness.sh"]) expect(read(p)).not.toMatch(/\bA ?\+ ?\d|Living Harness/i);
 });
 
-test("blocked survives orchestrator/worker progress and worker evidence; decision, human reply, dispatch and a later passing verify clear it", async () => {
+test("blocked survives orchestrator/worker progress and worker evidence; decision, human reply, dispatch and a later passing verify clear a needs_input", async () => {
   const file = tempFile();
   await seed(file);
   const status = async () => JSON.parse((await feed(file, ["ls", "--json"], { live: "t9" })).out).find((t) => t.thread === "C").status;
-  const block = () => feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "A or B?"], { author: "w1", terminal: "t9" });
-  await block();
+  const block = (kind = "needs_input") => feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", kind, "A or B?"], { author: "w1", terminal: "t9" });
+  await block("awaiting_approval");
   await feed(file, ["reply", "C", "--kind", "progress", "--role", "orchestrator", "顺手记一条进度"]);
   await feed(file, ["reply", "C", "--kind", "progress", "still waiting"], { author: "w1", terminal: "t9" });
   await feed(file, ["reply", "C", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234def", "done"], { author: "w1", terminal: "t9" });
   expect(await status()).toBe("BLOCKED:awaiting_approval");
   expect(JSON.parse((await feed(file, ["ls", "--json", "--filter", "blocked"], { live: "t9" })).out).map((t) => t.thread)).toEqual(["C"]);
+  await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", "B"]);
+  expect(await status()).toBe("LIVE:t9");
+  await block();
   await feed(file, ["reply", "C", "--kind", "decision", "--role", "orchestrator", "go A"]);
   expect(await status()).toBe("LIVE:t9");
   await block();
@@ -1507,9 +1511,32 @@ test("blocked survives orchestrator/worker progress and worker evidence; decisio
   await feed(file, ["dispatch", "C", "--worker", "w2", "--terminal", "t7", "--force", "--accept", "x"]);
   expect(await status()).toBe("STALE");
   await block();
-  expect(await status()).toBe("BLOCKED:awaiting_approval");
+  expect(await status()).toBe("BLOCKED:needs_input");
   await feed(file, ["verify", "--repo", "nawaban", "--head", "abc1234", "--cmd", "bun run check", "--exit", "0"]);
   expect(await status()).toMatch(/^VERIFIED:abc1234/);
+});
+
+test("an awaiting_approval question is a human's: a worker's or a lead's reply, a decision, a dispatch or a verify leave it open, and a refusal closes it approving nothing", async () => {
+  const file = tempFile();
+  await seed(file);
+  const snap = async () => JSON.parse((await feed(file, ["ls", "--json"], { live: "t9" })).out).find((t) => t.thread === "C");
+  await feed(file, ["reply", "C", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234def", "done"], { author: "w1", terminal: "t9" });
+  const ask = () => feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "ship it?"], { author: "w1", terminal: "t9" });
+  await ask();
+  for (const args of [["reply", "C", "--kind", "reply", "one more detail"], ["reply", "C", "--kind", "reply", "--role", "lead", "fine by me"], ["reply", "C", "--kind", "decision", "--role", "lead", "go"],
+    ["dispatch", "C", "--worker", "w1", "--terminal", "t9", "--force", "--accept", "x"], ["verify", "--repo", "nawaban", "--head", "abc1234def", "--cmd", "check", "--exit", "0"]]) {
+    expect((await feed(file, args, { author: "w1", terminal: "t9" })).code).toBe(0);
+    expect(await snap()).toMatchObject({ status: "BLOCKED:awaiting_approval", blocked_head: "abc1234def", approval: null, approval_asked: true });
+  }
+  for (const no of ["Not now", "no", "Deny", "reject", "cancel", "do NOT merge this yet"]) {
+    await ask();
+    const r = await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", no]);
+    expect(r.out).not.toContain("approves");
+    expect(await snap()).toMatchObject({ blocked_kind: null, approval: null });
+  }
+  await ask();
+  await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", "Approve"]);
+  expect(await snap()).toMatchObject({ blocked_kind: null, approval: { head: "abc1234def" } });
 });
 
 test("Live is hc's working; an idle/done terminal, or one without a status, is Unverified whatever it handed in", async () => {

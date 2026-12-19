@@ -3,7 +3,7 @@
 // needs, and nothing else. Identity follows the channel: the feed is read-only to a worker, so its replies go as drafts into
 // its outbox, and the reconciler appends them to the feed as that worker, whatever a draft says about itself.
 // Measured in the sandbox prototype report (thread tmxt0qebsdf); codex's state set was measured the same way.
-import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync, chmodSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
 export const SANDBOX_EXEC = "/usr/bin/sandbox-exec", SERVE_PORT = 4200, DRAFT_BYTES = 256 * 1024;
@@ -223,25 +223,38 @@ function eventOf(text, meta, key) {
     idempotency_key: "outbox:" + meta.thread + ":" + meta.attempt + ":" + (isText(d.idempotency_key) ? d.idempotency_key : key) } };
 }
 
-// Drains every outbox under root into the feed through append(fields), oldest first, and removes each file it took or refused.
-// An append that fails on I/O (an error with an errno code) keeps the file for the next drain and throws. Returns
-// {drained: [{file, event}], refused: [{file, why}]}. A dir without its meta is left alone: nobody vouches for it.
+// Drains every outbox under root into the feed through append(fields), oldest first, and removes each entry it took or refused.
+// An append that fails on I/O (an error with an errno code) is the feed's failure: it keeps the file for the next drain and
+// throws. Nothing a worker puts in its own dir throws: a directory, a link, a fifo, an unreadable or unremovable entry is
+// refused and the drain goes on. Returns {drained: [{file, event}], refused: [{file, why}]}. A dir without its meta is left
+// alone: nobody vouches for it.
 export async function drainOutbox(root, { append }) {
-  const out = { drained: [], refused: [] };
+  const out = { drained: [], refused: [] }, why = (e) => String(e?.code ?? e?.message ?? e);
+  // A worker may chmod 000 a dir it made: open each dir back up (never through a symlink) and remove it again.
+  const unlock = (p) => { if (!lstatSync(p).isDirectory()) return; chmodSync(p, 0o700); for (const f of readdirSync(p)) unlock(join(p, f)); };
+  const remove = (file) => {
+    try { rmSync(file, { recursive: true, force: true }); } catch {
+      try { unlock(file); rmSync(file, { recursive: true, force: true }); } catch (e) { out.refused.push({ file, why: "cannot remove (" + why(e) + ")" }); }
+    }
+  };
   let names;
   try { names = readdirSync(root).sort(); } catch (e) { if (e.code === "ENOENT") return out; throw e; }
   for (const name of names) {
     if (!NAME.test(name) || name.endsWith(".meta.json")) continue;
     const dir = join(root, name);
-    if (!lstatSync(dir).isDirectory()) continue;
-    const meta = readOutboxMeta(dir);
-    if (!meta) continue;
-    for (const f of readdirSync(dir).filter((n) => n.endsWith(".json")).sort()) {
-      const file = join(dir, f), got = readDraft(file), ev = got.why ? got : eventOf(got.text, meta, f);
-      if (ev.why) { out.refused.push({ file, why: ev.why }); unlinkSync(file); continue; }
+    let meta, files;
+    try {
+      if (!lstatSync(dir).isDirectory() || !(meta = readOutboxMeta(dir))) continue;
+      files = readdirSync(dir).filter((n) => n.endsWith(".json")).sort();
+    } catch (e) { out.refused.push({ file: dir, why: "cannot read (" + why(e) + ")" }); continue; }
+    for (const f of files) {
+      const file = join(dir, f);
+      let ev;
+      try { const got = readDraft(file); ev = got.why ? got : eventOf(got.text, meta, f); } catch (e) { ev = { why: "cannot read (" + why(e) + ")" }; }
+      if (ev.why) { out.refused.push({ file, why: ev.why }); remove(file); continue; }
       try { out.drained.push({ file, event: await append(ev.fields) }); }
       catch (e) { if (typeof e?.code === "string") throw e; out.refused.push({ file, why: String(e?.message ?? e) }); }
-      unlinkSync(file);
+      remove(file);
     }
   }
   return out;

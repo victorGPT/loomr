@@ -5,9 +5,9 @@
 // delivers and probes is its own .loomr/contract.json, read from its main; a repo without one gets no such step.
 // Tiers, set on the intent: L0 launches one model, L1 several at once and the first proven one wins, L2 never launches and
 // waits for a human. An L0 goal that already failed once launches as L1. A branch is delivered only with a proof from cli/kernel.js,
-// and, once a human approved one head of the goal, only at that head.
+// and, once the goal asked a human for approval, only at the head that human approved.
 // Two callers: loomr auto tick takes one step in the repo it runs in; serve ticks every repo with an unfinished goal.
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { readEvents, appendEvent, makeEvent, externalize, fullBody, foldThreads, sameHead, tryLock, decisionOf, oneLine, clip, Exit, LEAD_ROLE, DEFAULT_FILE } from "./feed.js";
@@ -101,6 +101,7 @@ export function foldAutoState(events) {
   return { threads, repos };
 }
 
+const approvalReason = (head, approved) => approved ? "approval stale: branch head " + head.slice(0, 7) + " differs from approved snapshot " + approved.slice(0, 7) : "approval needed: no human approved branch head " + head.slice(0, 7);
 export const resolvePortfolio = (config, tier) => config?.[tier.toLowerCase()] ?? AUTO_DEFAULTS[tier.toLowerCase()] ?? [];
 
 // --- Planner -------------------------------------------------------------------------------------------------------------
@@ -162,9 +163,10 @@ export function planReconcile({ threads, autoState, liveTerminals, wipLimit = 2,
   for (const g of auto) {
     const won = provenOf(g);
     if (!won) continue;
-    // A human approved one commit. A proof for another one is code nobody approved: it is asked again instead of shipped.
-    const approved = byId.get(g.thread)?.approval?.head;
-    if (approved && !sameHead(won.proof.head, approved)) return { action: "stale_approval", thread: g.thread, attempt: won.id, proof: won.proof, reason: "approval stale: branch head " + won.proof.head.slice(0, 7) + " differs from approved snapshot " + approved.slice(0, 7) };
+    // A goal that asked for approval ships only the exact commit a human approved. A proof for any other one, or a question
+    // nobody approved (turned down, or approved before any head was known), is code nobody approved: it is asked again instead.
+    const t = byId.get(g.thread), approved = t?.approval?.head ?? null;
+    if ((t?.approval_asked || t?.approval) && approved !== won.proof.head) return { action: "stale_approval", thread: g.thread, attempt: won.id, proof: won.proof, reason: approvalReason(won.proof.head, approved) };
     const split = orthogonalGoals(goals, g.repo);
     return { action: "ship", thread: g.thread, attempt: won.id, proof: won.proof, ...(split.batch.length + split.serial.length > 1 ? { orthogonal_batch: split } : {}) };
   }
@@ -257,8 +259,14 @@ class Moved extends Error {}
 // One step. {action: "busy"} when another tick holds the lock; with dryRun, the plan alone, and nothing is written. handoffFn:
 // takes a ship step over instead of running it here. With neither repo nor repoDir: a sweep, one step in every repo.
 // sandbox: what confines workers and checks (confinement), the host's own by default.
-export async function runReconcileTick({ file = DEFAULT_FILE, repo = null, repoDir = null, dryRun = false, env = process.env, exec = spawnExec, shipFn = shipBranch, launchFn = launchAttempt, cancelFn = closeAttempt, decideFn, handoffFn, sandbox = detectSandbox(env) } = {}) {
-  if (!dryRun) await drainOutboxes(file);
+// The outboxes are drained first. They are the workers' to fill, so nothing in them may stop a tick: a drain that fails is
+// reported as drain_error on the step, and the tick goes on.
+export async function runReconcileTick(opts = {}) {
+  const drainError = opts.dryRun ? null : await drainOutboxes(opts.file ?? DEFAULT_FILE).then(() => null, (e) => String(e?.message ?? e));
+  const step = await tickOnce(opts);
+  return drainError ? { ...step, drain_error: drainError } : step;
+}
+async function tickOnce({ file = DEFAULT_FILE, repo = null, repoDir = null, dryRun = false, env = process.env, exec = spawnExec, shipFn = shipBranch, launchFn = launchAttempt, cancelFn = closeAttempt, decideFn, handoffFn, sandbox = detectSandbox(env) } = {}) {
   if (!repo && !repoDir) return sweep({ file, dryRun, env, exec, shipFn, launchFn, cancelFn, decideFn, handoffFn, sandbox });
   const { cwdRepo } = await import("./outline.js"), dir = repoDir && (await mainCheckout(resolve(repoDir), exec)), dirRepo = dir && (await cwdRepo(dir, exec));
   repo ??= dirRepo;
@@ -414,9 +422,9 @@ const STEPS = {
   async stale_approval(c, { proof, reason }) {
     await c.write((events) => {
       const t = foldThreads(events).find((x) => x.thread === c.t.thread);
-      if (t.blocked_kind || !t.approval?.head || sameHead(t.approval.head, proof.head)) throw new Moved(c.t.thread + " was asked or answered since the plan");
+      if (t.blocked_kind || t.approval?.head === proof.head) throw new Moved(c.t.thread + " was asked or answered since the plan");
       return { kind: "blocked", role: LEAD_ROLE, blocked_kind: "awaiting_approval", blocked_head: proof.head, options: ["Approve", "Not now"].map((label) => ({ label, recommended: false })),
-        body: reason + "\nThe approval was for " + t.approval.head.slice(0, 7) + "; " + proof.branch + " is now proven at " + proof.head.slice(0, 7) + ". Approve this head, then loomr auto resume " + c.t.thread + " ships it." };
+        body: reason + "\n" + (t.approval?.head ? "The approval was for " + t.approval.head.slice(0, 7) + "; " : "") + proof.branch + " is now proven at " + proof.head.slice(0, 7) + ". Approve this head, then loomr auto resume " + c.t.thread + " ships it." };
     });
     return hold(c, reason);
   },
@@ -447,7 +455,8 @@ async function judge(c, { branch, skipBrake = false }) {
     const settings = await decisionOf(c.env), { decide } = await import("./decide.js");
     if (settings.active) decideFn = (req) => decide(req, { env: c.env, settings });
   }
-  let v = await verifyCandidate({ repoDir: c.dir, baseRef: BASE, branch, thread, contract: c.contract, env: c.env, exec: c.exec, decideFn });
+  const runTests = baseTestRunner({ repoDir: c.dir, exec: c.exec, sandbox: c.sandbox, env: c.env });
+  let v = await verifyCandidate({ repoDir: c.dir, baseRef: BASE, branch, thread, contract: c.contract, env: c.env, exec: c.exec, decideFn, runTests });
   if (v.ok) v = await checkCandidate(c, v);
   return v.ok ? v : { ...at, ...v };
 }
@@ -488,6 +497,27 @@ async function checkCandidate(c, v) {
     const out = [r.stdout, r.stderr].map((s) => String(s ?? "").trim()).filter(Boolean), said = (out.at(-1) ?? "").replace(/\s+/g, " ");
     return no(said.length > 400 ? said.slice(0, 200) + " \u2026 " + said.slice(-200) : said || "exited " + r.code, out.length ? { output: outputTail(out.join("\n")) } : {});
   } finally { if (tmp) rmSync(tmp, { recursive: true, force: true }); }
+}
+
+// The runner of cli/kernel.js's gate 3b, main's tests on a branch's code: a shared clone of the branch's commit with main's
+// version of each file in restore put back, where the test files in files run confined like the check (they run the worker's
+// code), and are then removed with the clone. main's node_modules is linked in, since a clone has none. null with no sandbox.
+export function baseTestRunner({ repoDir, exec = spawnExec, sandbox, env = process.env }) {
+  if (!sandbox) return null;
+  return async ({ base, head, restore, files }) => {
+    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "loomr-base-tests-"))), dir = join(tmp, "tree"), scratch = join(tmp, "tmp");
+    const git = async (...args) => { const r = await exec(["git", ...SAFE_GIT, ...args]); if (r.code !== 0) throw new Error("git " + args.find((a) => !a.startsWith("-") && a !== dir) + " failed: " + oneLine(String(r.stderr || r.stdout))); };
+    try {
+      await git("clone", "-q", "--shared", "--no-checkout", "--", repoDir, dir);
+      await git("-C", dir, "checkout", "-q", "--detach", head);
+      await git("-C", dir, "--literal-pathspecs", "checkout", "-q", base, "--", ...restore);
+      if (existsSync(join(repoDir, "node_modules")) && !existsSync(join(dir, "node_modules"))) symlinkSync(join(repoDir, "node_modules"), join(dir, "node_modules"));
+      mkdirSync(scratch);
+      const argv = ["env", "-u", "FEED_FILE", "sh", "-c", 'cd "$0" || exit 1; exec "$@"', dir, "bun", "test", "--timeout", "30000", ...files.map((f) => "./" + f)];
+      return await exec(sandbox === "off" ? argv : confineArgv({ argv, workspace: dir, tmp: scratch, engine: null, denyPorts: [SERVE_PORT], env, mode: "clone", sandbox }).argv);
+    } catch (e) { return { code: 127, stdout: "", stderr: String(e?.message ?? e) }; }
+    finally { rmSync(tmp, { recursive: true, force: true }); }
+  };
 }
 
 // A private clone keeps its branch in its own .git. Before any verdict on it, main takes a copy of that one ref, so the kernel,
