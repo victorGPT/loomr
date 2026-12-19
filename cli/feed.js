@@ -558,7 +558,7 @@ const USAGE = [
   "loomr ls [--repo <r>] [--filter current|open|ready|stale|blocked|live|all] [--ready|--stale|--all] [--json]",
   "loomr show <thread> [--since <id>] [--full] [--json] | body <event_id> | search <query> [--repo <r>] [--limit N] [--all] [--json]",
   "loomr brief [--repo <r>] [--json]",
-  "loomr lead [--dir <path>] [--agent agy|claude|codex|pi] [--model <m>] [--repo <r>] [--print-cmd] [--force] [--name <label>] [--effort <e>]   start the repo's lead here (agent and model: see loomr config; --name: what the web and Herdr call it, at most 32 characters): L0 brief warm-start, guard on; claude, agy and pi also deny file edits, codex by its hook; refused while the repo has another live lead, unless --force",
+  "loomr lead [--dir <path>] [--agent agy|claude|codex|pi] [--model <m>] [--repo <r>] [--print-cmd] [--force] [--name <label>] [--effort <e>] [--resume [<session-id>]]   start the repo's lead here (agent and model: see loomr config; --name: what the web and Herdr call it, at most 32 characters): L0 brief warm-start, guard on; claude, agy and pi also deny file edits, codex by its hook; refused while the repo has another live lead, unless --force. --resume: continue the agent's most recent session, or that one, with no new brief or prompt",
   "loomr lead rename <terminal> --name <label>   name a live lead, --name \"\" for its default again",
   "loomr config [--json] | config --schema [--json] | config apply [--file <path>] [--json] | config set lead.agent|lead.model|lead.effort|worker.agent|worker.model|worker.effort|decision.provider|decision.light_model|decision.heavy_model <value>   show which agent and model the lead and the workers get and where each comes from, or save one (\"\" clears it). Order: --agent/--model, env, config file, first agent CLI on PATH (lead: agy, claude, codex, pi; worker: claude, codex, agy, pi); another vendor's model is refused, except on pi. Optional decision model (off by default, needs its API key): with both tiers set, post|dispatch --launch without --model asks it light or heavy and takes that tier's model; any failure keeps the usual model. --schema: every section, field and rule the file takes, with live models, an example and the current values, written from the checks themselves. apply: a JSON object on stdin (or --file) with any of lead, worker, workers, auto, decision, each section whole; all of it holds or nothing is written (exit 2 names the refusal)",
   "loomr post --repo <r> --title <t> [--thread <id>] [--parent <t>] [--needs <a,b>] [--body <t>|-] [--auto] [--tier L0|L1|L2] [--owns <p1,p2,...>] [--launch --model <m> ...]   --launch takes the flags of dispatch --launch: --worker <profile> takes a named profile's agent, model and effort from the config file's workers, each overridden by its own flag. --auto hands the goal to loomr auto: tier L0 (one worker) unless --tier says L1 (several models race, the first proven branch wins) or L2 (never launched, waits for your approval). --owns (or an \"OWNS:\" bullet list in the body) names the only paths its branch may change: dir/, an exact path, or a glob with *",
@@ -586,7 +586,11 @@ export function parseArgv(args) {
     if (!arg.startsWith("--")) { positionals.push(arg); continue; }
     const eq = arg.indexOf("="), name = arg.slice(2, eq < 0 ? undefined : eq);
     if (FLAGS.has(name) && eq < 0) values[name] = true;
-    else if (VALUES.has(name)) {
+    else if (name === "resume") {   // its id is optional: bare means the most recent session
+      const val = eq >= 0 ? arg.slice(eq + 1) : args[i + 1]?.startsWith("-") === false ? args[++i] : true;
+      if (val === "") usage("--resume= needs a session id");
+      values[name] = val;
+    } else if (VALUES.has(name)) {
       if (eq < 0 && i + 1 >= args.length) usage("--" + name + " needs a value");
       const val = eq < 0 ? args[++i] : arg.slice(eq + 1);
       if (name === "option" || name === "dead-end") (values[name] ??= []).push(val); else values[name] = val;
@@ -935,7 +939,7 @@ export async function run(argv, deps = {}) {
     let name = null;
     if (v.name !== undefined) try { name = cleanName(v.name) || null; } catch (e) { usage("--name: " + e.message); }
     const repo = v.repo ?? basename(cwd), { events, snapshots } = await load();
-    const plan = orchPlan({ agent, model, effort, repo, cwd, brief: formatBrief(briefView(events, snapshots, { repo, now }), now), guard: guardKey(agent, env), name, instructions: agent === "codex" ? codexInstructions(env) : "" });
+    const plan = orchPlan({ agent, model, effort, repo, cwd, brief: formatBrief(briefView(events, snapshots, { repo, now }), now), guard: guardKey(agent, env, undefined, v.resume), resume: v.resume, name, instructions: agent === "codex" ? codexInstructions(env) : "" });
     if (v["print-cmd"]) return { code: 0, out: JSON.stringify(plan) + "\n" };
     const others = v.force ? [] : otherOrchs(file, { repo, env });
     if (others.length) {

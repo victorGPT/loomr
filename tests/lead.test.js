@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { run, parseEvents } from "../cli/feed.js";
 import { customNames, guardedTerminals, isOrchestrator, markerOf, setRole } from "../cli/guard.js";
+import { startOrch } from "../cli/orch.js";
 
 const ROOT = join(import.meta.dir, ".."), tmp = () => mkdtempSync(join(tmpdir(), "lead-"));
 const TERMS = [
@@ -174,3 +175,35 @@ test("agy and codex leads start disarmed for this session only: source and compi
   writeFileSync(join(codex, "config.toml"), "= broken");
   for (const plan of plans("codex", { CODEX_HOME: codex })) expect(said(plan)).toStartWith("You are the Loomr lead");
 }, 60000);
+
+test("loomr lead --resume continues a session: each CLI's own flags, the deny flags kept, no brief, prompt or new session id", async () => {
+  const plan = async (env, ...args) => { const { dir, loomr } = desk(env); return JSON.parse((await loomr("lead", "--dir", dir, "--repo", "alpha", "--print-cmd", ...args)).out); };
+  const deny = ["--settings", JSON.stringify({ permissions: { deny: ["write_file(*)"] } })], no = ["--disallowedTools", "Edit,Write,NotebookEdit"];
+  const role = expect.stringMatching(/^You are the Loomr lead.*repo alpha\.$/s), hc = { HC_TERMINAL_ID: "t42" };
+  expect((await plan({}, "--agent", "agy", "--resume")).args).toEqual([...deny, "--continue"]);
+  expect((await plan({}, "--resume", "abc-1", "--agent", "agy")).args).toEqual([...deny, "--resume", "abc-1"]);
+  expect((await plan({}, "--agent", "claude", "--resume")).args).toEqual([...no, "--continue", "--append-system-prompt", role]);
+  expect((await plan(hc, "--agent", "claude", "--resume=abc-1")).args).toEqual([...no, "--resume", "abc-1", "--append-system-prompt", role]);
+  expect((await plan({}, "--agent", "pi", "--resume")).args).toEqual(["--exclude-tools", "edit,write", "--continue", "--append-system-prompt", role]);
+  expect((await plan({}, "--agent", "pi", "--resume", "abc-1")).args).toEqual(["--exclude-tools", "edit,write", "--session", "abc-1", "--append-system-prompt", role]);
+  for (const [args, head] of [[["--resume"], ["resume", "--last"]], [["--resume", "abc-1"], ["resume", "abc-1"]]]) {
+    const p = await plan({}, "--agent", "codex", "--model", "gpt-5", ...args);
+    expect(p.args.slice(0, 4)).toEqual([...head, "--no-daemon", "-c"]);
+    expect(p.args.slice(5)).toEqual(["-m", "gpt-5"]);
+  }
+  // the guard key: the terminal, plus the resumed id; outside a terminal the id alone, and none for the most recent
+  expect((await plan(hc, "--agent", "agy", "--resume", "abc-1")).guard).toEqual({ session: "t42", terminal: "t42", resumed: "abc-1" });
+  expect((await plan({}, "--agent", "claude", "--resume", "abc-1")).guard).toEqual({ session: "abc-1", terminal: null });
+  expect((await plan({}, "--agent", "claude", "--resume")).guard).toBe(null);
+  await expect(plan({}, "--resume=")).rejects.toMatchObject({ exit: 2 });
+});
+
+test("a resumed lead is guarded at once, by its terminal and by its session id, and both markers end with it", async () => {
+  for (const [env, keys] of [[{ HC_TERMINAL_ID: "t10" }, ["t10", "abc-1"]], [{}, ["abc-1"]]]) {
+    const { dir, file, loomr } = desk(env), seen = [];
+    const plan = JSON.parse((await loomr("lead", "--dir", dir, "--repo", "alpha", "--agent", "claude", "--resume", "abc-1", "--print-cmd")).out);
+    expect(await startOrch(plan, { file, env, spawn: async () => { seen.push(...keys.map((k) => isOrchestrator(file, k))); return 0; } })).toBe(0);
+    expect(seen).toEqual(keys.map(() => true));
+    expect(keys.map((k) => isOrchestrator(file, k))).toEqual(keys.map(() => false));
+  }
+});
