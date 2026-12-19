@@ -2,7 +2,7 @@ import { openSync, closeSync, readSync, writeSync, ftruncateSync, readFileSync, 
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 import { armWatchdog, classifyInterrupt, deliverToLead, enqueueNotification, holds, liveSnapshot, serveAlive, workerNotice } from "./notify-queue.js";
 import { pinArtifacts, hrefOf, clip, oneLine, isLive, isReady, isStale } from "../mods/spec01-panel/panel.js";
-import { reworkRoundsOf, breakerRefusal, REWORK_LIMIT, RETHINK_MIN } from "./ratchet.js";
+import { evaluateRatchet, reworkRoundsOf, breakerRefusal, REWORK_LIMIT, RETHINK_MIN, WINDOW_DAYS } from "./ratchet.js";
 
 export { pinArtifacts, hrefOf, clip, oneLine };
 // The lead's role is stored as "orchestrator", the value every log already holds and every older reader knows (one it does not
@@ -259,7 +259,7 @@ export function artifactOf(e) {
 }
 
 const blankThread = (thread, e) => ({
-  thread, status: "OPEN", repo: e.repo, title: null, parent_thread: null, needs: [], needs_open: [], children: [],
+  thread, status: "OPEN", repo: e.repo, title: null, parent_thread: null, needs: [], needs_open: [], children: [], tier: null,
   author: e.author, created: e.ts, updated: e.ts, events: 0, terminal: null, runtime: null, worker: null, worktree: null, dispatcher_terminal: null,
   blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_at: null, blocked_event_id: null, blocked_head: null, approval: null, approval_asked: false, dispatched_at: null, delivered_at: null, terminal_status: null, evidence_head: null, verified: false, verify: null, retired: null, needs_retired: {}, artifacts: [], dead_ends: [],
 });
@@ -284,7 +284,7 @@ function foldOne(state, e) {
   if (!t) state.threads.set(e.thread, (t = blankThread(e.thread, e)));
   t.events++; if (e.ts > t.updated) t.updated = e.ts;
   const k = e.kind;
-  if (k === "intent") { t.title = e.title; t.repo = e.repo; t.parent_thread = e.parent_thread; t.needs = e.needs; t.author = e.author; t.created = e.ts; }
+  if (k === "intent") { t.title = e.title; t.repo = e.repo; t.parent_thread = e.parent_thread; t.needs = e.needs; t.tier = e.tier ?? null; t.author = e.author; t.created = e.ts; }
   else if (k === "dispatch") { const a = e.assignee; t.worker = a.worker; t.terminal = a.terminal; t.dispatched_at = e.ts; t.runtime = a.terminal ? a.runtime ?? runtimeOf(a.terminal) : null; if (a.worktree !== undefined) t.worktree = a.worktree; if (e.terminal != null) t.dispatcher_terminal = e.terminal; if (e.attempt) state.seats.set(e.thread + "\0" + e.attempt, { worker: t.worker, terminal: t.terminal, runtime: t.runtime, worktree: a.worktree ?? null }); }
   // Several models may race on one goal. The proven one's seat is the thread's from here on, so a retire reclaims the winner's.
   else if (k === "proof") Object.assign(t, state.seats.get(e.thread + "\0" + e.attempt));
@@ -495,7 +495,30 @@ export function briefView(events, snapshots, { repo = null, now = Date.now() } =
   // Idle (ORCA nothingRuns): unfinished, nothing running it (not LIVE, BLOCKED, VERIFIED, retired, nor a shell over live children), quiet > 1h; oldest first.
   const idle = snapshots.filter((t) => (!repo || t.repo === repo) && (t.status === "OPEN" || t.status === "STALE") && !t.shell && now - Date.parse(t.updated) > IDLE_MS)
     .sort((a, b) => (a.updated < b.updated ? -1 : a.updated > b.updated ? 1 : 0)).map(row);
-  return { repo, idle, blocked: pick("blocked"), live: pick("live"), ready: queue("ready"), stale: queue("stale") };
+  return { repo, idle, blocked: pick("blocked"), live: pick("live"), ready: queue("ready"), stale: queue("stale"), ratchet: ratchetRows(events, snapshots, { repo, now, cursor }) };
+}
+// Threads verified in the ratchet window whose history struck (cli/ratchet.js evaluateRatchet), newest verify first, at most
+// RATCHET_TOP. Pure and in memory: no git, so only the feed's own signals count. One pass buckets the events of the candidates.
+const RATCHET_TOP = 5;
+function ratchetRows(events, snapshots, { repo, now, cursor }) {
+  const since = now - WINDOW_DAYS * 864e5, ts = (t) => Date.parse(t.verify?.ts ?? "");
+  const cands = snapshots.filter((t) => t.verified && !t.retired && (!repo || t.repo === repo) && ts(t) >= since);
+  if (!cands.length) return [];
+  const own = new Map(cands.map((t) => [t.thread, []])), byRepo = new Map(), at = new Map();
+  for (const t of cands) { if (!byRepo.has(t.repo)) byRepo.set(t.repo, []); byRepo.get(t.repo).push(own.get(t.thread)); }
+  for (const [i, e] of events.entries()) {
+    if (e.kind === "verify") { at.set(e.id, i); for (const list of byRepo.get(e.repo) ?? []) list.push(e); }
+    else if (e.thread && own.has(e.thread)) own.get(e.thread).push(e);
+  }
+  // newest verify first; two in the same millisecond go by their order in the log
+  cands.sort((a, b) => ts(b) - ts(a) || (at.get(b.verify.id) ?? 0) - (at.get(a.verify.id) ?? 0));
+  const rows = [];
+  for (const t of cands) {
+    const r = evaluateRatchet({ thread: t, events: own.get(t.thread), now });
+    if (r.trigger) rows.push({ thread: t.thread, repo: t.repo, cursor: cursor.get(t.thread), verified: t.verify.ts, title: t.title, reasons: r.reasons });
+    if (rows.length === RATCHET_TOP) break;
+  }
+  return rows;
 }
 export function formatBrief(view, now = Date.now()) {
   const head = `L0 brief · ${view.repo ?? "all repos"}`;
@@ -504,7 +527,8 @@ export function formatBrief(view, now = Date.now()) {
   for (let cap = 8; cap >= 0; cap--) {
     const fold = (rows, total, line) => { const shown = rows.slice(0, cap); return [...shown.map(line), ...(total > shown.length ? [`  +${total - shown.length} more`] : [])]; };
     const idle = [...view.idle.slice(0, cap).map((t) => `${t.thread}(${relTime(t.updated, now)})`), view.idle.length > cap && `+${view.idle.length - cap} more`].filter(Boolean);
-    out = [head, ...(view.idle.length ? [`IDLE ${view.idle.length}: ${idle.join(", ")}`] : []), "BLOCKED " + view.blocked.length, ...fold(view.blocked, view.blocked.length, tLine(true)), "LIVE " + view.live.length, ...fold(view.live, view.live.length, tLine(true)), "ready " + view.ready.count, ...fold(view.ready.top, view.ready.count, tLine(false)), "stale " + view.stale.count, ...fold(view.stale.top, view.stale.count, tLine(false)), BRIEF_HINT].join("\n") + "\n";
+    const rat = view.ratchet ?? [], ratchet = [...rat.slice(0, cap).map((t) => `${t.thread}(${clip(t.reasons.join("; "), 48)})`), rat.length > cap && `+${rat.length - cap} more`].filter(Boolean);
+    out = [head, ...(view.idle.length ? [`IDLE ${view.idle.length}: ${idle.join(", ")}`] : []), "BLOCKED " + view.blocked.length, ...fold(view.blocked, view.blocked.length, tLine(true)), "LIVE " + view.live.length, ...fold(view.live, view.live.length, tLine(true)), "ready " + view.ready.count, ...fold(view.ready.top, view.ready.count, tLine(false)), "stale " + view.stale.count, ...fold(view.stale.top, view.stale.count, tLine(false)), ...(rat.length ? [`RATCHET ${rat.length}: ${ratchet.join(", ")} · loomr ratchet <T>`] : []), BRIEF_HINT].join("\n") + "\n";
     if (Buffer.byteLength(out) <= BRIEF_BYTES) break;
   }
   return out;
@@ -571,7 +595,7 @@ const USAGE = [
   "loomr dispatch <t> (--worker <w> --terminal <id> --accept <t>|- | --launch [--worker <profile>] [--agent claude|agy|codex|pi] [--model <m>] [--effort <e>] [--repo-dir <d>] [--cmd <c>]) [--runtime auto|hc|rex] [--force] [--rethink <reason>]   without --launch --worker names the worker; with it a profile from the config file's workers (loomr config lists them). --rethink: see reply",
   "loomr reply <t> --kind progress|evidence|decision|blocked|reply [--role worker|lead|human] [--blocked-kind needs_input|awaiting_approval [--head <sha>]] [--option <a> ... [--recommend <a>]] [--for-event <id>] [--for-head <sha>] [--cmd <c> --exit <n> --head <h> | --file <p>] [--summary <s>] [--url <u>] [--dead-end <tried X; failed because Y> ...] [--rethink <reason>] <text>|-   A lead's or a human's reply or decision reaches the thread's live worker as one notice naming the event (read it with loomr body <id>); a human's answer that no live worker takes goes to the repo's Lead. Without --role, the thread's dispatcher or a guarded Lead of its repo writes as lead, and --kind defaults to reply. --dead-end records a failed path (not with --kind reply): show lists them all, --launch hands the worker the last 5. A blocked's --head pins the commit it asks about (awaiting_approval: the evidence head by default); a human reply approves that one question and head, and --for-event / --for-head refuse it (exit 2) once the thread asks something else. Rework breaker: after " + REWORK_LIMIT + " rounds of worker evidence answered by lead rework with no human ruling or passing verify, a lead's reply, decision, dispatch or send on the thread exits 2 and writes nothing; file a blocked card, retire the thread, or pass --rethink \"<root cause and new approach, >=" + RETHINK_MIN + " chars>\" (recorded on the event) to reset it",
   "loomr verify --repo <r> --head <h> (--cmd <c> --exit <n> | --file <p>) [--summary <s>] [--retire] [--json] [--thread <t>]   --thread <t> may replace --repo and --head: both come from the thread's evidence head (exit 2 if it has none, or if a --repo or --head also given disagrees). a passing verify also runs the ratchet on the threads it verifies and prints one line for each that struck (--json: ratchet[])",
-  "loomr ratchet <t> [--files <a,b>] [--repo-dir <d>] [--json]   2-strike detector: a dead end, 2+ evidence heads or 2+ lead rejections on the thread, or one of its changed files (--files, else its evidence head's diff in --repo-dir) fixed 3+ times in 14 days (git log of --repo-dir, and fix threads); prints the verdict and, when it strikes, a worker brief to lock the pitfall into a red-before-green test",
+  "loomr ratchet <t> [--files <a,b>] [--repo-dir <d>] [--json]   2-strike detector: the rework breaker ever tripped on the thread, a dead end, or 2+ lead rejections; or, on a fix thread only, one of its changed files (--files, else its evidence head's diff in --repo-dir) fixed 3+ times in 14 days (git log of --repo-dir, and fix threads); prints the verdict and, when it strikes, a worker brief to lock the pitfall into a red-before-green test",
   "loomr withdraw|supersede|reparent <t> [--by <t>|--parent <t>|none] [<reason>|-] | retire [<t>|--all] [--dry-run] [--force] | prune [--repo <r>] [--older-than 48h] [--dry-run]",
   "loomr decide --input <text>|- (--q <question> [--choice <a,b,...>|--score <low,...,high>] ... | --questions-json <json>|-) [--json]   ask the optional decision model closed questions; with none configured, or on any failure, it prints a fallback (exit 0, --json: {ok: false, fallback: true, reason}) and you decide yourself",
   "loomr outline [read] [--repo <r>] [--json] | outline add <text>|- [--repo <r>] [--queue] [--json]   one outline per workspace, <feed dir>/outlines/<repo>.md (--repo defaults to the current git repo, a worktree's own repo, else the cwd's name); add appends a draft line, --queue marks it for the idle pull: serve hands it to the repo's lead once the repo has no BLOCKED thread, no working worker and an idle lead. Only that delivery strikes a line through (sent)",
@@ -614,6 +638,27 @@ function routeReply({ kind, role, body, summary, blockedKind }) {
   return null;
 }
 const bareId = (t) => String(t ?? "").replace(/^hc:/, "");
+// The single bus to a repo's Lead: the one live now (the thread's dispatcher first), never the sender itself. A Lead mid-turn
+// (or in a dialog) gets its copy later, merged, from serve's flush (cli/notify-queue.js); else it goes now, with the delta
+// digest in front. → the line to print, or null when no live Lead took it.
+async function noticeToLead({ file, env, exec, snap, target, note, sender }) {
+  const dest = await snap.lead({ repo: target.repo, preferred: target.dispatcher_terminal, since: target.dispatched_at });
+  const to = dest?.to;
+  const rt = !dest || bareId(to) === bareId(sender) ? null : makeRuntime(dest.runtime, { env, exec }), live = rt ? await snap.live(rt.name) : null;
+  if (!live?.has(to)) return null;
+  const msg = `<loomr> ${target.thread} ${note.text} · loomr show ${target.thread}`;
+  if (holds(live.get(to)) && serveAlive(file)) {
+    enqueueNotification(file, { to, runtime: rt.name, thread: target.thread, repo: target.repo, role: "lead", kind: note.kind, summary: note.summary, text: note.text, msg });
+    return `queued ${to} (${live.get(to)})`;
+  }
+  return (await deliverToLead({ file, repo: target.repo, terminal: to, msg, send: (text) => rt.send(to, text) })).ok ? "notified " + to : null;
+}
+// The threads a verify unlocked: every need was open before it and is verified after it. A retired, verified or autonomous
+// (tier) thread is left out: nobody dispatches the first two, and loomr auto picks up the third on its own.
+export function unlockedByVerify(before, after) {
+  const was = new Map(before.map((t) => [t.thread, t]));
+  return after.filter((t) => !t.retired && !t.verified && !t.tier && t.needs.length > 0 && t.needs_open.length === 0 && (was.get(t.thread)?.needs_open.length ?? 0) > 0);
+}
 async function isGuardedLead(file, terminal, repo) {
   try { const { terminalMarkers } = await import("./guard.js"); return terminalMarkers(file).some((m) => bareId(m.terminal) === bareId(terminal) && m.repo === repo); } catch { return false; }
 }
@@ -1072,17 +1117,8 @@ export async function run(argv, deps = {}) {
           if (miss && !note) lines.push("recorded only, " + miss);
         }
         if (note && classifyInterrupt({ kind: note.kind, auto: routine }) !== "piggyback") {
-          const dest = await snap.lead({ repo: target.repo, preferred: target.dispatcher_terminal, since: target.dispatched_at });
-          const to = dest?.to; // never to the sender itself
-          const rt = !dest || bareId(to) === bareId(terminal) ? null : makeRuntime(dest.runtime, { env, exec }), live = rt ? await snap.live(rt.name) : null;
-          if (live?.has(to)) {
-            const msg = `<loomr> ${target.thread} ${note.text} · loomr show ${target.thread}`;
-            // Interrupt-free: a lead mid-turn (or in a dialog) gets its copy later, merged, from serve's flush (cli/notify-queue.js).
-            if (holds(live.get(to)) && serveAlive(file)) {
-              enqueueNotification(file, { to, runtime: rt.name, thread: target.thread, repo: target.repo, role: "lead", kind: note.kind, summary: note.summary, text: note.text, msg });
-              lines.push(`queued ${to} (${live.get(to)})`);
-            } else if ((await deliverToLead({ file, repo: target.repo, terminal: to, msg, send: (text) => rt.send(to, text) })).ok) lines.push("notified " + to);
-          }
+          const said = await noticeToLead({ file, env, exec, snap, target, note, sender: terminal });
+          if (said) lines.push(said);
         }
       } catch {}
     }
@@ -1111,11 +1147,24 @@ export async function run(argv, deps = {}) {
     const events = evidence.exit === 0 ? await readEvents(file) : [], snapshots = foldThreads(events);
     const named = snapshots.filter((t) => t.verified && t.verify?.id === written.event.id);
     const done = signed(evidence, written), struck = await ratchetsOf(named, snapshots, events);
+    // needs_unlocked: the edge from "some need open" to "all needs verified", folded on the log just before and just after this
+    // verify, so a repeat verify (or one that unlocks nothing) wakes nobody. Each goes to the repo's Lead on the single bus.
+    const at = written.duplicate ? -1 : events.findIndex((e) => e.id === written.event.id);
+    const unlocked = at < 0 ? [] : unlockedByVerify(foldThreads(events.slice(0, at)), snapshots), unlockLines = [];
+    if (unlocked.length) {
+      const snap = env.LOOM_NO_NOTIFY === "1" ? null : liveSnapshot({ file, env, exec });
+      for (const t of unlocked) {
+        const needs = t.needs.join(","), note = { kind: "needs_unlocked", summary: "needs " + needs + " verified", text: `needs_unlocked (needs ${needs} verified: ready to dispatch)` };
+        let said = null;
+        if (snap) try { said = await noticeToLead({ file, env, exec, snap, target: t, note, sender: terminal }); } catch {}
+        unlockLines.push(`unlocked ${t.thread} (needs ${needs} verified)${said ? " · " + said : ""}`);
+      }
+    }
     let retired = "";
     if (v.retire) { const { retirable } = await import("./retire.js"); retired = (await reclaim(named.filter(retirable))).text; }
     const notices = struck.map((r) => r.notice + "\n").join("");
-    if (v.json) return { code: 0, out: JSON.stringify({ id: written.event.id, duplicate: written.duplicate, repo: v.repo, head: evidence.head, exit: evidence.exit, threads: named.map((t) => t.thread), ratchet: struck.map(({ notice, ...r }) => r), retired: retired || null }) + "\n" };
-    return { code: 0, out: done.out + notices + (retired ? retired + "\n" : "") };
+    if (v.json) return { code: 0, out: JSON.stringify({ id: written.event.id, duplicate: written.duplicate, repo: v.repo, head: evidence.head, exit: evidence.exit, threads: named.map((t) => t.thread), ratchet: struck.map(({ notice, ...r }) => r), unlocked: unlocked.map((t) => t.thread), retired: retired || null }) + "\n" };
+    return { code: 0, out: done.out + notices + unlockLines.map((l) => l + "\n").join("") + (retired ? retired + "\n" : "") };
   }
   if (command === "ratchet") {
     if (!positionals[0] || positionals.length > 1) usage("ratchet needs one <thread>");

@@ -6,6 +6,40 @@ import { dirname, join, resolve } from "node:path";
 import { spawnExec } from "./runtime.js";
 
 export const CONTRACT_PATH = ".loomr/contract.json";
+
+// --- Paths: loomr's own hard sets and the one pattern matcher --------------------------------------------------------------
+// The single source of both sets and of path matching: cli/policy.js, cli/kernel.js and cli/ratchet.js import them from here,
+// since policy.js has a top-level await that the --bytecode binary cannot bundle and this file has none.
+// DOCS: prose and the preview image, the paths a docs-only change may touch.
+export const DOCS = [/^[^/]+\.md$/, /^docs\//, /^preview\.png$/];
+// CRITICAL: the guard, the gates, the merge judge with its contract, manifold and cache, the worker sandbox, the installer.
+export const CRITICAL = ["cli/guard.js", "cli/policy.js", "cli/kernel.js", "cli/contract.js", "cli/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", CONTRACT_PATH];
+
+const unDot = (p) => String(p).trim().replace(/^(\.\/)+/, "");
+const WILD = /[*?]/;
+const globCache = new Map();
+// "**/" spans zero or more whole segments, so a/**/b.js is a/b.js too; a bare ** spans anything; * and ? stay in one segment.
+function globRe(g) {
+  let re = globCache.get(g);
+  if (!re) {
+    const body = g.split(/(\*\*\/|\*\*|\*|\?)/).map((s) => (s === "**/" ? "(?:.*/)?" : s === "**" ? ".*" : s === "*" ? "[^/]*" : s === "?" ? "[^/]" : s.replace(/[.+^$\x7b}()|[\]\\]/g, "\\$&"))).join("");
+    globCache.set(g, (re = new RegExp("^" + body + "$", "s")));
+  }
+  return re;
+}
+// Whether pattern covers filePath: an exact path; "dir/" everything under it; "*" alone everything; else a glob (a trailing
+// slash adds **). A leading "./" on either side is dropped. A literal prefix never matches past a segment's end, so
+// migrations/** does not cover migrations-doc/a.md.
+export function coversPath(pattern, filePath) {
+  const p = unDot(pattern), f = unDot(filePath);
+  if (!p) return false;
+  if (p === "*" || p === f) return true;
+  if (!WILD.test(p)) return p.endsWith("/") && f.startsWith(p);
+  return globRe(p.endsWith("/") ? p + "**" : p).test(f);
+}
+// coversPath, and a literal folder listed without its slash covers everything under it: a pattern that guards nothing is worse.
+export const matchesCritical = (filePath, patterns = CRITICAL) =>
+  patterns.some((p) => coversPath(p, filePath) || (!WILD.test(p) && !unDot(p).endsWith("/") && unDot(p) !== "" && unDot(filePath).startsWith(unDot(p) + "/")));
 const KEYS = ["version", "critical", "check", "deliver", "probe"];
 const isText = (v) => typeof v === "string" && v.trim().length > 0;
 

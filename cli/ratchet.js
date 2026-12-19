@@ -1,40 +1,39 @@
-// Auto-ratchet: a deterministic 2-strike detector. A thread that struggled, or a file that keeps getting fixed, is a
-// pitfall the repo has not locked yet. The verdict carries a minimal worker brief that turns it into an executable check.
-//   strike 1, single thread: a recorded dead end, or 2+ distinct evidence heads, or 2+ lead rejections (a lead decision
-//             that answers delivered evidence)
-//   strike 2, cross thread:  3+ fix commits or fix threads in the repo touched the same production file within the window
+// Auto-ratchet: a deterministic detector of pitfalls the repo has not locked yet. It fires only on high-purity signals; a
+// thread that merely iterated (several evidence heads over several ACs or PR rounds) is no pitfall. The verdict carries a
+// minimal worker brief that turns it into an executable check. It fires on any of:
+//   - the rework breaker tripped on the thread at some point (REWORK_LIMIT rounds), even if a ruling reset it since
+//   - a recorded dead end
+//   - 2+ lead rejections (a lead decision that answers delivered evidence)
+//   - on a fix thread only: one of its production files was fixed 3+ times in the window (fix commits or fix threads)
 // Pure but for fixHistory and filesOf, which read git through an injected exec.
 // Also the rework circuit breaker (reworkRoundsOf): the rounds of worker evidence answered by more lead rework, with no human
 // ruling in between. cli/feed.js refuses the Lead's next rework reply, decision, dispatch or send once it trips.
 
-// cli/policy.js's critical set, named in the brief. Not imported: policy.js has a top-level await, which the --bytecode
-// binary cannot bundle. tests/ratchet.test.js holds the two lists equal.
-export const CRITICAL = ["cli/guard.js", "cli/policy.js", "cli/kernel.js", "cli/contract.js", "cli/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", ".loomr/contract.json"];
-export const WINDOW_DAYS = 14, MIN_FIXES = 3, MIN_HEADS = 2, MIN_REJECTIONS = 2;
+import { CRITICAL } from "./contract.js";
+
+export const WINDOW_DAYS = 14, MIN_FIXES = 3, MIN_REJECTIONS = 2;
 const DAY_MS = 864e5, LEAD_ROLE = "orchestrator";
 // Not production code: tests, the smoke driver (its timing flakes must never ratchet), the built page, prose, the preview.
 const IGNORED = [/(^|\/)tests?\//, /\.test\.[cm]?[jt]sx?$/, /^web\/smoke\.js$/, /^web\/dist\//, /\.md$/i, /^docs\//, /(^|\/)preview\.png$/];
-const FIX = /^(fix|hotfix|revert)\b/i;
+const FIX = /^(fix|hotfix|revert)\b/i, FIX_THREAD = /\b(fix|hotfix|revert|bug)\b|\u4fee\u590d?/i; // \u4fee\u590d: "repair" in Chinese
 
 export const isProduction = (f) => !IGNORED.some((re) => re.test(f));
 export const isFix = (subject) => FIX.test(String(subject ?? "").trim());
+// A thread whose job is a repair: only there is a hot file its pitfall. A feature that touches a hot file is not.
+export const isFixThread = (title) => isFix(title) || FIX_THREAD.test(String(title ?? ""));
 const samePrefix = (a, b) => Boolean(a && b) && Math.min(a.length, b.length) >= 7 && (a.startsWith(b) || b.startsWith(a));
 const plural = (n, word) => n + " " + word + (n === 1 ? "" : "s");
 
-// Strike 1 facts from the feed events (any thread; only thread.thread's count).
+// Single-thread facts from the feed events (any thread; only thread.thread's count).
 export function struggleOf(thread, events = []) {
   const deadEnds = (thread?.dead_ends ?? []).map((d) => (typeof d === "string" ? d : d.text)).filter(Boolean);
-  const heads = [];
   let rejections = 0, delivered = false;
   for (const e of events) {
     if (e.thread !== thread?.thread) continue;
-    if (e.kind === "evidence" && e.role === "worker") {
-      delivered = true;
-      const h = e.evidence?.head;
-      if (h && !heads.some((x) => samePrefix(x, h) || x === h)) heads.push(h);
-    } else if (e.kind === "decision" && e.role === LEAD_ROLE && delivered) { rejections++; delivered = false; }
+    if (e.kind === "evidence" && e.role === "worker") delivered = true;
+    else if (e.kind === "decision" && e.role === LEAD_ROLE && delivered) { rejections++; delivered = false; }
   }
-  return { deadEnds, heads, rejections };
+  return { deadEnds, rejections };
 }
 
 // Strike 2: fix records {ref, ts, files} from git (fileHistory) and from fix threads in the same repo that carry files.
@@ -72,13 +71,14 @@ export function ratchetBrief({ thread, reasons, deadEnds, hotFiles }) {
   ].join("\n");
 }
 
-// {trigger, reasons, deadEnds, hotFiles, brief}. events: the feed events, for the thread's evidence heads and decisions.
+// {trigger, reasons, deadEnds, hotFiles, brief}. events: the feed events, for the thread's rework rounds and decisions (and the
+// passing verifies that reset the breaker). Pure: with no changedFiles and no fileHistory it reads nothing but the events.
 export function evaluateRatchet({ thread, allThreads = [], changedFiles = [], fileHistory = [], now = Date.now(), windowDays = WINDOW_DAYS, events = [] } = {}) {
-  const { deadEnds, heads, rejections } = struggleOf(thread, events), reasons = [];
+  const { deadEnds, rejections } = struggleOf(thread, events), reasons = [];
+  if (reworkTrippedEver(events, thread?.thread)) reasons.push(`rework breaker tripped (>=${REWORK_LIMIT} rounds)`);
   if (deadEnds.length) reasons.push(plural(deadEnds.length, "dead end"));
-  if (heads.length >= MIN_HEADS) reasons.push(plural(heads.length, "distinct evidence head"));
   if (rejections >= MIN_REJECTIONS) reasons.push(plural(rejections, "lead rejection"));
-  const hot = hotFilesOf({ thread, allThreads, changedFiles, fileHistory, now, windowDays });
+  const hot = isFixThread(thread?.title) ? hotFilesOf({ thread, allThreads, changedFiles, fileHistory, now, windowDays }) : [];
   for (const [f, n] of hot) reasons.push(`${f} fixed ${n} times in ${windowDays}d`);
   const hotFiles = hot.map(([f]) => f), trigger = reasons.length > 0;
   return { trigger, reasons, deadEnds, hotFiles, brief: trigger ? ratchetBrief({ thread, reasons, deadEnds, hotFiles }) : null };
@@ -102,10 +102,10 @@ export function formatRatchet(id, r) {
 export const REWORK_LIMIT = 3, RETHINK_MIN = 20;
 const REWORK_KINDS = new Set(["reply", "decision", "dispatch"]);
 
-// {rounds, state: IDLE|SUBMITTED, tripped}. events in log order; verify events (repo-wide, thread null) count when they pass
-// and name the thread's latest evidence head in its repo.
-export function reworkRoundsOf(events = [], threadId) {
-  let rounds = 0, state = "IDLE", repo = null, head = null;
+// {rounds, state: IDLE|SUBMITTED, peak}. events in log order; verify events (repo-wide, thread null) count when they pass and
+// name the thread's latest evidence head in its repo. peak: the most rounds it ever reached, resets or not.
+function foldRework(events, threadId) {
+  let rounds = 0, state = "IDLE", repo = null, head = null, peak = 0;
   const reset = () => { rounds = 0; state = "IDLE"; };
   for (const e of events) {
     if (e.kind === "verify") {
@@ -116,10 +116,17 @@ export function reworkRoundsOf(events = [], threadId) {
     repo ??= e.repo;
     if (e.rethink || (e.role === "human" && (e.kind === "reply" || e.kind === "decision"))) reset();
     else if (e.kind === "evidence" && e.role === "worker") { state = "SUBMITTED"; head = e.evidence?.head || head; }
-    else if (state === "SUBMITTED" && e.role === LEAD_ROLE && REWORK_KINDS.has(e.kind)) { rounds++; state = "IDLE"; }
+    else if (state === "SUBMITTED" && e.role === LEAD_ROLE && REWORK_KINDS.has(e.kind)) { rounds++; state = "IDLE"; if (rounds > peak) peak = rounds; }
   }
+  return { rounds, state, peak };
+}
+// {rounds, state: IDLE|SUBMITTED, tripped}: where the breaker stands now.
+export function reworkRoundsOf(events = [], threadId) {
+  const { rounds, state } = foldRework(events, threadId);
   return { rounds, state, tripped: rounds >= REWORK_LIMIT };
 }
+// Whether the breaker ever tripped on the thread, even if a human ruling, a --rethink or a passing verify reset it since.
+export const reworkTrippedEver = (events = [], threadId) => foldRework(events, threadId).peak >= REWORK_LIMIT;
 
 // What the CLI prints when it refuses a rework on a tripped thread.
 export const breakerRefusal = (id, rounds) => `rework circuit breaker tripped on ${id} (${rounds} rounds of evidence -> rework without human ruling). ` +
@@ -134,7 +141,7 @@ const lines = (s) => String(s ?? "").split("\n").map((l) => l.trim()).filter(Boo
 // Fix commits (subject fix|hotfix|revert, no merges) in dir over the window: [{ref, ts, subject, files}].
 export async function fixHistory(dir, { exec, now = Date.now(), windowDays = WINDOW_DAYS } = {}) {
   const since = new Date(now - windowDays * DAY_MS).toISOString();
-  const r = await Promise.resolve().then(() => exec(["git", "-C", dir, "log", "--no-merges", "--since=" + since, "--format=%x1e%H%x1f%cI%x1f%s", "--name-only"])).catch(() => null);
+  const r = await Promise.resolve().then(() => exec(["git", "-C", dir, "-c", "core.quotepath=false", "log", "--no-merges", "--since=" + since, "--format=%x1e%H%x1f%cI%x1f%s", "--name-only"])).catch(() => null);
   if (r?.code !== 0) return [];
   return String(r.stdout).split("\x1e").slice(1).flatMap((chunk) => {
     const [meta, ...rest] = chunk.split("\n"), [ref, ts, subject] = meta.split("\x1f");
@@ -144,7 +151,7 @@ export async function fixHistory(dir, { exec, now = Date.now(), windowDays = WIN
 
 // The paths one commit changed against its first parent (a merge: everything it brought in).
 export async function filesOf(dir, head, { exec } = {}) {
-  const r = await Promise.resolve().then(() => exec(["git", "-C", dir, "diff-tree", "-r", "-m", "--first-parent", "--root", "--no-commit-id", "--name-only", head])).catch(() => null);
+  const r = await Promise.resolve().then(() => exec(["git", "-C", dir, "-c", "core.quotepath=false", "diff-tree", "-r", "-m", "--first-parent", "--root", "--no-commit-id", "--name-only", head])).catch(() => null);
   return r?.code === 0 ? [...new Set(lines(r.stdout))] : [];
 }
 

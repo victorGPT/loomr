@@ -4,7 +4,8 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { classifyFiles, evaluatePolicy, parsePolicyArgs, formatPolicy, diffOf, ESCALATE_QUESTION } from "../cli/policy.js";
+import { classifyFiles, criticalFiles, evaluatePolicy, parsePolicyArgs, formatPolicy, diffOf, ESCALATE_QUESTION } from "../cli/policy.js";
+import { CRITICAL, coversPath, matchesCritical } from "../cli/contract.js";
 
 const answer = (value, confidence = 0.9) => ({ ok: true, fallback: false, provider: "mock", answers: { blast: { type: "choice", value, confidence } } });
 const spy = (impl) => { const calls = []; const fn = async (req) => { calls.push(req); return impl(req); }; fn.calls = calls; return fn; };
@@ -32,6 +33,25 @@ test("classifyFiles: docs mixed with code is standard; near misses are not docs 
   expect(classifyFiles(["README.md", "cli/feed.js"])).toBe("standard");
   for (const f of ["cli/feed.js", "cli/launch.js", "skills/loomr/SKILL.md", "web/README.md", "mods/x/preview.png", "scripts/harness.sh.bak", "tests/guard.test.js", "docsx/a.md", "README.mdx"])
     expect([f, classifyFiles([f])]).toEqual([f, "standard"]);
+});
+
+test("matchesCritical: exact paths, dir/**, *, **, a/**/b.js, ?, ./ normalized, and no prefix collision", () => {
+  const cases = [
+    ["cli/guard.js", "cli/guard.js", true], ["cli/guard.js", "cli/guard.js.bak", false], ["cli/guard.js", "./cli/guard.js", true],
+    ["migrations/**", "migrations/001.sql", true], ["migrations/**", "migrations/a/b.sql", true], ["migrations/**", "migrations-doc/a.md", false],
+    ["auth/*.ts", "auth/login.ts", true], ["auth/*.ts", "auth/sub/login.ts", false], ["auth/*.ts", "auth/login.tsx", false],
+    ["**/secret.json", "secret.json", true], ["**/secret.json", "x/y/secret.json", true], ["**/secret.json", "x/notsecret.json", false],
+    ["a/**/b.js", "a/b.js", true], ["a/**/b.js", "a/x/y/b.js", true], ["a/**/b.js", "ab/b.js", false], ["a/**/b.js", "a/b.jsx", false],
+    ["db/schema?.sql", "db/schema1.sql", true], ["db/schema?.sql", "db/schema12.sql", false], ["db/schema?.sql", "db/schema/.sql", false],
+    ["./scripts/", "scripts/harness.sh", true], ["scripts/", "scripts-old/a.sh", false],
+    ["infra", "infra/a/b.tf", true], ["infra", "infrared/a", false], ["infra", "infra", true],
+  ];
+  for (const [p, f, want] of cases) expect([p, f, matchesCritical(f, [p])]).toEqual([p, f, want]);
+  // a bare folder is covered whole by matchesCritical only; coversPath alone keeps it exact
+  expect([coversPath("infra", "infra/a"), coversPath("*", "a/b/c"), coversPath("", "a")]).toEqual([false, true, false]);
+  expect(criticalFiles(["cli/guard.js", "cli/feed.js", "./install.sh"])).toEqual(["cli/guard.js", "./install.sh"]);
+  expect(criticalFiles(["migrations/1.sql", "migrations-doc/a.md"], ["migrations/**"])).toEqual(["migrations/1.sql"]);
+  expect(CRITICAL.every((p) => matchesCritical(p))).toBe(true);
 });
 
 test("evaluatePolicy: standard escalated by the model becomes critical, marked as the decision's doing", async () => {

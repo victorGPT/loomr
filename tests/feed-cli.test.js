@@ -1,9 +1,10 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, readFileSync, readdirSync, writeFileSync, appendFileSync, openSync, closeSync, realpathSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, appendFileSync, openSync, closeSync, realpathSync, existsSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { dlopen, FFIType } from "bun:ffi";
-import { run, makeEvent, appendEvent, readEvents, reduceThreads, parseEvents, blobPath, INLINE_BYTES, briefView } from "../cli/feed.js";
+import { run, makeEvent, appendEvent, readEvents, reduceThreads, parseEvents, blobPath, INLINE_BYTES, briefView, formatBrief, foldThreads, unlockedByVerify, BRIEF_BYTES } from "../cli/feed.js";
+import { pidPath, queuePath } from "../cli/notify-queue.js";
 import { makeRuntime, runtimeOf, spawnExec } from "../cli/runtime.js";
 import { worktreeGuard } from "../cli/retire.js";
 import { convertBoard } from "../cli/import-sample.js";
@@ -1055,7 +1056,7 @@ test("brief never prints Force, active Os or loose, in text or --json, and loomr
     expect(r.out).not.toMatch(/Force|active Os|\(\d+ loose\)|◎|KR✓|okr/);
   }
   const view = JSON.parse((await feed(file, ["brief", "--json"], { live: "t5,t6" })).out);
-  expect(Object.keys(view).sort()).toEqual(["blocked", "idle", "live", "ready", "repo", "stale"]);
+  expect(Object.keys(view).sort()).toEqual(["blocked", "idle", "live", "ratchet", "ready", "repo", "stale"]);
   const n = lines(file).length;
   for (const [args, msg] of [[["okr"], "okr"], [["post", "--repo", "r", "--title", "x", "--thread", "X", "--okr"], "--okr"]]) {
     const r = await feed(file, args);
@@ -1823,4 +1824,97 @@ test("loomr config apply: invalid JSON, unknown keys, another vendor's model, a 
   const viaFile = apply("", "--file", join(dir, "patch.json"), "--json"), j = JSON.parse(viaFile.out);
   expect([viaFile.code, j.ok, j.applied, j.path, j.auto.wip, j.auto.l0]).toEqual([0, true, ["auto"], path, 3, [{ agent: "claude", model: "opus", effort: "high" }]]);
   expect(readdirSync(dir).sort()).toEqual(["config.json", "patch.json"]);
+});
+
+
+// --- needs_unlocked: a verify that completes a manual thread's needs wakes the repo's Lead, once --------------------------
+test("verify wakes the Lead with needs_unlocked exactly once per edge: A1+A2 -> B, A1 -> C-SINGLE, and never an --auto thread", async () => {
+  const file = tempFile(), terms = { t1: "working" }, sends = [];
+  const exec = async (cmd) => {
+    if (cmd[0] === "hc" && cmd[1] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: Object.entries(terms).map(([address, status]) => ({ address, state: "live", status })) }), stderr: "" };
+    if (cmd[0] === "hc" && cmd[1] === "send") sends.push(cmd.slice(2));
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const as = (extra) => (args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "x", ...extra }, exec, stdin: () => "" });
+  const quiet = as({ LOOM_NO_NOTIFY: "1" }), human = as({});
+  mkdirSync(join(dirname(file), "orchestrators"), { recursive: true }); // t1 is the repo's guarded Lead
+  writeFileSync(join(dirname(file), "orchestrators", "t1"), JSON.stringify({ terminal: "t1", repo: "app", agent: "claude", ts: new Date().toISOString() }) + "\n");
+  writeFileSync(pidPath(file), String(process.pid)); // serve is alive, so a working Lead's notice is queued
+  const head = { A1: "a1a1a1a1a1", A2: "b2b2b2b2b2" };
+  for (const id of ["A1", "A2"]) await quiet(["post", "--repo", "app", "--title", id, "--thread", id]);
+  await quiet(["post", "--repo", "app", "--title", "B", "--thread", "B", "--needs", "A1,A2"]);
+  await quiet(["post", "--repo", "app", "--title", "C single", "--thread", "C-SINGLE", "--needs", "A1"]);
+  await quiet(["post", "--repo", "app", "--title", "B auto", "--thread", "B-AUTO", "--needs", "A1,A2", "--auto", "--owns", "src/"]);
+  for (const id of ["A1", "A2"]) await quiet(["reply", id, "--kind", "evidence", "--role", "worker", "--cmd", "t", "--exit", "0", "--head", head[id], "done"]);
+  const verify = (id, cmd = "bun test", extra = []) => human(["verify", "--repo", "app", "--head", head[id], "--cmd", cmd, "--exit", "0", ...extra]);
+  const unlocks = () => (existsSync(queuePath(file)) ? readFileSync(queuePath(file), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []).filter((i) => i.kind === "needs_unlocked");
+
+  const v1 = await verify("A1");
+  expect(v1.out.split("\n").filter((l) => l.startsWith("unlocked"))).toEqual(["unlocked C-SINGLE (needs A1 verified) · queued t1 (working)"]);
+  expect(unlocks().map((i) => [i.thread, i.to, i.kind])).toEqual([["C-SINGLE", "t1", "needs_unlocked"]]);
+
+  const v2 = JSON.parse((await verify("A2", "bun test", ["--json"])).out);
+  expect(v2.unlocked).toEqual(["B"]); // B-AUTO is loomr auto's to start
+  expect(unlocks().map((i) => i.thread)).toEqual(["C-SINGLE", "B"]);
+  expect(unlocks()[1]).toMatchObject({ kind: "needs_unlocked", repo: "app", msg: "<loomr> B needs_unlocked (needs A1,A2 verified: ready to dispatch) · loomr show B" });
+
+  // a repeat verify, the same or another command, finds no edge left
+  for (const cmd of ["bun test", "bun test again"]) expect((await verify("A2", cmd)).out).not.toContain("unlocked");
+  expect(unlocks().map((i) => i.thread)).toEqual(["C-SINGLE", "B"]);
+  // an idle Lead hears it at once
+  terms.t1 = "idle";
+  await quiet(["post", "--repo", "app", "--title", "D", "--thread", "D", "--needs", "A1"]);
+  await quiet(["post", "--repo", "app", "--title", "A3", "--thread", "A3"]);
+  await quiet(["post", "--repo", "app", "--title", "E", "--thread", "E", "--needs", "A3"]);
+  await quiet(["reply", "A3", "--kind", "evidence", "--role", "worker", "--cmd", "t", "--exit", "0", "--head", "c3c3c3c3c3", "done"]);
+  expect((await human(["verify", "--repo", "app", "--head", "c3c3c3c3c3", "--cmd", "t", "--exit", "0"])).out).toContain("unlocked E (needs A3 verified) · notified t1");
+  expect(sends.at(-1)).toEqual(["t1", "<loomr> E needs_unlocked (needs A3 verified: ready to dispatch) · loomr show E"]);
+  expect(unlocks().map((i) => i.thread)).toEqual(["C-SINGLE", "B"]); // D needs A1, verified long ago: no edge, no notice
+});
+
+test("unlockedByVerify is the edge alone: needs all verified now, some open before; retired, verified and tier threads never", () => {
+  const t = (thread, needs_open, extra = {}) => ({ thread, needs: ["A"], needs_open, retired: null, verified: false, tier: null, ...extra });
+  const before = [t("B", ["A"]), t("R", ["A"]), t("V", ["A"]), t("L", ["A"]), t("S", [])], after = [t("B", []), t("R", [], { retired: { event: "e" } }), t("V", [], { verified: true }), t("L", [], { tier: "L0" }), t("S", [])];
+  expect(unlockedByVerify(before, after).map((x) => x.thread)).toEqual(["B"]);
+  expect(unlockedByVerify(after, after)).toEqual([]);
+});
+
+// --- ratchet in the brief: recently verified threads that struck, from the log alone -----------------------------------------
+test("brief sums up verified threads whose rework breaker tripped, newest first, at most 5, within 14 days and BRIEF_BYTES", async () => {
+  const file = tempFile(), quiet = (args, extra = {}) => feed(file, args, { ...extra, exec: fakeRuntimes().exec });
+  const opts = (who) => ({ author: who, terminal: who === "lead" ? "t1" : "w1" });
+  const post = (id) => quiet(["post", "--repo", "app", "--title", "goal " + id, "--thread", id]);
+  const ev = (id, head) => quiet(["reply", id, "--kind", "evidence", "--role", "worker", "--cmd", "t", "--exit", "0", "--head", head, "done"], opts("w"));
+  const redo = (id) => quiet(["reply", id, "--kind", "reply", "--role", "lead", "redo"], opts("lead"));
+  const verify = (head) => quiet(["verify", "--repo", "app", "--head", head, "--cmd", "t", "--exit", "0"]);
+  // R: three rounds of evidence -> rework (the breaker trips), then a passing verify resets it and verifies the thread
+  await post("R");
+  for (let i = 0; i < 3; i++) { await ev("R", "a0a0a0a0a0"); expect((await redo("R")).code).toBe(0); }
+  await ev("R", "a0a0a0a0a0");
+  // N: two ACs, two heads, one clean verify each: normal iteration, no strike
+  await post("N");
+  await ev("N", "b1b1b1b1b1"); await ev("N", "b2b2b2b2b2");
+  await verify("b1b1b1b1b1"); await verify("b2b2b2b2b2"); await verify("a0a0a0a0a0");
+  const events = await readEvents(file), now = Date.now();
+  const view = briefView(events, reduceThreads(events), { now });
+  expect(view.ratchet.map((r) => [r.thread, r.reasons])).toEqual([["R", ["rework breaker tripped (>=3 rounds)"]]]);
+  expect(view.ratchet[0].cursor).toMatch(/^e\w+/);
+  const text = (await feed(file, ["brief"])).out;
+  expect(text).toContain("\nRATCHET 1: R(rework breaker tripped (>=3 rounds)) · loomr ratchet <T>\n");
+  expect(briefView(events, reduceThreads(events), { now: now + 15 * 864e5 }).ratchet).toEqual([]); // out of the window
+  expect(briefView(events, reduceThreads(events), { now, repo: "other" }).ratchet).toEqual([]);
+  // many strikes: the five newest, and the whole brief stays within its byte budget
+  const rows = (n, len) => Array.from({ length: n }, (_, i) => ({ thread: "T" + i, status: "BLOCKED:needs_input", repo: "app", cursor: "e" + "x".repeat(20), updated: new Date(now - i * 7200e3).toISOString(), title: "t".repeat(len) }));
+  const big = { repo: null, idle: rows(40, 10), blocked: rows(40, 80), live: rows(40, 80), ready: { count: 40, top: rows(5, 80) }, stale: { count: 40, top: rows(5, 80) },
+    ratchet: rows(5, 10).map((r) => ({ ...r, reasons: ["rework breaker tripped (>=3 rounds)", "2 dead ends", "3 lead rejections"] })) };
+  const out = formatBrief(big, now);
+  expect(Buffer.byteLength(out)).toBeLessThanOrEqual(BRIEF_BYTES);
+  expect(out).toMatch(/\nRATCHET 5: /);
+  for (let k = 7; k > 0; k--) {
+    await post("M" + k);
+    for (let i = 0; i < 3; i++) { await ev("M" + k, "c" + k + "c".repeat(9)); await redo("M" + k); }
+    await ev("M" + k, "c" + k + "c".repeat(9)); await verify("c" + k + "c".repeat(9));
+  }
+  const many = await readEvents(file);
+  expect(briefView(many, foldThreads(many), { now: Date.now() }).ratchet.map((r) => r.thread)).toEqual(["M1", "M2", "M3", "M4", "M5"]);
 });

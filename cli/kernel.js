@@ -1,22 +1,15 @@
 // The trusted computing base of autonomous delivery: the one place that decides whether a worker's branch may merge with no
 // human looking. verifyCandidate reads only git (main's contract included) and the thread's declared scope, never a worker's
 // claim, runs main's tests on the branch through the caller's confined runner, and returns a proof bound to one commit. Keep this file small, and keep it free of state, the feed and the network (bar the optional brake).
-import { CONTRACT_PATH, loadContract } from "./contract.js";
+import { CONTRACT_PATH, DOCS, coversPath, loadContract, matchesCritical } from "./contract.js";
 import { decide, decisionSettings, DEFAULT_TIMEOUT_MS } from "./decide.js";
 import { fitManifold, isTestFile, parseNumstat, scoreAnomaly } from "./manifold.js";
 import { spawnExec } from "./runtime.js";
 
-// A path pattern: "dir/" covers everything under it; "*" alone everything; inside a path * stays in one segment, ** crosses them.
-const globRe = (g) => new RegExp("^" + g.split(/(\*\*|\*)/).map((s) => (s === "**" ? ".*" : s === "*" ? "[^/]*" : s.replace(/[.+?^$\x7b}()|[\]\\]/g, "\\$&"))).join("") + "$", "s");
-const covers = (p, file) => p === "*" || p === file || (p.endsWith("/") && !p.includes("*") && file.startsWith(p)) || (p.includes("*") && globRe(p.endsWith("/") ? p + "**" : p).test(file));
-
 // --- Gate 1: policy ----------------------------------------------------------------------------------------------------
 // The critical patterns are the repo's own, from its contract, and always include the contract: a worker must never auto-merge
-// an edit to its own judge. A folder listed without its slash is covered whole, since a pattern that guards nothing is worse.
-export const criticalFiles = (files, critical) => files.filter((f) => [...critical, CONTRACT_PATH].some((p) => covers(p, f) || f.startsWith(p + "/")));
-// cli/policy.js's set. Not imported, because policy.js has a top-level await that the --bytecode binary cannot bundle;
-// tests/kernel.test.js holds the two equal.
-export const DOCS = [/^[^/]+\.md$/, /^docs\//, /^preview\.png$/];
+// an edit to its own judge. Patterns match as cli/contract.js's matchesCritical says, the one engine policy.js uses too.
+export const criticalFiles = (files, critical) => files.filter((f) => matchesCritical(f, [...critical, CONTRACT_PATH]));
 export function classifyPaths(files, critical) {
   if (criticalFiles(files, critical).length) return "critical";
   return files.length && files.every((f) => DOCS.some((re) => re.test(f))) ? "docs" : "standard";
@@ -40,7 +33,7 @@ export function parseOwns(thread) {
 }
 // Fails closed: with nothing owned (null or []), every changed file is a violation.
 export function checkOwns(changedFiles, owns) {
-  const violations = changedFiles.filter((f) => !(owns ?? []).some((o) => covers(cleanPath(o), f)));
+  const violations = changedFiles.filter((f) => !(owns ?? []).some((o) => coversPath(o, f)));
   return { ok: !violations.length, violations };
 }
 

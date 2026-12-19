@@ -6,15 +6,14 @@
 // change to critical; it never sees docs or critical changes, and every failure of it leaves the floor as it is.
 // CLI: bun cli/policy.js --base <ref> --head <ref> [--json], run in the repo. It diffs what head changed since it forked
 // from base (base itself when it is not a commit, such as the empty tree).
+import { CRITICAL, DOCS, matchesCritical } from "./contract.js";
 import { decide, decisionSettings, DEFAULT_TIMEOUT_MS } from "./decide.js";
 
 export const TIERS = ["docs", "standard", "critical"];
-export const DOCS = [/^[^/]+\.md$/, /^docs\//, /^preview\.png$/];
-export const CRITICAL = ["cli/guard.js", "cli/policy.js", "cli/kernel.js", "cli/contract.js", "cli/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", ".loomr/contract.json"];
 const MAX_INPUT = 16000;
 const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
-export const criticalFiles = (files) => files.filter((f) => CRITICAL.includes(f));
+export const criticalFiles = (files, patterns = CRITICAL) => files.filter((f) => matchesCritical(f, patterns));
 const isDocs = (f) => DOCS.some((re) => re.test(f));
 
 // Pure. An empty list is standard, never docs: an empty or merge-only diff must not buy the fast gate.
