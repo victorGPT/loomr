@@ -1,3 +1,3 @@
 [test]
-# Maps gpui-kit, gpui-base and herdr to the test stubs, so tests/loomr can import mods/loomr outside Herdr.
-preload = ["./tests/loomr/stub/bun-preload.mjs"]
+# tests/tmpdir.js scopes TMPDIR to the run. The stubs map gpui-kit, gpui-base and herdr, so tests/loomr can import mods/loomr outside Herdr.
+preload = ["./tests/tmpdir.js", "./tests/loomr/stub/bun-preload.mjs"]
