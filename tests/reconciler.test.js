@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { run, makeEvent, readEvents, foldThreads, tryLock } from "../cli/feed.js";
 import { spawnExec } from "../cli/runtime.js";
+import { strays } from "./strays.js";
 import { AUTO_DEFAULTS, autoSettings } from "../cli/config.js";
 import { parseContract } from "../cli/contract.js";
 import { SANDBOX_EXEC, detectSandbox, outboxRoot, readOutboxMeta, writeOutboxDraft } from "../cli/confine.js";
@@ -609,16 +610,23 @@ test("a sweep hands a ship to its own process, which outlives the serve that sta
   // As launchd ends serve: the process that sweeps leads its own group, and the whole group is killed while the ship runs.
   writeFileSync(join(r.dir, "scripts/harness.sh"), HARNESS.replace("\n", '\ntouch "$(dirname "$0")/../../started"; while [ ! -f "$(dirname "$0")/../../go" ]; do sleep 0.02; done\n'));
   const env = { ...r.env, PATH: stubHc(r.root) };
+  // cwd in the fixture: if this test dies before its own kill, tests/tmpdir.js still finds serve there; the ship runs in r.dir.
   const serve = Bun.spawn([process.execPath, "-e", 'const { runReconcileTick } = await import(process.env.MOD); await runReconcileTick({ file: process.env.FEED_FILE }); console.log("swept"); setInterval(() => {}, 1000);'],
-    { env: { ...env, MOD: join(import.meta.dir, "../cli/reconciler.js") }, detached: true, stdio: ["ignore", "pipe", "ignore"] });
+    { cwd: r.root, env: { ...env, MOD: join(import.meta.dir, "../cli/reconciler.js") }, detached: true, stdio: ["ignore", "pipe", "ignore"] });
   const until = async (done) => { for (let i = 0; i < 500 && !(await done()); i++) await Bun.sleep(20); expect(await done()).toBe(true); };
-  await until(() => existsSync(join(r.root, "started")));
-  process.kill(-serve.pid, "SIGKILL"); await serve.exited;
-  expect(await runReconcileTick({ file: r.file, env: r.env, exec: r.exec })).toEqual({ action: "sweep", steps: [{ repo: "app", action: "busy" }] });
-  writeFileSync(join(r.root, "go"), "");
-  await until(async () => (await r.kinds("A")).includes("auto_ship_ok"));
-  expect(r.ships()).toEqual(["ship --merge wt/a-a1"]);
-  expect((await r.thread("A")).verified).toBe(true);
+  try {
+    await until(() => existsSync(join(r.root, "started")));
+    process.kill(-serve.pid, "SIGKILL"); await serve.exited;
+    expect(await runReconcileTick({ file: r.file, env: r.env, exec: r.exec })).toEqual({ action: "sweep", steps: [{ repo: "app", action: "busy" }] });
+    writeFileSync(join(r.root, "go"), "");
+    await until(async () => (await r.kinds("A")).includes("auto_ship_ok"));
+    expect(r.ships()).toEqual(["ship --merge wt/a-a1"]);
+    expect((await r.thread("A")).verified).toBe(true);
+    await until(() => strays([r.root]).length === 0); // the handed-off ship exits by itself
+  } finally {
+    try { process.kill(-serve.pid, "SIGKILL"); } catch {} // ESRCH: already killed above
+    writeFileSync(join(r.root, "go"), ""); // a ship still waiting finishes instead of spinning
+  }
 }, 30000);
 
 test("the command a ship is handed to: bun with cli/feed.js from source, the binary alone once compiled", () => {
