@@ -28,17 +28,17 @@ Built on [Herdr](https://herdr.dev) ([herdr-core / hc](https://github.com/herdrd
 
 **Every Super Agent and Sub-Agent orchestrator lets Agents steer the pipeline. Loomr flips the world inside out: we never let an Agent control the pipeline — we bolt Agents *into* a deterministic pure-code steel-rail pipeline as swappable high-pressure pistons.**
 
-- **Extreme Purity (Agent is fuel; pure code is the rail):** Agents write code and emit facts inside isolated git worktrees; pure deterministic code owns the DAG, reconciler, verification kernel, and state machine. A model can hallucinate, compact, or stall without denting the pipeline.
+- **Extreme Purity (Agent is fuel; pure code is the rail):** Agents write code and emit facts inside isolated worktrees or OS-sandboxed private clones; pure deterministic code owns the DAG, the reconciler, the verification kernel, the state machine, and the one ledger bus every message rides. A model can hallucinate, compact, or stall without denting the pipeline.
 - **Extreme Universality (4 frontier coding CLIs on equal footing):** Zero vendor lock-in. **Claude Code, Codex, Antigravity (`agy`), and Pi** plug into the exact same rail — single-engine `L0` sprints or cross-engine `L1` races with Cancel-on-Win, unified under one quiet cockpit.
-- **Extreme Lightweight (Pure code, zero bloat):** No Docker stack, no database, no Redis, no message broker, no sprawling framework glue. The entire OS-grade control plane is **~5,750 lines of pure JS (`cli/*.js`)** plus one append-only JSONL ledger, a native desktop/mobile cockpit, and zero-residue uninstall.
+- **Extreme Lightweight (Pure code, zero bloat):** No Docker stack, no database, no Redis, no message broker, no sprawling framework glue. The entire OS-grade control plane is **~7,600 lines of pure JS (`cli/*.js`)** plus one append-only JSONL ledger, a native desktop/mobile cockpit, and zero-residue uninstall.
 
 | Dimension | Sub-Agent Orchestrator | Super Agent | **Loomr (Pure-Code Control Plane)** |
 | --- | --- | --- | --- |
-| **Who drives the pipeline** | A manager LLM routing sub-agents via prompts | One monolithic agent loop planning and executing in-band | **Pure deterministic code** — atomic DAG, stateless reconciler, and unified state machine; Agents run strictly as worktree pistons |
-| **Who certifies "Done"** | Agents self-report completion in prose or chat state | The same agent that wrote the code evaluates its own run | **Independent verification kernel (`cli/kernel.js`)** — 5 ordered deterministic gates + `HEAD`-bound cryptographic proof |
+| **Who drives the pipeline** | A manager LLM routing sub-agents via prompts | One monolithic agent loop planning and executing in-band | **Pure deterministic code** — atomic DAG, stateless reconciler, and unified state machine; Agents run strictly as sandboxed pistons |
+| **Who certifies "Done"** | Agents self-report completion in prose or chat state | The same agent that wrote the code evaluates its own run | **Independent verification kernel (`cli/kernel.js`)** — 5 ordered deterministic gates + `HEAD`-bound cryptographic proof, re-judged on latest `main` before ship |
 | **Engine lock-in** | Coupled to one agent SDK or single-vendor harness | Single vendor CLI and model ecosystem | **Zero lock-in, 4-engine parity** — Claude Code, Codex, Antigravity (`agy`), and Pi on equal footing, with `L0` sprints and `L1` races + Cancel-on-Win |
 | **Crash / compaction resilience** | Context compaction or a dropped manager stalls the run | Session crash or compaction loses in-flight plan trajectory | **Stateless ledger folding** — kill the daemon, reboot, or compact any agent; the reconciler resumes from append-only `feed-v2.jsonl` with zero state loss |
-| **Footprint & human surface** | Heavy framework glue, brokers/DBs, noisy transcripts | Single terminal or chat window per task | **~5,750 LOC pure JS, zero DB/Docker/Redis** — native Herdr desktop mod + mobile/web cockpit, Quiet Lead Chat, and zero-residue uninstall |
+| **Footprint & human surface** | Heavy framework glue, brokers/DBs, noisy transcripts | Single terminal or chat window per task | **~7,600 LOC pure JS, zero DB/Docker/Redis** — native Herdr desktop mod + mobile/web cockpit, Quiet Lead Chat, and zero-residue uninstall |
 
 ---
 
@@ -50,29 +50,32 @@ Zero drag. Zero doubt. Pure electric lift. You lean back, look out over the hori
 
 ## Methodology: The Pure Functional Control Plane
 
-Loomr splits autonomous software engineering along one electrifying seam: an **outer human-on-the-loop cockpit** where your mind stays free at 30,000 feet, and an **inner Pure Functional Control Plane** where deterministic code drives planning, multi-model racing, verification, caching, and delivery straight down to zero energy.
+Loomr splits autonomous software engineering along one electrifying seam: an **outer human-on-the-loop cockpit** where your mind stays free at 30,000 feet, and an **inner Pure Functional Control Plane** where deterministic code drives planning, multi-model racing, confinement, verification, caching, and delivery straight down to zero energy.
 
 ```
   +--------------------------------------------------------------------------+
   |                      HUMAN-ON-THE-LOOP COCKPIT                           |
   |   Quiet Lead Chat · One-Tap Andon Inbox · Per-Workspace Outline          |
+  |   Stop brake · Terminal keypad · Read-only Settings (Edit with Lead)     |
   |   Desktop (Herdr native mod) · Mobile & Web (Tailscale boundary)         |
   +---------------------------+--------------------------------^-------------+
-                              | intent / approval              | L2 & blocked
-                              v                                |
+                              | intent / approval              | high entropy only:
+                              v                                | L2, blocked, holds
   +------------------------------------------------+           |
-  |  SINGLE GENERALIST LEAD (loomr lead)           |           |
+  |  SINGLE GENERALIST LEAD (loomr lead --resume)  |           |
   |  4-Engine Parity (Claude / Codex / AGY / Pi)   |           |
-  |  Code-enforced edit guard · Stop Guard · brief |           |
+  |  Edit guard · 2-layer momentum Stop gate       |           |
+  |  Turn Input + [since last turn: ...] digest    |           |
   +-------------------+----------------------------+           |
                       | loomr apply (atomic DAG)               |
                       | or loomr post --auto --owns ...        |
                       v                                        |
   +--------------------------------------------------------------------------+
-  |         APPEND-ONLY EVENT LEDGER (~/loomr/.state/feed-v2.jsonl)          |
-  |     intent · dispatch · progress · evidence · dead-end · proof · verify  |
+  |     APPEND-ONLY LEDGER = THE ONE BUS (~/loomr/.state/feed-v2.jsonl)      |
+  |     intent · dispatch · progress · evidence · proof · verify · decision  |
+  |     reply/decision -> one notice to the live worker · 1-shot watchdog    |
   +-------------------+---------------------------------------^--------------+
-                      | fold fresh every 10 s (stateless)     | immutable facts
+                      | fold fresh every 10 s (stateless)     | outbox drafts
                       v                                       |
   +--------------------------------------------------------------------------+
   |    STATELESS RECONCILER (cli/reconciler.js) — E4 -> E3 -> E2 -> E1 -> E0 |
@@ -80,69 +83,78 @@ Loomr splits autonomous software engineering along one electrifying seam: an **o
   |  L0 Fast Path (1 model) --[dead-end/fail]--> L1 Cross-Engine Race        |
   |        |                                     + Cancel-on-Win             |
   |  L2 Human Boundary --> Inbox     |   Orthogonal Concurrency (disjoint)   |
+  |  Workers: private clones under sandbox-exec / bwrap, write-deny default  |
   +-------------------+---------------------------------------+--------------+
                       | candidate commit (E3)                 | proven (E2)
                       v                                       v
   +---------------------------------------+   +------------------------------+
-  |  MINIMAL TCB (cli/kernel.js, 214 LOC) |   |  CACHE, DELIVERY & MEMORY    |
-  |  Reads main's .loomr/contract.json    |   |  Merkle action cache         |
-  |  1. 3-Tier Policy (9 critical files)  |   |  Serial contract.deliver     |
-  |  2. Fail-Closed OWNS boundaries       |   |  Clean worktree retirement   |
-  |  3. Goodhart V2 test invariants       |   |  Circuit breaker & auto_hold |
-  |  4. 5D Health Manifold + Purity Seal  |   |  Tabu List + Auto-Ratchet    |
-  |  5. Optional monotonic semantic brake |   +------------------------------+
-  +---------------------------------------+
+  |  MINIMAL TCB (cli/kernel.js, 243 LOC) |   |  SHIP, CACHE & MEMORY        |
+  |  Reads main's .loomr/contract.json    |   |  Re-judge on latest main     |
+  |  1. 3-Tier Policy (10 critical files) |   |  1-shot bounce to live worker|
+  |  2. Fail-Closed OWNS boundaries       |   |  Merkle action cache         |
+  |  3. Goodhart V2 + main's own tests    |   |  Serial contract.deliver     |
+  |  4. 5D Health Manifold + Purity Seal  |   |  Circuit breaker & auto_hold |
+  |  5. Optional monotonic semantic brake |   |  Tabu List + Auto-Ratchet    |
+  +---------------------------------------+   +------------------------------+
 ```
 
-Everything code can enforce is welded directly into the compiled binary, the hooks, and the test suite; two surgical skills ([`skills/lead`](skills/lead/SKILL.md) and [`skills/loomr`](skills/loomr/SKILL.md)) shape everything above it.
+Everything code can enforce is welded directly into the compiled binary, the hooks, the OS sandbox, and the test suite; two surgical skills ([`skills/lead`](skills/lead/SKILL.md) and [`skills/loomr`](skills/loomr/SKILL.md)) shape everything above it.
 
-### 1. Code as SSOT & Append-Only Ledger
+### 1. One Ledger, One Bus & the Idle Watchdog
 
 When reality folds from an immutable log through pure functions, ambiguity evaporates. Agents emit raw code and facts; **code alone** derives every thread state, energy level, and verdict from one append-only JSONL ledger (`~/loomr/.state/feed-v2.jsonl`, `flock`-serialized, with payloads over 1 KB content-addressed in `blobs/<sha256>`).
 
-- **One Sovereign Lead, Isolated Worktrees:** Every repo runs **one generalist Lead** (`loomr lead`) that frames starting state, machine-checkable acceptance, and disjoint `OWNS` scopes; workers fly at full throttle inside isolated git worktrees so parallel branches never collide.
+- **One Sovereign Lead, Isolated Workers:** Every repo runs **one generalist Lead** (`loomr lead`) that frames starting state, machine-checkable acceptance, and disjoint `OWNS` scopes; workers fly at full throttle in their own git worktrees or sandboxed private clones, so parallel branches never collide. A crashed or closed Lead comes back with `loomr lead --resume [<session-id>]`, guard re-armed.
+- **The Ledger Is the Only Bus:** A Lead's or human's `reply` / `decision` is written to the ledger first; `loomr reply` alone then hands the thread's live worker exactly one notice naming the event (`loomr body <id>`). No raw keystrokes beside the ledger, no double delivery. A human answer no live worker can take interrupts the repo's Lead at once, so an approval never deadlocks on a dead worker.
+- **1-Shot Idle Watchdog:** Every delivery to a live worker arms a watchdog that `loomr serve` folds against the worker's status, the ledger, and its `HEAD`. A worker event or a commit disarms it; a silent stop is kicked exactly once; a second silent stop, an error, or a vanished terminal escalates to the Lead.
 - **`HEAD`-Bound Cryptographic Proofs:** Workers submit `evidence` naming `{cmd, exit, head}` (a commit SHA for code, or SHA-256 for files). A thread reaches `VERIFIED` **only** when a passing `loomr verify` attests to that exact `head` — change one byte and the old proof vanishes.
 - **Progressive Disclosure:** Live session noise stays inside the terminal; structured truth streams out of the ledger at the exact altitude you need (`L0 brief` → `L1 show --since <cursor>` → `L2 body <event_id>`).
 
-### 2. Stateless Reconciler & Completion Gravity
+### 2. Stateless Reconciler, Delta Digest & Momentum Guard
 
 Approve a multi-step plan and feel **Completion Gravity**: every autonomous goal falls along a deterministic potential-energy gradient computed straight from the ledger — **`E4` Open → `E3` Candidate → `E2` Proven → `E1` Delivered → `E0` Verified** — until final verification turns green and downstream `--needs` goals unlock.
 
-- **Atomic DAGs & Activation Energy Inversion:** [`loomr apply`](cli/apply.js) stamps an entire multi-step plan into the ledger in one indivisible append (validating keys, `owns`, and acyclicity before a byte hits disk). [`loomr guard stop`](cli/guard.js) inverts activation energy: gliding through approved goals costs zero friction, while stopping requires a genuine human decision routed straight to Inbox.
+- **Atomic DAGs:** [`loomr apply`](cli/apply.js) stamps an entire multi-step plan into the ledger in one indivisible append (validating keys, `owns`, and acyclicity before a byte hits disk).
 - **Stateless Level-Triggered Loop ([`cli/reconciler.js`](cli/reconciler.js)):** Ticked every 10 seconds by `loomr serve` (or manually via `loomr auto tick`), every pass folds `feed-v2.jsonl` fresh from disk and takes at most one monotonic step toward `E0`. Kill the daemon or reboot mid-flight — zero state lives in memory, so nothing can be lost.
 - **Tiered Execution & Cross-Engine Racing:**
-  - **`L0` Fast Path:** One model sprints in an isolated worktree and merges automatically once kernel-proven. On a `--dead-end`, crash, or gate rejection, it auto-elevates into **`L1`**.
-  - **`L1` Portfolio Race + Cancel-on-Win:** Diverse engines race in parallel worktrees (`claude:opus` + `agy` by default). Partial provider failures degrade gracefully; the millisecond one branch locks in a kernel `proof`, siblings cancel immediately.
+  - **`L0` Fast Path:** One model sprints in a sandboxed private clone and merges automatically once kernel-proven. On a `--dead-end`, crash, or gate rejection, it auto-elevates into **`L1`**.
+  - **`L1` Portfolio Race + Cancel-on-Win:** Diverse engines race in parallel clones (`claude:opus` + `agy` by default). Partial provider failures degrade gracefully; the millisecond one branch locks in a kernel `proof`, siblings cancel immediately.
   - **`L2` Human Boundary:** Irreversible calls (deploys, public pushes, taste rulings) never auto-launch. They park cleanly in Inbox, gating *only* themselves and their `--needs` dependents.
 - **Orthogonal Concurrency & Safety Brakes:** Proven branches with mathematically disjoint dependency closures batch as commuting proofs instead of falsely serializing (`orthogonalBatch`). Any non-L2 `BLOCKED` thread pulls the repo-wide Andon cord; two consecutive delivery or probe failures trip the **Circuit Breaker**, while exhausted goals rest intact in `auto_hold`.
+- **Delta Digest Piggyback, Entropy-Gated Interrupts:** State sync is decoupled from interrupts. Routine completions — an autonomous ship, a passing `verify`, a thread retired elsewhere, evidence the reconciler proves — wake the Lead **zero** times: they ride as one compact `[since last turn: ...]` line (≤ 400 B) ahead of the next Turn Input, behind a per-Lead monotonic cursor, so the `--append-system-prompt` prefix stays byte-stable and cache-warm. High-entropy events (`BLOCKED`, holds, failures, human answers) interrupt at once.
+- **2-Layer Momentum Stop Gate ([`loomr guard stop`](cli/guard.js)):** Gliding through approved goals costs zero friction; stopping has to be earned. **L1** reads only the ledger and blocks a Lead's stop while worker evidence on its repo has no verify, answer, or blocked card. **L2** runs only on a turn that moved repo state and asks the decision model whether the Lead is parking work on a human, failing open when it is off or slow. A **1-shot circuit breaker** never blocks twice at the same ledger cursor, and an armed AGY Lead's `ask_question` picker is refused in favor of the native Loomr Inbox.
 
-### 3. Minimal TCB Verification Kernel
+### 3. OS Sandbox, Private Clones & the Minimal TCB Kernel
 
-[`cli/kernel.js`](cli/kernel.js) is a **214-line, zero-dependency** Trusted Computing Base reading strictly from git and declared scope — zero prose trust. Every candidate branch clears **five ordered gates** before signing a `proof`:
+Autonomous workers share no `.git` and never write the ledger. [`cli/confine.js`](cli/confine.js) runs each attempt in its own `--no-hardlinks` private clone under the OS kernel sandbox — `sandbox-exec` on macOS (about 5 ms of one-time startup), `bwrap` on Linux — with every write denied except its clone, its tmp dir, and its own outbox; secrets stay unreadable and the cockpit port stays closed. Replies leave as drafts in a **single-writer outbox**, and the reconciler posts them under the attempt's trusted identity, whatever a draft claims. A host without a sandbox fails closed (`LOOMR_NO_SANDBOX=1` opts out).
 
-1. **3-Tier Policy as Code ([`cli/policy.js`](cli/policy.js)):** Evaluated strictly against `main` before merge so no branch can downgrade its own tier:
+[`cli/kernel.js`](cli/kernel.js) is a **243-line, zero-dependency** Trusted Computing Base reading strictly from git and declared scope — zero prose trust. Every candidate branch clears **five ordered gates** before signing a `proof`:
+
+1. **3-Tier Policy as Code ([`cli/policy.js`](cli/policy.js)):** Evaluated strictly against `main` before merge so no branch can downgrade its own tier. The **10-file critical TCB** is read from `.loomr/contract.json`:
 
 | Tier | Matched Paths (in Loomr) | Gate |
 | --- | --- | --- |
 | **`docs`** | Root `*.md`, `docs/`, `preview.png` | Fast gate (`tests/public-surface.test.js`) |
 | **`standard`** | Everything else | Full `check` |
-| **`critical`** | `cli/guard.js`, `cli/policy.js`, `cli/kernel.js`, `cli/contract.js`, `cli/manifold.js`, `cli/cache.js`, `scripts/harness.sh`, `install.sh`, `.loomr/contract.json` | Full `check` + human sign-off (`--ack-critical`); **hard-refused for autonomous merge** |
+| **`critical`** | `cli/guard.js`, `cli/policy.js`, `cli/kernel.js`, `cli/contract.js`, `cli/manifold.js`, `cli/cache.js`, `cli/confine.js`, `scripts/harness.sh`, `install.sh`, `.loomr/contract.json` | Full `check` + human sign-off (`--ack-critical`); **hard-refused for autonomous merge** |
 
 2. **Fail-Closed `OWNS` Boundaries:** Every modified path must stay within declared `OWNS`; missing or empty `OWNS` refuses every path on sight.
-3. **Goodhart V2 Test Invariants:** Strips comments and string literals across test diffs to reject skipped tests, empty stubs, tautology assertions, commented-out assertions, net test drops, unreplaced test deletions, and silent assertion erosion.
+3. **Goodhart V2 Test Invariants:** Strips comments and string literals across test diffs to reject skipped tests, empty stubs, tautology assertions, commented-out assertions, net test drops, unreplaced test deletions, and silent assertion erosion. Then it runs **`main`'s own version** of every changed test (and every suite using a changed helper) against the branch's code in a clean, confined overlay clone — a branch cannot disarm the tests that judge it.
 4. **5D Health Manifold & Static Purity Seal ([`cli/manifold.js`](cli/manifold.js) + [`tests/purity.test.js`](tests/purity.test.js)):** **57 lines. Zero imports. Zero I/O. ~0.1 µs.** Projects each branch onto three historical MAD axes (3.5-sigma statistical gate over files touched, log-scale line delta, and directories spanned) plus two baseline-free structural guards (untested production bulk and massive rewrites) — permanently sealed against I/O and impure globals by a recursive static import-closure purity proof.
 5. **Optional Monotonic Semantic Brake ([`cli/decide.js`](cli/decide.js)):** Off by default. When enabled, runs strictly last and strictly one-way — it can escalate or hold, never downgrade a tier or override a deterministic rejection.
 
-**Merkle Action Caching & Clean Delivery ([`cli/cache.js`](cli/cache.js)):** SHA-256 git closure digests let unchanged verification closures resolve straight from content-addressed receipts without sacrificing rigor. Proven branches pass a spotless-worktree `contract.check`, merge serially into `main` via `contract.deliver` (never auto-pushing), and retire cleanly once backed up.
+**Re-Judge Before Ship & Human-Only Approval:** A proof is one line in a log, and `main` moves. So every ship judges the branch again on top of `main` as it is now (rebase, kernel gates, contract check) and ships only a verdict that matches the proof. A fixable gate (policy, `OWNS`, Goodhart, manifold, check, rebase) bounces **once** to the still-live worker with the reason and the check's tail. Only a human reply settles an `awaiting_approval` card: a refusal (`"Not now"`, deny, reject) closes it approving nothing, and a goal that asked ships only the exact head the human approved.
+
+**Merkle Action Caching & Clean Delivery ([`cli/cache.js`](cli/cache.js)):** SHA-256 git closure digests let unchanged verification closures resolve straight from content-addressed receipts without sacrificing rigor. Proven branches pass a spotless `contract.check`, merge serially into `main` via `contract.deliver` (never auto-pushing), and retire cleanly once backed up.
 
 ### 4. Universal Repo Contract & Compounding Memory
 
-Any repository plugs straight into Loomr through **4 declarative slots** in `.loomr/contract.json` (`loomr init` auto-detects Bun/Node, Python, Rust, Go, Make, or custom harnesses). [`cli/contract.js`](cli/contract.js) reads the contract strictly from `main` — never from candidate branches — and unconditionally locks `.loomr/contract.json` itself inside `critical`:
+Any repository plugs straight into Loomr through **4 declarative slots** in `.loomr/contract.json` (`loomr init` auto-detects Bun/Node, Python, Rust, Go, Make, or custom harnesses). [`cli/contract.js`](cli/contract.js) reads the contract strictly from `main` — never from candidate branches — and unconditionally locks `.loomr/contract.json` itself inside `critical`. Loomr's own:
 
 ```json
 {
   "version": 1,
-  "critical": ["cli/guard.js", "cli/policy.js", "cli/kernel.js", "cli/contract.js", "cli/manifold.js", "cli/cache.js", "scripts/harness.sh", "install.sh", ".loomr/contract.json"],
+  "critical": ["cli/guard.js", "cli/policy.js", "cli/kernel.js", "cli/contract.js", "cli/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", ".loomr/contract.json"],
   "check": "./scripts/harness.sh check",
   "deliver": "./scripts/harness.sh ship --merge \"$LOOMR_BRANCH\" --retire",
   "probe": null
@@ -152,11 +164,13 @@ Any repository plugs straight into Loomr through **4 declarative slots** in `.lo
 - **Golden Path & Drift Discipline:** Acceptance (`check`, read-only) and release (`ship`, `main`-only) live as versioned code beside what they prove. On drift, **Drift & Stop-the-line** fixes contract and regression test together in one commit; **Contract Ratcheting** only tightens; **Contract Pruning** drops obsolete rules only alongside their tests in one commit.
 - **Tabu List & Auto-Ratchet ([`cli/ratchet.js`](cli/ratchet.js)):** Dead ends stamped via `--dead-end` are pinned on the thread and handed to subsequent workers so retries never hit the same wall twice. A 2-round verification breaker stops blind retries, and every passing `verify` triggers an **Auto-Ratchet** 2-strike detector (struggling threads or chronic hotspot files) that compiles lessons into red-before-green regression tests — never prose warnings.
 
-### 5. Quiet Human-on-the-Loop Cockpit
+### 5. Quiet Cockpit & Agent-Native Config
 
 One pure state model ([`mods/spec01-panel/panel.js`](mods/spec01-panel/panel.js)) powers both the **native Herdr desktop mod** and the **mobile/web workbench** (`loomr serve`, reachable across devices over Tailscale with zero login ceremony — your tailnet is the boundary and foreign-`Origin` writes get `403`):
 
-- **Quiet Lead Chat & One-Tap Andon Inbox:** Routine worker chatter and quiet tool calls collapse into clean expandable summaries so your 1:1 thread with the Lead stays pure signal, while real decisions and `L2` gates surface as crisp one-tap cards.
+- **Quiet Lead Chat & One-Tap Andon Inbox:** Routine worker chatter and quiet tool calls collapse into clean expandable summaries, and the Delta Digest folds into one muted line, so your 1:1 thread with the Lead stays pure signal. Real decisions and `L2` gates surface as crisp one-tap cards; a verified thread never asks again, and **Dismiss** closes an obsolete card for good, approving nothing and waking nobody.
+- **Clean Brakes, Thumb-Sized Terminal:** **Stop** halts a working Lead through `hc interrupt`, and a message a Stop dropped is sent again once. The **Terminal** sheet carries a touch keypad that drives TUI prompts from your phone through `hc keys`.
+- **Agent-Native Config:** Settings is a zero-input, read-only Markdown view of your config. **Edit with Lead** hands the change to the Lead in plain words: it reads every rule from `loomr config --schema` and writes through `loomr config apply`, which lands all of it or nothing. Named worker profiles (`--worker <profile>`) and multi-provider decision models live in the same file.
 - **Per-Workspace Outline (`outlines/<repo>.md`):** Capture stray ideas beside the ledger with lazy clarification, WIP-gated idle pull, and code-owned strikethrough once delivered.
 - **4-Engine First-Class Parity:** **Claude Code (`claude`), Codex (`codex`), Antigravity (`agy`), and Pi (`pi`)** all run natively as Lead or Worker, backed by code-enforced edit guards (`cli/guard.js`).
 
@@ -278,24 +292,29 @@ With no config file, Loomr picks the first installed CLI on `PATH`. Pin engines 
 { "lead": { "agent": "agy" }, "worker": { "agent": "agy" } }
 ```
 
-**Mixed: AGY leads, Claude Code works — with autonomous `auto` portfolio (`L0` / `L1` / `wip`)**
+**Mixed: AGY leads, Claude Code works — with named worker profiles and an autonomous `auto` portfolio (`L0` / `L1` / `wip`)**
 
 ```json
 {
-  "lead":   { "agent": "agy" },
-  "worker": { "agent": "claude", "model": "opus" },
-  "auto":   { "wip": 2, "l0": ["claude:opus"], "l1": ["claude:opus", "agy"] }
+  "lead":    { "agent": "agy" },
+  "worker":  { "agent": "claude", "model": "opus" },
+  "workers": [{ "name": "docs", "agent": "claude", "model": "sonnet", "when": "docs and small fixes" }, { "name": "deep", "agent": "codex" }],
+  "auto":    { "wip": 2, "l0": ["claude:opus"], "l1": ["claude:opus", "agy"] }
 }
 ```
 
 ```sh
 loomr config                          # inspect active settings and their sources
 loomr config set worker.agent codex   # flip one key without editing JSON
+loomr config --schema                 # every section, field, rule, and live model, written from the checks themselves
+loomr config apply --file new.json    # validate and write whole sections, all or nothing
 ```
 
+- `post|dispatch --launch --worker <profile>` takes a profile's agent, model, and effort from `workers`; its own flags still win.
 - `model` is optional except for `claude` workers (and `claude` slots in `auto.l0` / `auto.l1`).
 - Precedence is strict top-down: CLI flags → `LOOMR_*` env vars → `~/.config/loomr/config.json` → `PATH`. Models stay bound to their engine and cross-vendor mismatches fail before launch; **Pi** routes across all vendors.
-- Set `decision.provider` (off by default) to enable Gate 5's optional one-way semantic brake.
+- Set `decision.provider` (off by default: `gemini-decision-2`, `jev`, `jev-omni`, or any `custom` endpoint) to enable Gate 5's one-way semantic brake, the Stop gate's L2 check, and light/heavy model routing for `--launch`.
+- Or skip the JSON: open **Settings → Edit with Lead** and say what you want.
 
 ---
 
@@ -304,19 +323,20 @@ loomr config set worker.agent codex   # flip one key without editing JSON
 | Command | What it does |
 | --- | --- |
 | `loomr init` | Detect stack and generate `.loomr/contract.json` |
-| `loomr lead [--agent claude\|codex\|agy\|pi] [--model <m>]` | Boot the repo's single guarded Lead (`--force` for handoff) |
+| `loomr lead [--agent claude\|codex\|agy\|pi] [--model <m>] [--resume [<id>]]` | Boot the repo's single guarded Lead (`--force` for handoff), or revive its last session with guard armed |
 | `loomr ls [--repo <r>] [--filter blocked\|live\|all]` | List threads with blocked items pinned first |
 | `loomr show <T> [--since <id>] [--full]` | Inspect derived status, dead ends, and event chain (`loomr body <id>` for >1 KB) |
-| `loomr post --repo <r> --title "..." --launch --model <m>` | Open a thread and launch a worker in an isolated git worktree |
+| `loomr post --repo <r> --title "..." --launch [--worker <profile>\|--model <m>]` | Open a thread and launch a worker in an isolated git worktree |
 | `loomr post --repo <r> --title "..." --auto --tier L0\|L1\|L2 --owns <p>` | Hand a goal to the autonomous reconciler (`L0`/`L1` require `--owns`) |
 | `loomr apply [<file>\|-] [--dry-run]` | Atomically post an approved multi-step JSON plan as an autonomous DAG |
 | `loomr reply <T> --kind evidence\|blocked\|decision\|progress` | File proof, raise an Inbox decision card, or record a `--dead-end` |
-| `loomr verify --repo <r> --head <sha> --cmd "..." --exit 0 --retire` | Attest a commit, run Auto-Ratchet, and reclaim terminals/worktrees |
+| `loomr verify --thread <T> --cmd "..." --exit 0 --retire` | Attest the thread's evidence head (or `--repo <r> --head <sha>`), run Auto-Ratchet, and reclaim terminals/worktrees |
 | `loomr retire [<T>\|--all] [--dry-run]` | Reclaim terminals and worktrees of verified or retired threads |
 | `loomr ratchet <T>` | Run the 2-strike pitfall detector and print a red-before-green regression brief |
 | `loomr auto status\|tick` · `auto hold\|resume <T>` · `auto pause\|unpause` | Inspect or advance the reconciler, park a goal, or pause/unpause a repo |
 | `loomr outline [read]` · `outline add <text> [--queue]` | Read or append to `outlines/<repo>.md` |
-| `loomr withdraw <T> [<reason>]` | Permanently retire a thread without rewriting history |
+| `loomr withdraw <T>` · `supersede <T> --by <T2>` · `prune [--dry-run]` | Permanently retire threads without rewriting history; their terminals and worktrees are reclaimed with them |
+| `loomr config [--schema]` · `config apply` · `config set <key> <v>` | Inspect, explain, or write the agent, model, profile, and decision config |
 | `loomr serve [--host 127.0.0.1] [--port 4200]` | Serve the web/mobile cockpit, outline idle pull, and 10 s reconciler loop |
 
 Run a full manual round trip from your shell:
@@ -324,7 +344,7 @@ Run a full manual round trip from your shell:
 ```sh
 loomr post --repo your-repo --title "Fix login redirect" --body "Done when bun test passes" --launch --model opus
 loomr ls && loomr show <T>
-loomr verify --repo your-repo --head <sha> --cmd "bun test" --exit 0 --retire
+loomr verify --thread <T> --cmd "bun test" --exit 0 --retire
 ```
 
 Run `loomr --help` for the full reference of commands, flags, and environment variables.
@@ -357,6 +377,7 @@ It removes **only** what Loomr installed — symlinks into a Loomr checkout, `lo
 - **[@javsolgar](https://x.com/javsolgar/status/2133109881901130228)** — the idea of controlled autonomous routing and decision-model delegation.
 - **[@syeerzy](https://x.com/syeerzy/status/2133493494303916538)** — pure functional control-plane ideas: the 5D health manifold, Merkle action caching, and orthogonal concurrency.
 - **[@teach\_fireworks](https://x.com/teach_fireworks/status/2133505979832779212)** — the idea of HITL Versioned Approval, binding human sign-offs to immutable snapshots.
+- **[@huangruiteng](https://x.com/huangruiteng/status/2133913552016851294)** — the agent-first, non-interrupting inbox: keeping the human on the loop, decoupled from every agent's turn.
 
 ---
 
