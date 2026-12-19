@@ -2,7 +2,7 @@
 // next Turn Input that reaches it anyway (a human's chat send, a high-entropy notice), and its cursor moves only after that send
 // succeeded. Real reconciler ticks over a real git repo with a fake hc, as tests/reconciler.test.js does it.
 import { test, expect, afterEach } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { run, readEvents } from "../cli/feed.js";
@@ -109,10 +109,10 @@ test("B1..B3 routine ships send nothing to the Lead; the next human send carries
   for (const p of [before, undelivered, after]) expect(JSON.stringify(p)).not.toContain("since last turn");
 }, 60_000);
 
-test("a failed send leaves lead-cursors.json byte-for-byte unchanged; the retry delivers the digest once, the turn after has none", async () => {
+test("a failed send leaves the lead's cursor file byte-for-byte unchanged; the retry delivers the digest once, the turn after has none", async () => {
   const r = rig(), send = r.api();
   await send("start");
-  const path = cursorPath(r.file), committed = readFileSync(path, "utf8"), mtime = statSync(path).mtimeMs;
+  const path = cursorPath(r.file, leadKey("app", "lead1")), committed = readFileSync(path, "utf8"), mtime = statSync(path).mtimeMs;
   await r.cli(["post", "--repo", "app", "--title", "manual", "--thread", "M1"]);
   await r.cli(["reply", "M1", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abcdef1234", "--summary", "green", "done"], { FEED_AUTHOR: "w", FEED_TERMINAL: "w9", LOOM_NO_NOTIFY: "1" });
   await r.cli(["verify", "--repo", "app", "--head", "abcdef1234", "--cmd", "bun test", "--exit", "0"], { FEED_TERMINAL: "ci" });
@@ -142,10 +142,10 @@ test("a failed interrupt keeps the cursor too: the queued notice and its digest 
   await r.cli(["verify", "--repo", "app", "--head", "d1d1d1d1d1", "--cmd", "bun test", "--exit", "0"], { FEED_TERMINAL: "ci" });
   await r.cli(["post", "--repo", "app", "--title", "ask", "--thread", "Q1"]);
   expect(await r.cli(["reply", "Q1", "--kind", "blocked", "--blocked-kind", "needs_input", "A or B?"], { FEED_AUTHOR: "w", FEED_TERMINAL: "w7" })).toContain("queued lead1");
-  const before = readFileSync(cursorPath(r.file), "utf8");
+  const before = readFileSync(cursorPath(r.file, leadKey("app", "lead1")), "utf8");
   r.hc.live.get("lead1").status = "idle"; r.hc.sent.length = 0; r.hc.fail = true;
   expect(await flushNotifyQueue({ file: r.file, exec: r.exec })).toEqual({ sent: 0, dropped: 0, pending: 1 });
-  expect(readFileSync(cursorPath(r.file), "utf8")).toBe(before);
+  expect(readFileSync(cursorPath(r.file, leadKey("app", "lead1")), "utf8")).toBe(before);
   r.hc.fail = false;
   expect(await flushNotifyQueue({ file: r.file, exec: r.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(r.toLead()).toEqual([["lead1", "[since last turn: D1 verified d1d1d1d]\n<loomr> Q1 BLOCKED:needs_input (A or B?) · loomr show Q1"]]);
@@ -206,7 +206,7 @@ test("formatDigest: empty is \"\"; past maxBytes the first three stay and the re
   for (const n of [10, 40, 400]) expect(Buffer.byteLength(formatDigest(items, n))).toBeLessThanOrEqual(n);
 });
 
-test("lead cursors: per (repo, terminal), monotonic, written whole (temp + rename), first digest starts at the tail", async () => {
+test("lead cursors: one file per (repo, terminal), monotonic, written whole (temp + rename), first digest starts at the tail", async () => {
   const dir = mkdtempSync(join(tmpdir(), "cursor-")), file = join(dir, "feed-v2.jsonl");
   await run(["post", "--repo", "app", "--title", "x", "--thread", "X"], { env: { FEED_FILE: file, FEED_AUTHOR: "l" }, stdin: () => "" });
   await run(["verify", "--repo", "app", "--head", "9999999aaa", "--cmd", "c", "--exit", "0"], { env: { FEED_FILE: file, FEED_AUTHOR: "l" }, stdin: () => "" });
@@ -217,7 +217,8 @@ test("lead cursors: per (repo, terminal), monotonic, written whole (temp + renam
   expect(commitLeadCursor(file, leadKey("app", "t1"), { id: "older", n: 1 })).toBe(false);
   expect(commitLeadCursor(file, leadKey("app", "t1"), { id: "e-new", n: 3 })).toBe(true);
   expect(commitLeadCursor(file, leadKey("other", "t1"), { id: "o", n: 1 })).toBe(true);
-  expect(Object.keys(JSON.parse(readFileSync(cursorPath(file), "utf8"))).sort()).toEqual(["app@t1", "other@t1"]);
-  expect(readFileSync(cursorPath(file), "utf8")).toEndWith("\n");
-  expect((await Array.fromAsync(new Bun.Glob("*.tmp").scan(dir))).length).toBe(0);
+  expect(readdirSync(cursorPath(file)).sort()).toEqual(["app%40t1.json", "other%40t1.json"]);
+  expect(JSON.parse(readFileSync(cursorPath(file, "app@t1"), "utf8"))).toMatchObject({ id: "e-new", n: 3 });
+  expect(readFileSync(cursorPath(file, "other@t1"), "utf8")).toEndWith("\n");
+  expect((await Array.fromAsync(new Bun.Glob("**/*.{tmp,claim}").scan(dir))).length).toBe(0);
 });

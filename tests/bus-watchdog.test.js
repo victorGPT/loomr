@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { run, readEvents } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 import { spawnExec } from "../cli/runtime.js";
-import { armWatchdog, evaluateWatchdog, flushNotifyQueue, kickText, queuePath, readArms, tickWorkerWatchdog, watchdogPath, workerNotice, WATCHDOG_GRACE_MS } from "../cli/notify-queue.js";
+import { armWatchdog, evaluateWatchdog, flushNotifyQueue, kickText, queuePath, readArms, tickWorkerWatchdog, watchdogPath, workerNotice, KICK_TRIES, WATCHDOG_GRACE_MS } from "../cli/notify-queue.js";
 
 // Plan D: the ledger is the one bus from a Lead or a human to a worker, and a 1-shot watchdog catches a worker that stops
 // on a delivery with nothing to show.
@@ -222,7 +222,8 @@ test("a delivery arms the watchdog with its event, the worker's turn and its wor
   expect(typeof arm.sentAt).toBe("number");
   const r2 = await s.human(["reply", "T", "--kind", "reply", "--role", "human", "second"]);
   expect(readArms(s.file).map((a) => a.eventId)).toEqual([idOf(r2.out)]);
-  expect(readdirSync(dirname(s.file)).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+  for (const d of [dirname(s.file), watchdogPath(s.file)]) expect(readdirSync(d).filter((f) => /\.(tmp|claim)$/.test(f))).toEqual([]);
+  expect(readdirSync(watchdogPath(s.file))).toEqual(["w1.json"]); // one file per worker terminal
   expect(t.assignee.terminal).toBe("w1");
 });
 
@@ -270,7 +271,7 @@ test("tick HEALTHY_DISARM: a worker event after the arm, or a new commit, remove
   await w.as("w1", { LOOM_NO_NOTIFY: "1" })(["reply", "T", "--kind", "progress", "on it"]);
   expect((await w.tick(4_000)).disarmed).toEqual(["T"]);
   expect(readArms(w.file)).toEqual([]);
-  expect(existsSync(watchdogPath(w.file))).toBe(false);
+  expect(readdirSync(watchdogPath(w.file))).toEqual([]); // nothing left behind: no arm, no temp or claimed file
   const c = await armed();
   c.hc.terms.w1 = { status: "done", turn: 4 };
   c.hc.heads["/wt/T"] = "bbb222";
@@ -306,14 +307,33 @@ test("tick KICK_ONCE -> ESCALATE: the 4 s silent stall is kicked exactly once; t
   expect(w.hc.sends()).toEqual([["t1", `<loomr> T watchdog: worker w1 stopped again after a kick, with no progress/evidence after ${w.eventId} · loomr show T`]]);
 });
 
-test("tick: a kick that fails to send keeps the arm at kicks 0 and is tried again", async () => {
+test("tick: a kick that fails to send keeps the arm at kicks 0, counts the attempt and is tried again", async () => {
   const w = await armed();
   w.hc.terms.w1 = { status: "done", turn: 4 };
   w.hc.failSend.add("w1");
   expect((await w.tick(4_000)).kicked).toEqual([]);
-  expect(readArms(w.file)).toEqual([w.arm]);
+  expect(readArms(w.file)).toEqual([{ ...w.arm, kickAttempts: 1 }]);
   w.hc.failSend.clear();
   expect((await w.tick(5_000)).kicked).toEqual(["T"]);
+  expect(readArms(w.file)).toEqual([{ ...w.arm, kicks: 1, kickAttempts: 1, turnAtSend: 4, sentAt: w.arm.sentAt + 5_000 }]);
+});
+
+test("N-f: a worker no kick reaches escalates to the Lead after KICK_TRIES failed sends, once, instead of being retried forever", async () => {
+  expect(KICK_TRIES).toBe(2);
+  expect(evaluateWatchdog(arm0({ kickAttempts: 1 }), { term: { status: "done", turn: 4 }, now: at(4_000) })).toBe("KICK_ONCE");
+  expect(evaluateWatchdog(arm0({ kickAttempts: 2 }), { term: { status: "done", turn: 4 }, now: at(4_000) })).toBe("ESCALATE");
+  expect(evaluateWatchdog(arm0({ kickAttempts: 2 }), { term: { status: "working", turn: 4 }, now: at(4_000) })).toBe("WAIT"); // busy again: no stall
+  const w = await armed();
+  w.hc.terms.w1 = { status: "done", turn: 4 };
+  w.hc.failSend.add("w1");
+  const ticks = [];
+  for (let i = 0; i < 200; i++) ticks.push(await w.tick(4_000 + i * 20_000)); // the audit's 200 ticks, 67 minutes
+  const kicks = w.hc.sends().filter(([to]) => to === "w1"), escalated = ticks.flatMap((r) => r.escalated);
+  expect([kicks.length, escalated]).toEqual([KICK_TRIES, ["T"]]);
+  expect(readArms(w.file)).toEqual([]);
+  expect(queued(w.file)).toEqual([expect.objectContaining({ to: "t1", thread: "T", role: "lead", kind: "hold", text: `watchdog: worker w1 could not be kicked (2 sends failed), with no progress/evidence after ${w.eventId}` })]);
+  expect(await flushNotifyQueue({ file: w.file, exec: w.hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
+  expect(w.hc.sends().at(-1)[0]).toBe("t1");
 });
 
 for (const [name, change, why] of [
@@ -340,6 +360,36 @@ test("tick: a retired thread, or one handed to another terminal, drops its arm s
   await h.as("t1", { LOOM_NO_NOTIFY: "1" })(["dispatch", "T", "--worker", "w2", "--terminal", "w2", "--runtime", "hc", "--accept", "go", "--force"]);
   expect((await h.tick(60_000)).disarmed).toEqual(["T"]);
 });
+
+test("tick: a delivery that re-arms the same terminal while a kick is in flight wins over the kick's update", async () => {
+  const w = await armed();
+  w.hc.terms.w1 = { status: "done", turn: 4 };
+  const real = w.hc.exec;
+  w.hc.exec = async (cmd) => {
+    if (cmd[0] === "hc" && cmd[1] === "send" && cmd[2] === "w1") armWatchdog(w.file, { thread: "T", repo: "app", terminal: "w1", eventId: "e-newer", sentAt: 7 });
+    return real(cmd);
+  };
+  expect((await w.tick(4_000)).kicked).toEqual(["T"]);
+  expect(readArms(w.file)).toEqual([expect.objectContaining({ eventId: "e-newer", kicks: 0, sentAt: 7 })]);
+  expect(readdirSync(watchdogPath(w.file))).toEqual(["w1.json"]);
+});
+
+test("N-d: 8 processes arming their own worker at once lose no arm (one file per terminal, no read-modify-write)", async () => {
+  const file = tempFile(), N = 8, ROUNDS = 40;
+  const script = join(dirname(file), "arm.mjs");
+  writeFileSync(script, `import { armWatchdog, readArms } from ${JSON.stringify(join(import.meta.dir, "../cli/notify-queue.js"))};
+const [file, me, rounds] = process.argv.slice(2);
+let lost = 0;
+for (let i = 1; i <= Number(rounds); i++) {
+  armWatchdog(file, { thread: "T" + me, repo: "app", terminal: "w" + me, eventId: me + ":" + i, sentAt: i });
+  if (readArms(file).find((a) => a.terminal === "w" + me)?.eventId !== me + ":" + i) lost++;
+}
+console.log(JSON.stringify({ lost }));`);
+  const procs = Array.from({ length: N }, (_, k) => Bun.spawn([process.execPath, script, file, String(k), String(ROUNDS)], { stdout: "pipe", stderr: "inherit" }));
+  const outs = await Promise.all(procs.map(async (p) => { await p.exited; return JSON.parse(await new Response(p.stdout).text()); }));
+  expect(outs.map((o) => o.lost)).toEqual(Array(N).fill(0));
+  expect(readArms(file).map((a) => a.eventId)).toEqual(Array.from({ length: N }, (_, k) => k + ":" + ROUNDS));
+}, 60_000);
 
 test("tick keeps an arm a concurrent delivery wrote while it ran", async () => {
   const w = await armed({ t1: "idle", w1: { status: "working", turn: 3 }, w9: "working" });

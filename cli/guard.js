@@ -1,16 +1,20 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, writeFileSync, rmSync, readFileSync, renameSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
+import { keyPath, readKeyed, writeKeyed } from "./notify-queue.js";
 
 export const HOOK_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash";
 export const BRIEF_MATCHER = "compact|clear";
 // The hooks of the other leads' CLIs: the file's top-level key they live under, the tools PreToolUse matches, and whether a
 // Stop hook goes beside it. AGY groups hooks by name, so the key is the owner mark; Codex has Claude's shape, where the command is the mark.
 export const AGENT_HOOKS = {
-  agy: { key: "loomr-guard", matcher: "edit_file|write_file|run_command", stop: true },
+  agy: { key: "loomr-guard", matcher: "edit_file|write_file|run_command|ask_question", stop: true },
   codex: { key: "hooks", matcher: "apply_patch|Bash" },
 };
 export const STOP_WINDOW_MS = 600_000;
 export const STOP_REASON = "You asked the human in chat, but nothing is in the Inbox. Make reversible decisions yourself and keep going. If the human must decide, run loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\" first, then stop.";
+// AGY's ask_question opens a picker in the lead's terminal. The web and mobile Inbox cannot reliably answer one (flockbook-modfeed
+// rejects multi-question and wrapped prompts), so an armed AGY lead puts the question in the Inbox instead.
+export const ASK_QUESTION_REASON = "A lead does not ask the human through ask_question: the web and mobile Inbox cannot reliably answer an AGY terminal picker (flockbook-modfeed rejects multi-question and wrapped prompts). Make reversible decisions yourself and keep going. If the human must decide, put it in the Loomr Inbox: loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option \"<A>\" --option \"<B>\" --recommend \"<A>\" \"<context>\" (no thread fits: loomr post one first), then stop.";
 export const PIPELINE_REASON = "Pipeline still has ready/active goals (E > 0) with no irreversible barrier. Management by Exception: do not ask whether to continue \u2014 push the pipeline forward or record a real blocked exception.";
 const CODE = new Set("js mjs cjs jsx ts mts cts tsx py rb go rs java kt kts swift c h cc cpp hpp m mm cs php sh bash zsh fish sql vue svelte css scss sass less html lua dart scala ex exs zig ipynb json jsonc yaml yml toml".split(" "));
 // Chinese asking phrases first (\u-escaped: waiting for you, please decide, you decide, pick A or B, reply with, confirm, shall I), then English ones.
@@ -235,6 +239,7 @@ export function inCodexServer(pid = process.ppid) {
 // `loomr guard` as any CLI's PreToolUse hook: null lets the call through, else {reason, agy}. AGY names the call in
 // `toolCall` and is refused by JSON on stdout (it ignores a non-zero exit); the others by exit 2. Claude and Pi get the
 // envelope gate and the armed lead's edit gate; for AGY and Codex only an armed lead is ever refused, its subagents included.
+// An armed AGY lead is refused ask_question too (ASK_QUESTION_REASON).
 export function preToolUse(text, feedFile, home, env = {}, agent = null, shared = inCodexServer) {
   let input = null;
   try { input = JSON.parse(text); } catch {}
@@ -243,6 +248,7 @@ export function preToolUse(text, feedFile, home, env = {}, agent = null, shared 
   if (!input) return null;
   const on = (...keys) => keys.some((k) => isOrchestrator(feedFile, k));
   if (!on(input.session_id, input.conversationId, input.rootConversationId) && !(on(env.HC_TERMINAL_ID, env.REX_BLOCK) && (agy || !shared()))) return null;
+  if (agy && call?.name === "ask_question") return { reason: ASK_QUESTION_REASON, agy };
   const reason = verdict(agy ? { tool_name: call?.name, tool_input: call?.args, cwd: input.cwd } : input, home);
   return reason && { reason, agy };
 }
@@ -329,7 +335,7 @@ function stopping(text, feedFile, env, agent) {
 //   L2_CLEAR, FAIL_OPEN, NO_REPO  allow: the model says no; it is off, slow or failed; the lead's repo is unknown
 // null when the stop is none of the guard's business, else {allow, layer, reason, agy}.
 export const EVIDENCE_WINDOW_MS = 86_400_000;
-export const BREAKER_FILE = "guard-stop-breaker.json";
+export const BREAKER_DIR = "guard-stop-breaker";
 export const evidenceReason = (threads) => "Worker evidence on " + threads.join(", ") + " is still unaddressed. Before you stop, verify it (loomr verify --repo <r> --head <sha> --cmd <c> --exit <n>), reply with the rework it needs, or put the decision in the Inbox: loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\".";
 export const WAITING_REASON = "You are holding the work for a human, but nothing is in the Inbox. Make reversible decisions yourself and keep going. If the human must decide, run loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\" on the thread it concerns (none fits: loomr post a thread for it first), then stop.";
 // What a lead does to its repo's state; any of them in the last STOP_WINDOW_MS makes its turn an engineering one.
@@ -337,13 +343,15 @@ const TRANSITIONS = new Set(["intent", "dispatch", "verify", "decision", "reply"
 // What answers a worker's evidence on its thread, from anyone but a worker; a blocked card from anyone does too.
 const ANSWERS = new Set(["reply", "decision", "dispatch"]);
 
-// The threads of a repo whose latest worker evidence, newer than EVIDENCE_WINDOW_MS, nothing has answered: no verify naming
-// its head, no reply, decision or new dispatch from a lead or a human, no blocked card. Retired threads and autonomous
-// goals (an intent with a tier: the reconciler takes their evidence) are left out.
-function owedEvidence(events, threads, repo, now, sameHead) {
-  const open = new Set(threads.filter((t) => t.repo === repo && !t.retired).map((t) => t.thread)), auto = new Set(), owed = new Map();
+// The threads of a repo whose latest worker evidence, newer than EVIDENCE_WINDOW_MS, nothing has answered: the thread is not
+// verified, and no reply, decision or new dispatch from a lead or a human, and no blocked card, came after that evidence.
+// "Verified" is foldThreads' own verdict (t.verified), never a second reading of the verify events: the board and the Stop
+// gate cannot disagree on it. Retired threads and autonomous goals (an intent with a tier: the reconciler takes their
+// evidence) are left out.
+export function owedEvidence(events, threads, repo, now) {
+  const mine = threads.filter((t) => t.repo === repo && !t.retired);
+  const open = new Set(mine.filter((t) => !t.verified).map((t) => t.thread)), auto = new Set(), owed = new Map();
   for (const e of events) {
-    if (e.kind === "verify") { if (e.repo === repo) for (const [id, ev] of owed) if (sameHead(ev.evidence?.head, e.evidence?.head)) owed.delete(id); continue; }
     if (!open.has(e.thread)) continue;
     if (e.kind === "intent" && e.tier) auto.add(e.thread);
     if (e.kind === "evidence" && e.role === "worker") owed.set(e.thread, e);
@@ -363,16 +371,15 @@ function transitioned(events, { repo, terminal }, now) {
   return false;
 }
 
-// The 1-shot circuit breaker: {"<repo>@<lead>": the ledger cursor at L2's last block}, beside the log.
-const breakerPath = (feedFile) => dirname(feedFile) + "/" + BREAKER_FILE;
-function readBreaker(path) {
-  try { const j = JSON.parse(readFileSync(path, "utf8")); return isObject(j) ? j : {}; } catch { return {}; }
-}
+// The 1-shot circuit breaker: one file per "<repo>@<lead>" key beside the log, holding the ledger cursor at L2's last block.
+// Each lead writes only its own key, so leads stopping at once never undo each other's breaker.
+const breakerDir = (feedFile) => join(dirname(feedFile), BREAKER_DIR);
+// The file of one lead's breaker.
+export const breakerPath = (feedFile, key) => keyPath(breakerDir(feedFile), key);
+const breakerAt = (feedFile, key) => readKeyed(breakerDir(feedFile), key)?.cursor;
 // False when it cannot be written: a block nobody can undo is never risked.
-function recordBreaker(path, key, cursor) {
-  const tmp = path + "." + process.pid + ".tmp";
-  try { mkdirSync(dirname(path), { recursive: true }); writeFileSync(tmp, JSON.stringify({ ...readBreaker(path), [key]: cursor }) + "\n"); renameSync(tmp, path); return true; }
-  catch { rmSync(tmp, { force: true }); return false; }
+function recordBreaker(feedFile, key, cursor) {
+  try { writeKeyed(breakerDir(feedFile), key, { cursor, ts: new Date().toISOString() }); return true; } catch { return false; }
 }
 
 // opts: settings (the decision model's, else loomr's config), fetch and timeoutMs, for L2 alone.
@@ -380,9 +387,9 @@ export async function stopGate(text, feedFile, env, now, agent = null, { setting
   const s = stopping(text, feedFile, env, agent);
   if (!s) return null;
   const said = typeof s.said === "string" ? s.said : "", allow = (layer) => ({ allow: true, layer, reason: null, agy: s.agy }), block = (layer, reason) => ({ allow: false, layer, reason, agy: s.agy });
-  const { readEvents, foldThreads, sameHead, decisionOf } = await import("./feed.js"), events = await readEvents(feedFile), threads = foldThreads(events);
+  const { readEvents, foldThreads, decisionOf } = await import("./feed.js"), events = await readEvents(feedFile), threads = foldThreads(events);
   const lead = await leadOf(s, feedFile, env, new Set(threads.map((t) => t.repo)));
-  const owed = lead.repo ? owedEvidence(events, threads, lead.repo, now, sameHead) : [];
+  const owed = lead.repo ? owedEvidence(events, threads, lead.repo, now) : [];
   if (owed.length) return block("L1_STRUCTURE", evidenceReason(owed));
   const fresh = new Set(events.filter((e) => e.kind === "blocked" && now - Date.parse(e.ts) <= STOP_WINDOW_MS).map((e) => e.thread));
   if (threads.some((t) => fresh.has(t.thread) && t.blocked_kind && !t.retired)) return allow("INBOX_PRESENT");
@@ -397,13 +404,13 @@ export async function stopGate(text, feedFile, env, now, agent = null, { setting
   if (!lead.repo) return allow("NO_REPO");
   if (threads.some((t) => t.repo === lead.repo && !t.retired && t.blocked_kind)) return allow("INBOX_PRESENT");
   if (!said.trim() || !transitioned(events, lead, now)) return allow("PURE_CHAT");
-  const path = breakerPath(feedFile), key = lead.repo + "@" + bare(lead.terminal || s.ids.find(Boolean) || ""), cursor = events.at(-1)?.id ?? "";
-  if (readBreaker(path)[key] === cursor) return allow("CIRCUIT_BREAKER");
+  const key = lead.repo + "@" + bare(lead.terminal || s.ids.find(Boolean) || ""), cursor = events.at(-1)?.id ?? "";
+  if (breakerAt(feedFile, key) === cursor) return allow("CIRCUIT_BREAKER");
   const { checkWaitingForHuman } = await import("./decide.js");
   const r = await checkWaitingForHuman(said, { env, settings: settings ?? (await decisionOf(env)), fetchImpl: fetch, timeoutMs });
   if (!r) return allow("FAIL_OPEN");
   if (!r.waiting) return allow("L2_CLEAR");
-  return recordBreaker(path, key, cursor) ? block("L2_SEMANTIC", WAITING_REASON) : allow("FAIL_OPEN");
+  return recordBreaker(feedFile, key, cursor) ? block("L2_SEMANTIC", WAITING_REASON) : allow("FAIL_OPEN");
 }
 
 // `loomr guard stop`: null lets the lead stop, else {reason, agy, layer}. AGY is sent on by {"decision": "continue"} on stdout

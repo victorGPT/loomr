@@ -1,10 +1,10 @@
 import { test, expect, afterEach } from "bun:test";
-import { mkdtempSync, mkdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { run, readEvents } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
-import { enqueueNotification, flushNotifyQueue, holds, formatMergedNotification, queuePath, pidPath, serveAlive, feedThreads } from "../cli/notify-queue.js";
+import { commitLeadCursor, enqueueNotification, flushNotifyQueue, holds, formatMergedNotification, queuePath, pidPath, readLeadCursor, serveAlive, feedThreads } from "../cli/notify-queue.js";
 
 // hc fake: 'ls' lists every terminal in `status` as live with that status; 'send' is recorded.
 function fakeHc(status = {}) {
@@ -453,3 +453,95 @@ test("flushNotifyQueue: dropped only when the repo has no live Lead; a Lead of a
   expect(hc.sends()).toEqual([]);
   expect(queued(file)).toEqual([]);
 });
+
+
+// ---------------------------------------------------------------------------------------------------------------------
+// Crash and concurrency: no notice is lost to a killed flusher, no cursor rolls back under concurrent writers.
+
+const NQ = JSON.stringify(join(import.meta.dir, "../cli/notify-queue.js"));
+const deadPid = () => { const p = Bun.spawnSync(["true"]); return p.pid; };
+const claims = (file) => readdirSync(dirname(file)).filter((f) => f.endsWith(".flushing"));
+
+test("N-b: a .flushing claim left by a dead flusher is adopted by the next flush and its notices go out; a live one's is left alone", async () => {
+  const { file, hc, evidence } = await setup(["T", "U"]);
+  markServe(file);
+  await evidence("T", "from the dead flush");
+  const dead = deadPid(), orphan = queuePath(file) + "." + dead + ".flushing"; // the claim format before this fix: no tag
+  writeFileSync(orphan, readFileSync(queuePath(file), "utf8"));
+  writeFileSync(queuePath(file), "");
+  await evidence("U", "queued after");
+  const live = Bun.spawn(["sleep", "30"]), held = queuePath(file) + "." + live.pid + ".abc123.flushing";
+  writeFileSync(held, JSON.stringify({ to: "t1", runtime: "hc", thread: "T", repo: "app", kind: "evidence", summary: "in flight elsewhere", ts: new Date().toISOString() }) + "\n");
+  try {
+    hc.status.t1 = "idle";
+    expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 2, dropped: 0, pending: 0 });
+    expect(hc.sends()).toEqual([["send", "t1", "<loomr> 2 threads evidence ready: T (from the dead flush) · U (queued after) · loomr show <T>"]]);
+    expect(claims(file)).toEqual([held.split("/").at(-1)]); // the live flusher's claim is its own
+  } finally { live.kill(); }
+});
+
+test("N-b: a flusher SIGKILLed inside its send loses nothing: the restarted flush delivers the claimed notices", async () => {
+  const { file, hc, evidence } = await setup();
+  markServe(file);
+  await evidence("T", "survives the kill");
+  expect(queued(file).length).toBe(1);
+  const script = join(dirname(file), "flush.mjs");
+  writeFileSync(script, `import { flushNotifyQueue } from ${NQ};
+const exec = async (cmd) => {
+  if (cmd[1] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t1", state: "live", status: "idle" }] }), stderr: "" };
+  if (cmd[1] === "send") { console.log("SENDING"); return new Promise(() => {}); }
+  return { code: 0, stdout: "", stderr: "" };
+};
+await flushNotifyQueue({ file: process.argv[2], exec });`);
+  const child = Bun.spawn([process.execPath, script, file], { stdout: "pipe", stderr: "inherit" });
+  const reader = child.stdout.getReader();
+  let said = "";
+  while (!said.includes("SENDING")) { const { value, done } = await reader.read(); if (done) break; said += new TextDecoder().decode(value); }
+  expect(said).toContain("SENDING");
+  child.kill("SIGKILL");
+  await child.exited;
+  expect([queued(file), claims(file).length]).toEqual([[], 1]); // the notice sits in the dead flusher's claim
+  hc.status.t1 = "idle";
+  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
+  expect(hc.sends()).toEqual([["send", "t1", "<loomr> T evidence ready (survives the kill) · loomr show T"]]);
+  expect([queued(file), claims(file)]).toEqual([[], []]);
+}, 30_000);
+
+test("N-b: what a flush cannot send goes back to the queue before its claim is dropped, so a crash in between repeats a notice, never loses one", async () => {
+  const { file, hc, evidence } = await setup();
+  markServe(file);
+  await evidence("T", "held");
+  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 0, pending: 1 }); // t1 still working
+  expect([queued(file).length, claims(file)]).toEqual([1, []]);
+});
+
+// Each process commits its own key, rounds times, and reads it back at once: a read behind its own last commit is a rollback.
+const cursorStress = (key) => `import { commitLeadCursor, readLeadCursor } from ${NQ};
+const [file, me, rounds] = process.argv.slice(2);
+let rollbacks = 0, mine = 0;
+for (let n = 1; n <= Number(rounds); n++) {
+  const key = ${key};
+  if (commitLeadCursor(file, key, { id: me + ":" + n, n })) mine = n;
+  if ((readLeadCursor(file, key)?.n ?? 0) < n) rollbacks++;
+}
+console.log(JSON.stringify({ rollbacks, mine }));`;
+async function stress(src, N, rounds) {
+  const file = tempFile(), script = join(dirname(file), "cursor.mjs");
+  writeFileSync(script, src);
+  const procs = Array.from({ length: N }, (_, k) => Bun.spawn([process.execPath, script, file, String(k), String(rounds)], { stdout: "pipe", stderr: "inherit" }));
+  return { file, outs: await Promise.all(procs.map(async (p) => { await p.exited; return JSON.parse(await new Response(p.stdout).text()); })) };
+}
+
+test("N-c: 8 processes committing their own Lead cursors at once never roll one back (one file per key)", async () => {
+  const N = 8, ROUNDS = 40, { file, outs } = await stress(cursorStress('"app@t" + me'), N, ROUNDS);
+  expect(outs).toEqual(Array(N).fill({ rollbacks: 0, mine: ROUNDS }));
+  for (let k = 0; k < N; k++) expect(readLeadCursor(file, "app@t" + k)).toEqual({ id: k + ":" + ROUNDS, n: ROUNDS });
+  expect(readdirSync(join(dirname(file), "lead-cursors")).filter((f) => !f.endsWith(".json"))).toEqual([]);
+}, 60_000);
+
+test("commitLeadCursor stays monotonic when 8 processes race on one key: the stored cursor is the largest any of them committed", async () => {
+  const N = 8, ROUNDS = 30, { file, outs } = await stress(cursorStress('"app@shared"'), N, ROUNDS);
+  expect(outs.map((o) => o.rollbacks)).toEqual(Array(N).fill(0));
+  expect(readLeadCursor(file, "app@shared").n).toBe(ROUNDS);
+  expect(commitLeadCursor(file, "app@shared", { id: "x", n: ROUNDS })).toBe(false);
+}, 60_000);

@@ -1,9 +1,9 @@
 import { test, expect } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { run } from "../cli/feed.js";
-import { installPi, hook, verdict, bashTargets, bareHcSend, install, asksHuman, asksToContinue, pseudoPromptVerdict, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, PIPELINE_REASON, STOP_REASON, isOrchestrator, preToolUse, stopGate, evidenceReason, WAITING_REASON, EVIDENCE_WINDOW_MS, BREAKER_FILE, installAgent, uninstall, AGENT_HOOKS, customNames, guardedTerminals, markerOf, nameTerminal, HOOK_MATCHER, BRIEF_MATCHER } from "../cli/guard.js";
+import { run, readEvents, foldThreads } from "../cli/feed.js";
+import { installPi, hook, verdict, bashTargets, bareHcSend, install, asksHuman, asksToContinue, pseudoPromptVerdict, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, PIPELINE_REASON, STOP_REASON, isOrchestrator, preToolUse, stopGate, evidenceReason, WAITING_REASON, EVIDENCE_WINDOW_MS, BREAKER_DIR, breakerPath, owedEvidence, ASK_QUESTION_REASON, installAgent, uninstall, AGENT_HOOKS, customNames, guardedTerminals, markerOf, nameTerminal, HOOK_MATCHER, BRIEF_MATCHER } from "../cli/guard.js";
 import { checkWaitingForHuman, WAITING_QUESTION } from "../cli/decide.js";
 
 const box = () => {
@@ -28,7 +28,7 @@ const edits = (b) => [
 ];
 const writes = ["echo x > cli/a.js", "cat >> src/b.ts <<'EOF'\nconst a = 1;\nEOF", "sed -i '' 's/a b/c/' cli/a.js", "printf x | tee -a cli/a.js", "perl -pi -e s/a/b/ app.py", "FOO=1 sed -i.bak s/a/b/ cli/a.js", 'echo x >"cli/a.js"', "echo x &> cli/a.js"];
 const duties = [
-  "loomr post --repo r --title t --launch --model opus --repo-dir . --body - <<'EOF'\n把 a > b.js 改掉，sed -i 也别用\nEOF",
+  "loomr post --repo r --title t --launch --model opus --repo-dir . --body - <<'EOF'\n\u628a a > b.js \u6539\u6389\uff0csed -i \u4e5f\u522b\u7528\nEOF",
   'loomr reply T --kind decision "x > y.js"', "hc ls --json", "git status", "git log --oneline -5", "git diff main", "git merge --no-ff wt/x", "gh pr view 3",
   "bun test 2>&1 | tail -20", "bun test > /tmp/out.log 2>&1", "rex block ls --json", "cat cli/a.js", "rg foo cli", "node -e 'x=>x'", "echo notes > README.md",
 ];
@@ -168,8 +168,8 @@ test("install registers PreToolUse + Stop + SessionStart(compact|clear) once eac
 });
 
 const stop = (b, msg, extra = {}) => JSON.stringify({ session_id: "S1", cwd: b.repo, hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: msg, ...extra });
-const asks = ["等你：1. 先合 A 2. A/B 哪个", "两条路，等你拍板。", "选 A 还是 B？", "你回「1」我就推进", "这个你定吧。", "要不要顺手把旧表删了？", "Waiting for your decision on the schema.", "Should I merge it now?"];
-const reports = ["LOOMR-STOP-GUARD 完成：bun test 全绿，PR #12 已合并。", "进展：worker 已启动，e2e 12/12 通过，继续盯 CI。", "按你定的方案已上线，无待办。", "Done: merged, CI green."];
+const asks = ["\u7b49\u4f60\uff1a1. \u5148\u5408 A 2. A/B \u54ea\u4e2a", "\u4e24\u6761\u8def\uff0c\u7b49\u4f60\u62cd\u677f\u3002", "\u9009 A \u8fd8\u662f B\uff1f", "\u4f60\u56de\u300c1\u300d\u6211\u5c31\u63a8\u8fdb", "\u8fd9\u4e2a\u4f60\u5b9a\u5427\u3002", "\u8981\u4e0d\u8981\u987a\u624b\u628a\u65e7\u8868\u5220\u4e86\uff1f", "Waiting for your decision on the schema.", "Should I merge it now?"];
+const reports = ["LOOMR-STOP-GUARD \u5b8c\u6210\uff1abun test \u5168\u7eff\uff0cPR #12 \u5df2\u5408\u5e76\u3002", "\u8fdb\u5c55\uff1aworker \u5df2\u542f\u52a8\uff0ce2e 12/12 \u901a\u8fc7\uff0c\u7ee7\u7eed\u76ef CI\u3002", "\u6309\u4f60\u5b9a\u7684\u65b9\u6848\u5df2\u4e0a\u7ebf\uff0c\u65e0\u5f85\u529e\u3002", "Done: merged, CI green."];
 
 test("asksHuman: asking phrases trip, plain progress/completion reports do not", () => {
   for (const m of asks) expect([m, asksHuman(m)]).toEqual([m, true]);
@@ -203,7 +203,7 @@ test("stop: lead reports pass; asking in chat with no blocked card is exit 2 poi
 test("stop: a fresh blocked card that is still blocked lets the lead stop; stale or answered cards do not", async () => {
   const b = box();
   await cli(b, ["guard", "on", "--session", "S1"]);
-  const msg = stop(b, "已挂待决，等你拍板：A 还是 B。");
+  const msg = stop(b, "\u5df2\u6302\u5f85\u51b3\uff0c\u7b49\u4f60\u62cd\u677f\uff1aA \u8fd8\u662f B\u3002");
   await cli(b, ["post", "--repo", "r", "--title", "t", "--thread", "T1"]);
   expect((await cli(b, ["guard", "stop"], msg)).code).toBe(2); // thread exists, nothing blocked
   expect((await cli(b, ["reply", "T1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "A", "--option", "B", "--recommend", "A", "pick"])).code).toBe(0);
@@ -216,8 +216,8 @@ test("stop: a fresh blocked card that is still blocked lets the lead stop; stale
 });
 
 const continues = ["Step B is merged. Should I continue to step C?", "Want me to proceed with D?", "B is verified. Ready for step C.", "Shall I move on to the next step?", "Let me know if you want me to continue.", "Would you like me to go ahead with phase 2?",
-  "B 已合并，要不要继续推进？", "是否继续推进 C", "接下来要不要做 D？", "要我继续吗", "B 完成了，需要我现在开始下一步吗？", "可以继续推进到步骤 C 吗？"];
-const summaries = ["Pipeline done: A, B, C and D are verified, main is green.", "Worker launched on step C; CI continues.", "B is verified, so I dispatched C and will continue with D once it lands.", "进展：C 已派发，继续盯 CI。", "A、B、C、D 全部验收通过，流水线已到终态。"];
+  "B \u5df2\u5408\u5e76\uff0c\u8981\u4e0d\u8981\u7ee7\u7eed\u63a8\u8fdb\uff1f", "\u662f\u5426\u7ee7\u7eed\u63a8\u8fdb C", "\u63a5\u4e0b\u6765\u8981\u4e0d\u8981\u505a D\uff1f", "\u8981\u6211\u7ee7\u7eed\u5417", "B \u5b8c\u6210\u4e86\uff0c\u9700\u8981\u6211\u73b0\u5728\u5f00\u59cb\u4e0b\u4e00\u6b65\u5417\uff1f", "\u53ef\u4ee5\u7ee7\u7eed\u63a8\u8fdb\u5230\u6b65\u9aa4 C \u5417\uff1f"];
+const summaries = ["Pipeline done: A, B, C and D are verified, main is green.", "Worker launched on step C; CI continues.", "B is verified, so I dispatched C and will continue with D once it lands.", "\u8fdb\u5c55\uff1aC \u5df2\u6d3e\u53d1\uff0c\u7ee7\u7eed\u76ef CI\u3002", "A\u3001B\u3001C\u3001D \u5168\u90e8\u9a8c\u6536\u901a\u8fc7\uff0c\u6d41\u6c34\u7ebf\u5df2\u5230\u7ec8\u6001\u3002"];
 // The lead of repo "proj" (b.repo's name), and the plan a -> b -> c with c at L2.
 async function pipeline() {
   const b = box();
@@ -232,7 +232,7 @@ const LATER = () => Date.now() + 11 * 60 * 1000; // past the window in which any
 
 test("asksToContinue: leave to go on is caught in English and Chinese, reports and other questions are not", () => {
   for (const m of continues) expect([m, asksToContinue(m)]).toEqual([m, true]);
-  for (const m of [...summaries, ...reports, "Should I merge it now?", "选 A 还是 B？", "要不要顺手把旧表删了？"]) expect([m, asksToContinue(m)]).toEqual([m, false]);
+  for (const m of [...summaries, ...reports, "Should I merge it now?", "\u9009 A \u8fd8\u662f B\uff1f", "\u8981\u4e0d\u8981\u987a\u624b\u628a\u65e7\u8868\u5220\u4e86\uff1f"]) expect([m, asksToContinue(m)]).toEqual([m, false]);
   expect(asksToContinue(undefined)).toBe(false);
 });
 
@@ -260,7 +260,7 @@ test("stop: at E = 0, or with only an L2 approval left, asking to go on is allow
   await p.verify("C", "c".repeat(40));
   for (const m of [...continues, ...summaries]) expect([m, await p.said(m)]).toEqual([m, null]);
   for (const m of asks) expect([m, await p.said(m)]).toEqual([m, STOP_REASON]);
-  expect(await p.said("要不要继续？另外选 A 还是 B？")).toBe(STOP_REASON);
+  expect(await p.said("\u8981\u4e0d\u8981\u7ee7\u7eed\uff1f\u53e6\u5916\u9009 A \u8fd8\u662f B\uff1f")).toBe(STOP_REASON);
 });
 
 test("stop: a hold, a pause and a blocked card are real barriers, however old; what they do not hold up still moves", async () => {
@@ -297,7 +297,7 @@ test("stop: the plan is the one of the lead's own repo; with no autonomous goal 
 });
 
 // The momentum gate. The lead of repo "proj" (b.repo's name) with one thread T1; its decision model is a stub that counts calls.
-const SOFT_WAIT = "保持待命，等待你的明确指令再动。";
+const SOFT_WAIT = "\u4fdd\u6301\u5f85\u547d\uff0c\u7b49\u5f85\u4f60\u7684\u660e\u786e\u6307\u4ee4\u518d\u52a8\u3002";
 const WAIT_ON_WORKERS = "C is dispatched to a worker; CI is running and I will verify it when the evidence lands.";
 const model = (answer) => {
   const calls = [];
@@ -395,8 +395,8 @@ test("momentum S1 + S6: a declarative soft wait after a recent verify, with no I
   expect(m.calls[0].body.input).toBe(SOFT_WAIT);
   const v = await stopVerdict(stop(p.b, SOFT_WAIT), p.b.feed, p.env, Date.now(), null, { fetch: model(true).fetch });
   expect(v).toBeNull(); // the breaker already holds this cursor
-  const breaker = JSON.parse(readFileSync(join(dirname(p.b.feed), BREAKER_FILE), "utf8"));
-  expect(Object.keys(breaker)).toEqual(["proj@t1"]);
+  expect(readdirSync(join(dirname(p.b.feed), BREAKER_DIR))).toEqual(["proj%40t1.json"]); // one file per lead
+  expect(JSON.parse(readFileSync(breakerPath(p.b.feed, "proj@t1"), "utf8")).cursor).toBe((await readEvents(p.b.feed)).at(-1).id);
   expect(await p.gate(SOFT_WAIT, m)).toEqual(["CIRCUIT_BREAKER", true]);
   expect(m.calls.length).toBe(1);
   await p.cli("reply", "T1", "--kind", "progress", "--role", "lead", "still here"); // the ledger moved: L2 may ask again, once
@@ -409,6 +409,81 @@ test("momentum S1 + S6: a declarative soft wait after a recent verify, with no I
   expect(r).toEqual({ reason: WAITING_REASON, agy: false, layer: "L2_SEMANTIC" });
   expect(WAITING_REASON).toContain("--kind blocked");
 });
+
+test("G2: the Stop gate's owed evidence agrees with foldThreads' verified: a verified thread is never owed, an unverified one owes until answered", async () => {
+  const m = model(false);
+  // The audit's counterexample: AC2's evidence lands after the verify of AC1 on the same commit. That verify predates it, so the
+  // board reads STALE (unverified) and the gate owes the evidence too, until the lead verifies again.
+  const same = await momentum(), sha = "1111111a" + "0".repeat(32);
+  await same.evidence(sha);
+  await same.verify(sha);
+  await same.evidence(sha);
+  const t = foldThreads(await readEvents(same.b.feed)).find((x) => x.thread === "T1");
+  expect([t.status, t.verified]).toEqual(["STALE", false]);
+  expect(await same.gate("Done.", m)).toEqual(["L1_STRUCTURE", false]);
+  await same.verify(sha);
+  const t2 = foldThreads(await readEvents(same.b.feed)).find((x) => x.thread === "T1");
+  expect([t2.status, t2.verified]).toEqual(["VERIFIED:1111111", true]);
+  expect((await same.gate("Done.", m))[0]).not.toBe("L1_STRUCTURE");
+  // A failed verify leaves the thread unverified, so the evidence is still owed: rework goes back to the worker.
+  const red = await momentum();
+  await red.evidence("a".repeat(40));
+  await red.cli("verify", "--repo", "proj", "--head", "a".repeat(40), "--cmd", "t", "--exit", "1");
+  expect(foldThreads(await readEvents(red.b.feed)).find((x) => x.thread === "T1").verified).toBe(false);
+  expect(await red.gate("Done.", m)).toEqual(["L1_STRUCTURE", false]);
+  await red.cli("reply", "T1", "--kind", "reply", "--role", "lead", "fix the failing test");
+  expect((await red.gate("Done.", m))[0]).not.toBe("L1_STRUCTURE");
+});
+
+test("G2 property: over random ledgers, owed ⇔ not verified (as the fold reads it) and the latest worker evidence has no answer after it", async () => {
+  const heads = ["a".repeat(40), "b".repeat(40), "a".repeat(7)];
+  let seed = 7;
+  const rnd = (n) => ((seed = (seed * 1103515245 + 12345) % 2147483648), seed % n);
+  const ops = [
+    (p) => p.evidence(heads[rnd(2)]),
+    (p) => p.cli("verify", "--repo", "proj", "--head", heads[rnd(3)], "--cmd", "t", "--exit", String(rnd(2))),
+    (p) => p.cli("reply", "T1", "--kind", "reply", "--role", "lead", "rework"),
+    (p) => p.cli("reply", "T1", "--kind", "progress", "--role", "lead", "note"),
+  ];
+  for (let trial = 0; trial < 24; trial++) {
+    const p = await momentum();
+    for (let i = 0, n = 1 + rnd(6); i < n; i++) {
+      await ops[rnd(ops.length)](p);
+      const events = await readEvents(p.b.feed), threads = foldThreads(events), t = threads.find((x) => x.thread === "T1");
+      const last = events.findLastIndex((e) => e.thread === "T1" && e.kind === "evidence" && e.role === "worker");
+      const answered = last >= 0 && events.slice(last + 1).some((e) => e.thread === "T1" && e.kind === "reply" && e.role !== "worker");
+      const expected = last >= 0 && !t.verified && !answered;
+      expect([trial, i, owedEvidence(events, threads, "proj", Date.now()).includes("T1")]).toEqual([trial, i, expected]);
+      if (t.verified) expect((await p.gate("Done.", model(false)))[0]).not.toBe("L1_STRUCTURE");
+    }
+  }
+}, 60_000);
+
+test("G1: 8 leads of one repo stopping at once each keep their own 1-shot breaker: every second stop on the same cursor passes", async () => {
+  const b = box(), N = 8, ROUNDS = 4, env = { HOME: b.home, LOOMR_DECISION_PROVIDER: "jev-omni", JEV_OMNI_BASE_URL: "http://decide.test/v1" };
+  for (let k = 0; k < N; k++) {
+    await cli(b, ["guard", "on", "--session", "S" + k], "", { FEED_TERMINAL: "t" + k });
+    await cli(b, ["post", "--repo", "proj", "--title", "T" + k, "--thread", "T" + k], "", { FEED_TERMINAL: "t" + k });
+  }
+  const script = join(b.home, "stop.mjs");
+  writeFileSync(script, `import { rmSync } from "node:fs";
+import { stopGate, breakerPath } from ${JSON.stringify(join(import.meta.dir, "../cli/guard.js"))};
+const [feed, repo, k, rounds, env] = [process.argv[2], process.argv[3], process.argv[4], Number(process.argv[5]), JSON.parse(process.argv[6])];
+const fetch = async () => Response.json({ answers: { waiting: { type: "noul", noul: 0.93, confidence: 0.9 } } });
+const input = JSON.stringify({ session_id: "S" + k, cwd: repo, hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: "Standing by for your explicit go-ahead." });
+const pairs = [];
+for (let r = 0; r < rounds; r++) {
+  rmSync(breakerPath(feed, "proj@t" + k), { force: true });
+  const first = await stopGate(input, feed, { ...env, FEED_TERMINAL: "t" + k }, Date.now(), null, { fetch });
+  const second = await stopGate(input, feed, { ...env, FEED_TERMINAL: "t" + k }, Date.now(), null, { fetch });
+  pairs.push(first.layer + ">" + second.layer);
+}
+console.log(JSON.stringify(pairs));`);
+  const procs = Array.from({ length: N }, (_, k) => Bun.spawn([process.execPath, script, b.feed, b.repo, String(k), String(ROUNDS), JSON.stringify(env)], { stdout: "pipe", stderr: "inherit" }));
+  const outs = await Promise.all(procs.map(async (p) => { await p.exited; return JSON.parse(await new Response(p.stdout).text()); }));
+  expect(outs).toEqual(Array(N).fill(Array(ROUNDS).fill("L2_SEMANTIC>CIRCUIT_BREAKER")));
+  expect(readdirSync(join(dirname(b.feed), BREAKER_DIR)).sort()).toEqual(Array.from({ length: N }, (_, k) => "proj%40t" + k + ".json"));
+}, 60_000);
 
 test("momentum S2: an open blocked card on the lead's repo lets it stop, however old, with no model call", async () => {
   const p = await momentum(), m = model(true);
@@ -442,7 +517,7 @@ test("momentum S4: waiting on live workers, as the model reads it, lets the lead
   await p.cli("dispatch", "T1", "--worker", "w", "--terminal", "w1", "--accept", "go");
   expect(await p.gate(WAIT_ON_WORKERS, m)).toEqual(["L2_CLEAR", true]);
   expect(m.calls.length).toBe(1);
-  expect(existsSync(join(dirname(p.b.feed), BREAKER_FILE))).toBe(false);
+  expect(existsSync(join(dirname(p.b.feed), BREAKER_DIR))).toBe(false);
 });
 
 test("momentum S7: no decision model, a timeout, an error or a bad status fails open", async () => {
@@ -453,7 +528,7 @@ test("momentum S7: no decision model, a timeout, an error or a bad status fails 
   expect(await p.gate(SOFT_WAIT, model("error"))).toEqual(["FAIL_OPEN", true]);
   expect(await p.gate(SOFT_WAIT, model("500"))).toEqual(["FAIL_OPEN", true]);
   expect((await cli(p.b, ["guard", "stop"], stop(p.b, SOFT_WAIT))).code).toBe(0); // the CLI with no model configured
-  expect(existsSync(join(dirname(p.b.feed), BREAKER_FILE))).toBe(false);
+  expect(existsSync(join(dirname(p.b.feed), BREAKER_DIR))).toBe(false);
 });
 
 // The hook runs before every tool call, so it must stay fast: 15 ms, held by LOOMR_BENCH=1 bun test tests/guard.test.js on an
@@ -604,6 +679,24 @@ test("AGY: an armed lead's edit_file, write_file and shell writes are denied by 
   for (const junk of ["", "{", "null", "[]", "{}"]) expect(await check(junk)).toEqual({ code: 0, out: "", err: "" });
   await cli(b, ["guard", "off"], "", at);
   expect((await check(agy(b, ...agyEdits(b)[0]))).out).toBe("");
+});
+
+test("AGY: an armed lead's ask_question is denied and sent to the Loomr Inbox (a blocked card); nobody else is stopped", async () => {
+  const b = box(), at = { HC_TERMINAL_ID: "t42" };
+  const ask = agy(b, "ask_question", { questions: [{ question: "Ship A or B?", options: ["A", "B"] }] });
+  const check = (input, env = at) => cli(b, ["guard", "check", "--agent", "agy"], input, env);
+  expect(AGENT_HOOKS.agy.matcher.split("|")).toContain("ask_question");
+  expect(await check(ask)).toEqual({ code: 0, out: "", err: "" }); // not armed: AGY asks as it likes
+  await cli(b, ["guard", "on"], "", at);
+  const r = await check(ask), said = JSON.parse(r.out);
+  expect([r.code, said.decision, said.reason]).toEqual([0, "deny", ASK_QUESTION_REASON]);
+  for (const part of ["flockbook-modfeed", "loomr reply <T> --kind blocked --blocked-kind awaiting_approval", "--option", "--recommend", "loomr post"]) expect(ASK_QUESTION_REASON).toContain(part);
+  expect(preToolUse(ask, b.feed, b.home, at, "agy")).toEqual({ reason: ASK_QUESTION_REASON, agy: true });
+  expect((await check(ask, { HC_TERMINAL_ID: "t43" })).out).toBe(""); // another terminal's AGY is not this lead
+  // Only AGY's tool of that name: a Claude or Codex call named ask_question is no AGY picker.
+  expect(preToolUse(call(b, "ask_question", {}), b.feed, b.home, at)).toBeNull();
+  await cli(b, ["guard", "off"], "", at);
+  expect((await check(ask)).out).toBe("");
 });
 
 test("Codex: an armed lead's apply_patch and shell writes exit 2 with the reason; nobody else is stopped", async () => {
