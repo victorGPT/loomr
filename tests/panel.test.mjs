@@ -1075,7 +1075,7 @@ test("an unfolded verified card on every skin: the footer names the past worker 
 });
 
 test("exhaustive truth table from real events: three states, MECE, no Done; only a passing verify naming the evidence head is Verified", async () => {
-  const { foldThreads, withStatus } = await import("../cli/feed.js");
+  const { foldThreads, withStatus } = await import("../cli/ledger.js");
   const now = Date.parse("2026-12-09T12:00:00Z"), at = (m) => new Date(now - 3600e3 + m * 60e3).toISOString();
   const HEAD = "abc1234def5678";
   const OLD_WORDS = /^(Done|Stalled|Queued|Recent|Older|Active|Retired|Idle|Open)$/;
@@ -1111,7 +1111,7 @@ test("exhaustive truth table from real events: three states, MECE, no Done; only
 });
 
 test("a question raised after the passing verify asks again: Inbox, counts, badge and the page row, even once verified", async () => {
-  const { foldThreads, withStatus } = await import("../cli/feed.js");
+  const { foldThreads, withStatus } = await import("../cli/ledger.js");
   const now = Date.parse("2026-12-09T12:00:00Z"), at = (m) => new Date(now - 3600e3 + m * 60e3).toISOString(), HEAD = "abc1234def5678";
   const e = (id, n, kind, extra = {}) => ({ id, ts: at(n), thread: "V", repo: "r", role: "worker", author: "w", terminal: null, body: kind, evidence: null, ...extra, kind });
   for (const blocked_kind of ["awaiting_approval", "needs_input"]) {
@@ -1139,7 +1139,7 @@ test("a question raised after the passing verify asks again: Inbox, counts, badg
 });
 
 test("a passing verify retires the questions before it: its unanswered awaiting_approval stays in the log but leaves pendingOf, the Inbox, every count and the badge", async () => {
-  const { foldThreads, withStatus } = await import("../cli/feed.js");
+  const { foldThreads, withStatus } = await import("../cli/ledger.js");
   const now = Date.parse("2026-12-09T12:00:00Z"), at = (m) => new Date(now - 3600e3 + m * 60e3).toISOString(), HEAD = "abc1234def5678";
   const e = (thread, n, kind, extra = {}) => ({ id: thread + n, ts: at(n), thread, repo: "r", role: "worker", author: "w", terminal: null, body: kind, evidence: null, ...extra, kind });
   const asks = (thread) => [

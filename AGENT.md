@@ -38,7 +38,8 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 
 | Path | Holds |
 | --- | --- |
-| `cli/feed.js` | CLI entry, event schema, log I/O, thread fold and status rules |
+| `cli/ledger.js` | The ledger leaf: event schema, log I/O (`flock`, idempotency, blobs), thread fold and status rules. Imports no other `cli/` module |
+| `cli/feed.js` | CLI entry: argv, routing and the `ls`, `show` and `brief` views over the ledger. Only `cli/serve.js` imports it |
 | `cli/runtime.js` | `hc` and `rex` adapter: live terminals and send |
 | `cli/launch.js`, `cli/retire.js` | `dispatch --launch` (worktree, worker start, first prompt) and its inverse |
 | `cli/guard.js` | Hooks for Claude, AGY and Codex: Lead edit guard, `hc send` envelope, stop and brief |

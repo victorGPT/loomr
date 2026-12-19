@@ -10,9 +10,10 @@
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { readEvents, appendEvent, makeEvent, externalize, fullBody, foldThreads, sameHead, tryLock, decisionOf, oneLine, clip, Exit, LEAD_ROLE, DEFAULT_FILE } from "./feed.js";
+import { readEvents, appendEvent, makeEvent, externalize, fullBody, foldThreads, sameHead, tryLock, Exit, LEAD_ROLE, DEFAULT_FILE } from "./ledger.js";
+import { oneLine, clip } from "../mods/spec01-panel/panel.js";
 import { DEFAULT_CLOSURES, areClosuresDisjoint } from "./cache.js";
-import { AUTO_DEFAULTS, entryName, readAutoSettings } from "./config.js";
+import { AUTO_DEFAULTS, decisionOf, entryName, readAutoSettings } from "./config.js";
 import { SAFE_GIT, SERVE_PORT, confineArgv, detectSandbox, drainOutbox, isPrivateClone, outboxRoot, prepareOutbox } from "./confine.js";
 import { contractCommand, loadContract, runContract } from "./contract.js";
 import { verifyCandidate } from "./kernel.js";

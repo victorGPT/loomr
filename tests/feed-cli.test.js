@@ -3,12 +3,12 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, appen
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { dlopen, FFIType } from "bun:ffi";
-import { run, makeEvent, appendEvent, readEvents, reduceThreads, parseEvents, blobPath, INLINE_BYTES, briefView, formatBrief, foldThreads, unlockedByVerify, BRIEF_BYTES } from "../cli/feed.js";
+import { makeEvent, appendEvent, readEvents, reduceThreads, parseEvents, blobPath, INLINE_BYTES, foldThreads } from "../cli/ledger.js";
+import { run, briefView, formatBrief, unlockedByVerify, BRIEF_BYTES } from "../cli/feed.js";
 import { pidPath, queuePath } from "../cli/notify-queue.js";
 import { makeRuntime, runtimeOf, spawnExec } from "../cli/runtime.js";
 import { worktreeGuard } from "../cli/retire.js";
 import { convertBoard } from "../cli/import-sample.js";
-import { pinArtifacts, hrefOf } from "../cli/feed.js";
 import * as panel from "../mods/spec01-panel/panel.js";
 
 const SRC = join(import.meta.dir, "../cli/feed.js");
@@ -1306,11 +1306,30 @@ test("a thread's artifacts are its own latest 2 pins: explicit --url first, newe
   expect(pins.K3).toEqual([]);
 });
 
-test("feed.js pinArtifacts/hrefOf match their panel.js twins", () => {
-  const list = [["http://a", "2026-12-07T03:00:00Z", false], ["http://b", "2026-12-07T01:00:00Z", true], ["http://c", "2026-12-07T02:00:00Z", true], ["http://c", "2026-12-07T00:00:00Z", true], ["~/p", "2026-12-07T04:00:00Z", false]]
-    .map(([url, ts, explicit], i) => ({ url, ts, explicit, thread: "t" + i, label: "" }));
-  for (const max of [0, 1, 2, 5]) expect(pinArtifacts(list, max)).toEqual(panel.pinArtifacts(list, max));
-  for (const u of ["http://x", "HTTPS://y/z", "javascript:alert(1)", "~/a", "/a", "http://a b", "", null]) expect(hrefOf(u)).toBe(panel.hrefOf(u));
+// The layering: cli/ledger.js is a leaf, cli/feed.js is the CLI over it and only serve.js loads it, and feed.js re-exports
+// nothing of the ledger. Specifiers are read from the source, static and dynamic alike.
+const CLI_DIR = join(import.meta.dir, "../cli");
+const specifiers = (file) => [...readFileSync(join(CLI_DIR, file), "utf8").matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s+)["'`]([^"'`]+)["'`]/gm)].map((m) => m[1]);
+test("cli/ledger.js imports no cli/ module, statically or dynamically", () => {
+  const specs = specifiers("ledger.js");
+  expect(specs.length).toBeGreaterThan(0);
+  expect(specs.filter((s) => !s.startsWith("node:") && !s.startsWith("bun:") && s !== "../mods/spec01-panel/panel.js")).toEqual([]);
+});
+test("no cli/ module but serve.js imports cli/feed.js", () => {
+  const importers = readdirSync(CLI_DIR).filter((f) => f.endsWith(".js") && specifiers(f).some((s) => /(^|\/)feed\.js$/.test(s) && (s.startsWith("./") || s.includes("/cli/"))));
+  expect(importers).toEqual(["serve.js"]);
+});
+test("cli/feed.js re-exports nothing of cli/ledger.js", async () => {
+  const [feed, ledger] = await Promise.all([import("../cli/feed.js"), import("../cli/ledger.js")]);
+  expect(Object.keys(feed).filter((k) => k in ledger)).toEqual([]);
+  expect(readFileSync(join(CLI_DIR, "feed.js"), "utf8")).not.toMatch(/^export\s*(\*|\{[^}]*\}\s*from)/m);
+});
+test("ledger.js terminalRuntime draws runtime.js runtimeOf's auto line, and the fold uses it", async () => {
+  const { terminalRuntime } = await import("../cli/ledger.js");
+  for (const id of ["block:abc", "block:", "t1", "hc:t1", "blocks", "x:block:1"]) expect([id, terminalRuntime(id)]).toEqual([id, runtimeOf(id)]);
+  const at = (terminal) => makeEvent({ thread: "R", repo: "r", author: "a", role: "lead", kind: "dispatch", assignee: { worker: "w", terminal } });
+  const runtimes = (terminal) => foldThreads([makeEvent({ thread: "R", repo: "r", author: "a", role: "lead", kind: "intent", title: "t" }), at(terminal)])[0].runtime;
+  expect([runtimes("block:9"), runtimes("t9")]).toEqual(["rex", "hc"]);
 });
 
 async function pruneSeed(file) {

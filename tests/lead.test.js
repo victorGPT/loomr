@@ -4,7 +4,8 @@ import { test, expect } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { run, parseEvents } from "../cli/feed.js";
+import { parseEvents } from "../cli/ledger.js";
+import { run } from "../cli/feed.js";
 import { customNames, guardedTerminals, isOrchestrator, markerOf, setRole } from "../cli/guard.js";
 import { startOrch } from "../cli/orch.js";
 

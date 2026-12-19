@@ -7,7 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync, readFileSync, realpathSy
 import { createHash, randomBytes } from "node:crypto";
 import { spawnExec, makeRuntime } from "./runtime.js";
 import { cleanName, customNames, guardedTerminals, nameTerminal, terminalMarkers } from "./guard.js";
-import { readEvents, foldThreads, repoOfCwd, DEFAULT_FILE } from "./feed.js";
+import { readEvents, foldThreads, repoOfCwd, DEFAULT_FILE } from "./ledger.js";
 import { REPO_RE } from "./chat.js";
 import { agyLost, recoverAgyLog } from "../mods/loomr/agylog.js";
 import { deliverToLead } from "./notify-queue.js";

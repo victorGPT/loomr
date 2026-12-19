@@ -2,7 +2,8 @@ import { test, expect, afterEach } from "bun:test";
 import { mkdtempSync, mkdirSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { run, readEvents } from "../cli/feed.js";
+import { readEvents } from "../cli/ledger.js";
+import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 import { commitLeadCursor, enqueueNotification, flushNotifyQueue, holds, formatMergedNotification, queuePath, pidPath, readLeadCursor, serveAlive, feedThreads } from "../cli/notify-queue.js";
 

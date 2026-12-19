@@ -4,7 +4,7 @@
 // it off, never the lead or a launch. The "auto" section (autonomous delivery) is read by loomr auto alone.
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { Exit } from "./feed.js";
+import { Exit } from "./ledger.js";
 import { API_FORMATS, PROVIDERS, PROVIDER_NAMES, decisionSettings } from "./decide.js";
 
 export const ROLES = {
@@ -59,6 +59,12 @@ export function readConfig(path) {
   }
   workerProfiles(data, (m) => bad(`config ${path}: ${m}`));
   return data;
+}
+
+// The config file for the decision model only: unreadable means no decision model, not an error.
+export function decisionOf(env) {
+  try { return decisionSettings(env, readConfig(configPath(env)), configPath(env)); }
+  catch (e) { return { ...decisionSettings({}, {}), reason: "config unreadable: " + e.message }; }
 }
 
 // The file's "workers": named worker profiles, [{name, agent, model?, effort?, when?}], [] when unset. A launch names one with

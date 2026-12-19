@@ -2,7 +2,8 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, existsSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { run, readEvents } from "../cli/feed.js";
+import { readEvents } from "../cli/ledger.js";
+import { run } from "../cli/feed.js";
 import { spawnExec } from "../cli/runtime.js";
 
 const git = (args) => spawnExec(["git", ...args]);

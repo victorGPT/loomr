@@ -2,7 +2,8 @@ import { test, expect, afterAll } from "bun:test";
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { run, readEvents, reduceThreads } from "../cli/feed.js";
+import { readEvents, reduceThreads } from "../cli/ledger.js";
+import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 
 // Answering a BLOCKED thread from the web page when its worker terminal may be gone. The page and the CLI share one bus:

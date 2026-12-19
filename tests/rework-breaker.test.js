@@ -2,7 +2,8 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, readFileSync, realpathSync, existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { run, makeEvent, readEvents } from "../cli/feed.js";
+import { makeEvent, readEvents } from "../cli/ledger.js";
+import { run } from "../cli/feed.js";
 import { reworkRoundsOf, REWORK_LIMIT, RETHINK_MIN } from "../cli/ratchet.js";
 import { spawnExec } from "../cli/runtime.js";
 

@@ -8,8 +8,8 @@ import { spawnExec } from "./runtime.js";
 
 // Loomr's own actions, as declared. Another repo passes its own {name: patterns}; these say nothing about its files.
 export const DEFAULT_CLOSURES = {
-  web: ["web/", "cli/serve.js", "cli/outline.js", "cli/prompts.js", "cli/orch-bridge.js", "cli/skills.js", "cli/chat.js", "cli/feed.js", "mods/spec01-panel/panel.js", "package.json", ".loomr/contract.json"],
-  mods: ["mods/", "tests/loomr/", "tests/panel.test.mjs", "tests/panel-outline.test.mjs", "cli/orch-bridge.js", "cli/outline.js", "cli/feed.js", "package.json", ".loomr/contract.json"],
+  web: ["web/", "cli/serve.js", "cli/outline.js", "cli/prompts.js", "cli/orch-bridge.js", "cli/skills.js", "cli/chat.js", "cli/feed.js", "cli/ledger.js", "mods/spec01-panel/panel.js", "package.json", ".loomr/contract.json"],
+  mods: ["mods/", "tests/loomr/", "tests/panel.test.mjs", "tests/panel-outline.test.mjs", "cli/orch-bridge.js", "cli/outline.js", "cli/feed.js", "cli/ledger.js", "package.json", ".loomr/contract.json"],
   cli: ["cli/", "tests/", "scripts/", "mods/spec01-panel/panel.js", "package.json", ".loomr/contract.json"],
 };
 

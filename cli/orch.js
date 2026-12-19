@@ -1,7 +1,7 @@
 // loomr lead: start an interactive lead (agy by default, or claude, codex or pi) in a repo, warm with its L0 brief, guard on.
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
-import { Exit } from "./feed.js";
+import { Exit } from "./ledger.js";
 import { isOrchestrator, nameTerminal, setRole, terminalMarkers } from "./guard.js";
 import { effortArgs } from "./config.js";
 

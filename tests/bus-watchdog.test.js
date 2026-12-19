@@ -2,7 +2,8 @@ import { test, expect, afterEach } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { run, readEvents } from "../cli/feed.js";
+import { readEvents } from "../cli/ledger.js";
+import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 import { spawnExec } from "../cli/runtime.js";
 import { armWatchdog, evaluateWatchdog, flushNotifyQueue, kickText, queuePath, readArms, tickWorkerWatchdog, watchdogPath, workerNotice, KICK_TRIES, WATCHDOG_GRACE_MS } from "../cli/notify-queue.js";
@@ -233,7 +234,7 @@ async function armed(terms = { t1: "idle", w1: { status: "working", turn: 3 } })
   const as = (terminal, extra = {}) => (args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "x", FEED_TERMINAL: terminal ?? "", ...extra }, exec: hc.exec, stdin: () => "" });
   await as("t1", { LOOM_NO_NOTIFY: "1" })(["post", "--repo", "app", "--title", "T", "--thread", "T"]);
   // A dispatch with a worktree, as `dispatch --launch` writes it.
-  const { appendEvent, makeEvent } = await import("../cli/feed.js");
+  const { appendEvent, makeEvent } = await import("../cli/ledger.js");
   await appendEvent(file, null, () => makeEvent({ author: "x", terminal: "t1", kind: "dispatch", role: "orchestrator", thread: "T", repo: "app", body: "go", assignee: { worker: "w", terminal: "w1", runtime: "hc", worktree: "/wt/T" } }));
   hc.heads["/wt/T"] = "aaa111";
   const sent = await as("t1")(["reply", "T", "do the thing"]);

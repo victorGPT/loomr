@@ -3,7 +3,8 @@ import { test, expect, afterAll, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { run, readEvents } from "../cli/feed.js";
+import { readEvents } from "../cli/ledger.js";
+import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 
 const servers = [];

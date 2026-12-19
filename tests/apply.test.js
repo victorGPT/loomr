@@ -3,7 +3,8 @@ import { test, expect } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { run, readEvents, fullBody, foldThreads } from "../cli/feed.js";
+import { readEvents, fullBody, foldThreads } from "../cli/ledger.js";
+import { run } from "../cli/feed.js";
 import { foldAutoState, planReconcile } from "../cli/reconciler.js";
 
 function rig() {

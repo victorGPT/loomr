@@ -1,6 +1,7 @@
 // loomr apply: an approved multi-step plan becomes autonomous goals, one intent per step, in one append. The whole plan is
 // checked first, and a plan with any fault posts nothing. A step's id is local to the plan; needs go into the log as thread ids.
-import { AUTO_TIERS, Exit, LEAD_ROLE, appendEvents, externalize, foldThreads, makeEvent, newEventId, oneLine, readEvents } from "./feed.js";
+import { AUTO_TIERS, Exit, LEAD_ROLE, appendEvents, externalize, foldThreads, makeEvent, newEventId, readEvents } from "./ledger.js";
+import { oneLine } from "../mods/spec01-panel/panel.js";
 import { parseOwns } from "./kernel.js";
 
 const PLAN_KEYS = new Set(["repo", "steps"]), STEP_KEYS = new Set(["id", "title", "body", "tier", "owns", "needs"]);

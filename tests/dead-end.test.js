@@ -2,7 +2,8 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { run, readEvents, foldThreads } from "../cli/feed.js";
+import { readEvents, foldThreads } from "../cli/ledger.js";
+import { run } from "../cli/feed.js";
 
 const HEADER = "Dead ends (do NOT retry these failed paths):";
 

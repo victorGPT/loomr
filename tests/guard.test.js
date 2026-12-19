@@ -2,7 +2,8 @@ import { test, expect } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { run, readEvents, foldThreads } from "../cli/feed.js";
+import { readEvents, foldThreads } from "../cli/ledger.js";
+import { run } from "../cli/feed.js";
 import { installPi, hook, verdict, bashTargets, bareHcSend, install, asksHuman, asksToContinue, pseudoPromptVerdict, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, PIPELINE_REASON, STOP_REASON, isOrchestrator, preToolUse, stopGate, evidenceReason, WAITING_REASON, EVIDENCE_WINDOW_MS, BREAKER_DIR, breakerPath, owedEvidence, ASK_QUESTION_REASON, installAgent, uninstall, AGENT_HOOKS, customNames, guardedTerminals, markerOf, nameTerminal, HOOK_MATCHER, BRIEF_MATCHER } from "../cli/guard.js";
 import { checkWaitingForHuman, WAITING_QUESTION } from "../cli/decide.js";
 

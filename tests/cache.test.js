@@ -101,7 +101,7 @@ test("an action or a key that is no plain file name never leaves the cache folde
 test("touchedClosures: every closure that reads a file, in declared order", () => {
   for (const [files, names] of [
     [["web/src/app.js"], ["web"]], [["mods/loomr/pure.js"], ["mods"]], [["cli/kernel.js"], ["cli"]], [["scripts/bench.js"], ["cli"]], [["tests/loomr/a.test.mjs"], ["mods", "cli"]],
-    [["cli/serve.js"], ["web", "cli"]], [["mods/spec01-panel/panel.js"], ["web", "mods", "cli"]], [["cli/feed.js"], ["web", "mods", "cli"]], [["package.json"], ["web", "mods", "cli"]], [[".loomr/contract.json"], ["web", "mods", "cli"]],
+    [["cli/serve.js"], ["web", "cli"]], [["mods/spec01-panel/panel.js"], ["web", "mods", "cli"]], [["cli/feed.js"], ["web", "mods", "cli"]], [["cli/ledger.js"], ["web", "mods", "cli"]], [["package.json"], ["web", "mods", "cli"]], [[".loomr/contract.json"], ["web", "mods", "cli"]],
     [["web/a.js", "cli/kernel.js"], ["web", "cli"]], [["README.md", "webby.js", "web.js"], []], [[], []],
   ]) expect([files, touchedClosures(files)]).toEqual([files, names]);
 });

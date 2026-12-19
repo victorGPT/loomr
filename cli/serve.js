@@ -1,7 +1,8 @@
 import { basename, dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { realpathSync, statSync, watch } from "node:fs";
-import { readEvents, feedStamp, foldThreads, withStatus, sortThreads, liveCandidates, liveTerminals, fullBody, relTime, run, staleApproval, DEFAULT_FILE, Exit } from "./feed.js";
+import { readEvents, feedStamp, foldThreads, withStatus, sortThreads, liveCandidates, fullBody, relTime, staleApproval, DEFAULT_FILE, Exit } from "./ledger.js";
+import { liveTerminals, run } from "./feed.js";
 import { configPath, discoverModels, readWebConfig, saveWebConfig } from "./config.js";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 import { flushNotifyQueue, tickWorkerWatchdog, writeServePid, clearServePid } from "./notify-queue.js";
@@ -674,7 +675,7 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
         return json(out, 200, { "cache-control": "no-store" });
       }
       // {thread, text}: the human's answer. {thread, dismiss: true}: the human closes an obsolete card, approving nothing (a
-      // human decision closes an awaiting_approval question and never records an approval, cli/feed.js) and waking nobody.
+      // human decision closes an awaiting_approval question and never records an approval, cli/ledger.js) and waking nobody.
       if (path === "/api/reply") {
         const { input, error } = await jsonPost(req); if (error) return error;
         const dismiss = input?.dismiss, thread = str(input, "thread"), text = str(input, "text", true);

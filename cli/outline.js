@@ -9,7 +9,7 @@
 // Nothing here throws to a caller: every failure comes back as { ok: false, code, error }.
 import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import { readEvents, foldThreads, withStatus, liveCandidates, lockExclusive, DEFAULT_FILE } from "./feed.js";
+import { readEvents, foldThreads, withStatus, liveCandidates, lockExclusive, DEFAULT_FILE } from "./ledger.js";
 import { REPO_RE } from "./chat.js";
 import { hcTerminals, listLiveOrchestrators, sendToOrch, ORCH_TERMINAL_RE } from "./orch-bridge.js";
 import { makeRuntime, spawnExec } from "./runtime.js";

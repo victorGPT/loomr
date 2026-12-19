@@ -1,6 +1,8 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, writeFileSync, rmSync, readFileSync, renameSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
 import { keyPath, readKeyed, writeKeyed } from "./notify-queue.js";
+import { readEvents, foldThreads, repoOfCwd } from "./ledger.js";
+import { decisionOf } from "./config.js";
 
 export const HOOK_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash";
 export const BRIEF_MATCHER = "compact|clear";
@@ -260,7 +262,6 @@ async function leadOf({ ids, cwd }, feedFile, env, known) {
   const terminal = env.FEED_TERMINAL || env.HC_TERMINAL_ID || env.REX_BLOCK || own.find((m) => typeof m.terminal === "string" && m.terminal)?.terminal || null;
   const named = own.find((m) => typeof m.repo === "string" && m.repo);
   if (named) return { repo: named.repo, terminal };
-  const { repoOfCwd } = await import("./feed.js");
   for (const dir of [...own.map((m) => m.cwd), cwd]) { const repo = typeof dir === "string" && repoOfCwd(dir, known); if (repo) return { repo, terminal }; }
   return { repo: typeof cwd === "string" && cwd ? (await import("./outline.js")).cwdRepo(cwd) : null, terminal };
 }
@@ -269,7 +270,7 @@ async function leadOf({ ids, cwd }, feedFile, env, known) {
 // "settled" when every one is verified, held, or behind a human (a question, a pause, an L2 approval), null when it has none.
 // An L2 goal is the human's to start, so it never counts as moving.
 async function pipelineOf(feedFile, repo) {
-  const [{ readEvents, foldThreads }, { foldAutoState, energyOf, stopReason }] = await Promise.all([import("./feed.js"), import("./reconciler.js")]);
+  const { foldAutoState, energyOf, stopReason } = await import("./reconciler.js");
   const events = await readEvents(feedFile), threads = foldThreads(events), state = foldAutoState(events), byId = new Map(threads.map((t) => [t.thread, t]));
   const energy = (id) => energyOf(byId.get(id), state.threads.get(id)), goals = [...state.threads.values()].filter((g) => g.repo === repo && !byId.get(g.thread).retired);
   if (!goals.length) return null;
@@ -387,7 +388,7 @@ export async function stopGate(text, feedFile, env, now, agent = null, { setting
   const s = stopping(text, feedFile, env, agent);
   if (!s) return null;
   const said = typeof s.said === "string" ? s.said : "", allow = (layer) => ({ allow: true, layer, reason: null, agy: s.agy }), block = (layer, reason) => ({ allow: false, layer, reason, agy: s.agy });
-  const { readEvents, foldThreads, decisionOf } = await import("./feed.js"), events = await readEvents(feedFile), threads = foldThreads(events);
+  const events = await readEvents(feedFile), threads = foldThreads(events);
   const lead = await leadOf(s, feedFile, env, new Set(threads.map((t) => t.repo)));
   const owed = lead.repo ? owedEvidence(events, threads, lead.repo, now) : [];
   if (owed.length) return block("L1_STRUCTURE", evidenceReason(owed));

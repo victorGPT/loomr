@@ -6,6 +6,7 @@
 import { appendFileSync, existsSync, linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { RUNTIMES, makeRuntime, runtimeOf } from "./runtime.js";
+import { readEvents, foldThreads, sameHead } from "./ledger.js";
 
 export const queuePath = (file) => join(dirname(file), "notify-queue.jsonl");
 export const pidPath = (file) => join(dirname(file), "serve.pid");
@@ -125,12 +126,10 @@ function formatMixed(items) {
   return `<loomr> ${parts.length > 1 ? parts.length + " notices: " : ""}${lines.join(" | ")} · loomr show ${threads.size === 1 ? parts[0].thread : "<T>"}`;
 }
 
-// Thread snapshots by id. feed.js imports this module, so feed.js is loaded lazily here (no import cycle at module
-// load). Fails open: with a missing or unreadable log no notice is moot.
+// Thread snapshots by id. Fails open: with a missing or unreadable log no notice is moot.
 export async function feedThreads(file) {
   try {
     if (!existsSync(file)) return new Map();
-    const { readEvents, foldThreads } = await import("./feed.js");
     return new Map(foldThreads(await readEvents(file)).map((t) => [t.thread, t]));
   } catch { return new Map(); }
 }
@@ -153,7 +152,7 @@ const mtimeOf = (p) => { try { return statSync(p).mtimeMs; } catch { return Numb
 export function liveSnapshot({ file, env = process.env, exec } = {}) {
   const lives = new Map(), leads = new Map();
   let terminals = null, starts = null;
-  const bridge = () => import("./orch-bridge.js"); // lazy: orch-bridge imports feed.js, which imports this module
+  const bridge = () => import("./orch-bridge.js"); // lazy: orch-bridge imports this module
   const hcList = async () => (terminals ??= await (await bridge()).hcTerminals(exec));
   const live = async (runtime) => {
     if (!lives.has(runtime)) lives.set(runtime, runtime === "hc" ? new Map(RUNTIMES.hc.live({ terminals: await hcList() })) : await makeRuntime(runtime, { env, exec }).liveStatus());
@@ -254,7 +253,7 @@ export async function buildDeltaDigest(file, { repo, terminal, maxBytes = 400 } 
   const none = (nextCursor) => ({ text: "", items: [], nextCursor });
   if (!repo || !terminal) return none(null);
   let events = [];
-  try { if (existsSync(file)) events = await (await import("./feed.js")).readEvents(file); } catch { return none(null); }
+  try { if (existsSync(file)) events = await readEvents(file); } catch { return none(null); }
   const key = leadKey(repo, terminal), tail = { id: events.at(-1)?.id ?? null, n: events.length };
   let cur = readLeadCursor(file, key);
   // A log that no longer holds the cursor's event where it was: find it again by id, else start over at the tail.
@@ -266,7 +265,6 @@ export async function buildDeltaDigest(file, { repo, terminal, maxBytes = 400 } 
   if (!cur) { resetCursor(file, key, tail); return none(tail); }
   const fresh = events.slice(cur.n).filter((e) => e.repo === repo && !(e.terminal && bare(e.terminal) === bare(terminal)));
   if (!fresh.length) return none(tail);
-  const { foldThreads, sameHead } = await import("./feed.js");
   const snaps = new Map(foldThreads(events).map((t) => [t.thread, t])), latest = new Map();
   const sha7 = (h) => (typeof h === "string" && h.length >= 7 ? h.slice(0, 7) : null);
   for (const e of fresh) {
@@ -442,7 +440,7 @@ export async function tickWorkerWatchdog({ file, env = process.env, exec, now = 
   const terminals = await hcTerminals(async () => ls);
   const threads = await feedThreads(file);
   let events = [];
-  try { events = existsSync(file) ? await (await import("./feed.js")).readEvents(file) : []; } catch {}
+  try { events = existsSync(file) ? await readEvents(file) : []; } catch {}
   // Each arm moves on its own key, and only while it is still the arm read here: one a delivery wrote meanwhile stays.
   for (const arm of arms) {
     const t = threads.get(arm.thread);
