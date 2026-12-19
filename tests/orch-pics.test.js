@@ -197,7 +197,7 @@ test("serve: POST /api/orch/upload validates type, bytes, size and origin; send 
 
   // the feed asks modfeed for pictures (the helper has `picture`), and each one gets an allowlisted url
   const f = await (await fetch(base + "/api/orch/feed?terminal=t10")).json();
-  expect(box.calls.find((c) => c[0] === MODFEED && c[1] === "feed")).toEqual([MODFEED, "feed", "--terminal", "t10", "--pictures", "--home", h]);
+  expect(box.calls.find((c) => c[0] === MODFEED && c[1] === "feed")).toEqual([MODFEED, "feed", "--terminal", "t10", "--pictures", "--cache", join(h, ".cache", "loomr", "modfeed", "t10.json"), "--home", h]);
   expect(f.log).toBeUndefined();
   const u1 = f.rows.find((x) => x.id === "u1"), u2 = f.rows.find((x) => x.id === "u2");
   const { url: u1url, view: u1view, ...u1pic } = u1.pics[0];
@@ -221,21 +221,21 @@ test("serve: POST /api/orch/upload validates type, bytes, size and origin; send 
 test("serve: /api/orch/pic refuses a helper answer outside the pictures folder; a helper without `picture` gets no --pictures", async () => {
   const h = home(), p1 = { format: "png", width: 3, height: 3, offset: 1, index: 0, digest: "0123456789abcdef" };
   const box = fakeExec({ rows: [{ id: "u1", k: "user", text: "x", pics: [p1] }], pictureAnswer: () => ({ type: "picture", ok: true, path: "/etc/passwd", width: 1, height: 1 }) });
-  const base = start({ FEED_FILE: join(h, "feed.jsonl"), FLOCKBOOK_MODFEED: MODFEED, HERDR_HOME: h }, box.exec);
+  const base = start({ FEED_FILE: join(h, "feed.jsonl"), FLOCKBOOK_MODFEED: MODFEED, HERDR_HOME: h, HOME: h }, box.exec);
   const f = await (await fetch(base + "/api/orch/feed?terminal=t10")).json();
   const res = await fetch(base + f.rows[0].pics[0].url);
   expect(res.status).toBe(502);
   expect(await res.text()).not.toContain("root:");
   const gone = fakeExec({ rows: [{ id: "u1", k: "user", text: "x", pics: [p1] }], pictureAnswer: () => ({ type: "picture", ok: false, why: "The picture is no longer in the log." }) });
-  const base2 = start({ FEED_FILE: join(h, "feed2.jsonl"), FLOCKBOOK_MODFEED: MODFEED, HERDR_HOME: h }, gone.exec);
+  const base2 = start({ FEED_FILE: join(h, "feed2.jsonl"), FLOCKBOOK_MODFEED: MODFEED, HERDR_HOME: h, HOME: h }, gone.exec);
   const f2 = await (await fetch(base2 + "/api/orch/feed?terminal=t10")).json();
   const r2 = await fetch(base2 + f2.rows[0].pics[0].url);
   expect(r2.status).toBe(404);
   expect((await r2.json()).error).toBe("The picture is no longer in the log.");
   const old = fakeExec({ rows: [{ id: "u1", k: "user", text: "x", images: 1 }], picture: false });
-  const base3 = start({ FEED_FILE: join(h, "feed3.jsonl"), FLOCKBOOK_MODFEED: MODFEED, HERDR_HOME: h }, old.exec);
+  const base3 = start({ FEED_FILE: join(h, "feed3.jsonl"), FLOCKBOOK_MODFEED: MODFEED, HERDR_HOME: h, HOME: h }, old.exec);
   await fetch(base3 + "/api/orch/feed?terminal=t10");
-  expect(old.calls.find((c) => c[1] === "feed")).toEqual([MODFEED, "feed", "--terminal", "t10", "--home", h]);
+  expect(old.calls.find((c) => c[1] === "feed")).toEqual([MODFEED, "feed", "--terminal", "t10", "--cache", join(h, ".cache", "loomr", "modfeed", "t10.json"), "--home", h]);
 });
 
 test("web/src/orch.js pictures: attach limits, drawable pics only via /api/orch/pic, '1 image' / 'N images', paths left out, pending with files", async () => {

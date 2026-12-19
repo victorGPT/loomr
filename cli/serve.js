@@ -7,7 +7,7 @@ import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 import { flushNotifyQueue, tickWorkerWatchdog, writeServePid, clearServePid } from "./notify-queue.js";
 import { chatHub, REPO_RE } from "./chat.js";
 import { guardedTerminals } from "./guard.js";
-import { terminalRepos, listLiveOrchestrators, readOrchFeed, sendToOrch, interruptOrch, sendKeysOrch, sendCode, renameOrch, readOrchCard, answerOrch, approveOrch, modfeedBin, ORCH_TERMINAL_RE, FEED_LIMIT, PicRegistry, attachPics, helperCommands, readPicture, saveUpload, pasteFile, typeOfPath, IMAGE_TYPES, UPLOAD_MAX } from "./orch-bridge.js";
+import { terminalRepos, listLiveOrchestrators, readOrchFeed, sendToOrch, interruptOrch, sendKeysOrch, sendCode, liveTerminal, renameOrch, readOrchCard, answerOrch, approveOrch, modfeedBin, ORCH_TERMINAL_RE, FEED_LIMIT, PicRegistry, attachPics, helperCommands, readPicture, saveUpload, pasteFile, typeOfPath, IMAGE_TYPES, UPLOAD_MAX } from "./orch-bridge.js";
 import { scanSkills } from "./skills.js";
 import { readPrompts, writePrompts } from "./prompts.js";
 import { runReconcileTick, autoStatus } from "./reconciler.js";
@@ -20,7 +20,14 @@ const BUILD_ID = Bun.hash(PAGE).toString(36);
 const HC_TTL_MS = 1500, MARKERS_TTL_MS = 60_000;
 // GET /api/models asks the agent CLIs at most once a minute; ?refresh=1 asks again now.
 export const MODELS_TTL_MS = 60_000;
-export const ORCH_FEED_TTL_MS = 1500;
+// A feed read with a session log to watch is kept while that log and hc's word on the terminal stand, up to MAX_AGE (a
+// /clear moves the Lead to another log); any other read is kept for TTL.
+export const ORCH_FEED_TTL_MS = 1500, ORCH_FEED_MAX_AGE_MS = 30_000;
+// A log written this close to a modfeed start may carry a coarse mtime from before it: not stamped.
+const STAMP_SLACK_MS = 50;
+const logStamp = (path) => {
+  try { const s = statSync(path, { bigint: true }); return { key: s.ino + ":" + s.size + ":" + s.mtimeNs, mtimeMs: Number(s.mtimeNs / 1000000n) }; } catch { return null; }
+};
 const json = (v, status = 200, headers = {}) => Response.json(v, { status, headers });
 const bad = (status, error) => json({ ok: false, error }, status);
 const str = (o, k, trim = false) => (typeof o?.[k] === "string" ? (trim ? o[k].trim() : o[k]) : "");
@@ -349,7 +356,7 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
   const sendRaw = (id, text, runtime = runtimeOf(id)) => makeRuntime(runtime, { env, exec: runExec }).send(id, text);
   // A feed write often comes with a new terminal (dispatch --launch), so the cached hc list goes with it.
   const states = stateHub({ file, build: buildId, etagsOf: async () => ({ etag: (await stateOf(null)).etag, termEtag: (await terminalsOf()).etag }), onFeed: () => { hcBox = null; }, tickMs: stateTickMs });
-  // /api/orch/feed: one modfeed run per terminal+limit per ORCH_FEED_TTL_MS, concurrent polls share it; ETag over the body.
+  // /api/orch/feed: modfeed runs again only when the kept read is stale (above), concurrent polls share it; ETag over the body.
   // Single-flight goes down to the process too: a modfeed that outlived readOrchFeed's timeout keeps running, so the next
   // 2s poll joins that same process (any limit) instead of stacking another flockbook-modfeed beside it.
   const orchFeeds = new Map(), modfeedRuns = new Map();
@@ -359,6 +366,7 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
     let run = modfeedRuns.get(key);
     if (!run) {
       run = Promise.resolve().then(() => runExec(cmd));
+      run.at = Date.now();
       run.finally(() => modfeedRuns.delete(key)).catch(() => {});
       modfeedRuns.set(key, run);
     }
@@ -390,14 +398,29 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
   const dropFeed = (terminal) => { for (const k of orchFeeds.keys()) if (k.startsWith(terminal + "|")) orchFeeds.delete(k); };
   const orchFeed = (terminal, limit) => {
     const key = terminal + "|" + limit, hit = orchFeeds.get(key);
-    if (hit && (hit.flight || Date.now() - hit.at < ORCH_FEED_TTL_MS)) return hit.flight ?? Promise.resolve(hit);
-    const flight = Promise.all([getHc(), helperHas("picture")]).then(([hc, pictures]) => readOrchFeed({ terminal, limit, env, exec: feedExec, terminals: hc.list, timeoutMs: modfeedTimeoutMs, pictures })).then(({ log, ...view }) => {
+    if (hit?.flight) return hit.flight;
+    if (hit && !hit.stamp && Date.now() - hit.at < ORCH_FEED_TTL_MS) return Promise.resolve(hit);
+    const read = async () => {
+      const [hc, pictures] = await Promise.all([getHc(), helperHas("picture")]);
+      const t = liveTerminal(hc.list, terminal), sig = t ? [t.status, t.turn, t.agent, pictures].join("|") : null;
+      if (hit?.stamp && sig === hit.sig && Date.now() - hit.at < ORCH_FEED_MAX_AGE_MS && logStamp(hit.log)?.key === hit.stamp) return hit;
+      // since: when the oldest modfeed behind this view started (a poll may join one already running).
+      let since = Date.now();
+      const exec = (cmd) => { const run = feedExec(cmd); since = Math.min(since, run.at ?? since); return run; };
+      const { log, ...view } = await readOrchFeed({ terminal, limit, env, exec, terminals: hc.list, timeoutMs: modfeedTimeoutMs, pictures });
       if (view.ok) view.rows = attachPics(view.rows, { log, registry: pics, env });
-      const text = JSON.stringify(view), box = { at: Date.now(), text, ok: view.ok, etag: '"' + Bun.hash(text).toString(36) + '"' };
+      // Only a log untouched since before that start is surely all in the view.
+      const seen = view.ok && log && sig ? logStamp(log) : null, stamp = seen && seen.mtimeMs < since - STAMP_SLACK_MS ? seen.key : null;
+      const text = JSON.stringify(view);
+      return { at: Date.now(), text, ok: view.ok, etag: '"' + Bun.hash(text).toString(36) + '"', log, sig, stamp };
+    };
+    // A dropFeed while this read runs leaves it out of the cache: it may predate what was sent.
+    const flight = read().then((box) => {
+      if (orchFeeds.get(key)?.flight !== flight) return box;
       if (orchFeeds.size >= 64) orchFeeds.clear();
       orchFeeds.set(key, box);
       return box;
-    }, (e) => { orchFeeds.delete(key); throw e; });
+    }, (e) => { if (orchFeeds.get(key)?.flight === flight) orchFeeds.delete(key); throw e; });
     orchFeeds.set(key, { flight });
     return flight;
   };

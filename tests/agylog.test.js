@@ -76,7 +76,7 @@ function box({ argv = ["agy"], logs = [MAIN], open = [MAIN], locks = [], trusts 
     if (cmd[0] === "hc" && cmd[1] === "get") return hc ? say(JSON.stringify(info)) : say("", 1);
     if (cmd[0] === "hc") return say(JSON.stringify({ terminals: [{ address: "t1", agent: "antigravity", state: "live", status: "working" }] }));
     if (cmd[0] !== MODFEED) throw new Error("ENOENT " + cmd[0]);
-    const at = cmd.indexOf("--cache"), cache = at > 0 ? JSON.parse(readFileSync(cmd[at + 1], "utf8")) : null, path = trusts ? cache?.entries.t1?.path : null;
+    const at = cmd.indexOf("--cache"), cache = at > 0 && existsSync(cmd[at + 1]) ? JSON.parse(readFileSync(cmd[at + 1], "utf8")) : null, path = trusts ? cache?.entries.t1?.path : null;
     if (cache) caches.push({ path: cmd[at + 1], mode: statSync(cmd[at + 1]).mode & 0o777, entry: cache.entries.t1 });
     return say(path ? jsonl({ type: "log", agent: "agy", path }, { type: "row", id: "u1", k: "user", text: "hello" }, { type: "end", ok: true }) : LOST);
   };
@@ -90,7 +90,7 @@ test("readOrchFeed: path:null is looked up, and modfeed asked once more with a c
   expect(r).toMatchObject({ ok: true, status: "working", total: 1, log: agyLogPath(b.home, MAIN) });
   expect(r.rows.map((x) => x.text)).toEqual(["hello"]);
   const [cache] = b.caches, home = ["--home", b.home + "/.config/herdr-app"];
-  expect(b.feeds()).toEqual([[MODFEED, "feed", "--terminal", "t1", "--pictures", ...home], [MODFEED, "feed", "--terminal", "t1", "--pictures", "--cache", cache.path, ...home]]);
+  expect(b.feeds()).toEqual([[MODFEED, "feed", "--terminal", "t1", "--pictures", "--cache", join(b.home, ".cache", "loomr", "modfeed", "t1.json"), ...home], [MODFEED, "feed", "--terminal", "t1", "--pictures", "--cache", cache.path, ...home]]);
   expect(b.ran("lsof")).toBe(1);
   expect(cache.entry).toMatchObject({ kind: "agy", pids: [42, 70], process: "42@9", path: agyLogPath(b.home, MAIN) });
   expect(cache.mode).toBe(0o600);

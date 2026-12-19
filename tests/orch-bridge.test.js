@@ -1,12 +1,12 @@
-import { test, expect, afterAll } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { test, expect, afterAll, setSystemTime } from "bun:test";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../cli/feed.js";
 import { isOrchestrator, guardedTerminals, markerOf, setRole } from "../cli/guard.js";
 import { SEND_NOTE, makeRuntime, sendOutcome } from "../cli/runtime.js";
 import { listLiveOrchestrators, readOrchFeed, sendToOrch, interruptOrch, sendKeysOrch, ALLOWED_KEYS, sendCode, parseModfeed, foldOrch, isNote, modfeedBin, herdrHome, readOrchCard, answerOrch, approveOrch, cleanAnswers, parseHelper } from "../cli/orch-bridge.js";
-import { serve, handler, ORCH_FEED_TTL_MS } from "../cli/serve.js";
+import { serve, handler, ORCH_FEED_TTL_MS, ORCH_FEED_MAX_AGE_MS } from "../cli/serve.js";
 
 const MODFEED = "/fake/flockbook-modfeed";
 const TERMS = [
@@ -102,9 +102,9 @@ test("parseModfeed + foldOrch: keeps user/assistant/footer, folds <loomr>/<hc> n
 });
 
 test("readOrchFeed: runs modfeed with --terminal/--home, returns newest limit rows + status; degrades without throwing", async () => {
-  const box = fakeExec(), env = { HOME: "/h", FLOCKBOOK_MODFEED: MODFEED };
+  const box = fakeExec(), env = { HOME: "/dev/null", FLOCKBOOK_MODFEED: MODFEED }; // no folder there: no --cache
   const r = await readOrchFeed({ terminal: "t11", limit: 3, env, exec: box.exec });
-  expect(box.calls.find((c) => c[0] === MODFEED)).toEqual([MODFEED, "feed", "--terminal", "t11", "--home", "/h/.config/herdr-app"]);
+  expect(box.calls.find((c) => c[0] === MODFEED)).toEqual([MODFEED, "feed", "--terminal", "t11", "--home", "/dev/null/.config/herdr-app"]);
   expect(r).toMatchObject({ ok: true, terminal: "t11", status: "working", total: 8 });
   expect(r.rows.map((x) => x.id)).toEqual(["u2", "a3", "f-a3"]);
   expect(modfeedBin({ HOME: "/h" })).toBe("/h/.config/herdr-app/flockbook/bin/flockbook-modfeed");
@@ -117,6 +117,52 @@ test("readOrchFeed: runs modfeed with --terminal/--home, returns newest limit ro
   expect(hung.error).toContain("timed out");
   const bad = await readOrchFeed({ terminal: "t1; rm -rf /", env, exec: box.exec });
   expect(bad).toMatchObject({ ok: false, rows: [] });
+});
+
+test("readOrchFeed: passes modfeed a persistent --cache file per terminal under HOME", async () => {
+  const home = mkdtempSync(join(tmpdir(), "orch-home-")), box = fakeExec(), env = { HOME: home, FLOCKBOOK_MODFEED: MODFEED };
+  for (const terminal of ["t10", "t11", "t10"]) await readOrchFeed({ terminal, env, exec: box.exec });
+  const caches = box.calls.filter((c) => c[0] === MODFEED).map((c) => c[c.indexOf("--cache") + 1]);
+  const dir = join(home, ".cache", "loomr", "modfeed");
+  expect(caches).toEqual([join(dir, "t10.json"), join(dir, "t11.json"), join(dir, "t10.json")]);
+  expect(statSync(dir).isDirectory()).toBe(true);
+});
+
+test("serve: /api/orch/feed is stat-gated — kept past the TTL while the log and hc stand, read again on a log write, an hc turn or status change, and past the max age", async () => {
+  const file = await feedFile(), log = join(mkdtempSync(join(tmpdir(), "orch-log-")), "session.jsonl");
+  const age = () => { const past = new Date(Date.now() - 60_000); utimesSync(log, past, past); };
+  writeFileSync(log, "1\n");
+  age();
+  const terms = TERMS.map((t) => ({ ...t })), t10 = terms[0];
+  const box = fakeExec({ terms, modfeed: jsonl([{ type: "log", agent: "claude", path: log }, ...ROWS.filter((r) => r.type === "row")]) });
+  const h = handler({ env: { FEED_FILE: file, FLOCKBOOK_MODFEED: MODFEED, HOME: "/h" }, exec: box.exec, chat: quietChat });
+  const get = () => h(new Request("http://127.0.0.1:4200/api/orch/feed?terminal=t10&limit=4", { headers: { host: "127.0.0.1:4200" } }));
+  const runs = () => box.calls.filter((c) => c[0] === MODFEED && c[1] === "feed").length;
+  let now = Date.now();
+  const later = (ms) => setSystemTime(new Date((now += ms)));
+  const step = async (ms, want) => { later(ms); expect((await get()).status).toBe(200); expect(runs()).toBe(want); };
+  try {
+    await step(0, 1);
+    await step(ORCH_FEED_TTL_MS + 100, 1);
+    await step(ORCH_FEED_TTL_MS + 100, 1);
+    appendFileSync(log, "2\n"); // size
+    age();
+    await step(0, 2);
+    utimesSync(log, new Date(0), new Date(0)); // mtime only
+    await step(0, 3);
+    t10.turn++;
+    await step(ORCH_FEED_TTL_MS + 100, 4); // hc's answer is itself kept for a moment
+    t10.status = "working";
+    await step(ORCH_FEED_TTL_MS + 100, 5);
+    await step(ORCH_FEED_TTL_MS + 100, 5);
+    await step(ORCH_FEED_MAX_AGE_MS, 6);
+    // a log written as modfeed runs may not be all in its answer: that read lasts only the TTL
+    appendFileSync(log, "3\n");
+    utimesSync(log, new Date(now + 60_000), new Date(now + 60_000));
+    await step(0, 7);
+    await step(0, 7);
+    await step(ORCH_FEED_TTL_MS + 100, 8);
+  } finally { setSystemTime(); }
 });
 
 test("sendToOrch: rejects bad ids and empty text, requires a live hc terminal, then hc send <t> <text>", async () => {

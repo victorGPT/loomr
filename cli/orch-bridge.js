@@ -187,6 +187,8 @@ export function foldOrch(rows) {
   return out;
 }
 
+export const liveTerminal = (list, id) => list.find((t) => t?.state === "live" && (bare(t.address) === id || t.name === id));
+
 const withTimeout = (p, ms) => new Promise((res, rej) => {
   const t = setTimeout(() => rej(new Error("flockbook-modfeed timed out after " + ms + "ms")), ms);
   p.then((v) => { clearTimeout(t); res(v); }, (e) => { clearTimeout(t); rej(e); });
@@ -201,6 +203,14 @@ async function withAgyCache({ terminal, env, exec }, ask) {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
+// modfeed's own cache (terminal → session log, line hashes), kept per terminal so a spawn skips log discovery. Without a
+// folder for it the helper runs uncached.
+function feedCache(id, env) {
+  const dir = join(homeOf(env), ".cache", "loomr", "modfeed");
+  try { mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { return []; }
+  return ["--cache", join(dir, id + ".json")];
+}
+
 // The lead's structured conversation: modfeed rows, Orch-folded, newest `limit`. Degrades to { ok: false, rows: [] }.
 export async function readOrchFeed({ terminal, limit = FEED_LIMIT, env = process.env, exec = spawnExec, terminals = null, timeoutMs = MODFEED_TIMEOUT_MS, pictures = false } = {}) {
   const id = bare(terminal);
@@ -210,10 +220,10 @@ export async function readOrchFeed({ terminal, limit = FEED_LIMIT, env = process
   const again = () => withAgyCache({ terminal: id, env, exec }, (cache) => ask("--cache", cache));
   try {
     const [first, list] = await Promise.all([
-      withTimeout(Promise.resolve().then(() => ask()), timeoutMs),
+      withTimeout(Promise.resolve().then(() => ask(...feedCache(id, env))), timeoutMs),
       terminals ? Promise.resolve(terminals) : hcTerminals(exec),
     ]);
-    const live = list.find((t) => t?.state === "live" && (bare(t.address) === id || t.name === id));
+    const live = liveTerminal(list, id);
     let r = first, got = parseModfeed(r?.stdout);
     if (got.lost && !got.error) {
       const r2 = await withTimeout(again(), timeoutMs).catch(() => null), got2 = parseModfeed(r2?.stdout);
@@ -353,7 +363,6 @@ export function cleanAnswers(v, { draft = false } = {}) {
   });
 }
 
-const liveIn = (list, id) => list.some((t) => t?.state === "live" && (bare(t.address) === id || t.name === id));
 
 // Runs one helper command for a live terminal. An AGY agent whose log the helper did not find is asked once more with
 // its log in a cache of our own (as the feed does), unless keys went out already.
@@ -362,7 +371,7 @@ async function askCard({ terminal, cmd, more = [], env, exec, terminals, timeout
   if (!ORCH_TERMINAL_RE.test(id)) return { no: no(400, "terminal must match " + ORCH_TERMINAL_RE.source) };
   try {
     const list = terminals ?? (await hcTerminals(exec));
-    if (!liveIn(list, id)) return { no: no(404, "terminal not live in hc: " + id) };
+    if (!liveTerminal(list, id)) return { no: no(404, "terminal not live in hc: " + id) };
     const ask = (...cache) => withTimeout(Promise.resolve().then(() => exec([modfeedBin(env), cmd, "--terminal", id, ...more, ...cache, "--home", herdrHome(env)])), timeoutMs);
     let a = parseHelper(await ask());
     if (!a.error && agyLost(a.lines) && !a.lines.some((l) => l.type === "done" && l.result === "sent")) {
