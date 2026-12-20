@@ -1,14 +1,15 @@
 // The trusted computing base of autonomous delivery: the one place that decides whether a worker's branch may merge with no
 // human looking. verifyCandidate reads only git (main's contract included) and the thread's declared scope, never a worker's
 // claim, runs main's tests on the branch through the caller's confined runner, and returns a proof bound to one commit. Keep this file small, and keep it free of state, the feed and the network (bar the optional brake).
-import { CONTRACT_PATH, DOCS, coversPath, loadContract, matchesCritical } from "./contract.js";
+import { loadContract } from "./contract.js";
+import { CONTRACT_PATH, DOCS, coversPath, matchesCritical } from "../core/contract.js";
 import { decide, decisionSettings, DEFAULT_TIMEOUT_MS } from "./decide.js";
-import { fitManifold, isTestFile, parseNumstat, scoreAnomaly } from "./manifold.js";
+import { fitManifold, isTestFile, parseNumstat, scoreAnomaly } from "../core/manifold.js";
 import { spawnExec } from "./runtime.js";
 
 // --- Gate 1: policy ----------------------------------------------------------------------------------------------------
 // The critical patterns are the repo's own, from its contract, and always include the contract: a worker must never auto-merge
-// an edit to its own judge. Patterns match as cli/contract.js's matchesCritical says, the one engine policy.js uses too.
+// an edit to its own judge. Patterns match as core/contract.js's matchesCritical says, the one engine core/policy.js uses too.
 export const criticalFiles = (files, critical) => files.filter((f) => matchesCritical(f, [...critical, CONTRACT_PATH]));
 export function classifyPaths(files, critical) {
   if (criticalFiles(files, critical).length) return "critical";
@@ -157,7 +158,7 @@ async function baseTestPlan(git, base, changedFiles) {
 }
 
 // --- Gate 4: the health manifold ---------------------------------------------------------------------------------------
-// A change far outside the repo's usual size, or large and untested, waits for a human (cli/manifold.js has the arithmetic).
+// A change far outside the repo's usual size, or large and untested, waits for a human (core/manifold.js has the arithmetic).
 const HISTORY = ["log", "--no-merges", "-n", "80", "--format=%x00", "--numstat", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"];
 
 // --- Gate 5: the optional brake ----------------------------------------------------------------------------------------

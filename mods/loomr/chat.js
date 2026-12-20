@@ -24,7 +24,7 @@ import { startTop, BAR_H } from "./top.js";
 import { HelperUI, isRemoteProblem } from "./helpercard.js";
 import { KEY_JUMP, KEY_INPUT_H, term } from "./resources.js";
 import { openViewer } from "./viewer.js";
-import { visibleRows, isFoldId, foldLabel, shownIndexOf, rowQuote } from "./pure.js";
+import { visibleRows, isFoldId, foldLabel, shownIndexOf, rowQuote } from "./core/herd.js";
 import { sideHidden, sideButton } from "./loomr.js";
 import { pureOn } from "./leads.js";
 // The key of a split row's second list item (ChatView.reveal): the row's id and this.

@@ -1,6 +1,7 @@
 // Pure helpers for the Chat tab's live-Herdr-lead mode (/api/orch/*): no framework, no DOM, so bun test imports them.
 // The human word is Lead; `orch` stays in code, endpoints and stored keys, where it predates the name.
-import { postByline, ROLE_NAME } from "../../mods/spec01-panel/panel.js";
+import { postByline, ROLE_NAME } from "../../core/view.js";
+import { quoted } from "../../core/herd.js";
 
 export const ORCH_POLL_MS = 2000, ORCH_LIST_MS = 15000, ORCH_FEED_LIMIT = 80, PENDING_TTL_MS = 120_000;
 const SHORT = { "claude-code": "claude", antigravity: "agy" };
@@ -97,7 +98,6 @@ export const picsOf = (row) => (Array.isArray(row?.pics) ? row.pics : []).filter
 export const imageCount = (row) => Math.max(Number(row?.images) || 0, Array.isArray(row?.pics) ? row.pics.length : 0);
 export const imagesLabel = (n) => (n === 1 ? "1 image" : n + " images");
 // A user row's text without the uploaded pictures' paths it names (they show as thumbnails instead).
-const quoted = (p) => (/^[A-Za-z0-9_\/.,:@%+=~-]+$/.test(p) ? p : "'" + p.replace(/'/g, "'\\''") + "'");
 export const withoutPaths = (text, paths) => paths.reduce((t, p) => t.split(quoted(p)).join(" ").split(p).join(" "), String(text ?? "")).replace(/[ \t]+/g, " ").replace(/ *\n */g, "\n").trim();
 
 // A failed or timed-out poll never replaces a conversation already on screen: with rows shown it is only a quiet "Retrying"

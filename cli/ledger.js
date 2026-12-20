@@ -1,7 +1,7 @@
 // The ledger: the event schema, the append-only JSONL log (flock, idempotency, blobs beside it) and the pure fold of its
 // events into thread snapshots with their status. A leaf: it imports no other cli/ module (tests/feed-cli.test.js holds that).
 import { openSync, closeSync, readSync, writeSync, ftruncateSync, readFileSync, statSync, mkdirSync, existsSync, writeFileSync, renameSync } from "node:fs";
-import { pinArtifacts, clip, oneLine, isLive, isReady, isStale } from "../mods/spec01-panel/panel.js";
+import { pinArtifacts, clip, oneLine, isLive, isReady, isStale, isObj } from "../core/view.js";
 
 // The lead's role is stored as "orchestrator", the value every log already holds and every older reader knows (one it does not
 // know makes it drop the whole event). "lead" is the name people use: taken wherever a role is given or read, and shown.
@@ -19,7 +19,7 @@ export const FIELDS = ["id", "ts", "thread", "parent_thread", "needs", "repo", "
 // worker once); proof, what cli/kernel.js vouched for.
 // Versioned approval: blocked_head, the commit a blocked question is about; approval_of and approved_head, on a human reply, the
 // blocked event it answered and that event's head. An approval binds to that one snapshot: a newer question or head voids it.
-// rethink: on a lead's reply, decision or dispatch, the root cause and new approach that reset the rework breaker (cli/ratchet.js).
+// rethink: on a lead's reply, decision or dispatch, the root cause and new approach that reset the rework breaker (core/ratchet.js).
 export const OPTIONAL_FIELDS = ["dead_ends", "tier", "owns", "attempt", "branch", "gate", "proof", "blocked_head", "approval_of", "approved_head", "rethink"], AUTO_TIERS = ["L0", "L1", "L2"];
 export const INLINE_BYTES = 1024, IDLE_MS = 3600e3;
 export const DEFAULT_FILE = process.env.HOME + "/loomr/.state/feed-v2.jsonl";
@@ -41,14 +41,13 @@ const SHA64 = /^[0-9a-f]{64}$/, LINK = /https?:\/\/[^\s"'<>()[\]{}\uff0c\u3002\u
 const dirname = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
 
 export class Exit extends Error { constructor(code, message, usage = false) { super(message); this.exit = code; this.usage = usage; } }
-const fail = (m) => { throw new Exit(2, m); };
-const usage = (m) => { throw new Exit(2, m, true); };
+export const fail = (m) => { throw new Exit(2, m); };
+export const usage = (m) => { throw new Exit(2, m, true); };
 
 export const newEventId = (now = Date.now()) => "e" + now.toString(36) + [...crypto.getRandomValues(new Uint8Array(3))].map((b) => b.toString(16).padStart(2, "0")).join("");
 const isText = (v) => typeof v === "string" && v.length > 0;
 const isTextOrNull = (v) => v === null || typeof v === "string";
 const isIntOrNull = (v) => v === null || Number.isInteger(v);
-const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
 // Zero-allocation object shape check: exact required keys + allowed optional keys.
 function checkKeys(o, req, opt, msg) {

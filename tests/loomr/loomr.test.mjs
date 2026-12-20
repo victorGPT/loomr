@@ -2,18 +2,20 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { fake, log, reset } from "./stub/herdr.mjs";
 import { textOf, byId, lastList } from "./stub/ui.mjs";
 import { fakeCx } from "./fake-cx.mjs";
+import { stageMod } from "../stage-mod.mjs";
 import { agent, space } from "./fixtures.mjs";
 import {
   FOLD, isFoldId, visibleRows, foldLabel, shownIndexOf, pureFor, orchestrators, guardedTerminals,
   realName, engineOf, agentTitle, tabTitle, treeRows, LEAD, mergeQuoteText, mergeSkills, fuzzyCommands,
   sideLayout, SIDE_ROW, SIDE_GROUP_GAP, SIDE_KID_PL, SIDE_KID_ICON, SIDE_LINE,
-} from "../../mods/loomr/pure.js";
+} from "../../core/herd.js";
 import { KEY_QUOTE, applyComposerQuote, sideRows } from "../../mods/loomr/loomr.js";
 import { Composer, matchCommands } from "../../mods/loomr/composer.js";
 import { ChatView } from "../../mods/loomr/chat.js";
@@ -429,7 +431,7 @@ test("red lines & packaging: MIT LICENSE intact, mod named loomr, dead modules g
   for (const dead of ["needs.js", "overview.js", "since.js", "glance.js", "phone.js"]) {
     assert.ok(!existsSync(join(modDir, dead)), `${dead} should be deleted`);
   }
-  for (const kept of ["resources.js", "pure.js", "loomr.js", "chat.js", "composer.js", "side.js", "top.js", "sidecar.js"]) {
+  for (const kept of ["resources.js", "loomr.js", "chat.js", "composer.js", "side.js", "top.js", "sidecar.js"]) {
     assert.ok(existsSync(join(modDir, kept)), `${kept} must exist`);
   }
   for (const f of readdirSync(modDir).filter((x) => x.endsWith(".js"))) {
@@ -438,9 +440,13 @@ test("red lines & packaging: MIT LICENSE intact, mod named loomr, dead modules g
     assert.doesNotMatch(src, /mods\/(flockbook|loomr-flockbook)\b/, `${f} still references legacy mods/ path`);
   }
 
-  const check = spawnSync("herdr-app", ["check", modDir], { encoding: "utf8" });
-  if (check.error?.code !== "ENOENT") {
-    assert.equal(check.status, 0, check.stdout + check.stderr);
-    assert.match(check.stdout + check.stderr, /check passed/);
-  }
+  // Herdr loads the mod as install.sh lays it out: the kernel copied in as ./core.
+  const staged = stageMod(repoRoot, "loomr", mkdtempSync(join(tmpdir(), "loomr-mod-")));
+  try {
+    const check = spawnSync("herdr-app", ["check", staged], { encoding: "utf8" });
+    if (check.error?.code !== "ENOENT") {
+      assert.equal(check.status, 0, check.stdout + check.stderr);
+      assert.match(check.stdout + check.stderr, /check passed/);
+    }
+  } finally { rmSync(staged, { recursive: true, force: true }); }
 });

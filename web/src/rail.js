@@ -1,7 +1,7 @@
 // Pure helpers for the left rail's Workspace tree: no framework, no DOM, so bun test imports them.
 // Every row reads as a human label (Lead, a thread title, Session, Shell) plus its engine; the raw hc address
 // (t237, t2rb) only ever goes into the row's title tooltip.
-import { isPending, terminalState } from "../../mods/spec01-panel/panel.js";
+import { isPending, terminalState } from "../../core/view.js";
 import { orchAgent, repeatTags } from "./orch.js";
 
 export const SHELLS = new Set(["zsh", "bash", "sh", "fish", "nu", "pwsh", "tmux"]);

@@ -1,4 +1,4 @@
-import { firstLine } from "../mods/spec01-panel/panel.js";
+import { firstLine } from "../core/view.js";
 
 export const REX_APP = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex";
 

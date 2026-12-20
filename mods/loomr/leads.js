@@ -2,7 +2,7 @@
 import { shared, setShared, terminals, agents, spaces, exec, checking } from "herdr";
 import { tabAgents } from "./state.js";
 import { setting } from "./config.js";
-import { pureFor, orchestrators, readMarkers, repeatTags, bare, agentTitle, tabTitle, engineOf } from "./pure.js";
+import { pureFor, orchestrators, readMarkers, repeatTags, bare, agentTitle, tabTitle, engineOf } from "./core/herd.js";
 
 const KEY_GUARDED = "loomr.guarded";
 // Every marker as "<file name>\t<json>" (pure.js readMarkers).

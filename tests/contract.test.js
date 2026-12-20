@@ -3,7 +3,8 @@ import { test, expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { CONTRACT_PATH, contractCommand, detectContract, initContract, loadContract, parseContract, runContract } from "../cli/contract.js";
+import { detectContract, initContract, loadContract, runContract } from "../cli/contract.js";
+import { CONTRACT_PATH, contractCommand, parseContract } from "../core/contract.js";
 import { run } from "../cli/feed.js";
 import { spawnExec } from "../cli/runtime.js";
 
@@ -34,7 +35,7 @@ test("a contract is strict, and always guards itself", () => {
 test("loomr's own contract is valid, ships through the harness and never pushes", async () => {
   const own = parseContract(readFileSync(join(import.meta.dir, "..", CONTRACT_PATH), "utf8"));
   expect(own).toEqual({ ok: true, contract: {
-    version: 1, critical: ["cli/guard.js", "cli/registry.js", "cli/policy.js", "cli/kernel.js", "cli/contract.js", "cli/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", "tests/acyclic.test.js", "tests/purity.test.js", "tests/cache.test.js", "tests/dst.test.js", CONTRACT_PATH],
+    version: 1, critical: ["cli/guard.js", "cli/registry.js", "cli/policy.js", "core/policy.js", "cli/kernel.js", "cli/contract.js", "core/contract.js", "core/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", "tests/acyclic.test.js", "tests/purity.test.js", "tests/layers.test.js", "tests/cache.test.js", "tests/dst.test.js", CONTRACT_PATH],
     check: "./scripts/harness.sh check", deliver: './scripts/harness.sh ship --merge "$LOOMR_BRANCH" --retire', probe: null } });
   expect(JSON.stringify(own)).not.toMatch(/--push|--ack-critical/);
   for (const p of own.contract.critical) expect([p, existsSync(join(import.meta.dir, "..", p))]).toEqual([p, true]);

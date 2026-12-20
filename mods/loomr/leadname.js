@@ -3,7 +3,7 @@
 import { div } from "gpui-kit";
 import { h_flex, Input, InputState } from "gpui-base";
 import { checking, notify } from "herdr";
-import { LEAD } from "./pure.js";
+import { LEAD } from "./core/herd.js";
 import { renameLead, leadById } from "./leads.js";
 import { takeLeadRename } from "./menu.js";
 

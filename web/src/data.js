@@ -1,10 +1,11 @@
 import { createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
-import { isSettled, lru, nextSnoozeExpiry, withLive } from "../../mods/spec01-panel/panel.js";
+import { isSettled, lru, nextSnoozeExpiry, withLive } from "../../core/view.js";
 import { SNOOZE_KEY, snoozeStore } from "./snooze.js";
 import { leadsOf } from "./rail.js";
 import { ORCH_FEED_LIMIT, ORCH_LIST_MS, ORCH_POLL_MS, orchKey, pendingOf, pickOrch, prunePending, settled } from "./orch.js";
 import { cardWanted, doneNote } from "./leadcard.js";
-import { adoptMarks, blank, createHistory, fromServer, newId, promoteError, queuedCount, record, redo, toSave, undo } from "./outline-model.js";
+import { fromServer, queuedCount } from "./outline-model.js";
+import { adoptMarks, blank, createHistory, newId, promoteError, record, redo, toSave, undo } from "../../core/outline.js";
 
 // The feed is pushed (/api/state/stream); it is polled every POLL_MS only while no stream is live. A live one is still
 // checked every SAFETY_MS: a phone that changed networks can hold a dead stream that never reports an error. CLOCK_MS: how
@@ -130,7 +131,7 @@ export function createSnooze() {
   const store = snoozeStore(localStorage), [map, setMap] = createSignal(store.prune());
   // The next expiry rebounds its card to Inbox by itself.
   createEffect(map, (m) => {
-    const at = nextSnoozeExpiry(m);
+    const at = nextSnoozeExpiry(m, Date.now());
     if (at == null) return;
     const t = setTimeout(() => setMap(store.prune()), Math.min(Math.max(0, at - Date.now()) + 50, 2 ** 31 - 1));
     return () => clearTimeout(t);
@@ -676,7 +677,7 @@ function outlineStore(repo) {
   const busy = () => dirty || Boolean(inflight);
   const mark = () => seq + ":" + saves;
   // Never empty on screen: a blank node to write in (kept as long as the outline stays blank, so its focus holds).
-  const seed = (nodes, mine) => (nodes.length ? nodes : mine?.length && mine.every((n) => !n.text && !n.promoted) ? mine : [blank(newId(), 0)]);
+  const seed = (nodes, mine) => (nodes.length ? nodes : mine?.length && mine.every((n) => !n.text && !n.promoted) ? mine : [blank(newId(Math.random, Date.now()), 0)]);
   const adopt = (server) => { const merged = adoptMarks(live.nodes ?? [], fromServer(server)); if (merged !== live.nodes) { live.nodes = merged; commit(); } };
 
   let turn = 0, loading = null, again = false, readFailed = false;
@@ -720,7 +721,7 @@ function outlineStore(repo) {
   // An edit from outline-model.js ({nodes, focus} or null): one undo step (typing in one node coalesces by key).
   const apply = (r, { key = null, before = null } = {}) => {
     if (!r || live.nodes === null || r.nodes === live.nodes) return false;
-    hist = record(hist, { nodes: live.nodes, focus: before }, { key });
+    hist = record(hist, { nodes: live.nodes, focus: before }, { key, at: Date.now() });
     put(r.nodes);
     return true;
   };

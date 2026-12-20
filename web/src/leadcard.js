@@ -1,6 +1,7 @@
 // The Lead's card in the web Chat (the Herdr card, mods/loomr/cards.js, for the page): what a live lead waits for, an approval
 // or a question, read from /api/orch/card and answered with /api/orch/answer and /api/orch/approve. Pure helpers: no
 // framework, no DOM, so bun test imports them.
+import { AGENT_CHANGED } from "../../core/herd.js";
 
 export const isCardRow = (r) => r?.k === "question" || r?.k === "perm";
 export const rowState = (r) => (r?.k === "question" ? r.question?.state : r?.k === "perm" ? r.perm?.state : null) ?? null;
@@ -56,7 +57,6 @@ export function pickIn(question, picks, qi, oi) {
 }
 
 // What a sent answer's outcome says (cards.js act): "" when it went out, else why not, never a silent success.
-export const AGENT_CHANGED = "Another agent is in this pane now. Nothing was sent.";
 export function doneNote(out) {
   if (!out || out.sent) return "";
   const m = typeof out.message === "string" ? out.message : "";

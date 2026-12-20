@@ -8,7 +8,7 @@ import { agent, space } from "./fixtures.mjs";
 import { feed, older, newer, search, resources, send, newConversation, cachePath, sidecarPath } from "../../mods/loomr/sidecar.js";
 import { ChatView } from "../../mods/loomr/chat.js";
 import { KEY_CONFIG } from "../../mods/loomr/config.js";
-import { agyLogPath, findAgyLog, patchCache } from "../../mods/loomr/agylog.js";
+import { agyLogPath, findAgyLog, patchCache } from "../../core/agylog.js";
 
 const ID = "94627d3e-d594-4a13-be70-158fa04ae090", LOG = agyLogPath("/home/test", ID);
 const SUBS = ["1ab983c9-0000-4000-8000-000000000001", "ec19f707-0000-4000-8000-000000000002"], OLD = "0c37a574-0000-4000-8000-000000000003";
@@ -162,8 +162,8 @@ test("hc:t1: hc get, the cache entry and the held log all go by the bare termina
   assert.deepEqual(log.exec.find(([cmd]) => cmd === "hc")[1], ["get", "t1", "--json"]);
   assert.equal(await findAgyLog({ terminal: "hc:box/t1", home: "/home/test", exec }), null);
   const was = JSON.stringify({ entries: { t1: { kind: "agy", path: null, pids: [42], process: "42@9" } }, feeds: {} });
-  assert.deepEqual(Object.keys(JSON.parse(patchCache(was, "hc:t1", info, LOG)).entries), ["t1"]);
-  assert.equal(JSON.parse(patchCache(was, "hc:t1", info, LOG)).entries.t1.path, LOG);
+  assert.deepEqual(Object.keys(JSON.parse(patchCache(was, "hc:t1", info, LOG, 0)).entries), ["t1"]);
+  assert.equal(JSON.parse(patchCache(was, "hc:t1", info, LOG, 0)).entries.t1.path, LOG);
 
   reset(); helper();
   const a = await feed("hc:t1", null);

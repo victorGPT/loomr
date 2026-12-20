@@ -5,7 +5,7 @@ import { fake, log, reset } from "./stub/herdr.mjs";
 import { textOf, byId, lastList } from "./stub/ui.mjs";
 import { fakeCx } from "./fake-cx.mjs";
 import { agent, space } from "./fixtures.mjs";
-import { extractAnchor, formatChatQuote, clipAnchor, hhmm, rowQuote } from "../../mods/loomr/pure.js";
+import { extractAnchor, formatChatQuote, clipAnchor, hhmm, rowQuote } from "../../core/herd.js";
 import { Composer } from "../../mods/loomr/composer.js";
 import { ChatView } from "../../mods/loomr/chat.js";
 import { MenuView, KEY_CHAT_QUOTE, takeChatQuote } from "../../mods/loomr/menu.js";
@@ -235,8 +235,8 @@ test("an old Quote ask (kept over a restart) is dropped", () => {
 
 // (d) English-only copy
 test("Quote copy is English only, like the rest of the mod", () => {
-  for (const f of ["pure.js", "composer.js", "chat.js", "menu.js"]) {
-    const src = readFileSync(new URL(`../../mods/loomr/${f}`, import.meta.url), "utf8");
+  for (const f of ["core/herd.js", "mods/loomr/composer.js", "mods/loomr/chat.js", "mods/loomr/menu.js"]) {
+    const src = readFileSync(new URL(`../../${f}`, import.meta.url), "utf8");
     assert.doesNotMatch(src, /\p{Script=Han}/u, f);
   }
   const cx = fakeCx(); const c = new Composer(cx);

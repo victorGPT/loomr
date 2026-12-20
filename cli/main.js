@@ -2,7 +2,8 @@
 // calls back into the router: `serve` starts the server, every other command goes to the router.
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
-import { run as route, parseArgv, usage, USAGE } from "./feed.js";
+import { run as route, parseArgv, USAGE } from "./feed.js";
+import { usage } from "./ledger.js";
 import { DEFAULT_FILE, Exit } from "./ledger.js";
 import { spawnExec } from "./runtime.js";
 

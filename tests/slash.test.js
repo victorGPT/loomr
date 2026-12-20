@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { applySlashCompletion, fuzzyMatchSkills, slashToken } from "../web/src/slash.js";
+import { applySlashCompletion, fuzzyMatchSkills, slashToken } from "../core/slash.js";
 import { BUILTIN_COMMANDS, handler } from "../cli/serve.js";
 
 test("slashToken finds the /query the caret is in, at the start or after whitespace only", () => {

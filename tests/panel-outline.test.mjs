@@ -3,23 +3,24 @@
 // against a real loomr serve, and herdr-app check across the skins.
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { cpSync, existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as O from "../mods/spec01-panel/outline.js";
+import * as C from "../core/outline.js";
 import { serve } from "../cli/serve.js";
 import { SKINS } from "../mods/spec01-kit/skins.js";
 import { fake, log, reset } from "./loomr/stub/herdr.mjs";
 import { byId, textOf } from "./loomr/stub/ui.mjs";
 import { fakeCx } from "./loomr/fake-cx.mjs";
+import { stageMod } from "./stage-mod.mjs";
 
 // The mod imports its kit as ./kit (install links it there): a temp copy with the kit in place, as tests/panel.test.mjs does.
 let modDir, OutlineTab, A, OUTLINE_KEYS, Spec01Panel, INK;
 beforeAll(async () => {
   const root = new URL("../", import.meta.url).pathname;
   modDir = await mkdtemp(join(tmpdir(), "spec01-outline-"));
-  cpSync(join(root, "mods/spec01-panel"), modDir, { recursive: true, filter: (p) => !p.includes("/kit") });
-  cpSync(join(root, "mods/spec01-kit"), join(modDir, "kit"), { recursive: true });
+  stageMod(root, "spec01-panel", modDir);
   ({ OutlineTab, OUTLINE_ACTIONS: A, OUTLINE_KEYS } = await import(join(modDir, "outline-tab.js")));
   ({ default: Spec01Panel } = await import(join(modDir, "main.js")));
   ({ INK } = await import(join(modDir, "kit/tokens.js")));
@@ -39,18 +40,18 @@ const tree = () => [node("a", 0), node("b", 1), node("c", 2), node("d", 1), node
 const snap = (thread, status, extra = {}) => ({ thread, status, repo: "loomr", title: thread, updated: "2026-12-16T00:00:00Z", events: 1, terminal: null, needs: [], needs_open: [], verified: String(status).startsWith("VERIFIED"), ...extra });
 
 test("indent takes the subtree under the sibling above; outdent brings it out after the parent's subtree", () => {
-  expect(shape(O.indent(tree(), "d").nodes)).toBe("a:0 b:1 c:2 d:2 e:0");
-  expect(shape(O.indent(tree(), "e").nodes)).toBe("a:0 b:1 c:2 d:1 e:1");
-  expect(O.indent(tree(), "a")).toBeNull();                 // no sibling above
-  expect(O.indent(tree(), "b")).toBeNull();                 // first child
+  expect(shape(C.indent(tree(), "d").nodes)).toBe("a:0 b:1 c:2 d:2 e:0");
+  expect(shape(C.indent(tree(), "e").nodes)).toBe("a:0 b:1 c:2 d:1 e:1");
+  expect(C.indent(tree(), "a")).toBeNull();                 // no sibling above
+  expect(C.indent(tree(), "b")).toBeNull();                 // first child
   const folded = tree().map((n) => (n.id === "a" ? { ...n, collapsed: true } : n));
-  expect(O.indent(folded, "e").nodes[0].collapsed).toBe(false);   // the new parent opens
+  expect(C.indent(folded, "e").nodes[0].collapsed).toBe(false);   // the new parent opens
   // b carries c out with it; d stays with a.
-  expect(shape(O.outdent(tree(), "b").nodes)).toBe("a:0 d:1 b:0 c:1 e:0");
-  expect(O.outdent(tree(), "a")).toBeNull();
+  expect(shape(C.outdent(tree(), "b").nodes)).toBe("a:0 d:1 b:0 c:1 e:0");
+  expect(C.outdent(tree(), "a")).toBeNull();
   // Hoisted into a: its first level is the floor.
-  expect(O.outdent(tree(), "b", { floor: O.floorOf(tree(), "a") })).toBeNull();
-  expect(shape(O.outdent(tree(), "c", { floor: O.floorOf(tree(), "a") }).nodes)).toBe("a:0 b:1 c:1 d:1 e:0");
+  expect(C.outdent(tree(), "b", { floor: C.floorOf(tree(), "a") })).toBeNull();
+  expect(shape(C.outdent(tree(), "c", { floor: C.floorOf(tree(), "a") }).nodes)).toBe("a:0 b:1 c:1 d:1 e:0");
 });
 
 test("a promoted node is read-only: no text edit, no indent or outdent; it still folds and deletes", () => {
@@ -58,10 +59,10 @@ test("a promoted node is read-only: no text edit, no indent or outdent; it still
   expect(O.editable(nodes[1])).toBe(false);
   expect(O.editable(nodes[3])).toBe(true);
   expect(O.setText(nodes, "b", "forged")).toBeNull();
-  expect(O.indent(nodes, "b")).toBeNull();
-  expect(O.outdent(nodes, "b")).toBeNull();
-  expect(O.outdent(nodes, "c")).toBeNull();
-  expect(O.setCollapsed(nodes, "b", true).nodes[1].collapsed).toBe(true);
+  expect(C.indent(nodes, "b")).toBeNull();
+  expect(C.outdent(nodes, "b")).toBeNull();
+  expect(C.outdent(nodes, "c")).toBeNull();
+  expect(C.setCollapsed(nodes, "b", true).nodes[1].collapsed).toBe(true);
   expect(shape(O.remove(nodes, "b").nodes)).toBe("a:0 d:1 e:0");
   // An unsent node next to it still edits.
   expect(O.setText(nodes, "d", "two\nlines ").nodes[3].text).toBe("two lines ");   // a break becomes a space, nothing is trimmed
@@ -77,8 +78,8 @@ test("remove takes the subtree and lifts a deeper node so depth steps up by at m
 
 test("hoist: visible rows are the root's subtree from depth 0, breadcrumbs walk back up, a gone root drops the hoist", () => {
   const nodes = tree();
-  expect(O.visibleRows(nodes, "a").map((r) => r.node.id + ":" + r.depth)).toEqual(["b:0", "c:1", "d:0"]);
-  expect(O.visibleRows(nodes, "b").map((r) => r.node.id)).toEqual(["c"]);
+  expect(C.visibleRows(nodes, "a").map((r) => r.node.id + ":" + r.depth)).toEqual(["b:0", "c:1", "d:0"]);
+  expect(C.visibleRows(nodes, "b").map((r) => r.node.id)).toEqual(["c"]);
   expect(O.breadcrumbs(nodes, "c")).toEqual([{ id: null, label: "Outline" }, { id: "a", label: "a" }, { id: "b", label: "b" }, { id: "c", label: "c" }]);
   expect(O.breadcrumbs(nodes, null)).toEqual([]);
   expect(O.breadcrumbs([node("x", 0, "")], "x").at(-1).label).toBe("Untitled");
@@ -86,7 +87,7 @@ test("hoist: visible rows are the root's subtree from depth 0, breadcrumbs walk 
   expect(O.liveRoot(nodes, "b")).toBe("b");
   expect(O.liveRoot(nodes, "gone")).toBeNull();
   const folded = nodes.map((n) => (n.id === "b" ? { ...n, collapsed: true } : n));
-  expect(O.visibleRows(folded).map((r) => r.node.id)).toEqual(["a", "b", "d", "e"]);
+  expect(C.visibleRows(folded).map((r) => r.node.id)).toEqual(["a", "b", "d", "e"]);
 });
 
 test("a click on the empty end: a blank root line, or the hoisted node's last child (which opens), never a stack of blanks", () => {
@@ -99,7 +100,7 @@ test("a click on the empty end: a blank root line, or the hoisted node's last ch
   expect(shape(under)).toBe("a:0 b:1 c:2 n:2 d:1 e:0");
   expect(under[1].collapsed).toBe(false);
   expect(O.appendNode([], null, "n").nodes).toEqual([node("n", 0, "")]);
-  expect(O.NODE_ID_RE.test(O.newId())).toBe(true);
+  expect(C.NODE_ID_RE.test(C.newId(Math.random, Date.now()))).toBe(true);
 });
 
 test("a line below a sent node: after its subtree at its depth, the sent node untouched, a blank one already there reused", () => {
@@ -141,9 +142,9 @@ test("Enter (split): mid-line, end of line, end of a line with open children, an
 });
 
 test("move, the neighbor walk (sent lines skipped) and dropping an empty line", () => {
-  expect(shape(O.move(tree(), "d", -1).nodes)).toBe("a:0 d:1 b:1 c:2 e:0");
-  expect(shape(O.move(tree(), "a", 1).nodes)).toBe("e:0 a:0 b:1 c:2 d:1");
-  expect(O.move(tree(), "a", -1)).toBeNull();
+  expect(shape(C.move(tree(), "d", -1).nodes)).toBe("a:0 d:1 b:1 c:2 e:0");
+  expect(shape(C.move(tree(), "a", 1).nodes)).toBe("e:0 a:0 b:1 c:2 d:1");
+  expect(C.move(tree(), "a", -1)).toBeNull();
   const nodes = [node("a", 0), node("s", 0, "sent", { promoted: sentMark }), node("b", 0), node("e", 0, "")];
   expect([O.neighbor(nodes, null, "b", -1), O.neighbor(nodes, null, "a", 1), O.neighbor(nodes, null, "a", -1)]).toEqual(["a", "b", null]);
   expect(O.dropEmpty(nodes, "e")).toEqual({ nodes: nodes.slice(0, 3), focus: { id: "b", caret: "end" } });
@@ -154,21 +155,21 @@ test("move, the neighbor walk (sent lines skipped) and dropping an empty line", 
 });
 
 test("undo / redo: a burst of typing is one step, the caret comes back with the outline, the server's marks stay", () => {
-  let h = O.createHistory();
+  let h = C.createHistory();
   const v0 = [node("a", 0, "")], v1 = [node("a", 0, "h")], v2 = [node("a", 0, "hi")];
-  h = O.record(h, { nodes: v0, focus: { id: "a", caret: 0 } }, { key: "text:a", at: 1000 });
-  h = O.record(h, { nodes: v1, focus: { id: "a", caret: 1 } }, { key: "text:a", at: 1500 });
+  h = C.record(h, { nodes: v0, focus: { id: "a", caret: 0 } }, { key: "text:a", at: 1000 });
+  h = C.record(h, { nodes: v1, focus: { id: "a", caret: 1 } }, { key: "text:a", at: 1500 });
   expect(h.past.length).toBe(1);
-  const back = O.undo(h, { nodes: v2.map((n) => ({ ...n, queued: queuedMark })), focus: { id: "a", caret: 2 } });
+  const back = C.undo(h, { nodes: v2.map((n) => ({ ...n, queued: queuedMark })), focus: { id: "a", caret: 2 } });
   expect([back.nodes[0].text, back.nodes[0].queued, back.focus]).toEqual(["", queuedMark, { id: "a", caret: 0 }]);
-  const fwd = O.redo(back.history, { nodes: back.nodes, focus: back.focus });
+  const fwd = C.redo(back.history, { nodes: back.nodes, focus: back.focus });
   expect([fwd.nodes[0].text, fwd.focus]).toEqual(["hi", { id: "a", caret: 2 }]);
-  expect(O.undo(O.createHistory(), { nodes: v0 })).toBeNull();
+  expect(C.undo(C.createHistory(), { nodes: v0 })).toBeNull();
 });
 
 test("#tmx references: each once, in order, with a live chip from the panel's threads", () => {
-  expect(O.threadRefs("see #tmxabc12 and #tmxdef34, again #tmxabc12; not a#tmxzzz99 nor ##tmxyyy11")).toEqual(["tmxabc12", "tmxdef34"]);
-  expect(O.threadRefs("no refs")).toEqual([]);
+  expect(C.threadRefs("see #tmxabc12 and #tmxdef34, again #tmxabc12; not a#tmxzzz99 nor ##tmxyyy11")).toEqual(["tmxabc12", "tmxdef34"]);
+  expect(C.threadRefs("no refs")).toEqual([]);
   const threads = [snap("tmxlive1", "LIVE:t1", { terminal_status: "working" }), snap("tmxblk1", "BLOCKED:needs_input"), snap("tmxunv1", "OPEN"), snap("tmxver1", "VERIFIED:abc")];
   expect(O.refChip("K", [snap("K", "LIVE:t2", { terminal_status: "blocked" })])).toMatchObject({ tone: "blocked", label: "Blocked" });
   expect(O.refChips("#tmxlive1 #tmxblk1 #tmxunv1 #tmxver1 #tmxgone1", threads).map((c) => [c.thread, c.tone, c.label])).toEqual([
@@ -184,17 +185,17 @@ test("queued count: unpromoted queued nodes only", () => {
 test("the server's marks win on a read; local text and structure stay; a save sends no marks", () => {
   const local = [node("a", 0, "mine"), node("b", 0, "draft")];
   const server = [node("a", 0, "theirs", { queued: queuedMark }), node("b", 0, "sent text", { promoted: sentMark, collapsed: true })];
-  const out = O.adoptMarks(local, server);
+  const out = C.adoptMarks(local, server);
   expect(out.map((n) => [n.text, n.queued?.repo ?? null, n.promoted?.repo ?? null, n.collapsed])).toEqual([["mine", "loomr", null, false], ["sent text", null, "loomr", true]]);
-  expect(O.adoptMarks(out, server)).toBe(out);
-  expect(O.toSave(out)).toEqual([{ id: "a", text: "mine", depth: 0, collapsed: false }, { id: "b", text: "sent text", depth: 0, collapsed: true }]);
+  expect(C.adoptMarks(out, server)).toBe(out);
+  expect(C.toSave(out)).toEqual([{ id: "a", text: "mine", depth: 0, collapsed: false }, { id: "b", text: "sent text", depth: 0, collapsed: true }]);
   expect(O.contextCount(tree(), "a")).toBe("1 node + 3 sub-items");
   expect(O.contextCount(tree(), "c")).toBe("1 node");
   expect(O.outlineRepo({ scope: "s", workspace: "w", repos: ["r"] })).toBe("s");
   expect(O.outlineRepo({ scope: null, workspace: "w", repos: ["r"] })).toBe("w");
   expect(O.outlineRepo({ repos: ["r"] })).toBe("r");
   expect(O.outlineRepo({ scope: "", workspace: null, repos: [] })).toBeNull();
-  expect(O.promoteError("no live lead for repo x", "x")).toBe("No live Lead for x");
+  expect(C.promoteError("no live lead for repo x", "x")).toBe("No live Lead for x");
 });
 
 test("state dir changes: the outlines dir and anything in it (a repo's file, its temp file, the lock), the snooze map, the feed", () => {
@@ -238,7 +239,7 @@ function fakeServe({ up = true, promote = null } = {}) {
     if (url.pathname === "/api/outline/promote") {
       state.promotes.push(body);
       if (promote) return promote(body, state, reply);
-      const to = body.targetRepo ?? repo, i = nodes.findIndex((n) => n.id === body.nodeId), end = O.subtreeEnd(nodes, i);
+      const to = body.targetRepo ?? repo, i = nodes.findIndex((n) => n.id === body.nodeId), end = C.subtreeEnd(nodes, i);
       if (body.mode === "now") state.outlines[repo] = nodes.map((n, k) => (k < i || k >= end ? n : { ...n, queued: null, promoted: { ...sentMark, repo: to }, collapsed: k === i ? true : n.collapsed }));
       else state.outlines[repo] = nodes.map((n) => (n.id === body.nodeId ? { ...n, queued: body.mode === "queue" ? { ...queuedMark, repo: to } : null } : n));
       return reply(200, { ok: true, repo, nodes: state.outlines[repo], rev: "p", node: state.outlines[repo][i], ...(body.mode === "now" ? { delivered: { repo: to, terminal: "t1", via: "lead" } } : {}) });
@@ -812,7 +813,7 @@ test("against a real loomr serve, per repo: read, save (marks kept), queue, canc
     expect(c.nodes[1].queued).toBeNull();
     const refused = await O.promoteVia(realExec, { repo: "alpha", nodeId: "k", mode: "now" }, opt);
     expect(refused).toMatchObject({ ok: false, down: false });
-    expect(O.promoteError(refused.error, "alpha")).toBe("No live Lead for alpha");
+    expect(C.promoteError(refused.error, "alpha")).toBe("No live Lead for alpha");
     expect((await O.readOutlineVia(realExec, "/nonexistent/loomr", "alpha", opt)).nodes[1].promoted).toBeNull();
     chat.send = async (repo, text) => { sentTo.push([repo, text]); };
     // Sent from alpha's outline to beta's Lead: the strike is alpha's, the delivery beta's.
@@ -840,9 +841,7 @@ test.skipIf(!herdrApp)("herdr-app check materializes the Outline tab across the 
   const dir = await mkdtemp(join(tmpdir(), "spec01-outline-check-"));
   try {
     const harnessDir = join(dir, "harness"), panelDir = join(harnessDir, "panel");
-    cpSync(join(root, "mods/spec01-panel"), panelDir, { recursive: true, filter: (p) => !p.includes("/kit") });
-    mkdirSync(join(panelDir, "kit"), { recursive: true });
-    cpSync(join(root, "mods/spec01-kit"), join(panelDir, "kit"), { recursive: true });
+    stageMod(root, "spec01-panel", panelDir);
     writeFileSync(join(harnessDir, "main.js"), `
 import { View } from "gpui-kit";
 import { v_flex } from "gpui-base";

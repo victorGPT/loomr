@@ -1,11 +1,11 @@
-// The AGY log fallback (mods/loomr/agylog.js) and how the web bridge uses it: flockbook-modfeed answers path:null, the log
+// The AGY log fallback (core/agylog.js) and how the web bridge uses it: flockbook-modfeed answers path:null, the log
 // is looked up, named in a cache made for that, and it is asked exactly once more.
 import { test, expect } from "bun:test";
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { agyLogPath, agyLost, conversationOf, openBrains, openConversations, patchCache, presentConversations, recoverAgyLog } from "../mods/loomr/agylog.js";
+import { agyLogPath, agyLost, conversationOf, openBrains, openConversations, patchCache, presentConversations, recoverAgyLog } from "../core/agylog.js";
 import { readOrchFeed } from "../cli/orch-bridge.js";
 import { spawnExec } from "../cli/runtime.js";
 
@@ -168,7 +168,7 @@ test.skipIf(!lsofThere)("recoverAgyLog: with PATH=/usr/bin:/bin, hc and lsof are
   try {
     expect(Bun.which("hc", { PATH: env.PATH })).toBeNull();
     let cache = null;
-    expect(await recoverAgyLog({ terminal: "t1", home, exec, read: () => cache, write: (text) => { cache = text; } })).toBe(true);
+    expect(await recoverAgyLog({ terminal: "t1", home, exec, read: () => cache, write: (text) => { cache = text; }, clock: () => 1797256277680 })).toBe(true);
     expect(JSON.parse(cache).entries.t1.path).toBe(agyLogPath(home, MAIN));
     expect(ran[0]).toBe(home + "/.local/bin/hc");
   } finally { child.kill(); }
@@ -189,10 +189,11 @@ test("readOrchFeed: what cannot be resolved stays the first empty answer, withou
 
 test("recoverAgyLog: a cache written meanwhile is read again once; another machine's terminal is left alone", async () => {
   const b = box(), texts = ['{"entries":{}}', '{"entries":{"t9":{"kind":"pi"}}}'], wrote = [];
-  const opts = { terminal: "t1", home: b.home, exec: b.exec, read: () => texts[Math.min(wrote.length, 1)], write: (text, was) => { wrote.push([text, was]); if (wrote.length === 1) throw new Error("stale"); } };
+  const opts = { terminal: "t1", home: b.home, exec: b.exec, read: () => texts[Math.min(wrote.length, 1)], write: (text, was) => { wrote.push([text, was]); if (wrote.length === 1) throw new Error("stale"); }, clock: () => 1797256277680 };
   expect(await recoverAgyLog(opts)).toBe(true);
   expect(wrote.map((w) => w[1])).toEqual(texts);
   expect(Object.keys(JSON.parse(wrote[1][0]).entries)).toEqual(["t9", "t1"]);
+  expect(JSON.parse(wrote[1][0]).entries.t1.checked).toBe(1797256277.68); // the clock comes in: core/agylog.js reads none
   let tries = 0;
   expect(await recoverAgyLog({ ...opts, write: () => { tries++; throw new Error("stale"); } })).toBe(false);
   expect(tries).toBe(2);

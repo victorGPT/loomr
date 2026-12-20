@@ -10,11 +10,11 @@ import { chatHub, REPO_RE } from "./chat.js";
 import { guardedTerminals } from "./registry.js";
 import { readOrchFeed, sendToOrch, interruptOrch, sendKeysOrch, sendCode, liveTerminal, renameOrch, readOrchCard, answerOrch, approveOrch, modfeedBin, ORCH_TERMINAL_RE, FEED_LIMIT, PicRegistry, attachPics, helperCommands, readPicture, saveUpload, pasteFile, typeOfPath, IMAGE_TYPES, UPLOAD_MAX } from "./orch-bridge.js";
 import { terminalRepos, listLiveOrchestrators } from "./terminals.js";
-import { scanSkills } from "./skills.js";
+import { isDir, scanSkills } from "./skills.js";
 import { readPrompts, writePrompts } from "./prompts.js";
 import { runReconcileTick, autoStatus } from "./reconciler.js";
 import { outlineView, saveOutline, promoteOutlineNode, flushOutlineQueue, OUTLINE_FLUSH_MS } from "./outline.js";
-import { firstLine, isPending, isSettled, byActivity, compactThread, streamCards } from "../mods/spec01-panel/panel.js";
+import { firstLine, isPending, isSettled, byActivity, compactThread, streamCards } from "../core/view.js";
 import PAGE from "../web/dist/index.html" with { type: "text" };
 
 // Which page this process serves. A header and the stream carry it, never PAGE itself: GET / is web/dist/index.html to the byte.
@@ -244,7 +244,6 @@ export const BUILTIN_COMMANDS = Object.entries({
   schedule: "Run a task on a schedule",
 }).map(([name, description]) => ({ name, description, source: "builtin" }));
 
-const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
 export function listSkills({ cwd, home }) {
   const all = new Map(BUILTIN_COMMANDS.map((s) => [s.name, s]));

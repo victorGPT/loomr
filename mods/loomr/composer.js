@@ -11,7 +11,7 @@ import { revealTerminal } from "./terminal.js";
 import * as sidecar from "./sidecar.js";
 import { setting, textScale } from "./config.js";
 import { watchComposerQuote, skillList } from "./loomr.js";
-import { fuzzyCommands, mergeSkills, RECEIPT_STATE, receiptStuck, reconcileReceipts, userRowIds, filesLabel, receiptPreview, formatChatQuote, clipAnchor, bare, BOX_FULL, boxFull, AGENT_ASKS, agentAsks } from "./pure.js";
+import { withFiles, AGENT_CHANGED, fuzzyCommands, mergeSkills, RECEIPT_STATE, receiptStuck, reconcileReceipts, userRowIds, filesLabel, receiptPreview, formatChatQuote, clipAnchor, bare, BOX_FULL, boxFull, AGENT_ASKS, agentAsks } from "./core/herd.js";
 import { BUBBLE_PAD_X, BUBBLE_PAD_Y, BUBBLE_GAP, IMAGES_FS, bubbleWidth } from "./metrics.js";
 
 export const STATUS_MS = 5000;
@@ -69,19 +69,6 @@ export async function chooseFiles() {
 }
 
 const base = (p) => p.split("/").pop();
-
-// A path as the agent reads it: in single quotes when it has a space or a shell character.
-export function quoted(path) {
-  return /^[A-Za-z0-9_\/.,:@%+=~-]+$/.test(path) ? path : "'" + path.replace(/'/g, "'\\''") + "'";
-}
-
-// The text to send: the typed text, then each attached file's path. The sidecar's `send --file`
-// expects the text to name every file (docs/protocol.md).
-export function withFiles(text, files) {
-  if (!files.length) return text;
-  const paths = files.map(quoted).join(" ");
-  return text ? `${text} ${paths}` : paths;
-}
 
 // ⌘V in the box (Ctrl+V on Linux). The box's own paste runs before any key handler and types the clipboard's
 // text, so a file copied in Finder came in as its name. The mod binds the chord under its own key context
@@ -515,7 +502,7 @@ export class Composer {
     if (r.error || !done || !WENT_OUT.includes(done.result)) {
       if (fresh) this.onNewConversation?.(a, cx);
       const code = r.error?.code ?? done?.result ?? null;
-      if (fresh || moved) return { result: "failed", code, note: fresh ? sidecar.NEW_CONVERSATION : sidecar.AGENT_CHANGED };
+      if (fresh || moved) return { result: "failed", code, note: fresh ? sidecar.NEW_CONVERSATION : AGENT_CHANGED };
       // The helper refused because the agent asks something now ("herdr-core did not take the text"): say what to do.
       if (!r.error && asksNow(a)) return ASKED;
       return { result: "failed", code, note: code === BOX_FULL ? BOX_HAS_TEXT : (r.error?.message ?? done?.message) || NOT_SENT };

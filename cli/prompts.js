@@ -1,19 +1,8 @@
 // The prompt library: the human's reusable prompts, one prompts.json beside the feed, so every workspace and every browser
-// shares it. The page has its own copy of the slug rules and limits (web/src/slash.js: an install ships no web/src);
-// tests/prompts.test.js holds the two equal.
+// shares it. The slug rules and limits are core/slash.js's, the same the page uses.
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-
-export const PROMPT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/, PROMPT_LABEL_MAX = 60, PROMPT_TEXT_MAX = 8000;
-
-// The slug a label gives, clear of the `taken` ids; "prompt" for a label with no Latin letter or digit.
-export function promptSlug(label, taken = []) {
-  const used = new Set(taken), cut = (n) => words.slice(0, n).replace(/-+$/, "");
-  const words = label.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "prompt";
-  let id = cut(48);
-  for (let n = 2; used.has(id); n++) id = cut(47 - String(n).length) + "-" + n;
-  return id;
-}
+import { PROMPT_ID_RE, PROMPT_LABEL_MAX, PROMPT_TEXT_MAX, promptSlug } from "../core/slash.js";
 
 export const promptsPath = (feedFile) => join(dirname(feedFile), "prompts.json");
 

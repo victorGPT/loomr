@@ -7,8 +7,8 @@ import { run } from "../cli/main.js";
 import { serve, handler, hostOk, state, terminalsView, configHandoffText, DISMISS_TEXT } from "../cli/serve.js";
 import { setRole } from "../cli/guard.js";
 import { chatHub, spawnAgent } from "../cli/chat.js";
-import { deliverableGroups, quoteTextFor, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, compactRow, isCompactGroup, withLive } from "../mods/spec01-panel/panel.js";
-import { mergeQuoteText } from "../mods/loomr-flockbook/pure.js";
+import { deliverableGroups, quoteTextFor, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, compactRow, isCompactGroup, withLive } from "../core/view.js";
+import { mergeQuoteTextKeepTail } from "../core/herd.js";
 import { SNOOZE_KEY, snoozeStore } from "../web/src/snooze.js";
 import { chatMode, orchLabel, pickOrch, quietText, quietDetail, pendingOf, settled, prunePending, withPending, orchKey, orchNote, orchStale, composing, NO_ECHO, PENDING_TTL_MS } from "../web/src/orch.js";
 import { SEND_NOTE } from "../cli/runtime.js";
@@ -210,7 +210,7 @@ test("GET /api/state carries each thread's pinned artifacts, and the page render
   const s = await (await fetch(base + "/api/state")).json();
   expect(s.threads.find((t) => t.thread === "B1").artifacts.map((a) => a.url)).toEqual(["https://ok.example/"]);
   // The latest event's own link is in its evidence, so the row does not say it twice; the card pins both.
-  expect(deliverableGroups(s.threads, {}).needsYou[0].artifacts.map((a) => a.url)).toEqual(["javascript:alert(1)", "https://ok.example/"]);
+  expect(deliverableGroups(s.threads, {}, { now: Date.now() }).needsYou[0].artifacts.map((a) => a.url)).toEqual(["javascript:alert(1)", "https://ok.example/"]);
   expect(await (await fetch(base + "/")).text()).toContain("noopener noreferrer");
 });
 
@@ -594,9 +594,9 @@ test('Quote quotes a thread as Re: "title" (@terminal|thread): and merges into a
   const q1 = quoteTextFor({ thread: "WEB-DIST", title: "确认构建产物入库方式", terminal: "t7" });
   const q2 = quoteTextFor({ thread: "WEB-HIST", title: "前十明星候选页", terminal: null });
   expect([q1, q2]).toEqual(['Re: "确认构建产物入库方式" (@t7): ', 'Re: "前十明星候选页" (WEB-HIST): ']);
-  expect(mergeQuoteText("", q1)).toBe(q1);
-  expect(mergeQuoteText(q1, q1)).toBe(q1);
-  expect(mergeQuoteText("先看这个", q2)).toBe("先看这个\n" + q2);
+  expect(mergeQuoteTextKeepTail("", q1)).toBe(q1);
+  expect(mergeQuoteTextKeepTail(q1, q1)).toBe(q1);
+  expect(mergeQuoteTextKeepTail("先看这个", q2)).toBe("先看这个\n" + q2);
 });
 
 // The rows as the page has them while hc says `status` of t9: the state with the terminals laid over.
@@ -613,7 +613,7 @@ test("terminalsView() carries hc terminal status, so the Web Threads tab files a
   await run(["reply", "S", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234", "done"], { env: { ...env, FEED_AUTHOR: "w", FEED_TERMINAL: "t9" } });
   const at = async (status) => {
     const threads = await liveRows(file, status), t = threads.find((x) => x.thread === "S");
-    return { t, group: Object.entries(deliverableGroups(threads, {})).find(([, v]) => Array.isArray(v) && v.some((c) => c.thread.thread === "S"))?.[0] };
+    return { t, group: Object.entries(deliverableGroups(threads, {}, { now: Date.now() })).find(([, v]) => Array.isArray(v) && v.some((c) => c.thread.thread === "S"))?.[0] };
   };
   const idle = await at("idle");
   expect(idle.t).toMatchObject({ status: "LIVE:t9", terminal_status: "idle" });
@@ -628,7 +628,7 @@ test("terminalsView() carries hc terminal_status blocked: the thread leaves Live
   await run(["dispatch", "K", "--worker", "w", "--terminal", "t9", "--accept", "x"], { env, exec: async () => ({ code: 0, stdout: "{}", stderr: "" }) });
   await run(["reply", "K", "--kind", "progress", "editing"], { env: { ...env, FEED_AUTHOR: "w", FEED_TERMINAL: "t9" } });
   const at = async (status) => {
-    const threads = await liveRows(file, status), t = threads.find((x) => x.thread === "K"), g = deliverableGroups(threads, {});
+    const threads = await liveRows(file, status), t = threads.find((x) => x.thread === "K"), g = deliverableGroups(threads, {}, { now: Date.now() });
     return { t, card: [...g.live, ...g.unverified].find((c) => c.thread.thread === "K"), group: g.live.some((c) => c.thread.thread === "K") ? "live" : "unverified" };
   };
   const stuck = await at("blocked");
@@ -973,7 +973,7 @@ test("GET /api/state: a card raised after the verify is counted, and served with
   await Bun.sleep(5);
   await loomr("reply", "B1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "Ship", "--option", "Hold", "--recommend", "Ship", "merge it?");  const s = await (await fetch(base + "/api/state")).json();
   expect(s.repos.find((x) => x.repo === "alpha").blocked).toBe(1);
-  expect(deliverableGroups(s.threads, new Map()).needsYou.map((c) => c.thread.thread)).toEqual(["B1"]);
+  expect(deliverableGroups(s.threads, new Map(), { now: Date.now() }).needsYou.map((c) => c.thread.thread)).toEqual(["B1"]);
   const page = await (await fetch(base + "/api/threads?group=active")).json();
   expect(page.threads.map((t) => t.thread)).toContain("B1");
 });
@@ -1021,7 +1021,7 @@ test("GET /api/state: a verified thread with an unanswered awaiting_approval is 
   expect([b1.verified, b1.blocked_kind, b1.approval]).toEqual([true, "awaiting_approval", null]);
   const s = await (await fetch(base + "/api/state")).json();
   expect(s.repos.find((x) => x.repo === "alpha")).toMatchObject({ blocked: 0, verified: 2 }); // B1, and its parent O1 by attestation
-  expect(deliverableGroups(s.threads, new Map()).needsYou).toEqual([]);
+  expect(deliverableGroups(s.threads, new Map(), { now: Date.now() }).needsYou).toEqual([]);
   hc.calls.length = 0;
   expect((await post({ thread: "B1", dismiss: true, expected_event_id: b1.blocked_event_id })).status).toBe(200);
   expect(foldThreads(await readEvents(file)).find((t) => t.thread === "B1")).toMatchObject({ blocked_kind: null, approval: null, verified: true });

@@ -9,7 +9,8 @@ import { spawnExec, makeRuntime } from "./runtime.js";
 import { cleanName, nameTerminal } from "./registry.js";
 import { bare, hcTerminals, listLiveOrchestrators } from "./terminals.js";
 import { DEFAULT_FILE } from "./ledger.js";
-import { agyLost, recoverAgyLog } from "../mods/loomr/agylog.js";
+import { agyLost, recoverAgyLog } from "../core/agylog.js";
+import { withFiles } from "../core/herd.js";
 import { deliverToLead } from "./notify-queue.js";
 
 export const ORCH_TERMINAL_RE = /^[A-Za-z0-9._-]{1,64}$/;
@@ -97,7 +98,7 @@ const withTimeout = (p, ms) => new Promise((res, rej) => {
 async function withAgyCache({ terminal, env, exec }, ask) {
   const dir = mkdtempSync(join(tmpdir(), "loomr-agylog-")), cache = join(dir, "cache.json");
   try {
-    return (await recoverAgyLog({ terminal, home: homeOf(env), exec, read: () => null, write: (text) => writeFileSync(cache, text, { mode: 0o600 }) })) ? await ask(cache) : null;
+    return (await recoverAgyLog({ terminal, home: homeOf(env), exec, read: () => null, write: (text) => writeFileSync(cache, text, { mode: 0o600 }), clock: Date.now })) ? await ask(cache) : null;
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
@@ -346,17 +347,6 @@ export const pasteDir = (env = process.env) => herdrHome(env) + "/flockbook/past
 export const picturesDir = (env = process.env) => herdrHome(env) + "/flockbook/pictures";
 const extOf = (p) => (/\.([A-Za-z0-9]+)$/.exec(String(p)) ?? [])[1]?.toLowerCase() ?? "";
 export const typeOfPath = (p) => EXT_TYPES[extOf(p)] ?? null;
-
-// Herdr composer.js (quoted, withFiles), verbatim: a path in single quotes when it has a space or a shell character,
-// the typed text first, then each file's path.
-export function quoted(path) {
-  return /^[A-Za-z0-9_\/.,:@%+=~-]+$/.test(path) ? path : "'" + path.replace(/'/g, "'\\''") + "'";
-}
-export function withFiles(text, files) {
-  if (!files.length) return text;
-  const paths = files.map(quoted).join(" ");
-  return text ? `${text} ${paths}` : paths;
-}
 
 // The image kind its first bytes say (png, jpg, gif, webp), else null.
 export function sniffImage(bytes) {

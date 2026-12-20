@@ -475,12 +475,12 @@ test("smoke cache: the first check runs the smoke and files it, the second skips
   await expectRun(b, false);
   save({ "README.md": "# hi\n", "tests/other.test.js": "\n" }); // another commit, the same inputs
   await expectRun(b, false);
-  for (const files of [{ "web/src.txt": "onf\n", "web/dist/index.html": "page onf\n" }, { "web/smoke.js": " \n" }, { "web/bun.lock": "{} \n" }, { "cli/app.js": " \n" }, { "mods/loomr/pure.js": "\n" }, { "tests/fake-agent.js": "\n" }, { ".loomr/contract.json": "{}\n" }]) {
+  for (const files of [{ "web/src.txt": "onf\n", "web/dist/index.html": "page onf\n" }, { "web/smoke.js": " \n" }, { "web/bun.lock": "{} \n" }, { "cli/app.js": " \n" }, { "mods/loomr/loomr.js": "\n" }, { "core/herd.js": "\n" }, { "tests/fake-agent.js": "\n" }, { ".loomr/contract.json": "{}\n" }]) {
     save(files);
     await expectRun(b, true);
     await expectRun(b, false);
   }
-  expect(receipts(b)).toHaveLength(8);
+  expect(receipts(b)).toHaveLength(9);
 }, 120000);
 
 test("smoke cache: LOOMR_NO_CACHE=1, another bun or another browser runs the smoke", async () => {

@@ -1,9 +1,10 @@
 import { test, expect, describe } from "bun:test";
 import {
-  NODE_ID_RE, newId, blank, addChild, appendNode, visibleRows, ancestors, floorOf, setText, split, indent, outdent, merge, move, setCollapsed, remove, isSent,
-  parsePaste, isMultiPaste, insertPaste, threadRefs, contextCount, queuedCount, promoteError, toSave, fromServer, adoptMarks,
-  createHistory, record, undo, redo, COALESCE_MS,
+  appendNode, setText, split, merge, remove, isSent, parsePaste, isMultiPaste, insertPaste, contextCount, queuedCount, fromServer,
 } from "../web/src/outline-model.js";
+import {
+  NODE_ID_RE, newId, blank, addChild, visibleRows, ancestors, floorOf, indent, outdent, move, setCollapsed, threadRefs, promoteError, toSave, adoptMarks, createHistory, record, undo, redo, COALESCE_MS,
+} from "../core/outline.js";
 import * as model from "../web/src/outline-model.js";
 
 const SENT = { repo: "alpha", terminal: "t10", sentAt: "2026-12-16T01:00:00.000Z", mode: "now" };
@@ -36,7 +37,7 @@ f:Groceries
 
 describe("shape", () => {
   test("new ids match the server's id rule and differ", () => {
-    const xs = Array.from({ length: 50 }, () => newId());
+    const xs = Array.from({ length: 50 }, () => newId(Math.random, Date.now()));
     for (const x of xs) expect(NODE_ID_RE.test(x)).toBe(true);
     expect(new Set(xs).size).toBe(50);
   });
@@ -357,7 +358,7 @@ describe("undo and redo", () => {
   });
   test("a step back keeps the queue and sent marks, and a sent node's text, the server holds", () => {
     let h = createHistory();
-    h = record(h, { nodes: TREE, focus: null });
+    h = record(h, { nodes: TREE, focus: null }, { at: 0 });
     // Since the step: f was typed into and then sent (by the idle pull, say).
     const after = TREE.map((n) => (n.id === "f" ? { ...n, text: "Shop", promoted: SENT } : n));
     const u = undo(h, { nodes: after, focus: null });

@@ -9,7 +9,7 @@ import { fakeCx } from "./fake-cx.mjs";
 import { agent, space } from "./fixtures.mjs";
 import { Composer, BOX_ASKS, STILL_ASKS, NOT_SENT } from "../../mods/loomr/composer.js";
 import { KEY_TERM } from "../../mods/loomr/state.js";
-import { AGENT_ASKS, agentAsks, boxFull, receiptStuck } from "../../mods/loomr/pure.js";
+import { AGENT_ASKS, agentAsks, boxFull, receiptStuck } from "../../core/herd.js";
 
 const T = new Proxy({}, { get: (_t, k) => `#${k}` });
 const jl = (...lines) => ({ code: 0, stdout: lines.map((l) => JSON.stringify(l)).join("\n") + "\n", stderr: "" });

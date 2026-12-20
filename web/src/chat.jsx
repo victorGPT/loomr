@@ -4,11 +4,11 @@ import { Button, Dialog, Modal, ScrollArea, Select, cn } from "./ui.jsx";
 import { Markdown } from "./bits.jsx";
 import { CopyButton } from "./copy.jsx";
 import { ChatPending } from "./work.jsx";
-import { LED_COLOR, leadState } from "../../mods/spec01-panel/panel.js";
-import { mergeQuoteText } from "../../mods/loomr-flockbook/pure.js";
+import { LED_COLOR, leadState } from "../../core/view.js";
+import { mergeQuoteTextKeepTail } from "../../core/herd.js";
 import { ATTACH_MAX, PICS_SHOWN, attachError, bareName, chatMode, composing, imageCount, imagesLabel, orchAgent, orchKind, orchNames, orchNote, orchStale, picsOf, quietDetail, quietText, sharedKind, splitDeltaDigest, withPending, withoutPaths } from "./orch.js";
 import { createPrompts, loadSkills, uploadImage } from "./data.js";
-import { appendPrompt, applySlashCompletion, expandPrompt, fuzzyMatchSkills, promptItem, slashToken } from "./slash.js";
+import { appendPrompt, applySlashCompletion, expandPrompt, fuzzyMatchSkills, promptItem, slashToken } from "../../core/slash.js";
 import { PinnedPrompts, PromptsIcon, PromptsManager } from "./prompts.jsx";
 import { answeredAt, answersFor, cardRowId, draftFor, isCardRow, isPending, permLine, pickIn, questionSummary, rowRequest, rowState } from "./leadcard.js";
 import { createScroller } from "./scroll.js";
@@ -172,7 +172,7 @@ export function Composer(props) {
   });
   createEffect(() => [props.quote, props.disabled], ([q, dis]) => {
     if (!q?.at || !q.text || dis) return;
-    const cur = untrack(text), next = mergeQuoteText(cur, q.text);
+    const cur = untrack(text), next = mergeQuoteTextKeepTail(cur, q.text);
     if (next !== cur) { caret = true; setText(next); }
     ta?.focus();
     if (next === cur) ta?.setSelectionRange(next.length, next.length);

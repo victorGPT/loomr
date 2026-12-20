@@ -2,9 +2,9 @@
 // process holds several conversations open (its subagents' too). The conversation is named by the presence lock the process
 // holds, else by its open database, its command line (`--conversation`) or its open folders (findAgyLog); the helper then
 // reads that log once its cache says so. It looks again by itself after 30 s, and on every `send`, and loses it again.
-// Shared by sidecar.js (Herdr) and cli/orch-bridge.js (web), which bring `exec` and the cache file. Imports only pure.js.
+// Shared by sidecar.js (Herdr) and cli/orch-bridge.js (web), which bring `exec`, the cache file and the clock. Imports only herd.js.
 // A terminal is named bare, as `hc` and the helper's cache name it: Herdr's address "hc:t2zq" is "t2zq" here.
-import { bare } from "./pure.js";
+import { bare } from "./herd.js";
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const ONLY_UUID = new RegExp(`^${UUID}$`, "i");
 const LOCK = new RegExp(`^n.*/\\.gemini/antigravity-cli/presence/(${UUID})\\.lock$`, "i");
@@ -48,15 +48,15 @@ export function openConversations(lsof) {
 // The cache file's text with this terminal's log set. The helper trusts an entry only while `checked` (seconds) is recent
 // and `process` ("<agent pid>@<terminal created_ms>") and `pids` are the terminal's, so an entry of another process is
 // made anew from `hc get`; every other entry stays as it is.
-export function patchCache(text, terminal, info, path, now = Date.now()) {
+export function patchCache(text, terminal, info, path, now) {
   const id = bare(terminal);
   let cache = null;
   try { cache = JSON.parse(text); } catch {}
   if (!cache || typeof cache !== "object" || Array.isArray(cache)) cache = {};
-  const fg = info.foreground ?? {}, pid = fg.pid ?? info.pid, process = `${pid}@${info.created_ms}`;
+  const fg = info.foreground ?? {}, pid = fg.pid ?? info.pid, owner = `${pid}@${info.created_ms}`;
   const was = cache.entries?.[id];
-  const entry = was?.kind === "agy" && was.process === process && Array.isArray(was.pids) ? was
-    : { kind: "agy", cwd: fg.cwd ?? info.cwd, pids: [...new Set([pid, info.pid].filter(Number.isInteger))], process };
+  const entry = was?.kind === "agy" && was.process === owner && Array.isArray(was.pids) ? was
+    : { kind: "agy", cwd: fg.cwd ?? info.cwd, pids: [...new Set([pid, info.pid].filter(Number.isInteger))], process: owner };
   return JSON.stringify({ ...cache, entries: { ...cache.entries, [id]: { ...entry, path, checked: now / 1000 } }, feeds: cache.feeds ?? {} });
 }
 
@@ -103,13 +103,13 @@ export async function findAgyLog({ terminal, home, exec }) {
 
 // Finds the log and writes it into the helper's cache. True: run the helper again (once), it reads that log now. False,
 // never a throw: nothing found, or the cache could not be written.
-// `read()` the cache's text or null; `write(text, was)` replaces it in one step.
-export async function recoverAgyLog({ terminal, home, exec, read, write }) {
+// `read()` the cache's text or null; `write(text, was)` replaces it in one step; `clock()` the time in epoch ms.
+export async function recoverAgyLog({ terminal, home, exec, read, write, clock }) {
   const found = await findAgyLog({ terminal, home, exec });
   if (!found) return false;
   // The helper writes this file too: when it did between our read and our write, once more from its text.
   for (let n = 0; n < 2; n++) {
-    try { const was = await read(); await write(patchCache(was, terminal, found.info, found.path), was); return true; } catch {}
+    try { const was = await read(); await write(patchCache(was, terminal, found.info, found.path, clock()), was); return true; } catch {}
   }
   return false;
 }

@@ -30,7 +30,7 @@ function snapshot(home, roots = [".claude", ".codex", ".gemini", ".agents", ".co
 function sandbox() {
   const root = mkdtempSync(join(tmpdir(), "loomr-uninstall-"));
   const src = join(root, "src"), home = join(root, "home"), herdr = join(home, ".config/herdr-app"), mod = join(src, "mods/loomr");
-  for (const p of ["cli", "mods", "layouts", "skills", "web/dist", "install.sh", "uninstall.sh", "package.json"]) cpSync(join(REPO, p), join(src, p), { recursive: true });
+  for (const p of ["cli", "core", "mods", "layouts", "skills", "web/dist", "install.sh", "uninstall.sh", "package.json"]) cpSync(join(REPO, p), join(src, p), { recursive: true });
   mkdirSync(join(src, "bin"), { recursive: true });
   const log = join(root, "launchctl.log"), stub = join(root, "launchctl");
   write(stub, "#!/bin/sh\necho \"$*\" >> " + JSON.stringify(log) + "\n");
@@ -115,8 +115,8 @@ test("install prunes what an older install left: links into this checkout to wha
   const s = sandbox(), h = s.herdr;
   const old = [["layouts/glass.json", "layouts/glass.json"], ["themes/spec01.json", "themes/spec01.json"], ["mods/spec01-rail", "mods/spec01-rail"], ["mods/spec01-tabs", "mods/spec01-tabs"], ["mods/spec01-pane", "mods/spec01-pane"]];
   for (const [at, to] of old) { mkdirSync(join(h, at, ".."), { recursive: true }); symlinkSync(join(s.src, to), join(h, at)); }
-  // What git pull leaves of a deleted mod in an old checkout: the gitignored kit/ install.sh copied and Herdr's editor files.
-  for (const m of ["spec01-rail", "spec01-tabs"]) for (const f of ["kit/tokens.js", "kit/skins.js", "gpui-kit.d.ts", "jsconfig.json"]) write(join(s.src, "mods", m, f), "x\n");
+  // What git pull leaves of a deleted mod in an old checkout: the gitignored core/ and kit/ install.sh copied and Herdr's editor files.
+  for (const m of ["spec01-rail", "spec01-tabs"]) for (const f of ["core/view.js", "kit/tokens.js", "kit/skins.js", "gpui-kit.d.ts", "jsconfig.json"]) write(join(s.src, "mods", m, f), "x\n");
   write(join(s.src, "mods/spec01-tabs/notes.md"), "mine\n");
   symlinkSync("/elsewhere/layouts/gone.json", join(h, "layouts/gone.json"));
   write(join(h, "mods/loomr-flockbook/.loomr-flockbook"), "built\n");
@@ -135,6 +135,13 @@ test("install prunes what an older install left: links into this checkout to wha
   // install.sh owns kit/'s .js files; Herdr may add its own (gpui-kit.d.ts) beside them in a real checkout.
   expect(readdirSync(join(s.src, "mods/spec01-panel/kit")).filter((f) => f.endsWith(".js")).sort()).toEqual(["skins.js", "tokens.js"]);
   expect(existsSync(join(s.src, "mods/spec01-kit/tokens.js"))).toBe(true);
+  // Herdr loads nothing from outside a mod's folder: each mod holds the kernel as its own ./core, byte for byte core/.
+  const kernel = readdirSync(join(REPO, "core")).filter((f) => f.endsWith(".js")).sort();
+  expect(kernel.length).toBeGreaterThan(0);
+  for (const m of ["loomr", "spec01-panel"]) {
+    expect([m, readdirSync(join(s.src, "mods", m, "core")).sort()]).toEqual([m, kernel]);
+    for (const f of kernel) expect([m, f, readFileSync(join(s.src, "mods", m, "core", f), "utf8") === readFileSync(join(REPO, "core", f), "utf8")]).toEqual([m, f, true]);
+  }
   // A second run has nothing left to prune.
   const again = s.sh("install.sh");
   expect([again.code, again.out]).toEqual([0, expect.not.stringContaining("pruned")]);

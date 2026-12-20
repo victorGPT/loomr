@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeEvent, readEvents, LEAD_ROLE } from "../cli/ledger.js";
 import { run } from "../cli/feed.js";
-import { reworkRoundsOf, REWORK_LIMIT, RETHINK_MIN } from "../cli/ratchet.js";
+import { reworkRoundsOf, REWORK_LIMIT, RETHINK_MIN } from "../core/ratchet.js";
 import { spawnExec } from "../cli/runtime.js";
 
 const T = "T", HEAD = "abc1234def5678";

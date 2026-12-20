@@ -3,15 +3,15 @@
 // key, and a base URL where there is no default; a self-hosted jev-omni or a custom endpoint may run keyless). Every
 // failure (off, no key, network, timeout, non-2xx, a malformed answer) comes back as {ok: false, fallback: true, reason},
 // never as a throw, so a caller without a decision model works exactly as before: the agent decides itself.
-// This module imports nothing from loomr; a new provider is one more entry in PROVIDERS.
+// This module imports only the pure kernel (core/); a new provider is one more entry in PROVIDERS.
+import { isObj } from "../core/view.js";
 
 export const DEFAULT_TIMEOUT_MS = 2000;
 export const QUESTION_TYPES = ["noul", "choice", "score"];
 const ID = /^[A-Za-z0-9_-]{1,64}$/, MAX_QUESTIONS = 1000, MAX_INPUT = 16000;
-const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const text = (v) => (typeof v === "string" && v.trim() ? v.trim() : null);
 const isProb = (v) => typeof v === "number" && v >= 0 && v <= 1;
-const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
+export const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 
 class Fallback extends Error {}
 const off = (reason) => ({ ok: false, fallback: true, reason });
@@ -75,7 +75,7 @@ async function postJson(fetchFn, url, headers, body, signal) {
 // OpenAI-compatible chat completion asked to reply with that same {answers} JSON. All three meet the same normalize.
 export const API_FORMATS = ["decisions", "systemone", "openai-chat"];
 const LEAF = { decisions: "decisions", systemone: "systemone", "openai-chat": "chat/completions" };
-const HTTP_URL = /^https?:\/\/[^\s/?#]+(\/[^\s?#]*)?$/i;
+export const HTTP_URL = /^https?:\/\/[^\s/?#]+(\/[^\s?#]*)?$/i;
 const formatOfUrl = (url) => API_FORMATS.find((f) => url.endsWith("/" + LEAF[f])) ?? null;
 // A base URL that already names an endpoint is used as it is; one ending in a version (/v1, /v1beta) takes the
 // format's path; any other takes /v1/ and the path.

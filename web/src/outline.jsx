@@ -5,12 +5,10 @@
 // deleted to tidy up. The outline operations are pure (outline-model.js); the store and its sync live in data.js.
 import { For, Show, createEffect, createMemo, createSignal, flush, onSettled } from "solid-js";
 import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronRight, Clock, CornerDownLeft, Dock, Expand, FolderGit2, IndentDecrease, IndentIncrease, ListTree, MoreHorizontal, RotateCcw, Send, Target, X } from "./icons.jsx";
-import { LED_COLOR, clip, taskStatus } from "../../mods/spec01-panel/panel.js";
+import { LED_COLOR, clip, taskStatus } from "../../core/view.js";
 import { Modal, ScrollArea, Select, Skeleton, cn } from "./ui.jsx";
-import {
-  addChild, ancestors, appendNode, contextCount, floorOf, indent, indexOf, insertPaste, isMultiPaste, isSent, merge, move, newId,
-  outdent, parsePaste, remove, setCollapsed, setText, split, threadRefs, visibleRows,
-} from "./outline-model.js";
+import { appendNode, contextCount, insertPaste, isMultiPaste, isSent, merge, parsePaste, remove, setText, split } from "./outline-model.js";
+import { addChild, ancestors, floorOf, indent, indexOf, move, newId, outdent, setCollapsed, threadRefs, visibleRows } from "../../core/outline.js";
 
 const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 export const OUTLINE_KEYS = MAC ? "\u2318\u21e7D" : "Ctrl\u21e7D";
@@ -266,9 +264,9 @@ export function Outline(props) {
   // Return: split at the caret (a selection goes first); on the hoisted title, start its first child.
   const enter = (el) => {
     const id = el.dataset.nodeInput, nodes = s.nodes();
-    if (hoisted()?.node.id === id) { run(addChild(nodes, id, newId()), el); return; }
+    if (hoisted()?.node.id === id) { run(addChild(nodes, id, newId(Math.random, Date.now())), el); return; }
     const from = el.selectionStart, set = setText(nodes, id, el.value.slice(0, from) + el.value.slice(el.selectionEnd));
-    run(split(set?.nodes ?? nodes, id, from, newId(), { floor: floor() }) ?? set, el);
+    run(split(set?.nodes ?? nodes, id, from, newId(Math.random, Date.now()), { floor: floor() }) ?? set, el);
   };
 
   const ctx = {
@@ -313,7 +311,7 @@ export function Outline(props) {
       if (!isMultiPaste(items)) return;
       e.preventDefault();
       const el = e.currentTarget;
-      run(insertPaste(s.nodes(), id, el.selectionStart, el.selectionEnd, items, () => newId()), el);
+      run(insertPaste(s.nodes(), id, el.selectionStart, el.selectionEnd, items, () => newId(Math.random, Date.now())), el);
     },
     key(e, id) {
       if (ime(e)) return;
@@ -352,7 +350,7 @@ export function Outline(props) {
     if (e.key === "Escape") { e.preventDefault(); el.blur(); }
   };
   const append = () => {
-    const r = appendNode(s.nodes(), rootId(), newId());
+    const r = appendNode(s.nodes(), rootId(), newId(Math.random, Date.now()));
     if (r.same || s.apply(r)) focusNode(r.focus.id, 0);
   };
 

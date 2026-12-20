@@ -9,7 +9,7 @@ import { run } from "../cli/feed.js";
 import { spawnExec } from "../cli/runtime.js";
 import { strays } from "./strays.js";
 import { AUTO_DEFAULTS, autoSettings } from "../cli/config.js";
-import { parseContract } from "../cli/contract.js";
+import { parseContract } from "../core/contract.js";
 import { SANDBOX_EXEC, detectSandbox, outboxRoot, readOutboxMeta, writeOutboxDraft } from "../cli/confine.js";
 import { foldAutoState, orthogonalBatch, planReconcile, resolvePortfolio, runReconcileTick, autoStatus, confirmed, energyOf, shipCommand, selfArgv, outputTail } from "../cli/reconciler.js";
 
@@ -933,7 +933,7 @@ test("a tick holds a goal whose need was withdrawn and tells the repo's live lea
   expect((await autoStatus({ file: r.file, env: r.env, exec: r.exec }))[0].goals.find((g) => g.thread === "B")).toMatchObject({ state: "held" });
 });
 
-const item = (id, ...changedFiles) => ({ id, changedFiles }), PANEL = "mods/spec01-panel/panel.js";
+const item = (id, ...changedFiles) => ({ id, changedFiles }), PANEL = "core/view.js";
 test("orthogonalBatch: disjoint proofs batch, a shared closure forces serial, and the split keeps every item in order", () => {
   const split = (items, closures) => { const r = orthogonalBatch(items, closures); return [r.batch, r.serial].map((l) => l.map((x) => x.id).join("")); };
   // Every closure reads cli/, and cli reads the mods its tests load, so only these three kinds of change commute in Loomr.

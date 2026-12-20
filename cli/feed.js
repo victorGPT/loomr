@@ -3,13 +3,11 @@ import { dirname } from "node:path";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 import { armWatchdog, classifyInterrupt, deliverToLead, enqueueNotification, holds, liveSnapshot, serveAlive, workerNotice } from "./notify-queue.js";
 import { isOrchestrator } from "./registry.js";
-import { clip, oneLine, isLive, viewedThreads } from "../mods/spec01-panel/panel.js";
-import { evaluateRatchet, reworkRoundsOf, breakerRefusal, REWORK_LIMIT, RETHINK_MIN, WINDOW_DAYS } from "./ratchet.js";
-import { LEAD_ROLE, storedRole, shownRole, AUTO_TIERS, RETIRE_KINDS, IDLE_MS, DEFAULT_FILE, refusesApproval, Exit, newEventId, makeEvent, readEvents, sha256, preview, externalize, fullBody, appendEvent, shortHead, sameHead, expansions, foldThreads, threadStatus, withStatus, parseDuration, pruneCandidates, liveCandidates, sortThreads, FILTERS, selectThreads, relTime, fmtElapsed, repoOfCwd, staleApproval } from "./ledger.js";
+import { clip, oneLine, isLive, viewedThreads } from "../core/view.js";
+import { evaluateRatchet, reworkRoundsOf, breakerRefusal, formatRatchet, ratchetNotice, REWORK_LIMIT, RETHINK_MIN, WINDOW_DAYS } from "../core/ratchet.js";
+import { fail, usage, LEAD_ROLE, storedRole, shownRole, AUTO_TIERS, RETIRE_KINDS, IDLE_MS, DEFAULT_FILE, refusesApproval, Exit, newEventId, makeEvent, readEvents, sha256, preview, externalize, fullBody, appendEvent, shortHead, sameHead, expansions, foldThreads, threadStatus, withStatus, parseDuration, pruneCandidates, liveCandidates, sortThreads, FILTERS, selectThreads, relTime, fmtElapsed, repoOfCwd, staleApproval } from "./ledger.js";
 import { decisionOf } from "./config.js";
 
-const fail = (m) => { throw new Exit(2, m); };
-export const usage = (m) => { throw new Exit(2, m, true); };
 export const BRIEF_BYTES = 3072, SHOW_TAIL = 3;
 export const BRIEF_HINT = "L1: loomr show <T> --since <cursor> · L2: loomr body <event_id>";
 // A human answer named a question, or a head, the thread no longer asks about: nothing is written.
@@ -43,7 +41,7 @@ export function briefView(events, snapshots, { repo = null, now = Date.now() } =
     .sort((a, b) => (a.updated < b.updated ? -1 : a.updated > b.updated ? 1 : 0)).map(row);
   return { repo, idle, blocked: pick("blocked"), live: pick("live"), ready: queue("ready"), stale: queue("stale"), ratchet: ratchetRows(events, snapshots, { repo, now, cursor }) };
 }
-// Threads verified in the ratchet window whose history struck (cli/ratchet.js evaluateRatchet), newest verify first, at most
+// Threads verified in the ratchet window whose history struck (core/ratchet.js evaluateRatchet), newest verify first, at most
 // RATCHET_TOP. Pure and in memory: no git, so only the feed's own signals count. One pass buckets the events of the candidates.
 const RATCHET_TOP = 5;
 function ratchetRows(events, snapshots, { repo, now, cursor }) {
@@ -473,7 +471,7 @@ export async function run(argv, deps = {}) {
   const ratchetsOf = async (named, snapshots, events) => {
     if (!named.length) return [];
     try {
-      const [{ inspectRatchet, ratchetNotice }, { cwdRepo }] = await Promise.all([import("./ratchet.js"), import("./outline.js")]);
+      const [{ inspectRatchet }, { cwdRepo }] = await Promise.all([import("./ratchet.js"), import("./outline.js")]);
       const cwd = deps.cwd ?? process.cwd(), dir = (await cwdRepo(cwd, exec)) === v.repo ? cwd : null;
       const all = await Promise.all(named.map(async (t) => ({ thread: t.thread, ...(await inspectRatchet({ thread: t, snapshots, events, dir, exec, now })) })));
       return all.filter((r) => r.trigger).map((r) => ({ ...r, notice: ratchetNotice(r.thread, r) }));
@@ -481,7 +479,7 @@ export async function run(argv, deps = {}) {
   };
   const signed = (ev, done) => { if (v.file !== undefined && ev.exit) throw new Exit(1, `${ev.summary}, not ${ev.head} (${v.file}); recorded ${done.out.trim()}`); return done; };
   // --rethink: the Lead's root cause and new approach, recorded on the event it writes. It resets the rework breaker
-  // (cli/ratchet.js), and it is the only way past a tripped one short of a human ruling or a passing verify.
+  // (core/ratchet.js), and it is the only way past a tripped one short of a human ruling or a passing verify.
   if (v.rethink !== undefined && command !== "reply" && command !== "dispatch" && command !== "send") usage("--rethink goes with a lead's reply, decision, dispatch or send");
   const rethink = v.rethink === undefined ? null : v.rethink.replace(/\s/g, "").length >= RETHINK_MIN ? v.rethink.trim() : usage(`--rethink needs the root cause and the new approach: at least ${RETHINK_MIN} non-space characters`);
   // A lead's rework on a thread whose breaker tripped writes nothing and notifies no one. Called under the feed's lock.
@@ -490,7 +488,7 @@ export async function run(argv, deps = {}) {
   if (command === "search") {
     const query = positionals.join(" ").trim() || usage("search needs <query>");
     const limit = v.limit === undefined ? 5 : /^[1-9]\d*$/.test(v.limit) ? Number(v.limit) : usage("--limit must be a positive integer");
-    const [{ search }, events] = await Promise.all([import("./search.js"), readEvents(file)]);
+    const [{ search }, events] = await Promise.all([import("../core/search.js"), readEvents(file)]);
     const snapshots = foldThreads(events), pool = snapshots.filter((t) => (v.all || !t.retired) && (!v.repo || t.repo === v.repo));
     const hits = search(threadDocs(events, pool), query, { now, limit });
     if (hits.length) withStatus(snapshots, await liveTerminals(snapshots, env, exec));
@@ -713,7 +711,7 @@ export async function run(argv, deps = {}) {
     let dir = null;
     if (v["repo-dir"] !== undefined) { const { gitRoot } = await import("./launch.js"); dir = (await gitRoot(v["repo-dir"])) ?? usage("--repo-dir is not inside a git repo: " + v["repo-dir"]); }
     const files = v.files === undefined ? null : v.files.split(",").map((s) => s.trim()).filter(Boolean);
-    const { inspectRatchet, formatRatchet } = await import("./ratchet.js"), r = await inspectRatchet({ thread: t, snapshots, events, dir, files, exec, now });
+    const { inspectRatchet } = await import("./ratchet.js"), r = await inspectRatchet({ thread: t, snapshots, events, dir, files, exec, now });
     return emit({ thread: t.thread, ...r }, formatRatchet(t.thread, r));
   }
   if (RETIRE_KINDS.includes(command) || command === "reparent") {

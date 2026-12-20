@@ -1,6 +1,6 @@
 import { existsSync, realpathSync, rmSync } from "node:fs";
 import { spawnExec } from "./runtime.js";
-import { clip, firstLine } from "../mods/spec01-panel/panel.js";
+import { clip, firstLine } from "../core/view.js";
 import { effortArgs } from "./config.js";
 import { SAFE_GIT, isPrivateClone } from "./confine.js";
 // The worker protocol ships inside the binary: bun build --compile bundles a text import, so no install path is read at run time.

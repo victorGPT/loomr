@@ -8,18 +8,19 @@ import { spawnExec } from "./runtime.js";
 
 // Loomr's own actions, as declared. Another repo passes its own {name: patterns}; these say nothing about its files. Each one is
 // closed under import: whatever a file it covers imports, statically or not, it covers too (tests/cache.test.js walks them). So
-// all three read cli/, since cli/main.js reaches every module of it, and cli reads the parts of web/src and mods that tests/ load.
+// all three read cli/, since cli/main.js reaches every module of it, and core/, the pure kernel that cli/, web/src and mods/ all
+// load (a mod loads it as its own ./core, the copy install.sh makes of core/).
 export const DEFAULT_CLOSURES = {
-  web: ["web/", "cli/", "mods/spec01-panel/panel.js", "mods/loomr-flockbook/pure.js", "mods/loomr/agylog.js", "mods/loomr/pure.js", "skills/loomr/SKILL.md", "package.json", ".loomr/contract.json"],
-  mods: ["mods/", "tests/loomr/", "tests/panel.test.mjs", "tests/panel-outline.test.mjs", "cli/", "web/dist/index.html", "skills/loomr/SKILL.md", "package.json", ".loomr/contract.json"],
-  cli: ["cli/", "tests/", "scripts/", "mods/", "web/src/", "web/dist/index.html", "skills/loomr/SKILL.md", "package.json", ".loomr/contract.json"],
+  web: ["web/", "cli/", "core/", "skills/loomr/SKILL.md", "package.json", ".loomr/contract.json"],
+  mods: ["mods/", "core/", "tests/loomr/", "tests/panel.test.mjs", "tests/panel-outline.test.mjs", "tests/stage-mod.mjs", "cli/", "web/dist/index.html", "skills/loomr/SKILL.md", "package.json", ".loomr/contract.json"],
+  cli: ["cli/", "core/", "tests/", "scripts/", "mods/", "web/src/", "web/dist/index.html", "skills/loomr/SKILL.md", "package.json", ".loomr/contract.json"],
 };
 
 // What the browser smoke (web/smoke.js) reads, wider than `web`, which says which changes commute: the smoke runs the CLI and
 // the server in its own process, so a change to any module they load can break it. tests/cache.test.js walks its imports.
 export const ACTION_CLOSURES = {
   ...DEFAULT_CLOSURES,
-  "web-smoke": ["web/", "cli/", "mods/", "skills/loomr/SKILL.md", "tests/fake-agent.js", "scripts/harness.sh", "package.json", "bunfig.toml", ".loomr/contract.json"],
+  "web-smoke": ["web/", "cli/", "core/", "mods/", "skills/loomr/SKILL.md", "tests/fake-agent.js", "scripts/harness.sh", "package.json", "bunfig.toml", ".loomr/contract.json"],
 };
 
 // A pattern is a path, a folder (with or without its slash: a pattern that covers nothing would hide an input), or a glob

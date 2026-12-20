@@ -4,6 +4,10 @@ import { SKINS, inkOf } from "./skins.js";
 
 export const INK = { ...SKINS.spec01 };
 export const skin = () => Object.assign(INK, inkOf(layout(), props()?.skin, theme()));
+// Plain text, a centred box, and the soft fill for a raised surface: the panel and its outline tab draw with these.
+export const txt = (t, sz = 11.5, c = INK.dim) => div().flex_none().text_size(sz).text_color(c).child(t);
+export const flexCenter = () => div().flex_none().flex().items_center().justify_center();
+export const softFill = () => (INK.surfaceSubtle === INK.chrome ? INK.surface : INK.surfaceSubtle);
 export const alpha = (color, aa) => (/^#[0-9a-f]{6}$/i.test(color) ? color + aa : color);
 export const MONO = "JetBrains Mono";
 export const shape = (el, r) => (INK.pill ? el.rounded_full() : el.rounded(INK.radius ?? r));

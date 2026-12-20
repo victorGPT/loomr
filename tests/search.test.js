@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { search, tokenize } from "../cli/search.js";
+import { search, tokenize } from "../core/search.js";
 import { run } from "../cli/feed.js";
 
 const NOW = Date.parse("2026-12-07T00:00:00Z");

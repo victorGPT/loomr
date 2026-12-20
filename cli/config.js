@@ -5,7 +5,8 @@
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { Exit } from "./ledger.js";
-import { API_FORMATS, PROVIDERS, PROVIDER_NAMES, decisionSettings } from "./decide.js";
+import { API_FORMATS, HTTP_URL, PROVIDERS, PROVIDER_NAMES, decisionSettings } from "./decide.js";
+import { isObj } from "../core/view.js";
 
 export const ROLES = {
   lead: { order: ["agy", "claude", "codex", "pi"], agentEnv: ["LOOMR_LEAD_AGENT", "LOOMR_ORCH_AGENT"], modelEnv: ["LOOMR_LEAD_MODEL"] },
@@ -14,7 +15,6 @@ export const ROLES = {
 const AGENTS = ROLES.lead.order;
 const FIELDS_OF = { lead: ["agent", "model", "effort"], worker: ["agent", "model", "effort"], decision: ["provider", "light_model", "heavy_model"] };
 export const CONFIG_KEYS = Object.entries(FIELDS_OF).flatMap(([role, fields]) => fields.map((f) => role + "." + f));
-const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const blank = (v) => v === null || v === undefined || (typeof v === "string" && !v.trim());
 const bad = (m) => { throw new Exit(2, m); };
 
@@ -278,7 +278,7 @@ export function readWebConfig(env) {
 const ROLE_KEYS = ["lead", "worker"], WEB_KEYS = [...ROLE_KEYS, "workers", "auto", "decision"];
 export const ROLE_FIELDS = ["agent", "model", "effort"], AUTO_FIELDS = ["wip", "l0", "l1"], ENTRY_FIELDS = ROLE_FIELDS;
 const onlyKeys = (o, keys, at) => { const extra = Object.keys(o).filter((k) => !keys.includes(k)); if (extra.length) bad(`${at} takes ${keys.join(", ")}, not ${extra.join(", ")}`); };
-const HTTP_URL = /^https?:\/\/[^\s/?#]+(\/[^\s?#]*)?$/i, ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
+const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 function decisionInput(d, old) {
   if (!isObj(d)) bad('decision must be an object like {"provider": "gemini-decision-2"}');
   const extra = Object.keys(d).filter((k) => !DECISION_FIELDS.includes(k));

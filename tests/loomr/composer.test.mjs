@@ -4,9 +4,10 @@ import { fake, log, reset } from "./stub/herdr.mjs";
 import { textOf, byId } from "./stub/ui.mjs";
 import { fakeCx } from "./fake-cx.mjs";
 import { agent, space } from "./fixtures.mjs";
-import { Composer, tagsFor, quoted, withFiles, slashQuery, slashToken, matchCommands, screenNote, argItems, matchArgs } from "../../mods/loomr/composer.js";
+import { Composer, tagsFor, slashQuery, slashToken, matchCommands, screenNote, argItems, matchArgs } from "../../mods/loomr/composer.js";
 import { ChatView } from "../../mods/loomr/chat.js";
 import { forgetCommands } from "../../mods/loomr/sidecar.js";
+import { quoted, withFiles } from "../../core/herd.js";
 
 const jl = (...lines) => ({ code: 0, stdout: lines.map((l) => JSON.stringify(l)).join("\n") + "\n", stderr: "" });
 const header = (command) => ({ type: "header", protocol: 1, sidecar: "0.1.0", command });

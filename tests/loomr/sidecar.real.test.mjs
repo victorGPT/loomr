@@ -11,7 +11,7 @@ import { fake, reset } from "./stub/herdr.mjs";
 import { call, feed, card, approve, glance, search, older, newer, resources, send, status, commands, cachePath, PROTOCOL } from "../../mods/loomr/sidecar.js";
 import { emptyFeed, applyFeed, openWindow, newerFrom, applyNewer } from "../../mods/loomr/feedstate.js";
 import { newFind, searchFrom, applySearch } from "../../mods/loomr/find.js";
-import { agyLogPath } from "../../mods/loomr/agylog.js";
+import { agyLogPath } from "../../core/agylog.js";
 import { readOrchFeed } from "../../cli/orch-bridge.js";
 
 const bin = process.env.FLOCKBOOK_MODFEED;

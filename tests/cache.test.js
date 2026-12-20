@@ -5,6 +5,9 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 import { ACTION_CLOSURES, DEFAULT_CLOSURES, areClosuresDisjoint, cacheCommand, closureKey, readActionCache, touchedClosures, writeActionCache } from "../cli/cache.js";
 
+// A mod imports the kernel as its own ./core/<f>.js, the copy install.sh makes of core/<f>.js: the file it reads is core/'s.
+const kernel = (path) => path.replace(/^mods\/[^/]+\/core\/([^/]+\.js)$/, "core/$1");
+
 const temp = () => mkdtempSync(join(tmpdir(), "cache-"));
 function repo(files) {
   const dir = temp();
@@ -100,9 +103,9 @@ test("an action or a key that is no plain file name never leaves the cache folde
 // --- orthogonality ---------------------------------------------------------------------------------------------------------------
 test("touchedClosures: every closure that reads a file, in declared order", () => {
   for (const [files, names] of [
-    [["web/index.html"], ["web"]], [["web/src/app.js"], ["web", "cli"]], [["mods/loomr/main.js"], ["mods", "cli"]], [["mods/loomr/pure.js"], ["web", "mods", "cli"]], [["mods/loomr-flockbook/pure.js"], ["web", "mods", "cli"]],
+    [["web/index.html"], ["web"]], [["web/src/app.js"], ["web", "cli"]], [["mods/loomr/main.js"], ["mods", "cli"]], [["core/herd.js"], ["web", "mods", "cli"]], [["mods/loomr/core/herd.js"], ["mods", "cli"]],
     [["scripts/bench.js"], ["cli"]], [["tests/loomr/a.test.mjs"], ["mods", "cli"]], [["web/dist/index.html"], ["web", "mods", "cli"]], [["skills/loomr/SKILL.md"], ["web", "mods", "cli"]],
-    [["cli/kernel.js"], ["web", "mods", "cli"]], [["cli/serve.js"], ["web", "mods", "cli"]], [["mods/spec01-panel/panel.js"], ["web", "mods", "cli"]], [["cli/feed.js"], ["web", "mods", "cli"]], [["cli/ledger.js"], ["web", "mods", "cli"]], [["package.json"], ["web", "mods", "cli"]], [[".loomr/contract.json"], ["web", "mods", "cli"]],
+    [["cli/kernel.js"], ["web", "mods", "cli"]], [["cli/serve.js"], ["web", "mods", "cli"]], [["core/view.js"], ["web", "mods", "cli"]], [["cli/feed.js"], ["web", "mods", "cli"]], [["cli/ledger.js"], ["web", "mods", "cli"]], [["package.json"], ["web", "mods", "cli"]], [[".loomr/contract.json"], ["web", "mods", "cli"]],
     [["web/a.js", "scripts/bench.js"], ["web", "cli"]], [["README.md", "webby.js", "web.js"], []], [[], []],
   ]) expect([files, touchedClosures(files)]).toEqual([files, names]);
 });
@@ -124,11 +127,11 @@ test("areClosuresDisjoint: strictly orthogonal edits commute, in either order", 
   expect(both(["web/index.html", "web/smoke.js"], ["scripts/bench.js", "tests/kernel.test.js"])).toBe(true);
   expect(both(["web/package.json"], ["mods/loomr/main.js", "tests/loomr/a.test.mjs"])).toBe(true);
   for (const [a, b] of [
-    [["web/src/app.js"], ["mods/loomr/pure.js"]], [["web/src/app.js"], ["tests/kernel.test.js"]], [["mods/loomr/pure.js"], ["cli/kernel.js"]], [["web/index.html"], ["cli/kernel.js"]], // linked by imports
+    [["web/src/app.js"], ["core/herd.js"]], [["web/src/app.js"], ["tests/kernel.test.js"]], [["core/herd.js"], ["cli/kernel.js"]], [["web/index.html"], ["cli/kernel.js"]], // linked by imports
     [["web/a.js"], ["web/a.js"]], [["web/a.js"], ["web/b.js"]], // one file; one closure
-    [["mods/spec01-panel/panel.js"], ["web/a.js"]], [["mods/spec01-panel/panel.js"], ["mods/loomr/pure.js"]], [["mods/spec01-panel/panel.js"], ["cli/kernel.js"]],
-    [["cli/feed.js"], ["web/a.js"]], [["cli/feed.js"], ["mods/loomr/pure.js"]], [["cli/feed.js"], ["cli/kernel.js"]],
-    [["cli/serve.js"], ["web/a.js"]], [["tests/loomr/a.test.mjs"], ["cli/kernel.js"]], [["package.json"], ["web/a.js"]], [["web/a.js", "cli/feed.js"], ["mods/loomr/pure.js"]],
+    [["core/view.js"], ["web/a.js"]], [["core/view.js"], ["core/herd.js"]], [["core/view.js"], ["cli/kernel.js"]],
+    [["cli/feed.js"], ["web/a.js"]], [["cli/feed.js"], ["core/herd.js"]], [["cli/feed.js"], ["cli/kernel.js"]],
+    [["cli/serve.js"], ["web/a.js"]], [["tests/loomr/a.test.mjs"], ["cli/kernel.js"]], [["package.json"], ["web/a.js"]], [["web/a.js", "cli/feed.js"], ["core/herd.js"]],
   ]) expect([a, b, both(a, b)]).toEqual([a, b, false]);
   const own = { api: ["api/", "shared/"], ui: ["ui/", "shared/"] };
   expect([both(["api/a.go"], ["ui/b.ts"], own), both(["shared/s.ts"], ["ui/b.ts"], own), both(["web/a.js"], ["cli/kernel.js"], own)]).toEqual([true, false, false]);
@@ -148,15 +151,17 @@ test("every declared closure is closed under import: what a file in it loads, st
       if (seen.has(path)) return;
       seen.add(path);
       if (!covered(path)) (leaks[name] ??= []).push(path + " <- " + from);
-      if (code(path) && existsSync(join(ROOT, path))) for (const i of js.scanImports(readFileSync(join(ROOT, path), "utf8"))) if (i.path.startsWith(".")) walk(relative(ROOT, join(ROOT, dirname(path), i.path.replace(/[?#].*$/, ""))), path);
+      if (code(path) && existsSync(join(ROOT, path))) for (const i of js.scanImports(readFileSync(join(ROOT, path), "utf8"))) if (i.path.startsWith(".")) walk(kernel(relative(ROOT, join(ROOT, dirname(path), i.path.replace(/[?#].*$/, "")))), path);
     };
     for (const f of tracked.filter((f) => code(f) && covered(f))) walk(f, "declared");
   }
   expect(leaks).toEqual({});
-  // The walk does walk: web/src/chat.jsx loads mods/loomr-flockbook/pure.js, and the web closure once missed it (so a change to it
-  // and one to web/src/chat.jsx were said to commute).
-  expect(areClosuresDisjoint(["mods/loomr-flockbook/pure.js"], ["web/src/chat.jsx"])).toBe(false);
-  expect(touchedClosures(["mods/loomr-flockbook/pure.js"])).toContain("web");
+  // The walk does walk: web/src/chat.jsx loads core/herd.js, so a change to it and one to web/src/chat.jsx do not commute; and a
+  // mod's ./core/herd.js is the copy of core/herd.js install.sh makes, so the mods closure reads core/ too.
+  expect(areClosuresDisjoint(["core/herd.js"], ["web/src/chat.jsx"])).toBe(false);
+  expect(areClosuresDisjoint(["core/herd.js"], ["mods/loomr/loomr.js"])).toBe(false);
+  expect(touchedClosures(["core/herd.js"])).toEqual(["web", "mods", "cli"]);
+  expect(kernel("mods/loomr/core/herd.js")).toBe("core/herd.js");
 });
 
 // --- the smoke's closure and the CLI ------------------------------------------------------------------------------------------
@@ -165,12 +170,12 @@ test("web-smoke covers every file the browser smoke loads, so no change to one c
   const walk = (path) => {
     if (seen.has(path)) return;
     seen.add(path);
-    if (/\.(m?js|jsx)$/.test(path)) for (const i of js.scanImports(readFileSync(path, "utf8"))) if (i.path.startsWith(".")) walk(join(dirname(path), i.path));
+    if (/\.(m?js|jsx)$/.test(path)) for (const i of js.scanImports(readFileSync(path, "utf8"))) if (i.path.startsWith(".")) walk(join(ROOT, kernel(relative(ROOT, join(dirname(path), i.path)))));
   };
   for (const entry of ["web/smoke.js", "web/src/main.jsx", "tests/fake-agent.js"]) walk(join(ROOT, entry));
   expect(readFileSync(join(ROOT, "web/smoke.js"), "utf8").match(/\.\.\/[\w./-]+\.js/g).filter((p) => !seen.has(join(ROOT, "web", p)))).toEqual([]);
   const files = [...seen].map((p) => relative(ROOT, p)), smoke = { smoke: ACTION_CLOSURES["web-smoke"] };
-  for (const f of ["cli/runtime.js", "cli/guard.js", "mods/loomr-flockbook/pure.js"]) expect(files).toContain(f); // the walk does walk
+  for (const f of ["cli/runtime.js", "cli/guard.js", "core/herd.js"]) expect(files).toContain(f); // the walk does walk
   expect(files.filter((f) => !touchedClosures([f], smoke).length)).toEqual([]);
   expect(DEFAULT_CLOSURES.web.filter((p) => !touchedClosures([p.endsWith("/") ? p + "x" : p], smoke).length)).toEqual([]); // and all of web
 });

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import { AGENT_CHANGED, answeredAt, answersFor, cardRowId, cardWanted, doneNote, draftFor, isPending, permLine, pickIn, questionSummary } from "../web/src/leadcard.js";
+import { answeredAt, answersFor, cardRowId, cardWanted, doneNote, draftFor, isPending, permLine, pickIn, questionSummary } from "../web/src/leadcard.js";
+import { AGENT_CHANGED } from "../core/herd.js";
 
 const Q = { agent: "agy", questions: [{ text: "one", multi: false, options: [{ label: "a" }, { label: "b" }] }, { text: "many", multi: true, options: [{ label: "x" }, { label: "y" }, { label: "z" }] }] };
 const qrow = (id, state, toolUseId = "q" + id) => ({ id, k: "question", question: { ...Q, toolUseId, state } });

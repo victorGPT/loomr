@@ -1,14 +1,14 @@
-// The module graph of the product code (cli/, web/src/, mods/) has no cycle, static or dynamic: each module sits strictly above
+// The module graph of the product code (core/, cli/, web/src/, mods/) has no cycle, static or dynamic: each module sits strictly above
 // everything it loads, so none needs a lazy import() to dodge a load-time loop. And a module split out of a critical one stays
 // critical. The scan reads imports the way the bundler does (Bun.Transpiler.scanImports), so comments and strings do not count.
 import { test, expect } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { matchesCritical } from "../cli/contract.js";
+import { matchesCritical } from "../core/contract.js";
 
 const ROOT = join(import.meta.dir, "..");
-const PROD = ["cli", "web/src", "mods"];
-const SKIP = new Set(["node_modules", "kit", "dist"]);
+const PROD = ["core", "cli", "web/src", "mods"];
+const SKIP = new Set(["node_modules", "dist"]);
 const scanners = { js: new Bun.Transpiler({ loader: "js" }), jsx: new Bun.Transpiler({ loader: "jsx" }) };
 const scanner = (path) => (path.endsWith(".jsx") ? scanners.jsx : scanners.js);
 
@@ -17,13 +17,16 @@ function sources(dirs) {
   const walk = (dir) => {
     for (const name of readdirSync(join(ROOT, dir)).sort()) {
       const path = dir + "/" + name;
-      if (statSync(join(ROOT, path)).isDirectory()) { if (!SKIP.has(name)) walk(path); }
+      if (statSync(join(ROOT, path)).isDirectory()) { if (!SKIP.has(name) && !/^mods\/[^/]+\/(?:kit|core)$/.test(path)) walk(path); }
       else if (/\.(?:m?js|jsx)$/.test(name)) out.push(path);
     }
   };
   for (const d of dirs) walk(d);
   return out;
 }
+
+// A mod imports the kernel as its own ./core/<f>.js, the copy install.sh makes of core/<f>.js: that edge lands on core/<f>.js.
+const kernel = (path) => path.replace(/^mods\/[^/]+\/core\/([^/]+\.js)$/, "core/$1");
 
 // path → the paths of the set it imports, statically or with import(); a module outside the set (a package, an HTML page) is no node.
 // Throws on an import() whose target is not a literal, since the graph could not see where it goes; it counts the import( of the
@@ -34,7 +37,7 @@ function importGraph(files, read) {
     const src = read(f), t = scanner(f), found = t.scanImports(src);
     const calls = (t.transformSync(src).match(/(?<![\w$.])import\s*\(/g) ?? []).length;
     if (calls > found.filter((i) => i.kind === "dynamic-import").length) throw new Error(f + ": an import() whose target is not a string literal");
-    graph.set(f, [...new Set(found.map((i) => i.path).filter((p) => p.startsWith(".")).map((p) => relative(ROOT, join(ROOT, dirname(f), p))).filter((p) => known.has(p)))]);
+    graph.set(f, [...new Set(found.map((i) => i.path).filter((p) => p.startsWith(".")).map((p) => kernel(relative(ROOT, join(ROOT, dirname(f), p)))).filter((p) => known.has(p)))]);
   }
   return graph;
 }
@@ -64,7 +67,7 @@ const inside = (graph, scc) => scc.flatMap((a) => (graph.get(a) ?? []).filter((b
 
 test("the product code has no import cycle, static or dynamic", () => {
   const files = sources(PROD);
-  for (const f of ["cli/main.js", "cli/feed.js", "cli/serve.js", "web/src/main.jsx", "mods/loomr/loomr.js"]) expect(files).toContain(f);
+  for (const f of ["core/view.js", "core/herd.js", "cli/main.js", "cli/feed.js", "cli/serve.js", "web/src/main.jsx", "mods/loomr/loomr.js"]) expect(files).toContain(f);
   const graph = importGraph(files, (f) => readFileSync(join(ROOT, f), "utf8"));
   expect([...graph.values()].flat().length).toBeGreaterThan(200);
   expect(cycles(graph).map((scc) => ({ scc, edges: inside(graph, scc) }))).toEqual([]);
@@ -77,11 +80,13 @@ test("the scan sees static, re-exported and dynamic imports in .js and .jsx, and
     "cli/c.js": 'export * from "./a.js";\n// import("./d.js")\nconst s = "./d.js";',
     "cli/d.js": 'import "./d.js";',
     "web/src/e.jsx": 'import { a } from "../../cli/a.js";\nexport const E = () => <p>{a}</p>;',
+    "mods/m/f.js": 'import { k } from "./core/k.js";',
+    "core/k.js": 'import { f } from "../mods/m/f.js";',
     "cli/z.js": "export const z = 1;",
   };
   const graph = importGraph(Object.keys(fake), (f) => fake[f]);
-  expect(Object.fromEntries(graph)).toEqual({ "cli/a.js": ["cli/b.js"], "cli/b.js": ["cli/c.js"], "cli/c.js": ["cli/a.js"], "cli/d.js": ["cli/d.js"], "web/src/e.jsx": ["cli/a.js"], "cli/z.js": [] });
-  expect(cycles(graph)).toEqual([["cli/a.js", "cli/b.js", "cli/c.js"], ["cli/d.js"]]);
+  expect(Object.fromEntries(graph)).toEqual({ "cli/a.js": ["cli/b.js"], "cli/b.js": ["cli/c.js"], "cli/c.js": ["cli/a.js"], "cli/d.js": ["cli/d.js"], "web/src/e.jsx": ["cli/a.js"], "mods/m/f.js": ["core/k.js"], "core/k.js": ["mods/m/f.js"], "cli/z.js": [] });
+  expect(cycles(graph)).toEqual([["cli/a.js", "cli/b.js", "cli/c.js"], ["cli/d.js"], ["core/k.js", "mods/m/f.js"]]);
   expect(inside(graph, ["cli/a.js", "cli/b.js", "cli/c.js"])).toEqual(["cli/a.js -> cli/b.js", "cli/b.js -> cli/c.js", "cli/c.js -> cli/a.js"]);
   expect(() => importGraph(["cli/x.js"], () => 'const n = "./a.js"; export const m = () => import(n);')).toThrow("not a string literal");
 });

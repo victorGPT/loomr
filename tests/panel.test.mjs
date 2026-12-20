@@ -1,9 +1,10 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
-import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { cpSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { stageMod } from "./stage-mod.mjs";
 import {
   loadFeed, viewedThreads, pendingOf, streamOf, streamCards, taskStatus, eventBodyText, evidenceUrl, isNoiseEvent, latestEventOf, historySlice, HISTORY_PAGE, HISTORY_STEP,
   deliverableGroups, GROUP_ROWS, FRESH_WINDOW_MS, freshCount, STATES, threadState, isWorking, isVerified, SNOOZE_1D_MS, SNOOZE_3D_MS, QUOTE_SHARED_KEY,
@@ -14,7 +15,7 @@ import {
   threadRepos, defaultScope, scopeChips, RECEIPT_MS, receiptOf, liveReceipt, blockedTag,
   cardStatus, isCompactGroup, compactRow, COMPACT_GROUPS, terminalBlocked, terminalAlert, rowTerminal, pastWorker,
   LED_COLOR, TERMINAL_STATES, terminalState, leadState, lru, compactThread, withLive, isPending, isObsoleteAsk, isSettled,
-} from "../mods/spec01-panel/panel.js";
+} from "../core/view.js";
 import { SKINS, inkOf, nativeTheme } from "../mods/spec01-kit/skins.js";
 import { fake, reset } from "./loomr/stub/herdr.mjs";
 import { byId, textOf } from "./loomr/stub/ui.mjs";
@@ -312,13 +313,13 @@ test("a status line is a 3 s toast: shown before it expires, gone after, never s
   assert.equal(liveReceipt(r, 4000), null);
   assert.equal(liveReceipt(r, 60_000), null);
   assert.equal(liveReceipt(null, 0), null);
-  assert.ok(receiptOf(false, "x").until - Date.now() <= RECEIPT_MS);
+  assert.ok(receiptOf(false, "x", Date.now()).until - Date.now() <= RECEIPT_MS);
 });
 
 test("panel copy is plain English: sentence case, no shouting tags, no Chinese UI strings left", () => {
   assert.deepEqual([blockedTag("awaiting_approval"), blockedTag("needs_input"), blockedTag(null)], ["Approval", "Needs input", "Needs input"]);
   const main = readFileSync(new URL("../mods/spec01-panel/main.js", import.meta.url), "utf8");
-  const pure = readFileSync(new URL("../mods/spec01-panel/panel.js", import.meta.url), "utf8");
+  const pure = readFileSync(new URL("../core/view.js", import.meta.url), "utf8");
   for (const s of ["NO POSTS MATCH", "NO PENDING DECISIONS", "THR ·", "SENT →", "LOADING FEED", "toUpperCase"]) assert.ok(!main.includes(s), s);
   for (const [f, src] of [["main.js", main], ["panel.js", pure]]) assert.doesNotMatch(src, /[\u4e00-\u9fff]/, f + " has no Chinese copy");
 });
@@ -368,15 +369,15 @@ test("the scope button is a menu button: every click opens or closes the drawer,
   assert.doesNotMatch(src, /nextScope|lastRepo|switchScope/);
 });
 
-test("the Lead is called Lead: bylines, names and tags, with no ORCH left in either panel MOD", () => {
+test("the Lead is called Lead: bylines, names and tags, with no ORCH left in the panel MOD or the kernel it shares", () => {
   assert.equal(postByline(ev("1", "worker", "progress", { terminal: "t2ky" })), "t2ky");
   assert.equal(postByline(ev("2", "orchestrator", "reply", { terminal: "t1fh" })), "Lead t1fh");
   assert.equal(postByline(ev("3", "orchestrator", "intent")), "Lead");
   assert.equal(postByline(ev("4", "human", "reply", { author: "local:user:victor" })), "You");
   assert.equal(postByline(ev("5", "system", "progress")), "System");
   assert.deepEqual([ROLE_NAME.orchestrator, ROLE_TAG.orchestrator], ["Lead", "LEAD"]);
-  for (const dir of ["spec01-panel", "loomr-flockbook"]) for (const f of readdirSync(new URL(`../mods/${dir}/`, import.meta.url)).filter((x) => x.endsWith(".js"))) {
-    const src = readFileSync(new URL(`../mods/${dir}/${f}`, import.meta.url), "utf8");
+  for (const dir of ["mods/spec01-panel", "core"]) for (const f of readdirSync(new URL(`../${dir}/`, import.meta.url)).filter((x) => x.endsWith(".js"))) {
+    const src = readFileSync(new URL(`../${dir}/${f}`, import.meta.url), "utf8");
     assert.doesNotMatch(src, /["'`> ]ORCH\b|["'`]Orch\b|\bOrch mode\b/, `${dir}/${f}`);
   }
 });
@@ -479,8 +480,7 @@ test("a decision is two steps on every skin: nothing picked at first, a pick sen
   const dir = await mkdtemp(join(tmpdir(), "spec01-panel-pick-"));
   try {
     const root = new URL("../", import.meta.url).pathname;
-    cpSync(join(root, "mods/spec01-panel"), dir, { recursive: true, filter: (p) => !p.includes("/kit") });
-    cpSync(join(root, "mods/spec01-kit"), join(dir, "kit"), { recursive: true });
+    stageMod(root, "spec01-panel", dir);
     const { default: Panel } = await import(join(dir, "main.js"));
     const { INK } = await import(join(dir, "kit/tokens.js"));
     for (const name of Object.keys(SKINS)) {
@@ -535,9 +535,7 @@ test("herdr-app check materializes spec01-panel across clean/dark/light/spec01 s
   const dir = await mkdtemp(join(tmpdir(), "spec01-panel-check-"));
   try {
     const panelDir = join(dir, "spec01-panel");
-    cpSync(join(root, "mods/spec01-panel"), panelDir, { recursive: true, filter: (p) => !p.includes("/kit") });
-    mkdirSync(join(panelDir, "kit"), { recursive: true });
-    cpSync(join(root, "mods/spec01-kit"), join(panelDir, "kit"), { recursive: true });
+    stageMod(root, "spec01-panel", panelDir);
     const direct = Bun.spawnSync([herdrApp, "check", panelDir], { stdout: "pipe", stderr: "pipe" });
     assert.equal(direct.exitCode, 0, direct.stdout.toString() + direct.stderr.toString());
 
@@ -1010,8 +1008,7 @@ test("statusBadge: Live is a green dot pill on monochrome clean skins, in the we
   const root = new URL("../", import.meta.url).pathname;
   const dir = await mkdtemp(join(tmpdir(), "spec01-panel-badge-"));
   try {
-    cpSync(join(root, "mods/spec01-panel"), dir, { recursive: true, filter: (p) => !p.includes("/kit") });
-    cpSync(join(root, "mods/spec01-kit"), join(dir, "kit"), { recursive: true });
+    stageMod(root, "spec01-panel", dir);
     const { default: Panel } = await import(join(dir, "main.js"));
     const { INK } = await import(join(dir, "kit/tokens.js"));
     const badge = (status, extra) => Panel.prototype.statusBadge.call(Panel.prototype, snap("B", status, extra));
@@ -1078,8 +1075,7 @@ test("an unfolded verified card on every skin: the footer names the past worker 
   const dir = await mkdtemp(join(tmpdir(), "spec01-panel-fold-"));
   try {
     const root = new URL("../", import.meta.url).pathname;
-    cpSync(join(root, "mods/spec01-panel"), dir, { recursive: true, filter: (p) => !p.includes("/kit") });
-    cpSync(join(root, "mods/spec01-kit"), join(dir, "kit"), { recursive: true });
+    stageMod(root, "spec01-panel", dir);
     const { default: Panel } = await import(join(dir, "main.js"));
     const { INK } = await import(join(dir, "kit/tokens.js"));
     for (const name of Object.keys(SKINS)) {
@@ -1223,8 +1219,7 @@ test("Unverified colours: an amber dot on every Herdr skin and the web, set apar
   const dir = await mkdtemp(join(tmpdir(), "spec01-panel-amber-"));
   try {
     const root = new URL("../", import.meta.url).pathname;
-    cpSync(join(root, "mods/spec01-panel"), dir, { recursive: true, filter: (p) => !p.includes("/kit") });
-    cpSync(join(root, "mods/spec01-kit"), join(dir, "kit"), { recursive: true });
+    stageMod(root, "spec01-panel", dir);
     const { default: Panel } = await import(join(dir, "main.js"));
     const { INK } = await import(join(dir, "kit/tokens.js"));
     const src = readFileSync(join(dir, "main.js"), "utf8");
@@ -1284,7 +1279,7 @@ test("a compact row draws the card its events would: same group, summary event, 
   const url = "https://x.example/pull/1";
   const list = [ev("e1", "orchestrator", "dispatch", { assignee: { worker: "w", terminal: "t9" } }), ev("e2", "worker", "evidence", { terminal: "t9", body: "Done", evidence: { cmd: "bun test " + "x".repeat(300), exit: 0, head: "abc1234def", summary: "PR " + url } })];
   const full = snap("a", "OPEN", { terminal: "t9", events: 2, artifacts: [{ url, label: "PR", ts: "2026-12-07T00:00:00Z" }, { url: "https://x.example/preview", label: "preview", ts: "2026-12-06T00:00:00Z" }] });
-  const row = compactThread(full, list), cardOf = (t, events) => { const g = deliverableGroups([t], events); return [["live", "unverified", "verified"].find((k) => g[k].length), ...["live", "unverified", "verified"].flatMap((k) => g[k]).map((c) => [c.event.id, c.count, c.artifacts.map((a) => a.url)])]; };
+  const row = compactThread(full, list), cardOf = (t, events) => { const g = deliverableGroups([t], events, { now: Date.now() }); return [["live", "unverified", "verified"].find((k) => g[k].length), ...["live", "unverified", "verified"].flatMap((k) => g[k]).map((c) => [c.event.id, c.count, c.artifacts.map((a) => a.url)])]; };
   assert.deepEqual(cardOf(row, {}), cardOf(full, { a: list }));
   assert.equal(row.latest.evidence.cut, true);
   assert.equal(evidenceUrl(row.latest.evidence), url);

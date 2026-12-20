@@ -2,7 +2,7 @@ import { For, Show, createRenderEffect, createSignal, omit, untrack } from "soli
 import { compile, parse, postprocess, preprocess } from "micromark";
 import { gfm, gfmHtml } from "micromark-extension-gfm";
 import { ChevronDown, ChevronUp, CornerDownLeft, SquareTerminal } from "./icons.jsx";
-import { LED_COLOR, lru } from "../../mods/spec01-panel/panel.js";
+import { LED_COLOR, lru } from "../../core/view.js";
 import { cn } from "./ui.jsx";
 import { composing } from "./orch.js";
 import { addCopyButtons } from "./copy.jsx";

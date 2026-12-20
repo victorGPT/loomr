@@ -1,3 +1,6 @@
+// A plain object: not null, not an array.
+export const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
 export const STREAM_LIMIT = 40, POST_LIMIT = 120, POST_CHARS = 240, SUMMARY_CHARS = 130, RECEIPT_MS = 3000, HISTORY_PAGE = 10, HISTORY_STEP = 20;
 export const ACTOR = { orchestrator: "O", worker: "W", human: "Y", system: "S" };
 export const ROLE_NAME = { orchestrator: "Lead", worker: "worker", human: "You", system: "System" };
@@ -60,8 +63,8 @@ export function scopeChips(threads, picked = null) {
   return [{ repo: null, label: "All", blocked: allBlocked }, ...repos.map((r) => ({ repo: r, label: r, blocked: blocked.get(r) ?? 0 }))];
 }
 
-export const receiptOf = (ok, text, now = Date.now()) => ({ ok, text, until: now + RECEIPT_MS });
-export const liveReceipt = (r, now = Date.now()) => (r && now < r.until ? r : null);
+export const receiptOf = (ok, text, now) => ({ ok, text, until: now + RECEIPT_MS });
+export const liveReceipt = (r, now) => (r && now < r.until ? r : null);
 // The Code State Machine: every light and status word of the web page and the Herdr panel comes from here, so two surfaces
 // showing one agent cannot disagree. A state is { label, tone }, and LED_COLOR names the light of a tone. Tone done has no
 // light: a verified thread shows its ✓.
@@ -108,7 +111,7 @@ export function taskStatus(t) {
   return STATES[threadState(t)];
 }
 // The badge a Threads card shows: the snooze countdown while snoozed, else the thread's own. Web and Herdr both draw from this.
-export function cardStatus(c, group = null, now = Date.now()) {
+export function cardStatus(c, group, now) {
   const grp = group ?? c.group ?? null;
   if (grp === "snoozed" && c.snoozedUntil) return { label: snoozeLeft(c.snoozedUntil, now), tone: "offline" };
   return taskStatus(c.thread);
@@ -132,7 +135,7 @@ export function pastWorker(t, e = null, events = []) {
 export const COMPACT_GROUPS = new Set(["unverified", "verified", "snoozed"]);
 export const isCompactGroup = (g) => COMPACT_GROUPS.has(g);
 // One collapsed row: the title, a status dot or the verified ✓ (label as its tooltip) and a time: the snooze countdown while snoozed, else age.
-export function compactRow(c, group = null, now = Date.now()) {
+export function compactRow(c, group, now) {
   const t = c.thread, grp = group ?? c.group ?? null, st = cardStatus(c, grp, now);
   return { title: t.title ?? t.thread, label: st.label, tone: st.tone, time: grp === "snoozed" && c.snoozedUntil ? st.label : age(t.updated, now), mark: st.mark ?? null };
 }
@@ -389,7 +392,7 @@ export function parseSnooze(raw) {
   }
   return out;
 }
-export function pruneSnooze(map, now = Date.now()) {
+export function pruneSnooze(map, now) {
   const out = {};
   for (const [k, v] of Object.entries(parseSnooze(map))) if (v > now) out[k] = v;
   return out;
@@ -406,12 +409,12 @@ export function setSnoozeEntry(map, thread, untilMs) {
   else delete out[thread];
   return out;
 }
-export function nextSnoozeExpiry(map, now = Date.now()) {
+export function nextSnoozeExpiry(map, now) {
   let min = null;
   for (const v of Object.values(parseSnooze(map))) if (v > now && (min === null || v < min)) min = v;
   return min;
 }
-export function snoozeLeft(untilMs, now = Date.now()) {
+export function snoozeLeft(untilMs, now) {
   const rem = Math.max(0, Number(untilMs) - now);
   if (rem < 60_000) return "due now";
   const mins = Math.ceil(rem / 60_000);
@@ -488,7 +491,7 @@ export const byActivity = (a, b) => activityMs(b) - activityMs(a) || (a.updated 
 
 // The Threads tab: Inbox (blocked, unless snoozed) and Snoozed, then one group per state. Live keeps the feed's newest-first
 // order; Unverified and Verified go by their latest activity (a verify counts), newest first.
-export function deliverableGroups(threads, events, { now = Date.now(), snoozed = {}, query = "" } = {}) {
+export function deliverableGroups(threads, events, { now, snoozed = {}, query = "" }) {
   const out = { needsYou: [], snoozed: [], live: [], unverified: [], verified: [] };
   for (const c of streamCards(threads, events, query)) {
     const t = c.thread, list = eventsFor(events, t.thread);
@@ -507,7 +510,7 @@ export function deliverableGroups(threads, events, { now = Date.now(), snoozed =
 }
 // How many Unverified rows show before the "+N older" row: every one active in the last 48h, and at least GROUP_ROWS.
 // Items come newest first, so the fresh ones are a prefix.
-export function freshCount(items, now = Date.now()) {
+export function freshCount(items, now) {
   let n = 0;
   while (n < items.length && now - items[n].actMs <= FRESH_WINDOW_MS) n++;
   return Math.min(items.length, Math.max(GROUP_ROWS, n));
@@ -526,7 +529,7 @@ export async function deliverReply(feed, thread, text) {
 }
 export const focusCommand = (terminal, { agents = [], panes = [] } = {}) =>
   panes.some((p) => p.terminal === terminal) ? ["pane.focus", { terminal }] : agents.some((a) => a.address === terminal) ? ["agent.focus", { terminal }] : ["terminal.peek", { terminal }];
-export function age(ts, now = Date.now()) {
+export function age(ts, now) {
   const s = Math.max(0, Math.round((now - Date.parse(ts)) / 1000));
   return s < 60 ? s + "s" : s < 3600 ? Math.floor(s / 60) + "m" : s < 86400 ? Math.floor(s / 3600) + "h" : Math.floor(s / 86400) + "d";
 }

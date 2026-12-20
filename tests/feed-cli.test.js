@@ -9,7 +9,7 @@ import { pidPath, queuePath } from "../cli/notify-queue.js";
 import { makeRuntime, runtimeOf, spawnExec } from "../cli/runtime.js";
 import { worktreeGuard } from "../cli/retire.js";
 import { convertBoard } from "../cli/import-sample.js";
-import * as panel from "../mods/spec01-panel/panel.js";
+import * as panel from "../core/view.js";
 
 const SRC = join(import.meta.dir, "../cli/main.js");
 const tempFile = () => join(mkdtempSync(join(tmpdir(), "feed-")), "feed-v2.jsonl");
@@ -1311,10 +1311,10 @@ test("a thread's artifacts are its own latest 2 pins: explicit --url first, newe
 // the source, static and dynamic alike.
 const CLI_DIR = join(import.meta.dir, "../cli");
 const specifiers = (file) => [...readFileSync(join(CLI_DIR, file), "utf8").matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s+)["'`]([^"'`]+)["'`]/gm)].map((m) => m[1]);
-test("cli/ledger.js imports no cli/ module, statically or dynamically", () => {
+test("cli/ledger.js imports no cli/ module, statically or dynamically: only node:, bun: and the pure kernel", () => {
   const specs = specifiers("ledger.js");
   expect(specs.length).toBeGreaterThan(0);
-  expect(specs.filter((s) => !s.startsWith("node:") && !s.startsWith("bun:") && s !== "../mods/spec01-panel/panel.js")).toEqual([]);
+  expect(specs.filter((s) => !s.startsWith("node:") && !s.startsWith("bun:") && !s.startsWith("../core/"))).toEqual([]);
 });
 test("no cli/ module but main.js and serve.js imports cli/feed.js, none but main.js imports cli/serve.js, and none imports cli/main.js", () => {
   const importers = (name) => readdirSync(CLI_DIR).filter((f) => f.endsWith(".js") && specifiers(f).some((s) => new RegExp("(^|/)" + name + "\\.js$").test(s) && (s.startsWith("./") || s.includes("/cli/")))).sort();

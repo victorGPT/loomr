@@ -1,6 +1,6 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onSettled } from "solid-js";
 import { ArrowLeft, ChevronRight, Layers, PanelLeftClose, Pencil, LoomrMark, LoomrWordmark, Settings, SquareTerminal } from "./icons.jsx";
-import { plain, clip, isPending, taskStatus, terminalState, leadState, LED_COLOR, age, handleOf, withLive } from "../../mods/spec01-panel/panel.js";
+import { plain, clip, isPending, taskStatus, terminalState, leadState, LED_COLOR, age, handleOf, withLive } from "../../core/view.js";
 import { ScrollArea, Skeleton, cn } from "./ui.jsx";
 import { Bang, Body, ConfirmPick, DecisionOptions, Dot, createPick } from "./bits.jsx";
 import { Composer } from "./chat.jsx";

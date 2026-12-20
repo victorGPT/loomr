@@ -1,7 +1,7 @@
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, home, checking, agents, panes, run, window, watchFolder, nextCommand, spaces, setShared, readTextFile, writeTextFile } from "herdr";
-import { INK, skin, MONO, alpha, hwKey, hwLed, hwReadout, hwSegment, hwSegments, hwGroove } from "./kit/tokens.js";
+import { INK, skin, MONO, alpha, hwKey, hwLed, hwReadout, hwSegment, hwSegments, hwGroove, txt, flexCenter, softFill } from "./kit/tokens.js";
 import {
   feedBin, stateDir, loadFeed, pendingOf, deliverableGroups, GROUP_ROWS, SNOOZE_1D_MS, SNOOZE_3D_MS, QUOTE_SHARED_KEY,
   snoozeFile, parseSnooze, pruneSnooze, setSnoozeEntry, nextSnoozeExpiry, quoteTextFor, sliceGroup, firstLine,
@@ -9,9 +9,12 @@ import {
   plain, calmText, summaryOf, SUMMARY_CHARS, foldHint, ROLE_NAME, ACTION, postByline, evidenceLine, deliverReply, focusCommand, terminalAlert,
   blockedTag, age, clip, inScope, offScopeBlocked, choicesOf, defaultScope, scopeChips, receiptOf, liveReceipt,
   openTarget, cardStatus, isCompactGroup, compactRow, rowTerminal, pastWorker, freshCount,
-} from "./panel.js";
+} from "./core/view.js";
 import { OutlineTab } from "./outline-tab.js";
 import { stateChange, outlinesDir } from "./outline.js";
+
+// A toast stamped now: core/view.js reads no clock.
+const receiptNow = (ok, text) => receiptOf(ok, text, Date.now());
 
 const TICK_MS = 1000, REFRESH_MS = 5000, ROW_CHARS = 280, GROUP_STEP = 25;
 const BAR_H = 56;
@@ -22,12 +25,9 @@ const LIVE_GREEN = "#16865a", LIVE_GREEN_DARK = "#3fb37f";
 const liveGreen = () => (parseInt(INK.foreground.slice(3, 5), 16) > 127 ? LIVE_GREEN_DARK : LIVE_GREEN);
 const subtleRule = () => alpha(INK.hair, "70");
 const tinted = () => INK.blocked !== INK.foreground;
-const softFill = () => (INK.surfaceSubtle === INK.chrome ? INK.surface : INK.surfaceSubtle);
 const stop = (fn) => (_e, cx) => { cx.stop_propagation(); fn(cx); };
 const stopOnly = (_e, cx) => cx.stop_propagation();
-const txt = (t, sz = 11.5, c = INK.dim) => div().flex_none().text_size(sz).text_color(c).child(t);
 const dot = (sz = 11.5) => txt("·", sz);
-const flexCenter = () => div().flex_none().flex().items_center().justify_center();
 const divided = (items, render) => items.flatMap((x, i) => (i ? [div().mx(18).h(1).flex_none().bg(subtleRule()), render(x, false)] : [render(x, true)]));
 
 export default class Spec01Panel extends View {
@@ -83,7 +83,7 @@ export default class Spec01Panel extends View {
 
   feed(args) { return exec(feedBin(home()), args); }
   bin() { return feedBin(home()); }
-  toast(ok, text) { this.receipt = receiptOf(ok, text); }
+  toast(ok, text) { this.receipt = receiptNow(ok, text); }
   workspaceRepo() { return defaultScope(spaces().find((s) => s.active), this.threads); }
   // A #tmx chip's color: the same live green and alert red the thread cards use.
   toneColor(tone) { return tone === "working" ? liveGreen() : tone === "blocked" ? TERM_ALERT : tone === "unverified" ? INK.unverified : INK.dim; }
@@ -128,7 +128,7 @@ export default class Spec01Panel extends View {
     this.nextWake = nextSnoozeExpiry(cleanMap, now);
     this.snoozeRev++;
     this.syncInputs();
-    if (toast) this.receipt = receiptOf(true, toast);
+    if (toast) this.receipt = receiptNow(true, toast);
     cx.notify();
     if (checking()) return;
     const path = snoozeFile(home()), text = JSON.stringify(cleanMap) + "\n";
@@ -136,7 +136,7 @@ export default class Spec01Panel extends View {
       try { await writeTextFile(path, text, this.snoozeRaw ?? null); this.snoozeRaw = text; }
       catch {
         try { const cur = await readTextFile(path); await writeTextFile(path, text, cur ?? null); this.snoozeRaw = text; }
-        catch (err) { this.receipt = receiptOf(false, "Snooze save failed · " + firstLine(err?.message ?? err)); cx.notify(); }
+        catch (err) { this.receipt = receiptNow(false, "Snooze save failed · " + firstLine(err?.message ?? err)); cx.notify(); }
       }
     });
   }
@@ -153,7 +153,7 @@ export default class Spec01Panel extends View {
 
   citeThread(t, cx) {
     setShared(QUOTE_SHARED_KEY, { text: quoteTextFor(t), thread: t.thread, at: Date.now() });
-    this.receipt = receiptOf(true, "Quoted into composer → " + clip(t.title ?? t.thread, 24));
+    this.receipt = receiptNow(true, "Quoted into composer → " + clip(t.title ?? t.thread, 24));
     cx.notify();
   }
 
@@ -162,15 +162,15 @@ export default class Spec01Panel extends View {
     if (this.confirmWithdraw !== t.thread) { this.confirmWithdraw = t.thread; cx.notify(); return; }
     this.confirmWithdraw = null;
     this.withdrawing.add(t.thread);
-    this.receipt = receiptOf(true, "Withdrawing → " + clip(t.title ?? t.thread, 24));
+    this.receipt = receiptNow(true, "Withdrawing → " + clip(t.title ?? t.thread, 24));
     cx.notify();
     cx.spawn(async (cx) => {
       try {
         const r = await this.feed(["withdraw", t.thread, "--role", "human", "withdrawn from the Threads panel"]);
-        if (r.code !== 0) this.receipt = receiptOf(false, "Withdraw failed · " + (firstLine(r.stderr || r.stdout) || "exit " + r.code));
-        else { this.receipt = receiptOf(true, "Withdrawn → " + clip(t.title ?? t.thread, 24)); this.dirty = true; }
+        if (r.code !== 0) this.receipt = receiptNow(false, "Withdraw failed · " + (firstLine(r.stderr || r.stdout) || "exit " + r.code));
+        else { this.receipt = receiptNow(true, "Withdrawn → " + clip(t.title ?? t.thread, 24)); this.dirty = true; }
       } catch (err) {
-        this.receipt = receiptOf(false, "Withdraw failed · " + firstLine(err?.message ?? err));
+        this.receipt = receiptNow(false, "Withdraw failed · " + firstLine(err?.message ?? err));
       } finally {
         this.withdrawing.delete(t.thread);
         cx.notify();
@@ -260,21 +260,21 @@ export default class Spec01Panel extends View {
   answer(id, text, cx, input = null) {
     const thread = this.threads.find((t) => t.thread === id);
     if (!thread || !text.trim()) return;
-    input?.set_value(""); this.receipt = receiptOf(true, "Sending → " + (thread.terminal ?? thread.thread)); cx.notify();
+    input?.set_value(""); this.receipt = receiptNow(true, "Sending → " + (thread.terminal ?? thread.thread)); cx.notify();
     cx.spawn(async (cx) => {
       const r = await deliverReply((a) => this.feed(a), thread, text).catch((e) => ({ ok: false, step: "send", target: thread.terminal ?? thread.thread, note: String(e?.message ?? e) }));
       if (!r?.ok) input?.set_value(text); else if (this.reply === id) { this.reply = null; this.syncInputs(); }
-      this.receipt = r?.ok ? receiptOf(true, "Sent → " + r.target) : receiptOf(false, `Send failed · ${r.step} → ${r.target} · ${r.note}`);
+      this.receipt = r?.ok ? receiptNow(true, "Sent → " + r.target) : receiptNow(false, `Send failed · ${r.step} → ${r.target} · ${r.note}`);
       this.dirty = true; cx.notify();
     });
   }
 
   openArtifact(url, cx) {
     const target = openTarget(url, home());
-    this.receipt = target ? receiptOf(true, "Opened → " + target) : receiptOf(false, "Can't open · " + url); cx.notify();
-    if (target) cx.spawn(async (cx) => { if ((await exec("open", [target]))?.code) { this.receipt = receiptOf(false, "Open failed · " + target); cx.notify(); } });
+    this.receipt = target ? receiptNow(true, "Opened → " + target) : receiptNow(false, "Can't open · " + url); cx.notify();
+    if (target) cx.spawn(async (cx) => { if ((await exec("open", [target]))?.code) { this.receipt = receiptNow(false, "Open failed · " + target); cx.notify(); } });
   }
-  focus(terminal, cx) { run(...focusCommand(terminal, { agents: agents(), panes: panes() })); this.receipt = receiptOf(true, "Focused → " + terminal); cx.notify(); }
+  focus(terminal, cx) { run(...focusCommand(terminal, { agents: agents(), panes: panes() })); this.receipt = receiptNow(true, "Focused → " + terminal); cx.notify(); }
   meta(text, color = INK.dim) { return div().flex_none().text_size(10).font_family(MONO).text_color(color).child(text); }
 
   badge(id, terminal) {

@@ -19,7 +19,7 @@ const decay = (ts, now) => {
   return Number.isFinite(days) && days > 0 ? 0.5 + 0.5 * 0.5 ** (days / 30) : 1;
 };
 
-export function search(docs, query, { now = Date.now(), limit = Infinity } = {}) {
+export function search(docs, query, { now, limit = Infinity }) {
   const raw = String(query ?? "").trim().toLowerCase();
   const terms = [...new Set(tokenize(raw))];
   if (!terms.length || !docs.length) return [];

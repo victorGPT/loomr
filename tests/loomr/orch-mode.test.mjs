@@ -7,7 +7,7 @@ import { textOf, byId } from "./stub/ui.mjs";
 import { fakeCx } from "./fake-cx.mjs";
 import { agent, space } from "./fixtures.mjs";
 import { KEY_ORCH_MODE, KEY_FOLDED, KEY_SPACES, KEY_LEAD_SPACES } from "../../mods/loomr/loomr.js";
-import { shellLike, foldStatus, SIDE_PL, SIDE_FOLD, SIDE_ICON, SIDE_MARK_PL, spaceOpen, pickSpace, buriedNeeds, descendantCounts } from "../../mods/loomr/pure.js";
+import { shellLike, foldStatus, SIDE_PL, SIDE_FOLD, SIDE_ICON, SIDE_MARK_PL, spaceOpen, pickSpace, buriedNeeds, descendantCounts } from "../../core/herd.js";
 import { SideView, SWITCH_OFF } from "../../mods/loomr/side.js";
 import { KEY_AGENT } from "../../mods/loomr/state.js";
 

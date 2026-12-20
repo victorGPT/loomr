@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Inbox, Link2, ListTree, Pencil, Quote, RotateCcw, RotateCw, SquareTerminal, X } from "./icons.jsx";
-import { LED_COLOR, terminalAlert, pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, isCompactGroup, compactRow, freshCount, rowTerminal, pastWorker, eventBodyText, eventSummary, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, isSettled, threadState, plain, ACTION, choicesOf, age, clip, hrefOf } from "../../mods/spec01-panel/panel.js";
+import { LED_COLOR, terminalAlert, pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, isCompactGroup, compactRow, freshCount, rowTerminal, pastWorker, eventBodyText, eventSummary, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, isSettled, threadState, plain, ACTION, choicesOf, age, clip, hrefOf } from "../../core/view.js";
 import { Button, buttonVariants, ScrollArea, Sheet, Skeleton, cn } from "./ui.jsx";
 import { CopyButton } from "./copy.jsx";
 import { Body, ConfirmPick, DecisionOptions, Empty, ExpandToggle, Markdown, Mono, ReplyBox, TermBadge, createPick } from "./bits.jsx";

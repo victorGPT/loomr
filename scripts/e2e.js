@@ -1,6 +1,6 @@
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { loadFeed, pendingOf, deliverReply } from "../mods/spec01-panel/panel.js";
+import { loadFeed, pendingOf, deliverReply } from "../core/view.js";
 
 const bin = new URL("../bin/feed", import.meta.url).pathname;
 const dir = mkdtempSync(tmpdir() + "/spec01-e2e-");

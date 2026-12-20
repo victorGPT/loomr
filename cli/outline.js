@@ -14,6 +14,8 @@ import { REPO_RE } from "./chat.js";
 import { sendToOrch, ORCH_TERMINAL_RE } from "./orch-bridge.js";
 import { hcTerminals, listLiveOrchestrators } from "./terminals.js";
 import { makeRuntime, spawnExec } from "./runtime.js";
+import { subtreeEnd } from "../core/outline.js";
+import { isObj } from "../core/view.js";
 
 export const NODE_ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
 export const PROMOTE_MODES = ["now", "queue", "cancel_queue"], SENT_MODES = ["now", "idle"];
@@ -26,7 +28,6 @@ const BUSY = new Set(["working", "blocked"]);
 class OutlineError extends Error { constructor(code, message) { super(message); this.code = code; } }
 const no = (code, error) => { throw new OutlineError(code, error); };
 const failed = (e) => ({ ok: false, code: e instanceof OutlineError ? e.code : 500, error: String(e?.message ?? e) });
-const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 const isIso = (v) => typeof v === "string" && ISO_RE.test(v) && !Number.isNaN(Date.parse(v));
 const bare = (a) => String(a ?? "").replace(/^hc:/, "");
 
@@ -129,7 +130,6 @@ export function normalizeNodes(input) {
   return settle(input.map((raw, i) => cleanNode(raw, "nodes[" + i + "]")), () => randomId());
 }
 const blankOutline = (nodes) => nodes.every((n) => !n.text);
-export const subtreeEnd = (nodes, i) => { let e = i + 1; while (e < nodes.length && nodes[e].depth > nodes[i].depth) e++; return e; };
 
 // ── Markdown ──────────────────────────────────────────────────────────────────────────────────────────────────────
 const metaOf = (n) => {

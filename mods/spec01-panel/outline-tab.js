@@ -9,9 +9,10 @@
 import { div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, checking } from "herdr";
-import { INK, alpha } from "./kit/tokens.js";
-import { clip, threadRepos } from "./panel.js";
+import { INK, alpha, txt, flexCenter, softFill } from "./kit/tokens.js";
+import { clip, threadRepos } from "./core/view.js";
 import * as O from "./outline.js";
+import * as C from "./core/outline.js";
 
 // The line being written takes the outliner's keys (Enter is the field's own submit). Its wrapper's key context is EDIT, or
 // EMPTY while the line is blank, and Backspace is bound under EMPTY alone: on a line with text it deletes as always, and an
@@ -46,9 +47,6 @@ const rangeOf = (caret, len) => {
 };
 const stop = (fn) => (_e, cx) => { cx.stop_propagation?.(); fn(cx); };
 const stopOnly = (_e, cx) => cx.stop_propagation?.();
-const txt = (t, sz = 11.5, c = INK.dim) => div().flex_none().text_size(sz).text_color(c).child(t);
-const flexCenter = () => div().flex_none().flex().items_center().justify_center();
-const softFill = () => (INK.surfaceSubtle === INK.chrome ? INK.surface : INK.surfaceSubtle);
 
 // One workspace's outline as the tab holds it, with its own sync state, so a read or a save still on its way when the tab
 // switches lands in the outline it belongs to. repo null: no workspace yet (nothing to read or write).
@@ -61,7 +59,7 @@ class Sheet {
     // One read at a time; one out for OUTLINE_READ_MS no longer counts, and its late answer is dropped.
     this.busy = 0; this.again = false; this.lastRead = 0;
     // Undo and redo, and the pending typing save (a later keystroke supersedes it).
-    this.history = O.createHistory(); this.typing = 0;
+    this.history = C.createHistory(); this.typing = 0;
   }
   pending() { return this.dirty || Boolean(this.inflight); }
   mark() { return this.seq + ":" + this.saves; }
@@ -82,12 +80,12 @@ export class OutlineTab {
     bindKeys(cx);
     // What each key does on the line being written.
     this.keys = [
-      [OUTLINE_ACTIONS.indent, (cx) => this.keyEdit((nodes, id) => O.indent(nodes, id), cx)],
-      [OUTLINE_ACTIONS.outdent, (cx) => this.keyEdit((nodes, id) => O.outdent(nodes, id, { floor: this.floor() }), cx)],
+      [OUTLINE_ACTIONS.indent, (cx) => this.keyEdit((nodes, id) => C.indent(nodes, id), cx)],
+      [OUTLINE_ACTIONS.outdent, (cx) => this.keyEdit((nodes, id) => C.outdent(nodes, id, { floor: this.floor() }), cx)],
       [OUTLINE_ACTIONS.up, (cx) => this.hop(-1, cx)],
       [OUTLINE_ACTIONS.down, (cx) => this.hop(1, cx)],
-      [OUTLINE_ACTIONS.moveUp, (cx) => this.keyEdit((nodes, id) => O.move(nodes, id, -1), cx)],
-      [OUTLINE_ACTIONS.moveDown, (cx) => this.keyEdit((nodes, id) => O.move(nodes, id, 1), cx)],
+      [OUTLINE_ACTIONS.moveUp, (cx) => this.keyEdit((nodes, id) => C.move(nodes, id, -1), cx)],
+      [OUTLINE_ACTIONS.moveDown, (cx) => this.keyEdit((nodes, id) => C.move(nodes, id, 1), cx)],
       [OUTLINE_ACTIONS.undo, (cx) => this.step(false, cx)],
       [OUTLINE_ACTIONS.redo, (cx) => this.step(true, cx)],
       [OUTLINE_ACTIONS.escape, (cx) => this.endEdit(cx)],
@@ -141,7 +139,7 @@ export class OutlineTab {
         if (sh.busy !== mine) return;
         if (!r.ok) { sh.error = "Outline read failed · " + r.error; cx.notify(); return; }
         const local = sh.nodes, quiet = !sh.pending() && (fresh ? !local : before === sh.mark());
-        sh.nodes = !local || quiet ? r.nodes : O.adoptMarks(local, r.nodes);
+        sh.nodes = !local || quiet ? r.nodes : C.adoptMarks(local, r.nodes);
         sh.via = r.via; sh.error = null;
         this.settle(sh);
         cx.notify();
@@ -176,7 +174,7 @@ export class OutlineTab {
     sh.retrying = true;
     cx.timer.after(O.OUTLINE_RETRY_MS, (cx) => { sh.retrying = false; if (sh.dirty) this.save(cx, sh); });
   }
-  adopt(server, sh = this.sheet) { const next = O.adoptMarks(sh.nodes ?? [], server); if (next !== sh.nodes) { sh.nodes = next; this.settle(sh); } }
+  adopt(server, sh = this.sheet) { const next = C.adoptMarks(sh.nodes ?? [], server); if (next !== sh.nodes) { sh.nodes = next; this.settle(sh); } }
   // What the nodes no longer hold lets go: a hoist, and on screen the line being written and an open Send drawer.
   settle(sh = this.sheet) {
     sh.root = O.liveRoot(sh.nodes ?? [], sh.root);
@@ -189,7 +187,7 @@ export class OutlineTab {
   apply(r, cx, { key = null, soon = false } = {}) {
     if (!r || this.readOnly() || this.nodes === null) return false;
     const sh = this.sheet;
-    sh.history = O.record(sh.history, { nodes: sh.nodes, focus: this.caret() }, { key });
+    sh.history = C.record(sh.history, { nodes: sh.nodes, focus: this.caret() }, { key, at: Date.now() });
     sh.nodes = r.nodes; sh.seq++; sh.dirty = true;
     this.settle();
     if (soon) this.saveSoon(cx, sh); else this.save(cx, sh);
@@ -202,7 +200,7 @@ export class OutlineTab {
   }
 
   // ── Writing ───────────────────────────────────────────────────────────────────────────────────────────────────
-  floor() { return O.floorOf(this.nodes ?? [], O.liveRoot(this.nodes ?? [], this.root)); }
+  floor() { return C.floorOf(this.nodes ?? [], O.liveRoot(this.nodes ?? [], this.root)); }
   // Where the keyboard is: { id, caret } of the line being written, or null.
   caret() { return this.editing ? { id: this.editing, caret: this.editInput.selected_range().start } : null; }
 
@@ -261,7 +259,7 @@ export class OutlineTab {
   enter(cx) {
     this.keyEdit((nodes, id, { start, end }) => {
       const v = this.editInput.value(), set = O.setText(nodes, id, v.slice(0, start) + v.slice(end));
-      return O.split(set?.nodes ?? nodes, id, start, O.newId(), { floor: this.floor() });
+      return O.split(set?.nodes ?? nodes, id, start, C.newId(Math.random, Date.now()), { floor: this.floor() });
     }, cx);
   }
   // Backspace on a blank line (only bound there): the line goes, the caret to the end of the line above. Text that came in
@@ -292,7 +290,7 @@ export class OutlineTab {
     const sh = this.sheet;
     if (this.readOnly() || sh.nodes === null) return;
     if (this.editing) this.typed(cx);
-    const r = (redo ? O.redo : O.undo)(sh.history, { nodes: sh.nodes, focus: this.caret() });
+    const r = (redo ? C.redo : C.undo)(sh.history, { nodes: sh.nodes, focus: this.caret() });
     if (!r) return;
     const here = this.editing ? { id: this.editing, caret: this.editInput.selected_range() } : null;
     sh.history = r.history; sh.nodes = r.nodes; sh.seq++; sh.dirty = true;
@@ -305,20 +303,20 @@ export class OutlineTab {
   // A click on the empty end of the list, or on the placeholder line: a blank line to write on (never a stack of them).
   append(cx) {
     if (this.readOnly() || this.nodes === null) return;
-    this.writeOn(O.appendNode(this.nodes, O.liveRoot(this.nodes, this.root), O.newId()), cx);
+    this.writeOn(O.appendNode(this.nodes, O.liveRoot(this.nodes, this.root), C.newId(Math.random, Date.now())), cx);
   }
   // A click on a sent line (or its + button): a blank line right below it; the sent node itself stays as it went out.
   insertAfter(id, cx) {
     if (this.readOnly() || this.nodes === null) return;
-    this.writeOn(O.insertAfter(this.nodes, id, O.newId(), { floor: this.floor() }), cx);
+    this.writeOn(O.insertAfter(this.nodes, id, C.newId(Math.random, Date.now()), { floor: this.floor() }), cx);
   }
   // The caret onto the blank line an edit offers, adding it first unless it is already there.
   writeOn(r, cx) { if (r && (r.same || this.apply(r, cx))) this.focusLine(r.focus.id, r.focus.caret, cx); }
 
   // The row buttons (the mouse's way to the same edits).
-  indent(id, cx) { this.apply(O.indent(this.nodes ?? [], id), cx); }
-  outdent(id, cx) { this.apply(O.outdent(this.nodes ?? [], id, { floor: this.floor() }), cx); }
-  toggle(id, cx) { const n = this.find(id); if (n) this.apply(O.setCollapsed(this.nodes, id, !n.collapsed), cx); }
+  indent(id, cx) { this.apply(C.indent(this.nodes ?? [], id), cx); }
+  outdent(id, cx) { this.apply(C.outdent(this.nodes ?? [], id, { floor: this.floor() }), cx); }
+  toggle(id, cx) { const n = this.find(id); if (n) this.apply(C.setCollapsed(this.nodes, id, !n.collapsed), cx); }
   remove(id, cx) {
     if (this.send?.id === id) this.send = null;
     this.apply(O.remove(this.nodes ?? [], id, { rootId: O.liveRoot(this.nodes ?? [], this.root) }), cx);
@@ -363,7 +361,7 @@ export class OutlineTab {
           : mode === "queue" ? "Queued for idle → " + repo : "Queue cancelled · " + clip(n.text, 24));
         if (mode === "now" && sh === this.sheet) this.refresh(cx);
       } else {
-        const msg = saved.ok ? O.promoteError(r.error, repo) : "Not saved · " + r.error;
+        const msg = saved.ok ? C.promoteError(r.error, repo) : "Not saved · " + r.error;
         if (this.send?.id === id) { this.send.busy = null; this.send.error = msg; }
         this.host.toast(false, msg);
       }
@@ -495,7 +493,7 @@ export class OutlineTab {
       ]
       : [
         this.key("oout-" + id, "⇤", "Outdent", n.depth > floor, (cx) => this.outdent(id, cx)),
-        this.key("oin-" + id, "⇥", "Indent", O.prevSibling(nodes, i) >= 0, (cx) => this.indent(id, cx)),
+        this.key("oin-" + id, "⇥", "Indent", C.prevSibling(nodes, i) >= 0, (cx) => this.indent(id, cx)),
         this.key("odel-" + id, "×", "Delete", true, (cx) => this.remove(id, cx)),
         this.key("osendkey-" + id, "Send", "Send to Lead", Boolean(n.text.trim()), (cx) => this.openSend(id, cx)),
       ];
@@ -521,7 +519,7 @@ export class OutlineTab {
 
   body() {
     const clean = INK.clean, nodes = this.nodes ?? [], root = O.liveRoot(nodes, this.root), threads = this.host.threads ?? [];
-    const rows = O.visibleRows(nodes, root), crumbs = O.breadcrumbs(nodes, root), floor = O.floorOf(nodes, root);
+    const rows = C.visibleRows(nodes, root), crumbs = O.breadcrumbs(nodes, root), floor = C.floorOf(nodes, root);
     const ro = this.readOnly(), status = ro || Boolean(this.saveError) || Boolean(this.error);
     // Writable and loaded: a list not ending on a blank line gets a placeholder line to click and type in, and the empty end
     // below it is a place to click for the same. Otherwise an empty list says why.

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import * as store from "../cli/prompts.js";
 import { handler } from "../cli/serve.js";
-import * as page from "../web/src/slash.js";
+import * as page from "../core/slash.js";
 
 const { promptsPath, readPrompts, validatePrompts, writePrompts } = store;
 const { PROMPT_ID_RE, appendPrompt, expandPrompt, fuzzyMatchSkills, promptItem, promptSlug, slashToken } = page;
@@ -67,11 +67,13 @@ test("promptSlug: always a valid slug, clear of the taken ones", () => {
   expect(two).not.toBe(one);
 });
 
-test("the page suggests the slug the server gives, under the same limits", () => {
-  for (const k of ["PROMPT_ID_RE", "PROMPT_LABEL_MAX", "PROMPT_TEXT_MAX"]) expect(String(page[k])).toBe(String(store[k]));
+test("the page suggests the slug the server gives, under the same limits: one copy, core/slash.js", () => {
+  const src = readFileSync(join(import.meta.dir, "../cli/prompts.js"), "utf8");
+  expect(src).toContain('import { PROMPT_ID_RE, PROMPT_LABEL_MAX, PROMPT_TEXT_MAX, promptSlug } from "../core/slash.js";');
+  expect(src).not.toMatch(/(const|function) (PROMPT_ID_RE|promptSlug)\b/);
   for (const label of ["Could be simpler?", "  Déjà vu_2 ", "能不能更简单", "ＡＢＣ １", "ab ".repeat(30), "a".repeat(60), "--"]) {
     const taken = [];
-    for (let i = 0; i < 12; i++) { const id = store.promptSlug(label, taken); expect(page.promptSlug(label, taken)).toBe(id); expect(id).toMatch(PROMPT_ID_RE); taken.push(id); }
+    for (let i = 0; i < 12; i++) { const id = page.promptSlug(label, taken); expect(id).toMatch(PROMPT_ID_RE); taken.push(id); }
     expect(new Set(taken).size).toBe(12);
   }
 });

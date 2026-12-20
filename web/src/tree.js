@@ -4,7 +4,7 @@ import { chatMode, orchKey } from "./orch.js";
 import { currentRow, foldKey, isShell, orchOnly, pickSpace, placeOf, readOrchMode, spaceOpen, spacesOf, writeOrchMode } from "./rail.js";
 
 export const LOCAL = "local:";
-const without = (s, k) => { if (!s.has(k)) return s; const n = new Set(s); n.delete(k); return n; };
+export const without = (s, k) => { if (!s.has(k)) return s; const n = new Set(s); n.delete(k); return n; };
 const withKey = (s, k) => (s.has(k) ? s : new Set(s).add(k));
 
 export function createTree({ feed, chat, orch, orchs, focus, setFocus, valid }) {

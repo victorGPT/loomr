@@ -1,6 +1,6 @@
-// cli/manifold.js: what a numstat says about a change, the repo's usual shape, and which changes fall outside it.
+// core/manifold.js: what a numstat says about a change, the repo's usual shape, and which changes fall outside it.
 import { test, expect } from "bun:test";
-import { fitManifold, isTestFile, modZ, parseNumstat, scoreAnomaly } from "../cli/manifold.js";
+import { fitManifold, isTestFile, modZ, parseNumstat, scoreAnomaly } from "../core/manifold.js";
 
 const row = (path, added = 10, deleted = 0) => added + "\t" + deleted + "\t" + path;
 const change = (...rows) => parseNumstat(rows.join("\n"));

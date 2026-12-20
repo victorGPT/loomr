@@ -5,9 +5,9 @@ import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSy
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { checkGoodhart, checkOwns, classifyPaths, criticalFiles, parseOwns, verifyCandidate } from "../cli/kernel.js";
-import { CONTRACT_PATH, CRITICAL as HARD_SET } from "../cli/contract.js";
-import { fitManifold, parseNumstat } from "../cli/manifold.js";
-import * as policy from "../cli/policy.js";
+import { CONTRACT_PATH, CRITICAL as HARD_SET } from "../core/contract.js";
+import { fitManifold, parseNumstat } from "../core/manifold.js";
+import * as policy from "../core/policy.js";
 import { baseTestRunner } from "../cli/reconciler.js";
 
 const OWN = readFileSync(join(import.meta.dir, "..", CONTRACT_PATH), "utf8"), CRITICAL = JSON.parse(OWN).critical;
@@ -90,11 +90,11 @@ test("a regex with quotes or slashes in it does not throw the scanner off", () =
 // --- policy --------------------------------------------------------------------------------------------------------------
 test("loomr's own contract guards cli/policy.js's critical paths, the whole TCB", () => {
   expect(CRITICAL).toEqual(HARD_SET);
-  for (const f of ["cli/contract.js", "cli/kernel.js", "cli/manifold.js", "cli/cache.js", "cli/confine.js", CONTRACT_PATH]) expect([f, classifyPaths([f], CRITICAL)]).toEqual([f, "critical"]);
+  for (const f of ["cli/contract.js", "core/contract.js", "cli/kernel.js", "core/manifold.js", "cli/cache.js", "cli/confine.js", CONTRACT_PATH]) expect([f, classifyPaths([f], CRITICAL)]).toEqual([f, "critical"]);
   for (const files of [[], ["README.md"], ["docs/a.png", "AGENT.md"], ["README.md", "cli/feed.js"], ["install.sh"], ["web/README.md"], ["cli/guard.js", "docs/a.md"]]) expect([files, classifyPaths(files, CRITICAL)]).toEqual([files, policy.classifyFiles(files)]);
 });
 
-// One engine for the kernel's critical gate, its OWNS gate and policy.js's tier: cli/contract.js coversPath / matchesCritical.
+// One engine for the kernel's critical gate, its OWNS gate and policy's tier: core/contract.js coversPath / matchesCritical.
 test("critical globs and OWNS share one matcher: exact, dir/**, *, **, a/**/b.js, ?, ./ and no prefix collision", () => {
   const critical = ["migrations/**", "auth/*.ts", "**/secret.json", "a/**/b.js", "db/schema?.sql", "./deploy.sh", "infra"];
   const hit = ["migrations/001.sql", "migrations/x/y.sql", "auth/login.ts", "secret.json", "conf/deep/secret.json", "a/b.js", "a/x/y/b.js", "db/schema1.sql", "deploy.sh", "./deploy.sh", "infra/k8s/a.yml"];
@@ -134,7 +134,7 @@ test("the contract that judges a branch is main's: a branch cannot relax it, and
 test("kernel.js stays small and imports nothing from outside the repo", () => {
   const src = readFileSync(join(import.meta.dir, "../cli/kernel.js"), "utf8");
   expect(src.split("\n").length).toBeLessThan(260);
-  expect([...src.matchAll(/^import .* from "([^"]+)"/gm)].map((m) => m[1])).toEqual(["./contract.js", "./decide.js", "./manifold.js", "./runtime.js"]);
+  expect([...src.matchAll(/^import .* from "([^"]+)"/gm)].map((m) => m[1])).toEqual(["./contract.js", "../core/contract.js", "./decide.js", "../core/manifold.js", "./runtime.js"]);
 });
 
 // --- scope ---------------------------------------------------------------------------------------------------------------

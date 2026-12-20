@@ -4,8 +4,8 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { run } from "../cli/feed.js";
 import { spawnExec } from "../cli/runtime.js";
-import { evaluateRatchet, isFixThread, isProduction, reworkTrippedEver } from "../cli/ratchet.js";
-import { CRITICAL as HARD_SET } from "../cli/contract.js";
+import { evaluateRatchet, isFixThread, isProduction, reworkTrippedEver } from "../core/ratchet.js";
+import { CRITICAL as HARD_SET } from "../core/contract.js";
 
 const NOW = Date.parse("2026-12-16T12:00:00Z"), DAY = 864e5;
 const ago = (d) => new Date(NOW - d * DAY).toISOString();
@@ -79,7 +79,7 @@ test("the brief is a minimal worker prompt: executable check only, red-before-gr
   for (const s of ["Why: 1 dead end; cli/feed.js fixed 3 times in 14d.", "- tried A; failed because B", "Hot files (fixed again and again): cli/feed.js",
     "executable regression test or lint check ONLY", "Never add prose warnings to AGENTS.md", "red-before-green", "passes on the current HEAD",
     "standard gate", HARD_SET.join(", "), "--ack-critical"]) expect(brief).toContain(s); // the gate's real critical set, the one list in cli/contract.js
-  expect(HARD_SET.join(", ")).toBe("cli/guard.js, cli/registry.js, cli/policy.js, cli/kernel.js, cli/contract.js, cli/manifold.js, cli/cache.js, cli/confine.js, scripts/harness.sh, install.sh, tests/acyclic.test.js, tests/purity.test.js, tests/cache.test.js, tests/dst.test.js, .loomr/contract.json");
+  expect(HARD_SET.join(", ")).toBe("cli/guard.js, cli/registry.js, cli/policy.js, core/policy.js, cli/kernel.js, cli/contract.js, core/contract.js, core/manifold.js, cli/cache.js, cli/confine.js, scripts/harness.sh, install.sh, tests/acyclic.test.js, tests/purity.test.js, tests/layers.test.js, tests/cache.test.js, tests/dst.test.js, .loomr/contract.json");
 });
 
 // --- end to end through the CLI ----------------------------------------------------------------------------------------

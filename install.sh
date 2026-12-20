@@ -80,11 +80,11 @@ link() {
 }
 
 # A mod this checkout no longer has (no main.js) can still hold what install.sh and Herdr generated in it, all gitignored
-# and so left by git: kit/, gpui-kit.d.ts, jsconfig.json. They go, and the folder too once empty.
+# and so left by git: core/, kit/, gpui-kit.d.ts, jsconfig.json. They go, and the folder too once empty.
 for dir in "$src"/mods/*/; do
   dir=${dir%/}
   [ -f "$dir/main.js" ] && continue
-  for junk in "$dir/kit" "$dir/gpui-kit.d.ts" "$dir/jsconfig.json"; do
+  for junk in "$dir/core" "$dir/kit" "$dir/gpui-kit.d.ts" "$dir/jsconfig.json"; do
     [ -e "$junk" ] || continue
     rm -rf "$junk"
     echo "pruned $junk"
@@ -116,10 +116,19 @@ link "$src/bin/loomr" "$HOME/.local/bin/loomr"
 link "$src/bin/loomr" "$HOME/.local/bin/loom"
 link "$src/bin/loomr" "$HOME/.local/bin/feed"
 
+# The pure kernel, core/*.js, copied into a mod as its own ./core (gitignored, like kit/): Herdr loads no module from outside
+# a mod's folder, a symlink out of it included, so a mod cannot import ../../core.
+kernel() {
+  mkdir -p "$1/core"
+  rm -f "$1"/core/*.js
+  cp "$src"/core/*.js "$1/core/"
+}
+
 # loomr: the native Herdr mod in this repo (mods/loomr, built on Flockbook, MIT), linked in place (never copied), and
 # layouts/loomr.json, the one layout, which needs it. LOOMR_MOD_SRC overrides the mod's source, e.g. a mod checkout elsewhere.
 loomr_mod="${LOOMR_MOD_SRC:-$src/mods/loomr}"
 if [ -f "$loomr_mod/main.js" ]; then
+  kernel "$loomr_mod"
   link "$loomr_mod" "$dst/mods/loomr"
   link "$src/layouts/loomr.json" "$dst/layouts/loomr.json"
   bun -e '
@@ -138,12 +147,13 @@ else
   echo "skip   loomr: no mod at $loomr_mod"
 fi
 
-# spec01-panel: the right panel, with mods/spec01-kit's tokens.js and skins.js copied into its kit/.
+# spec01-panel: the right panel, with the kernel in its core/ and mods/spec01-kit's tokens.js and skins.js copied into its kit/.
 panel="$src/mods/spec01-panel"
 if [ -f "$panel/main.js" ]; then
   mkdir -p "$panel/kit"
   rm -f "$panel"/kit/*.js
   cp "$src"/mods/spec01-kit/*.js "$panel/kit/"
+  kernel "$panel"
   link "$panel" "$dst/mods/spec01-panel"
 else
   echo "skip   spec01-panel: no mod at $panel"

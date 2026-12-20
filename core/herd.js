@@ -389,6 +389,17 @@ export function mergeQuoteText(existing, quote) {
   return cur.endsWith("\n") ? cur + q : cur + "\n" + q;
 }
 
+// The web composer's quote: the same, but the quote keeps its trailing space ('Re: "…" (@t7): '), so what the reader types
+// next follows it on the same line.
+export function mergeQuoteTextKeepTail(existing, quote) {
+  const q = String(quote ?? "").replace(/^\s+/, "");
+  if (!q.trim()) return String(existing ?? "");
+  const cur = String(existing ?? "");
+  if (!cur.trim()) return q;
+  if (cur.includes(q)) return cur;
+  return cur.endsWith("\n") ? cur + q : cur + "\n" + q;
+}
+
 // Local Skills join the helper's command list: the helper's entries (builtin, plugin, args) win on name.
 export function mergeSkills(list, skills) {
   const have = new Set((list ?? []).map((c) => c.name));
@@ -405,3 +416,17 @@ export function fuzzyCommands(list, query) {
   }
   return head.concat(rest);
 }
+
+// A path as the agent reads it: in single quotes when it has a space or a shell character.
+export function quoted(path) {
+  return /^[A-Za-z0-9_\/.,:@%+=~-]+$/.test(path) ? path : "'" + path.replace(/'/g, "'\\''") + "'";
+}
+// The text to send: the typed text, then each attached file's path. The sidecar's `send --file` expects the text to name
+// every file (docs/protocol.md); the web bridge sends the same.
+export function withFiles(text, files) {
+  if (!files.length) return text;
+  const paths = files.map(quoted).join(" ");
+  return text ? `${text} ${paths}` : paths;
+}
+// The sidecar's "changed" reply when another agent took the pane: nothing was sent (the panel and the web page say it alike).
+export const AGENT_CHANGED = "Another agent is in this pane now. Nothing was sent.";

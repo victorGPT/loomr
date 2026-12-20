@@ -27,7 +27,7 @@ export function frontmatter(text) {
   return out;
 }
 
-const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };   // statSync follows symlinks
+export const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };   // statSync follows symlinks
 
 // Project dirs first, then user dirs; the first name wins. Sorted by name.
 export function scanSkills({ cwd = null, home }) {

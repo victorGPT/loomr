@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
-import { LED_COLOR, leadState, taskStatus, terminalState } from "../mods/spec01-panel/panel.js";
+import { LED_COLOR, leadState, taskStatus, terminalState } from "../core/view.js";
 import { bareName, byline, orchNames, roleName } from "../web/src/orch.js";
 import { countNeeds, currentRow, isLive, leadsOf, needKey, needsOf, orchOnly, pickSpace, placeOf, readOrchMode, readSide, rowLabel, spaceOpen, spacesOf, writeOrchMode, writeSide } from "../web/src/rail.js";
 
@@ -247,7 +247,7 @@ test("spacesOf: a workspace's label is the Herdr name its Leads (else sessions) 
   expect(orchOnly(s).get("roubao").workspace).toBe("Software factory");
 });
 
-// What each light means is mods/spec01-panel/panel.js's to say; the .jsx modules bun test cannot load are read for the wiring.
+// What each light means is core/view.js's to say; the .jsx modules bun test cannot load are read for the wiring.
 const webSrc = (p) => readFileSync(new URL("../web/src/" + p, import.meta.url), "utf8");
 const LIVE_NOT_WORKING = ["done", "idle", "unauthenticated", "starting", null, undefined];
 const look = (term, thread) => { const st = terminalState(term, thread); return [st.tone, LED_COLOR[st.tone], st.label]; };

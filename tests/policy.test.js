@@ -4,8 +4,9 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { classifyFiles, criticalFiles, evaluatePolicy, parsePolicyArgs, formatPolicy, diffOf, ESCALATE_QUESTION } from "../cli/policy.js";
-import { CRITICAL, coversPath, matchesCritical } from "../cli/contract.js";
+import { evaluatePolicy, diffOf } from "../cli/policy.js";
+import { classifyFiles, criticalFiles, parsePolicyArgs, formatPolicy, ESCALATE_QUESTION } from "../core/policy.js";
+import { CRITICAL, coversPath, matchesCritical } from "../core/contract.js";
 
 const answer = (value, confidence = 0.9) => ({ ok: true, fallback: false, provider: "mock", answers: { blast: { type: "choice", value, confidence } } });
 const spy = (impl) => { const calls = []; const fn = async (req) => { calls.push(req); return impl(req); }; fn.calls = calls; return fn; };
@@ -22,8 +23,8 @@ test("classifyFiles: the guard, the harness and the installer are critical, alon
   }
 });
 
-test("classifyFiles: the merge judge, its manifold, the action cache, the contract reader and the contract are critical", () => {
-  for (const f of ["cli/kernel.js", "cli/manifold.js", "cli/cache.js", "cli/contract.js", ".loomr/contract.json"]) {
+test("classifyFiles: the merge judge, its manifold, the action cache, the contract reader, the pure halves in core/ and the contract are critical", () => {
+  for (const f of ["cli/kernel.js", "core/manifold.js", "cli/cache.js", "cli/contract.js", "core/contract.js", "core/policy.js", "tests/layers.test.js", ".loomr/contract.json"]) {
     expect([f, classifyFiles([f])]).toEqual([f, "critical"]);
     expect([f, classifyFiles(["README.md", "cli/feed.js", f])]).toEqual([f, "critical"]);
   }

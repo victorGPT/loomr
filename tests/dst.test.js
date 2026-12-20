@@ -1,7 +1,7 @@
 // Deterministic simulation (DST) of the autonomous loop: Lead, Worker, Human, Reconciler and Watchdog under seeded faults.
 // The kernel under test is the repo's real exported pure functions, imported unmodified: makeEvent, parseEvents, foldThreads,
 // sameHead, refusesApproval (cli/ledger.js); foldAutoState, planReconcile, energyOf, confirmed, stopReason (cli/reconciler.js);
-// evaluateWatchdog (cli/notify-queue.js); reworkRoundsOf (cli/ratchet.js). The shell is a model: an in-memory log, a virtual
+// evaluateWatchdog (cli/notify-queue.js); reworkRoundsOf (core/ratchet.js). The shell is a model: an in-memory log, a virtual
 // clock, a mulberry32 PRNG, a terminal table, and an interpreter that writes the same events in the same appends as
 // cli/reconciler.js STEPS, confirm, red and settle, with every gate, ship, probe, launch and send a PRNG outcome and a crash
 // possible before any one append. Faults: crashes, killed terminals, a runtime that lists no terminals, failed sends, kicks,
@@ -14,7 +14,7 @@ import { test, expect } from "bun:test";
 import * as L from "../cli/ledger.js";
 import * as RC from "../cli/reconciler.js";
 import * as NQ from "../cli/notify-queue.js";
-import * as RT from "../cli/ratchet.js";
+import * as RT from "../core/ratchet.js";
 
 const num = (k, d) => { const v = process.env[k]; if (v === undefined || v === "") return d; const n = Number(v); if (!Number.isFinite(n) || n < 0) throw new Error(k + " must be a number, got " + v); return n; };
 const ROUNDS = num("LOOMR_DST_ROUNDS", 2000), STEPS_N = num("LOOMR_DST_STEPS", 60), SEED0 = num("LOOMR_DST_SEED", 1), PCRASH = num("LOOMR_DST_PCRASH", 0.06), REPLAY = Math.min(50, ROUNDS);
@@ -268,7 +268,7 @@ function approvalOracle(events, thread) {
   }
   return { asked, approved };
 }
-// An independent count of the Lead's rework rounds over raw events (the rule in cli/ratchet.js), told apart by who wrote the
+// An independent count of the Lead's rework rounds over raw events (the rule in core/ratchet.js), told apart by who wrote the
 // event: the reconciler writes as loomr-auto under the Lead's role, so only the Lead's own reply, decision or dispatch is a round.
 function reworkOracle(events, thread) {
   let rounds = 0, submitted = false, repo = null, head = null;

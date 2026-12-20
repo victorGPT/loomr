@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { makeRuntime } from "./runtime.js";
 import { SAFE_GIT, confineArgv, detectSandbox, isPrivateClone } from "./confine.js";
-import { firstLine } from "../mods/spec01-panel/panel.js";
+import { firstLine } from "../core/view.js";
 
 export const retirable = (t) => (t.retired ? true : Boolean(t.verified) && !t.blocked_kind);
 const real = (p) => (existsSync(p) ? realpathSync(p) : p);

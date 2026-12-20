@@ -4,8 +4,9 @@ import { test, expect, afterAll } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, symlinkSync, utimesSync, realpathSync, existsSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
-import { saveUpload, sendToOrch, pasteFile, pasteDir, picturesDir, sniffImage, withFiles, quoted, foldOrch, parseModfeed, attachPics, PicRegistry, pastePaths, UPLOAD_MAX, SEND_FILES_MAX } from "../cli/orch-bridge.js";
+import { saveUpload, sendToOrch, pasteFile, pasteDir, picturesDir, sniffImage, foldOrch, parseModfeed, attachPics, PicRegistry, pastePaths, UPLOAD_MAX, SEND_FILES_MAX } from "../cli/orch-bridge.js";
 import { serve } from "../cli/serve.js";
+import { withFiles, quoted } from "../core/herd.js";
 
 const MODFEED = "/fake/flockbook-modfeed";
 const PNG = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 13, 0x49, 0x48, 0x44, 0x52, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0]);

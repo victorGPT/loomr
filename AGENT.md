@@ -14,13 +14,15 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 - An approval is versioned. A `blocked` event may pin `blocked_head` (an awaiting_approval one pins the evidence head by default), and the human reply that clears an awaiting_approval names it in `approval_of` and `approved_head`. A newer question voids the approval. An answer pinned with `--for-event` / `--for-head` (the web page always pins) is refused once the thread asks something else, and the reconciler does not ship a proof whose head differs from the approved one: it asks again and holds the goal.
 - A reader ignores a key it does not know, so old logs keep working. Never give an old key a new meaning. For that reason the Lead's stored `role` stays `orchestrator`.
 - `FEED_FILE` points every command at another log. Use a copy of the log for trial writes, never the real one.
-- The CLI, the web page and the Herdr panel share the pure helpers in `mods/spec01-panel/panel.js`. A change there changes all three.
+- The CLI, the web page and the Herdr mods share the pure kernel in `core/`. A change there changes all of them.
 
 ## Hard rules
 
 - Code is the single source of truth. Agents emit only facts and artifacts; code alone derives and enforces state, transitions and gates.
 - No legacy baggage and no compatibility shims. Build and refactor straight to the target state, with no fallback paths, deprecation wrappers or transitional shims. The append-only log invariants above still hold: old events are never rewritten and stay readable.
-- The product code (`cli/`, `web/src/`, `mods/`) has no import cycle, static or dynamic (`tests/acyclic.test.js`). When a module needs one above it, split the module; a lazy `import()` does not break a cycle.
+- The product code (`core/`, `cli/`, `web/src/`, `mods/`) has no import cycle, static or dynamic (`tests/acyclic.test.js`). When a module needs one above it, split the module; a lazy `import()` does not break a cycle.
+- `core/` is the pure kernel (`tests/purity.test.js`): it imports only `core/`, and never touches the file system, processes, the network, the environment, timers, the DOM, the clock or chance. A caller passes `now` or `rand` in. Effects live in the shells: `cli/`, `web/src/`, `mods/`.
+- The layers point down only (`tests/layers.test.js`): `cli/` and `web/src/` never import `mods/`; logic two shells share moves into `core/`, with no re-export shell left behind. A mod imports only its own folder, because Herdr loads nothing outside it: it reads the kernel as `./core/<f>.js`, the copy `install.sh` makes of `core/<f>.js` (gitignored, like `kit/`). A top-level helper is written once: no two product files define the same name with the same body.
 - `./scripts/harness.sh check` is the only acceptance path, and `./scripts/harness.sh ship` is the only release path. Do not assemble a substitute.
 - Commit before you run `check`, and do not edit files while it runs. A run that changes the checkout is RED.
 - When the harness contract drifts, change `scripts/harness.sh` and `tests/harness.test.js` in one commit. Never bypass the harness.
@@ -49,19 +51,18 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 | `cli/terminals.js` | The live terminals as `hc` lists them, the repo each one is filed under, and the live Leads among them |
 | `cli/orch.js`, `cli/orch-bridge.js`, `cli/config.js` | `loomr lead`, the bridge to a live Lead, agent and model choice |
 | `cli/serve.js`, `cli/chat.js`, `cli/notify-queue.js` | `loomr serve` HTTP API and SSE, the web Chat process, queued Lead notices |
-| `cli/contract.js`, `.loomr/contract.json` | The per-repo contract is the SSOT for critical paths and the check, deliver and probe commands, read from `main`; `loomr init` writes it |
+| `core/` | The pure kernel: `view.js` (thread, card and panel rules), `herd.js` (the Herdr sidebar and chat rules), `agylog.js`, `outline.js` (outline tree, history), `slash.js`, `search.js`, `manifold.js`, `contract.js`, `policy.js`, `ratchet.js`. No I/O, no clock |
+| `cli/contract.js`, `core/contract.js`, `.loomr/contract.json` | The per-repo contract is the SSOT for critical paths and the check, deliver and probe commands, read from `main`; `loomr init` writes it. `core/contract.js` holds CRITICAL and the pure parse |
 | `cli/apply.js` | `loomr apply`: an approved multi-step plan posted as autonomous goals, all or none |
 | `cli/prompts.js` | The web page's named prompts, one library beside the log |
-| `cli/search.js` | `search` ranking, no I/O |
 | `cli/outline.js` | One outline per workspace, `outlines/<repo>.md`: read, add, queue |
-| `cli/policy.js`, `cli/decide.js` | Ship tier (docs, standard, critical) from the changed paths; the optional decision model |
+| `cli/policy.js`, `core/policy.js`, `cli/decide.js` | Ship tier (docs, standard, critical) from the changed paths; the optional decision model |
 | `cli/kernel.js` | Autonomous merge verdict, the minimal TCB: critical paths, OWNS, weakened tests, optional decision-model brake. Reads only git and the declared scope |
-| `cli/manifold.js` | The kernel's health gate, pure: the repo's usual change shape, and which changes fall outside it |
 | `cli/cache.js` | Content-addressed receipts of passed actions and the closures they read: the harness skips a browser smoke that already passed, the reconciler batches changes that commute |
 | `cli/reconciler.js` | `loomr auto` and the `serve` auto loop: projection, pure planner, one step per tick |
-| `cli/ratchet.js` | 2-strike detector behind `ratchet` and `verify`, and its red-before-green worker brief |
+| `cli/ratchet.js`, `core/ratchet.js` | 2-strike detector behind `ratchet` and `verify` (its rules pure in `core/`), and its red-before-green worker brief |
 | `web/` | The served page. `bun run build` writes `web/dist/index.html`; `bun run smoke` drives it in a browser |
-| `mods/loomr`, `mods/loomr-flockbook`, `mods/spec01-*` | Herdr mods |
+| `mods/loomr`, `mods/spec01-*` | Herdr mods; each holds the kernel as its own `./core/`, copied by `install.sh` |
 | `install.sh`, `uninstall.sh`, `cli/uninstall.js` | Install and its item-by-item undo |
 | `scripts/harness.sh`, `scripts/e2e.js`, `scripts/bench.js` | Check and ship, the end-to-end loop, the benchmark |
 | `tests/` | `bun test`; `tests/loomr` covers the native mod |

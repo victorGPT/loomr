@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../cli/feed.js";
 import { frontmatter } from "../cli/skills.js";
-import { mergeSkills, fuzzyCommands } from "../mods/loomr-flockbook/pure.js";
+import { mergeSkills, fuzzyCommands } from "../core/herd.js";
 
 const skill = (root, dir, fm) => { mkdirSync(join(root, dir), { recursive: true }); writeFileSync(join(root, dir, "SKILL.md"), fm); };
 const skills = async (home, cwd) => JSON.parse((await run(["skills", "--json", ...(cwd ? ["--cwd", cwd] : [])], { env: { HOME: home } })).out);

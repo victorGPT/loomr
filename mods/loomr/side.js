@@ -9,7 +9,7 @@ import { showSettings, icon, showSpace, toggleSidebar, peekClosed, PEEK_W, PEEK_
 import { statusMark, alertMark, lightsRoom, startTop } from "./top.js";
 import { dragger, dropPlace } from "./drag.js";
 import { sideTabs, sideRows, sideTools, SIDE_HEAD_H, openNewTab, orchMode, toggleOrchMode, orchSpaces, isSpaceOpen, setSpaceOpen, blockedKeys, spaceStatus, foldButton } from "./loomr.js";
-import { buriedNeeds, SIDE_PL, SIDE_ICON } from "./pure.js";
+import { buriedNeeds, SIDE_PL, SIDE_ICON } from "./core/herd.js";
 import { LeadNames } from "./leadname.js";
 
 const drag = dragger("y");

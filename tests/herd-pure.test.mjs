@@ -2,8 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { visibleRows, foldLabel, shownIndexOf, pureFor, FOLD, orchestrators, guardedTerminals, realName, engineOf, agentTitle, tabTitle,
-  orchestratorFirst, mergeQuoteText } from "../mods/loomr-flockbook/pure.js";
+import { visibleRows, foldLabel, shownIndexOf, pureFor, FOLD, orchestrators, guardedTerminals, realName, engineOf, agentTitle, tabTitle } from "../core/herd.js";
 
 const root = new URL("../", import.meta.url).pathname;
 const me = (id, text) => ({ id, k: "user", text });
@@ -55,8 +54,8 @@ const AGENTS = [agent("hc:t237", "nawaban", AGY, "5"), agent("hc:t22r", "nawaban
   agent("hc:t2kq", "nawaban", CC, "5"), agent("hc:t1fh", "roubao", CC, "1"), agent("hc:t21y", "roubao", CC, "roubao-site-v2"), agent("hc:t3aa", "solo", CC, "1")];
 const term = (a) => TERMS.find((k) => "hc:" + k.address === a.address);
 
-test("orchestrator: top level and (started a live worker, loomr guard on, or its space's only top-level agent)", () => {
-  assert.deepEqual([...orchestrators(AGENTS, TERMS)].sort(), ["t1fh", "t237", "t3aa"]);
+test("orchestrator: top level and (started a live worker or loomr guard on); a space's lone top-level agent is not one by itself", () => {
+  assert.deepEqual([...orchestrators(AGENTS, TERMS)].sort(), ["t1fh", "t237"]);
   // A guard marker makes a top-level agent one; never a worker. A finished worker does not count.
   assert.ok(orchestrators(AGENTS, TERMS, new Set(["t22r"])).has("t22r"));
   assert.ok(!orchestrators(AGENTS, TERMS, new Set(["t2kq"])).has("t2kq"));
@@ -79,7 +78,7 @@ test("Lead mode: on by default for an orchestrator, off in settings turns it off
 test("names: the terminal's own name beats the program's; an unnamed Lead is LEAD · agy, never Antigravity", () => {
   const orch = orchestrators(AGENTS, TERMS);
   const title = (a) => agentTitle(a, term(a), { orchestrator: orch.has(a.address.slice(3)) });
-  assert.deepEqual(AGENTS.map(title), ["LEAD", "nawaban-100x-agy", "Antigravity", "loomr-flockbook-orch-id", "LEAD", "roubao-site-v2", "LEAD"]);
+  assert.deepEqual(AGENTS.map(title), ["LEAD", "nawaban-100x-agy", "Antigravity", "loomr-flockbook-orch-id", "LEAD", "roubao-site-v2", "Claude Code"]);
   // A folder that says more than the space's name is the name; a pane name someone set beats it.
   assert.equal(agentTitle(agent("hc:x", "nawaban", CC), { cwd: "/w/nawaban-hotfix" }, { orchestrator: true }), "nawaban-hotfix");
   assert.equal(agentTitle(agent("hc:x", "nawaban", CC, "1", { pane_name: "审稿" }), { cwd: "/w/nawaban-hotfix" }), "审稿");
@@ -93,12 +92,6 @@ test("names: the terminal's own name beats the program's; an unnamed Lead is LEA
   assert.equal(tabTitle(mine, AGENTS[0], TERMS[0], { orchestrator: true }), "发版");
   assert.equal(tabTitle({ id: "y", name: "Antigravity", named: true }, AGENTS[1], TERMS[1]), "nawaban-100x-agy");
   assert.equal(tabTitle({ id: "z", name: "7", named: false }, null, null), "7");
-});
-
-test("sidebar order: the orchestrator's tabs first, the rest in herdr's order", () => {
-  const tabs = ["1", "2", "3", "4", "5"].map((id) => ({ id }));
-  assert.deepEqual(orchestratorFirst(tabs, (t) => t.id === "5").map((t) => t.id), ["5", "1", "2", "3", "4"]);
-  assert.deepEqual(orchestratorFirst(tabs, () => false).map((t) => t.id), ["1", "2", "3", "4", "5"]);
 });
 
 test("one fold opens in place; pure off gives the rows back; the feed's rows are never touched", () => {

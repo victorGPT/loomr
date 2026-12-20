@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
 import { Check, FolderGit2, Layers, ListTree, Menu, Moon, PanelLeftOpen, RotateCw, Search, Settings, Sun, X } from "./icons.jsx";
-import { clip, isPending, quoteTextFor } from "../../mods/spec01-panel/panel.js";
+import { clip, isPending, quoteTextFor } from "../../core/view.js";
 import { Drawer, ScrollArea, Select, Skeleton, TabsList, TabsTrigger, cn } from "./ui.jsx";
 import { Chat } from "./chat.jsx";
 import { Deliverables, Pending, TerminalSheet, livePending } from "./work.jsx";
@@ -8,8 +8,8 @@ import { REPO_RE, Sidebar, WorkerView } from "./herd.jsx";
 import { api, write, copyText, questionPin, createChat, createFeed, createMedia, createOrch, createOrchs, createOutline, createSnooze, createTheme, createThreadEvents, createThreadRows } from "./data.js";
 import { OUTLINE_KEYS, Outline } from "./outline.jsx";
 import { leadsOf, readSide, writeSide } from "./rail.js";
-import { createTree } from "./tree.js";
-import { threadRefs } from "./outline-model.js";
+import { createTree, without } from "./tree.js";
+import { threadRefs } from "../../core/outline.js";
 import { createScroller } from "./scroll.js";
 import { SettingsSheet } from "./settings.jsx";
 
@@ -31,7 +31,6 @@ const ScopeSelect = (props) => (
     class={cn("h-8 rounded-[10px] bg-transparent px-2.5 text-[12.5px] font-[560] text-ink-2 hover:bg-soft hover:text-ink", props.class)} />
 );
 
-const without = (s, k) => { if (!s.has(k)) return s; const n = new Set(s); n.delete(k); return n; };
 const toggled = (s, k) => { const n = new Set(s); n.has(k) ? n.delete(k) : n.add(k); return n; };
 
 export default function App() {
