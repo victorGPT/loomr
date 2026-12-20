@@ -24,6 +24,8 @@
     "tests/bot-redteam.test.js",
     "core/workspace.js",
     "tests/workspace-phase.test.js",
+    "core/bot-spike.js",
+    "tests/bot-webhook.test.js",
     ".loomr/contract.json"
   ],
   "check": "./scripts/harness.sh check",

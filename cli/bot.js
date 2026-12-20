@@ -5,9 +5,12 @@
 // ticket the human confirms in the Inbox, never an approval (G1). What it reads is scrubbed of what is Loomr's own business:
 // terminals, worktree paths, liveness (G7). Every refusal is one of the contract's declared error codes, with a fix_hint and
 // the calls that make sense next; anything else is a fault of this server and throws.
-import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { readEvents, foldThreads, appendEvent, makeEvent, newEventId, feedStamp, usage, LEAD_ROLE } from "./ledger.js";
-import { readBots, saveWebConfig } from "./config.js";
+import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { readEvents, foldThreads, appendEvent, makeEvent, newEventId, feedStamp, usage, fail, LEAD_ROLE, DEFAULT_FILE } from "./ledger.js";
+import { readBots, saveWebConfig, configPath } from "./config.js";
+import { keyPath, readKeyed, updateKeyed } from "./store.js";
 import { HTTP_URL } from "./decide.js";
 import { noticeToLead } from "./commands.js";
 import { liveSnapshot, workerNotice } from "./notify-queue.js";
@@ -16,6 +19,7 @@ import { SPEC, BOT_ID_RE, REV_RE, validate, exportMcp, exportOpenApi, relayBody,
 import { foldWorkspaces, admitNewWorkspace, knownRepos, askOf as workspaceAsk, PHASE } from "../core/workspace.js";
 import { isObsoleteAsk, clip } from "../core/view.js";
 import { reworkRoundsOf, REWORK_LIMIT } from "../core/ratchet.js";
+import { attentionOf, ownKeysOf, initSpike, planSpike, commitSpike, failSpike, wakeOf, spikeIdFor, isRetryableWebhookStatus, formatWebhookAuth, WEBHOOK_AUTHS } from "../core/bot-spike.js";
 
 export class BotError extends Error {
   constructor(code, message, allowed_next = [], fields = null) {
@@ -54,6 +58,16 @@ function freshThread(events, at) {
   for (;; at++) { const id = "t" + newEventId(at).slice(1, 11); if (!taken.has(id)) return id; }
 }
 
+// A bot's scope: its repos, and the new workspaces it proposed itself, so it can follow their cards.
+export function scopeOf(events, principal) {
+  const author = "bot:" + principal.id, scope = new Set(principal.repos);
+  for (const e of events) if (e.kind === "intent" && e.author === author && e.workspace?.op === "create") scope.add(e.repo);
+  return scope;
+}
+// What waits on the bot's human (core/bot-spike.js): the one set the inbox lists and the webhook pushes the news of.
+const attentionFor = (events, snaps, { author, inScope, workspaces }) => attentionOf(snaps, { inScope,
+  ownPendingWorkspaces: [...workspaces.values()].filter((w) => w.bot === author && w.state === "S1"), reworkTripped: (id) => reworkRoundsOf(events, id) });
+
 // --- Workspaces --------------------------------------------------------------------------------------------------------------
 export const workspacesOf = (events, { roster = [], now }) => foldWorkspaces(events, { knownRepos: knownRepos(events, roster), liveOrchs: [], now: iso(now) });
 // The rev of a workspace question (core/workspace.js askOf): the proposal it is about and the hold it follows, so a ruling on an
@@ -82,7 +96,7 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
   const author = "bot:" + principal.id, rosterRepos = roster.flatMap((b) => b.repos);
   // Its repos, and the new workspaces it proposed itself, so it can follow their cards. Read again with every load.
   let scope = new Set(principal.repos);
-  const rescope = (events) => { scope = new Set(principal.repos); for (const e of events) if (e.kind === "intent" && e.author === author && e.workspace?.op === "create") scope.add(e.repo); };
+  const rescope = (events) => { scope = scopeOf(events, principal); };
   const inScope = (repo) => scope.has(repo);
   // What a bot wrote goes out on the single notification bus, so it moves at once. The write already stands: a notice that
   // cannot be sent changes nothing in what the bot is told.
@@ -155,12 +169,13 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
   const verbs = {
     async inbox({ repo }) {
       if (repo && !inScope(repo)) throw E("SCOPE_DENIED", "repo " + repo + " is outside this bot's scope", [{ verb: "inbox", args: {} }]);
-      const { events, snaps, eventsOf } = await load(), mine = snaps.filter((t) => t.title && !t.retired && inScope(t.repo) && (!repo || t.repo === repo));
+      const { events, snaps, eventsOf, workspaces } = await load(), inRepo = (r) => inScope(r) && (!repo || r === repo);
       const row = (t) => ({ card_id: t.thread, repo: t.repo, title: scrub(t.title), ask: askOf(t, eventsOf(t.thread)) });
-      const cards = mine.filter((t) => t.blocked_kind && !isObsoleteAsk(t)).sort((a, b) => (a.blocked_at < b.blocked_at ? 1 : a.blocked_at > b.blocked_at ? -1 : 0)).map(row);
-      const obsolete = mine.filter((t) => t.blocked_kind && isObsoleteAsk(t)).map((t) => ({ ...row(t), why: "its work was verified after it asked: dismiss it, or leave it" }));
-      const attention = mine.filter((t) => !t.verified && reworkRoundsOf(events, t.thread).tripped).map((t) => ({ card_id: t.thread, repo: t.repo, title: scrub(t.title), why: "rework breaker tripped: needs a human ruling in Loomr" }));
-      const pending_workspaces = [...workspacesOf(events, { roster: rosterRepos, now: now() }).values()].filter((w) => w.bot === author && w.state === "S1").map((w) => ({ card_id: w.thread, repo: w.slug, why: "a new workspace you proposed: waits for the human's confirm in the Loomr Inbox" }));
+      const items = [...attentionFor(events, snaps, { author, inScope: inRepo, workspaces }).values()];
+      const cards = items.filter((i) => i.kind === "approval" || i.kind === "question").map((i) => row(i.snap));
+      const obsolete = snaps.filter((t) => t.title && !t.retired && inRepo(t.repo) && t.blocked_kind && isObsoleteAsk(t)).map((t) => ({ ...row(t), why: "its work was verified after it asked: dismiss it, or leave it" }));
+      const attention = items.filter((i) => i.kind === "rework_tripped").map((i) => ({ card_id: i.card_id, repo: i.repo, title: scrub(i.snap.title), why: "rework breaker tripped: needs a human ruling in Loomr" }));
+      const pending_workspaces = items.filter((i) => i.kind === "pending_workspace").map((i) => ({ card_id: i.card_id, repo: i.repo, why: "a new workspace you proposed: waits for the human's confirm in the Loomr Inbox" }));
       return { cards, obsolete, attention, pending_workspaces, scope: principal.repos, allowed_next: cards.slice(0, 3).map((c) => ({ verb: "card", args: { card_id: c.card_id } })) };
     },
     async card({ card_id }) {
@@ -416,23 +431,175 @@ export function botHandler({ file, bots, now = () => Date.now(), tickMs = STREAM
   };
 }
 
-// --- loomr bot add|ls|revoke ---------------------------------------------------------------------------------------------
+// --- The outbound webhook ------------------------------------------------------------------------------------------------
+// Loomr tells a bot's endpoint when something new waits on its human (core/bot-spike.js, Model B). Its URL and secret are
+// Loomr's to keep, so each bot's live in a file of their own, mode 0600 in a 0700 folder beside the config (which is 0644):
+// <config dir>/bot-webhooks/<id>.json. A file anyone but its owner may read is refused, never used. What was delivered lives
+// beside the log (cli/store.js), one key per bot. Nothing prints or logs the secret or the URL's path: the host only.
+export const WEBHOOK_TICK_MS = 1000, WEBHOOK_WINDOW_MS = 10_000, WEBHOOK_TIMEOUT_MS = 5000, WEBHOOK_BODY_CAP = 4096, WEBHOOK_WINDOW_MAX_S = 3600;
+export const webhookDir = (env) => join(dirname(configPath(env)), "bot-webhooks");
+export const webhookPath = (env, id) => join(webhookDir(env), id + ".json");
+export const webhookStateDir = (file) => join(dirname(file), "bot-webhook-state");
+export function webhookStore(file) {
+  const dir = webhookStateDir(file);
+  return { read: (id) => readKeyed(dir, id), update: (id, fn) => updateKeyed(dir, id, fn), remove: (id) => rmSync(keyPath(dir, id), { force: true }) };
+}
+const feedOf = (env) => env.FEED_FILE || DEFAULT_FILE;
+const hmacSha256Hex = (key, data) => createHmac("sha256", key).update(data).digest("hex");
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
+// The URL a webhook may POST to, as a URL: https, or http to this machine only. null for anything else.
+export function webhookUrl(raw) {
+  const u = typeof raw === "string" ? URL.parse(raw.trim()) : null;
+  return u && (u.protocol === "https:" || (u.protocol === "http:" && LOOPBACK.has(u.hostname))) ? u : null;
+}
+const hostOf = (url) => URL.parse(url)?.host ?? "(bad url)";
+
+// A bot's webhook {id, url, secret, auth, window_ms}, or null when it has none. Throws, naming no secret, when its file is not
+// a regular file only its owner may read, or does not hold a webhook.
+export function readWebhook(env, id) {
+  const p = webhookPath(env, id), refuse = (why) => { throw new Error("the webhook file of bot " + id + " " + why); };
+  let fd;
+  try { fd = openSync(p, fsConstants.O_RDONLY | fsConstants.O_NOFOLLOW); }
+  catch (e) { if (e.code === "ENOENT") return null; refuse(e.code === "ELOOP" ? "is a symlink: refused" : "cannot be read (" + e.code + ")"); }
+  let text;
+  try {
+    const st = fstatSync(fd);
+    if (!st.isFile()) refuse("is not a regular file: refused");
+    if ((st.mode & 0o077) !== 0) refuse("is mode 0" + (st.mode & 0o777).toString(8) + ", open beyond its owner: refused. Run chmod 600 on it, or set the webhook again");
+    text = readFileSync(fd, "utf8");
+  } finally { closeSync(fd); }
+  let h = null;
+  try { h = JSON.parse(text); } catch {}
+  if (!h || h.id !== id || !webhookUrl(h.url) || typeof h.secret !== "string" || !h.secret || !WEBHOOK_AUTHS.includes(h.auth) || !Number.isInteger(h.window_ms) || h.window_ms < 0)
+    refuse("holds no valid webhook: set it again");
+  return { id, url: h.url, secret: h.secret, auth: h.auth, window_ms: h.window_ms };
+}
+// Atomic and private from the first byte: a temp file created 0600 in a 0700 folder, renamed over the old one.
+function writeWebhook(env, hook) {
+  const dir = webhookDir(env), p = webhookPath(env, hook.id), tmp = p + "." + process.pid + "." + randomBytes(4).toString("hex") + ".tmp";
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  chmodSync(dir, 0o700);
+  try { writeFileSync(tmp, JSON.stringify(hook) + "\n", { mode: 0o600, flag: "wx" }); chmodSync(tmp, 0o600); renameSync(tmp, p); }
+  catch (e) { rmSync(tmp, { force: true }); throw e; }
+}
+// A bot's webhook and its delivery state, gone: clear and revoke.
+function dropWebhook(env, id) {
+  rmSync(webhookPath(env, id), { force: true });
+  webhookStore(feedOf(env)).remove(id);
+}
+
+// One look at the log for one bot, with no IO: its attention keys, whether anyone else wrote in its scope since state.cursor,
+// and the spike to push now, built and scrubbed (G7). state null is the first look: what waits now counts as delivered and the
+// cursor starts at the log's end, so a new binding replays nothing. -> {state (to store), keys, fire, spike_id, body}
+const pushItem = (i) => (i.kind === "pending_workspace" ? { kind: i.kind, card_id: i.card_id, repo: i.repo }
+  : { kind: i.kind, card_id: i.card_id, repo: i.repo, title: scrub(i.snap.title), ...(i.kind === "rework_tripped" ? { rounds: i.rounds } : { rev: revOf(i.snap) }) });
+export function webhookPlan({ events, principal, roster = [principal], state, now, windowMs = WEBHOOK_WINDOW_MS }) {
+  const author = "bot:" + principal.id, scope = scopeOf(events, principal);
+  const attention = attentionFor(events, foldThreads(events), { author, inScope: (r) => scope.has(r), workspaces: workspacesOf(events, { roster: roster.flatMap((b) => b.repos), now }) });
+  const keys = [...attention.keys()];
+  if (!state) return { state: { ...initSpike(keys), cursor: events.length }, keys, fire: null };
+  // Since the cursor: the bot's own writes, and the time of the earliest one in its scope it did not write (foreign), which
+  // starts the window.
+  let from = state.cursor ?? 0, foreign = false;
+  const ownIds = new Set();
+  if (from > events.length) { from = events.length; foreign = now; } // the log was replaced: take it as news
+  for (let i = from; i < events.length; i++) {
+    const e = events[i];
+    if (e.role === "bot" && e.author === author) { ownIds.add(e.id); continue; }
+    if (!scope.has(e.repo)) continue;
+    const at = Date.parse(e.ts);
+    foreign = Math.min(foreign === false ? Infinity : foreign, Number.isFinite(at) ? at : now);
+  }
+  const plan = planSpike(state, { keys, foreign, own: ownKeysOf(attention, ownIds), now, windowMs }), next = { ...plan.state, cursor: events.length };
+  if (!plan.fire) return { state: next, keys, fire: null };
+  const counts = { asking: 0, attention: 0, pending_workspaces: 0 };
+  for (const i of attention.values()) counts[i.kind === "rework_tripped" ? "attention" : i.kind === "pending_workspace" ? "pending_workspaces" : "asking"]++;
+  const spike_id = spikeIdFor(principal.id, plan.fire, sha256);
+  const body = { event: "loomr.attention", spike_id, bot: principal.id, at: iso(now), cursor: "c" + events.length, counts,
+    new: plan.fire.map((k) => pushItem(attention.get(k))), allowed_next: [{ verb: "inbox", args: {} }] };
+  return { state: next, keys, fire: plan.fire, spike_id, body };
+}
+
+// The first cap bytes of a response's body, then the rest dropped.
+async function cappedText(res, cap) {
+  const reader = res.body?.getReader();
+  if (!reader) return "";
+  const parts = [];
+  let n = 0;
+  try { while (n < cap) { const { done, value } = await reader.read(); if (done) break; parts.push(value); n += value.length; } }
+  catch {} finally { reader.cancel().catch(() => {}); }
+  return new TextDecoder().decode(Buffer.concat(parts).subarray(0, cap));
+}
+// One POST. What is signed is the exact body sent; no redirect is followed (a 3xx is a failure); a slow or silent peer is cut
+// at timeoutMs; a refusal's body is read up to WEBHOOK_BODY_CAP bytes. Never throws. -> {ok, status, retryable, error}: error
+// names what failed, never the URL.
+export async function postWebhook({ hook, body, idempotencyKey, now, post = globalThis.fetch, timeoutMs = WEBHOOK_TIMEOUT_MS }) {
+  const raw = JSON.stringify(body);
+  const headers = { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey, "User-Agent": "loomr-webhook",
+    ...formatWebhookAuth({ auth: hook.auth, secret: hook.secret, rawBody: raw, unixSec: Math.floor(now / 1000), hmacSha256Hex }) };
+  let res;
+  try { res = await post(hook.url, { method: "POST", headers, body: raw, redirect: "manual", signal: AbortSignal.timeout(timeoutMs) }); }
+  catch (e) { return { ok: false, status: null, retryable: true, error: e?.name === "TimeoutError" || e?.name === "AbortError" ? "timed out after " + timeoutMs + " ms" : "network error" }; }
+  if (res.status >= 200 && res.status < 300) { res.body?.cancel().catch(() => {}); return { ok: true, status: res.status, retryable: false }; }
+  const retryable = isRetryableWebhookStatus(res.status, await cappedText(res, WEBHOOK_BODY_CAP));
+  return { ok: false, status: res.status, retryable, error: "HTTP " + res.status };
+}
+
+// One bot's tick. The look is stored before the POST (only over the state it was planned on: another serve that moved it has
+// the newer look), and the delivery after its 2xx, so a crash in between sends the same spike again, same spike_id, and
+// loses none. A revoke or clear while the POST is out leaves no state behind.
+export async function webhookBotTick({ events, principal, roster, hook, store, now, post = globalThis.fetch, timeoutMs = WEBHOOK_TIMEOUT_MS }) {
+  const id = principal.id, before = store.read(id), was = JSON.stringify(before);
+  const plan = webhookPlan({ events, principal, roster, state: before, now, windowMs: hook.window_ms });
+  let raced = false;
+  store.update(id, (cur) => (JSON.stringify(cur) === was ? plan.state : ((raced = true), undefined)));
+  if (raced) return { id, raced: true };
+  if (!before) return { id, init: true };
+  if (!plan.fire) return { id };
+  const r = await postWebhook({ hook, body: plan.body, idempotencyKey: plan.spike_id, now, post, timeoutMs });
+  store.update(id, (cur) => (cur ? (r.ok ? commitSpike(cur, plan.keys) : failSpike(cur, { now, retryable: r.retryable })) : undefined));
+  return { id, spike_id: plan.spike_id, fired: plan.fire.length, status: r.status,
+    ...(r.ok ? {} : { error: hostOf(hook.url) + ": " + r.error + (r.retryable ? ", will retry" : ", not retried") }) };
+}
+// One tick of serve's webhook loop, over every bot on the roster (read now: a revoke stops the next tick) that has a webhook.
+// With the log, the roster and the webhooks as memo last saw them and no wake due, it reads nothing. Bots tick side by side, so
+// a slow peer holds up no other bot; no lock is held across a POST. -> {skipped, results: [{id, error?, ...}]}
+export async function webhookTick({ file, bots, env = process.env, now = Date.now(), post = globalThis.fetch, store = webhookStore(file), memo = null, timeoutMs = WEBHOOK_TIMEOUT_MS }) {
+  const roster = typeof bots === "function" ? bots() : bots, hooks = [], results = [];
+  for (const b of roster) {
+    try { const h = readWebhook(env, b.id); if (h) hooks.push([b, h]); } catch (e) { results.push({ id: b.id, error: e.message }); }
+  }
+  const stamp = feedStamp(file), sig = sha256(JSON.stringify(hooks));
+  if (memo && memo.stamp === stamp && memo.sig === sig && now < memo.wake) return { skipped: true, results };
+  const events = hooks.length ? await readEvents(file) : [];
+  results.push(...(await Promise.all(hooks.map(([b, hook]) => webhookBotTick({ events, principal: b, roster, hook, store, now, post, timeoutMs })))));
+  if (memo) Object.assign(memo, { stamp, sig, wake: Math.min(Infinity, ...hooks.map(([b]) => (store.read(b.id) ? wakeOf(store.read(b.id)) : -Infinity))) });
+  return { skipped: false, results };
+}
+
+// --- loomr bot add|ls|revoke|webhook ------------------------------------------------------------------------------------
 // Issues and withdraws the bearer tokens principalOf reads. The config file keeps a token's sha256 only: the token itself is
-// in add's output, once. → {data (for --json), text}
+// in add's output, once. webhook set|clear|test: the bot's outbound webhook above. → {data (for --json), text, code?}
 export const DEFAULT_BOT_HOST = "http://127.0.0.1:4200";
-export function botCommand({ args, repos, host, env }) {
+const WEBHOOK_FLAGS = "--url, --secret, --secret-stdin, --auth and --window go with bot webhook set only";
+const webhookOf = (env, id) => { try { const h = readWebhook(env, id); return h ? { webhook: { host: hostOf(h.url), auth: h.auth, window_ms: h.window_ms } } : {}; } catch (e) { return { webhook: { error: e.message } }; } };
+export async function botCommand({ args, repos, host, url, secret, secretStdin, auth, windowSec, env, stdin = async () => "", post = globalThis.fetch, now = Date.now() }) {
   const [sub, id, ...extra] = args;
-  if (!["add", "ls", "revoke"].includes(sub) || extra.length || (sub === "ls") !== (id === undefined)) usage("bot takes add <id> --repos <r1,r2> [--host <url>] | ls | revoke <id>");
+  if (sub === "webhook") return webhookCommand({ args: args.slice(1), url, secret, secretStdin, auth, windowSec, env, stdin, post, now });
+  if ([url, secret, secretStdin, auth, windowSec].some((x) => x !== undefined)) usage(WEBHOOK_FLAGS);
+  if (!["add", "ls", "revoke"].includes(sub) || extra.length || (sub === "ls") !== (id === undefined)) usage("bot takes add <id> --repos <r1,r2> [--host <url>] | ls | revoke <id> | webhook set|clear|test <id>");
   if (sub !== "add" && (repos !== undefined || host !== undefined)) usage("--repos and --host go with bot add only");
   const bots = readBots(env);
   if (sub === "ls") {
-    const data = bots.map((b) => ({ id: b.id, repos: b.repos, token_sha256: b.token_sha256.slice(0, 12) }));
-    return { data: { ok: true, bots: data }, text: data.map((b) => b.id + "\t" + b.repos.join(",") + "\t" + b.token_sha256 + "\n").join("") || "no bots\n" };
+    const data = bots.map((b) => ({ id: b.id, repos: b.repos, token_sha256: b.token_sha256.slice(0, 12), ...webhookOf(env, b.id) }));
+    const hookText = (w) => (!w ? "" : w.error ? "\twebhook refused: " + w.error : "\twebhook " + w.host + " " + w.auth);
+    return { data: { ok: true, bots: data }, text: data.map((b) => b.id + "\t" + b.repos.join(",") + "\t" + b.token_sha256 + hookText(b.webhook) + "\n").join("") || "no bots\n" };
   }
   const rest = bots.filter((b) => b.id !== id);
   if (sub === "revoke") {
     if (rest.length === bots.length) usage("no bot " + id);
     saveWebConfig(env, { bots: rest });
+    dropWebhook(env, id);
     return { data: { ok: true, id, revoked: true }, text: "revoked " + id + "\n" };
   }
   if (!new RegExp(BOT_ID_RE).test(id)) usage("bot id must match " + BOT_ID_RE);
@@ -441,9 +608,48 @@ export function botCommand({ args, repos, host, env }) {
   if (!list.length) usage("bot add needs --repos <r1,r2>");
   const base = (host ?? DEFAULT_BOT_HOST).replace(/\/+$/, "");
   if (!HTTP_URL.test(base)) usage("--host must be an http(s) URL, got " + JSON.stringify(host));
-  const token = "lmr_bot_" + randomBytes(24).toString("hex"), url = base + "/v1/mcp";
+  const token = "lmr_bot_" + randomBytes(24).toString("hex"), mcpUrl = base + "/v1/mcp";
   saveWebConfig(env, { bots: [...bots, { id, token_sha256: sha256(token), repos: list }] });
-  const mcpConfig = { mcpServers: { loomr: { type: "http", url, headers: { Authorization: "Bearer " + token } } } };
-  return { data: { ok: true, id, repos: list, token, url, mcp: mcpConfig },
+  const mcpConfig = { mcpServers: { loomr: { type: "http", url: mcpUrl, headers: { Authorization: "Bearer " + token } } } };
+  return { data: { ok: true, id, repos: list, token, url: mcpUrl, mcp: mcpConfig },
     text: "added " + id + " · repos " + list.join(",") + "\ntoken  " + token + "\n       shown this once: only its sha256 is saved\nMCP client config (remote HTTP):\n" + JSON.stringify(mcpConfig, null, 2) + "\n" };
+}
+
+async function webhookCommand({ args, url, secret, secretStdin, auth, windowSec, env, stdin, post, now }) {
+  const [sub, id, ...extra] = args;
+  if (!["set", "clear", "test"].includes(sub) || id === undefined || extra.length)
+    usage("bot webhook takes set <id> --url <https url> (--secret <s> | --secret-stdin) [--auth " + WEBHOOK_AUTHS.join("|") + "] [--window <seconds>] | clear <id> | test <id>");
+  if (sub !== "set" && [url, secret, secretStdin, auth, windowSec].some((x) => x !== undefined)) usage(WEBHOOK_FLAGS);
+  if (!new RegExp(BOT_ID_RE).test(id)) usage("bot id must match " + BOT_ID_RE);
+  if (sub === "clear") {
+    const had = existsSync(webhookPath(env, id));
+    dropWebhook(env, id);
+    return { data: { ok: true, id, cleared: had }, text: (had ? "cleared the webhook of " : "no webhook for ") + id + "\n" };
+  }
+  if (sub === "test") {
+    let hook = null;
+    try { hook = readWebhook(env, id); } catch (e) { fail(e.message); }
+    if (!hook) usage("bot " + id + " has no webhook: loomr bot webhook set " + id + " --url <https url> --secret-stdin");
+    const body = { event: "loomr.test", spike_id: "test_" + randomBytes(8).toString("hex"), bot: id, at: iso(now) }, h = hostOf(hook.url);
+    const r = await postWebhook({ hook, body, idempotencyKey: body.spike_id, now, post });
+    return { code: r.ok ? 0 : 1, data: { ok: r.ok, id, host: h, status: r.status, ...(r.ok ? {} : { error: r.error }) },
+      text: "webhook test " + id + " -> " + h + ": " + (r.ok ? "HTTP " + r.status + " ok" : r.error + (r.retryable ? " (retryable)" : "")) + "\n" };
+  }
+  if (!readBots(env).some((b) => b.id === id)) usage("no bot " + id + ": loomr bot add " + id + " --repos <r1,r2> first");
+  const u = webhookUrl(url);
+  if (!u) usage("--url must be an https:// URL, or http:// to 127.0.0.1 or localhost");
+  if ((secret !== undefined) === Boolean(secretStdin)) usage("bot webhook set takes its secret once: --secret <s>, or --secret-stdin to read it from stdin");
+  const key = secretStdin ? (await stdin()).replace(/\r?\n$/, "") : secret;
+  if (!/^[\x21-\x7e]{8,4096}$/.test(key)) usage("the secret must be 8 to 4096 printable ASCII characters with no space");
+  const mode = auth ?? "hmac-sha256";
+  if (!WEBHOOK_AUTHS.includes(mode)) usage("--auth must be " + WEBHOOK_AUTHS.join("|"));
+  const w = windowSec ?? String(WEBHOOK_WINDOW_MS / 1000);
+  if (!/^\d+(\.\d+)?$/.test(w) || Number(w) > WEBHOOK_WINDOW_MAX_S) usage("--window must be seconds, 0 to " + WEBHOOK_WINDOW_MAX_S);
+  const window_ms = Math.round(Number(w) * 1000);
+  let old = null;
+  try { old = readWebhook(env, id); } catch {}
+  writeWebhook(env, { id, url: u.href, secret: key, auth: mode, window_ms });
+  // Another URL is a new binding: its first tick takes what waits now as delivered, and replays nothing.
+  if (old?.url !== u.href) webhookStore(feedOf(env)).remove(id);
+  return { data: { ok: true, id, host: u.host, auth: mode, window_ms }, text: "webhook " + id + " -> " + u.host + " · " + mode + " · window " + window_ms / 1000 + "s\n" };
 }

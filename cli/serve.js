@@ -4,7 +4,7 @@ import { realpathSync, statSync, watch } from "node:fs";
 import { readEvents, feedStamp, foldThreads, withStatus, sortThreads, liveCandidates, fullBody, relTime, staleApproval, DEFAULT_FILE, Exit } from "./ledger.js";
 import { liveTerminals, executeBrief, executeReply, humanCaller } from "./commands.js";
 import { configPath, discoverModels, readBots, readWebConfig, readWorkspaceRoot, saveWebConfig } from "./config.js";
-import { BotError, botHandler, workspaceVerdict, workspaceRevOf, workspacesOf } from "./bot.js";
+import { BotError, botHandler, workspaceVerdict, workspaceRevOf, workspacesOf, webhookTick, WEBHOOK_TICK_MS } from "./bot.js";
 import { askOf as workspaceAsk } from "../core/workspace.js";
 import { pendingRelay } from "../core/bot-contract.js";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
@@ -770,8 +770,9 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
 
 export const NOTIFY_FLUSH_MS = 2000, AUTO_TICK_MS = 10_000;
 // outlineFlushMs: how often the outline idle pull runs (0: never), one run at a time. autoTickMs: the same for the
-// autonomous goals (cli/reconciler.js), one step per repo and tick.
-export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue, watchdog = tickWorkerWatchdog, outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, autoTickMs = AUTO_TICK_MS, autoTick = runReconcileTick, stateTickMs, buildId } = {}) => {
+// autonomous goals (cli/reconciler.js), one step per repo and tick. webhookMs: the same for the bots' outbound webhooks
+// (cli/bot.js webhookTick).
+export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue, watchdog = tickWorkerWatchdog, outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, autoTickMs = AUTO_TICK_MS, autoTick = runReconcileTick, webhookMs = WEBHOOK_TICK_MS, webhook = webhookTick, stateTickMs, buildId } = {}) => {
   const file = env.FEED_FILE || DEFAULT_FILE;
   chat ??= defaultChat(file, env, exec);
   const watch = () => readEvents(file).then(chat.watch, () => {}), nudgedMap = new Map();
@@ -798,6 +799,16 @@ export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec
   if (autoTickMs > 0) every(autoTickMs, async () => {
     try { await autoTick({ file, env, exec }); autoError = null; }
     catch (e) { const why = String(e?.message ?? e); if (why !== autoError) console.error("loomr auto: " + why); autoError = why; }
+  });
+  // The webhooks run beside the request handlers, never inside one: a peer that hangs holds up only the next webhook tick.
+  // Each bot's failure is logged once until it changes or a POST succeeds; it names the host, never the URL or the secret.
+  const webhookMemo = {}, webhookErrors = new Map();
+  if (webhookMs > 0) every(webhookMs, async () => {
+    const r = await webhook({ file, bots: () => readBots(env), env, now: Date.now(), memo: webhookMemo });
+    for (const x of r.results) {
+      if (x.error && webhookErrors.get(x.id) !== x.error) console.error("loomr webhook " + x.id + ": " + x.error);
+      if (x.error) webhookErrors.set(x.id, x.error); else if (x.status) webhookErrors.delete(x.id);
+    }
   });
   for (const t of timers) t.unref?.();
   const handle = handler({ env, exec, chat, stateTickMs, buildId }), server = Bun.serve({ hostname: host, port, idleTimeout: 0, fetch: handle }), stop = server.stop.bind(server);
