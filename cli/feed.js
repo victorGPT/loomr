@@ -90,6 +90,7 @@ export const USAGE = [
   "loomr init [--dir <path>] [--force] [--json]   write .loomr/contract.json for the git repo at --dir (default: here) from the stack found there: critical (paths only a human may merge), check (run in the branch's worktree before its proof), deliver (run in the main checkout, must be safe to run twice), probe (optional, run after deliver; the goal is verified only when it exits 0). deliver and probe get LOOMR_BRANCH, LOOMR_HEAD, LOOMR_THREAD and LOOMR_REPO. Review it and commit it to main, the only place it is read from; an existing one is kept unless --force",
   "loomr dispatch <t> (--worker <w> --terminal <id> --accept <t>|- | --launch [--worker <profile>] [--agent claude|agy|codex|pi] [--model <m>] [--effort <e>] [--repo-dir <d>] [--cmd <c>]) [--runtime auto|hc|rex] [--force] [--rethink <reason>]   without --launch --worker names the worker; with it a profile from the config file's workers (loomr config lists them). --rethink: see reply",
   "loomr reply <t> --kind progress|evidence|decision|blocked|reply [--role worker|lead|human] [--blocked-kind needs_input|awaiting_approval [--head <sha>]] [--option <a> ... [--recommend <a>]] [--for-event <id>] [--for-head <sha>] [--cmd <c> --exit <n> --head <h> | --file <p>] [--summary <s>] [--url <u>] [--dead-end <tried X; failed because Y> ...] [--rethink <reason>] <text>|-   A lead's or a human's reply or decision reaches the thread's live worker as one notice naming the event (read it with loomr body <id>); a human's answer that no live worker takes goes to the repo's Lead. Without --role, the thread's dispatcher or a guarded Lead of its repo writes as lead, and --kind defaults to reply. --dead-end records a failed path (not with --kind reply): show lists them all, --launch hands the worker the last 5. A blocked's --head pins the commit it asks about (awaiting_approval: the evidence head by default); a human reply approves that one question and head, and --for-event / --for-head refuse it (exit 2) once the thread asks something else. Rework breaker: after " + REWORK_LIMIT + " rounds of worker evidence answered by lead rework with no human ruling or passing verify, a lead's reply, decision, dispatch or send on the thread exits 2 and writes nothing; file a blocked card, retire the thread, or pass --rethink \"<root cause and new approach, >=" + RETHINK_MIN + " chars>\" (recorded on the event) to reset it",
+  "loomr submit [<thread>] -m|--message <commit-msg> --summary <outcome> [--pre <fast-cmd>] [--cmd <check-cmd>] [--url <u>] [--body <notes>|-] [--json]   a worker's close-out in one step: --pre, git add -A and commit, the check (default: scripts/harness.sh check, else the contract's check), then the evidence reply naming HEAD. A red check undoes that commit (changes stay staged), writes nothing and exits with its code. <thread> defaults to FEED_THREAD; -m may be left out on a clean worktree",
   "loomr verify --repo <r> --head <h> (--cmd <c> --exit <n> | --file <p>) [--summary <s>] [--retire] [--json] [--thread <t>]   --thread <t> may replace --repo and --head: both come from the thread's evidence head (exit 2 if it has none, or if a --repo or --head also given disagrees). a passing verify also runs the ratchet on the threads it verifies and prints one line for each that struck (--json: ratchet[])",
   "loomr ratchet <t> [--files <a,b>] [--repo-dir <d>] [--json]   2-strike detector: the rework breaker ever tripped on the thread, a dead end, or 2+ lead rejections; or, on a fix thread only, one of its changed files (--files, else its evidence head's diff in --repo-dir) fixed 3+ times in 14 days (git log of --repo-dir, and fix threads); prints the verdict and, when it strikes, a worker brief to lock the pitfall into a red-before-green test",
   "loomr withdraw|supersede|reparent <t> [--by <t>|--parent <t>|none] [<reason>|-] | retire [<t>|--all] [--dry-run] [--force] | prune [--repo <r>] [--older-than 48h] [--dry-run]",
@@ -100,11 +101,12 @@ export const USAGE = [
 ].join("\n");
 
 const FLAGS = new Set(["json", "force", "help", "full", "all", "launch", "dry-run", "retire", "ready", "stale", "raw", "print-cmd", "queue", "auto", "schema"]);
-const VALUES = new Set(["repo", "filter", "since", "title", "thread", "parent", "needs", "role", "idempotency-key", "body", "worker", "terminal", "accept", "runtime", "kind", "blocked-kind", "cmd", "exit", "head", "summary", "file", "by", "repo-dir", "agent", "model", "limit", "option", "recommend", "dead-end", "session", "settings", "host", "port", "url", "older-than", "cwd", "dir", "name", "files", "threads", "tier", "owns", "reason", "for-event", "for-head", "effort", "rethink"]);
-export function parseArgv(args) {
+const VALUES = new Set(["repo", "filter", "since", "title", "thread", "parent", "needs", "role", "idempotency-key", "body", "worker", "terminal", "accept", "runtime", "kind", "blocked-kind", "cmd", "exit", "head", "summary", "file", "by", "repo-dir", "agent", "model", "limit", "option", "recommend", "dead-end", "session", "settings", "host", "port", "url", "message", "pre", "older-than", "cwd", "dir", "name", "files", "threads", "tier", "owns", "reason", "for-event", "for-head", "effort", "rethink"]);
+// short: the one-letter forms a command takes, e.g. {"-m": "--message"}; a flag's value is never rewritten.
+export function parseArgv(args, short = {}) {
   const values = {}, positionals = [];
   for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
+    const arg = short[args[i]] ?? args[i];
     if (arg === "-h") { values.help = true; continue; }
     if (!arg.startsWith("--")) { positionals.push(arg); continue; }
     const eq = arg.indexOf("="), name = arg.slice(2, eq < 0 ? undefined : eq);
@@ -225,7 +227,7 @@ export async function run(argv, deps = {}) {
   if (!command || command === "help" || command === "--help" || command === "-h") return { code: 0, out: USAGE + "\n" };
   if (command === "guard") return runGuard(rest, { env, stdin, now, exec });
   if (command === "decide") return runDecide(rest, { env, stdin, fetch: fetchFn });
-  const { values: v, positionals } = parseArgv(rest);
+  const { values: v, positionals } = parseArgv(rest, command === "submit" ? { "-m": "--message" } : {});
   if (v.help) return { code: 0, out: USAGE + "\n" };
   if (command === "skills") {
     const { scanSkills } = await import("./skills.js"), skills = scanSkills({ cwd: v.cwd ?? null, home: env.HOME });
@@ -479,6 +481,14 @@ export async function run(argv, deps = {}) {
     const done = signed(evidence, { code: 0, out: writtenLine(r.event, r.duplicate) });
     const clock = !r.duplicate && r.thread && caller.thread === r.thread.thread ? workerClockLine(r.thread, now, r.prevUpdated) : null;
     return { ...done, out: done.out + [...r.notes, ...(clock ? [clock] : [])].map((l) => l + "\n").join(""), event: r.event, duplicate: r.duplicate, delivered: r.delivered };
+  }
+  if (command === "submit") {
+    if (positionals.length > 1) usage("submit takes at most one <thread>");
+    const { executeSubmit } = await import("./submit.js"), body = await textArg(v.body, stdin);
+    const r = await executeSubmit({ file, caller, thread: positionals[0] ?? null, message: v.message ?? null, summary: v.summary ?? null, pre: v.pre ?? null, cmd: v.cmd ?? null, url: v.url ?? null, body,
+      cwd: deps.cwd ?? process.cwd(), env, exec, now: deps.now });
+    const { notes, ...done } = r;
+    return emit({ ok: true, ...done }, ["GREEN " + r.thread + " @" + r.head.slice(0, 7), r.committed ? "committed" : "HEAD as is", "evidence " + r.event, ...notes].join(" · ") + "\n");
   }
   if (command === "verify") {
     // --thread names the repo and head for the caller (a squash merge leaves main without the worker's SHA). The event
