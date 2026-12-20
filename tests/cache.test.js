@@ -40,7 +40,7 @@ test("closureKey: one byte, a new, gone, renamed or executable file inside the c
   chmodSync(join(r.dir, "web/src/main.js"), 0o755); r.commit({});
   const last = await key();
   expect(seen.has(last)).toBe(false);
-  r.commit({ "cli/kernel.js": "K\n", "webby.js": "2\n", "docs/a.md": null });
+  r.commit({ "scripts/a.sh": "s\n", "webby.js": "2\n", "docs/a.md": null });
   expect(await key()).toBe(last);
   expect(seen.has(await key(base))).toBe(true); // the old commit still has its old key
 });
@@ -100,9 +100,10 @@ test("an action or a key that is no plain file name never leaves the cache folde
 // --- orthogonality ---------------------------------------------------------------------------------------------------------------
 test("touchedClosures: every closure that reads a file, in declared order", () => {
   for (const [files, names] of [
-    [["web/src/app.js"], ["web"]], [["mods/loomr/pure.js"], ["mods"]], [["cli/kernel.js"], ["cli"]], [["scripts/bench.js"], ["cli"]], [["tests/loomr/a.test.mjs"], ["mods", "cli"]],
-    [["cli/serve.js"], ["web", "cli"]], [["mods/spec01-panel/panel.js"], ["web", "mods", "cli"]], [["cli/feed.js"], ["web", "mods", "cli"]], [["cli/ledger.js"], ["web", "mods", "cli"]], [["package.json"], ["web", "mods", "cli"]], [[".loomr/contract.json"], ["web", "mods", "cli"]],
-    [["web/a.js", "cli/kernel.js"], ["web", "cli"]], [["README.md", "webby.js", "web.js"], []], [[], []],
+    [["web/index.html"], ["web"]], [["web/src/app.js"], ["web", "cli"]], [["mods/loomr/main.js"], ["mods", "cli"]], [["mods/loomr/pure.js"], ["web", "mods", "cli"]], [["mods/loomr-flockbook/pure.js"], ["web", "mods", "cli"]],
+    [["scripts/bench.js"], ["cli"]], [["tests/loomr/a.test.mjs"], ["mods", "cli"]], [["web/dist/index.html"], ["web", "mods", "cli"]], [["skills/loomr/SKILL.md"], ["web", "mods", "cli"]],
+    [["cli/kernel.js"], ["web", "mods", "cli"]], [["cli/serve.js"], ["web", "mods", "cli"]], [["mods/spec01-panel/panel.js"], ["web", "mods", "cli"]], [["cli/feed.js"], ["web", "mods", "cli"]], [["cli/ledger.js"], ["web", "mods", "cli"]], [["package.json"], ["web", "mods", "cli"]], [[".loomr/contract.json"], ["web", "mods", "cli"]],
+    [["web/a.js", "scripts/bench.js"], ["web", "cli"]], [["README.md", "webby.js", "web.js"], []], [[], []],
   ]) expect([files, touchedClosures(files)]).toEqual([files, names]);
 });
 
@@ -119,10 +120,11 @@ test("touchedClosures: a custom closure takes paths, folders with or without a s
 
 test("areClosuresDisjoint: strictly orthogonal edits commute, in either order", () => {
   const both = (a, b, closures) => { const r = areClosuresDisjoint(a, b, closures); expect([a, b, areClosuresDisjoint(b, a, closures)]).toEqual([a, b, r]); return r; };
-  expect(both(["web/src/app.js"], ["mods/loomr/pure.js"])).toBe(true);
-  expect(both(["web/src/app.js", "web/index.html"], ["cli/kernel.js", "tests/kernel.test.js"])).toBe(true);
-  expect(both(["mods/loomr/pure.js"], ["cli/kernel.js"])).toBe(true);
+  expect(both(["web/index.html"], ["mods/loomr/main.js"])).toBe(true);
+  expect(both(["web/index.html", "web/smoke.js"], ["scripts/bench.js", "tests/kernel.test.js"])).toBe(true);
+  expect(both(["web/package.json"], ["mods/loomr/main.js", "tests/loomr/a.test.mjs"])).toBe(true);
   for (const [a, b] of [
+    [["web/src/app.js"], ["mods/loomr/pure.js"]], [["web/src/app.js"], ["tests/kernel.test.js"]], [["mods/loomr/pure.js"], ["cli/kernel.js"]], [["web/index.html"], ["cli/kernel.js"]], // linked by imports
     [["web/a.js"], ["web/a.js"]], [["web/a.js"], ["web/b.js"]], // one file; one closure
     [["mods/spec01-panel/panel.js"], ["web/a.js"]], [["mods/spec01-panel/panel.js"], ["mods/loomr/pure.js"]], [["mods/spec01-panel/panel.js"], ["cli/kernel.js"]],
     [["cli/feed.js"], ["web/a.js"]], [["cli/feed.js"], ["mods/loomr/pure.js"]], [["cli/feed.js"], ["cli/kernel.js"]],
@@ -134,6 +136,27 @@ test("areClosuresDisjoint: strictly orthogonal edits commute, in either order", 
 
 test("areClosuresDisjoint: a file no closure reads, or a change with no known files, is never disjoint", () => {
   for (const unknown of [["install.sh"], ["web/a.js", "install.sh"], [], undefined, null]) for (const pair of [[unknown, ["cli/kernel.js"]], [["cli/kernel.js"], unknown], [unknown, unknown]]) expect([pair, areClosuresDisjoint(...pair)]).toEqual([pair, false]);
+});
+
+test("every declared closure is closed under import: what a file in it loads, statically or not, is in it too", () => {
+  const ROOT = join(import.meta.dir, ".."), js = new Bun.Transpiler({ loader: "jsx" });
+  const tracked = Bun.spawnSync(["git", "-C", ROOT, "ls-files", "-z"]).stdout.toString().split("\0").filter(Boolean), code = (f) => /\.(m?js|jsx)$/.test(f);
+  const leaks = {};
+  for (const [name, patterns] of Object.entries(DEFAULT_CLOSURES)) {
+    const covered = (f) => touchedClosures([f], { [name]: patterns }).length > 0, seen = new Set();
+    const walk = (path, from) => {
+      if (seen.has(path)) return;
+      seen.add(path);
+      if (!covered(path)) (leaks[name] ??= []).push(path + " <- " + from);
+      if (code(path) && existsSync(join(ROOT, path))) for (const i of js.scanImports(readFileSync(join(ROOT, path), "utf8"))) if (i.path.startsWith(".")) walk(relative(ROOT, join(ROOT, dirname(path), i.path.replace(/[?#].*$/, ""))), path);
+    };
+    for (const f of tracked.filter((f) => code(f) && covered(f))) walk(f, "declared");
+  }
+  expect(leaks).toEqual({});
+  // The walk does walk: web/src/chat.jsx loads mods/loomr-flockbook/pure.js, and the web closure once missed it (so a change to it
+  // and one to web/src/chat.jsx were said to commute).
+  expect(areClosuresDisjoint(["mods/loomr-flockbook/pure.js"], ["web/src/chat.jsx"])).toBe(false);
+  expect(touchedClosures(["mods/loomr-flockbook/pure.js"])).toContain("web");
 });
 
 // --- the smoke's closure and the CLI ------------------------------------------------------------------------------------------

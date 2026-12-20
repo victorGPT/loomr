@@ -97,7 +97,8 @@ export function formatRatchet(id, r) {
 
 // --- rework circuit breaker ---------------------------------------------------------------------------------------------
 // One round: worker evidence (any number of evidence events in a row), then lead rework (a reply, decision or dispatch; any
-// number in a row). Three rounds are allowed; after the third the Lead may not rework again until a human rules (a human reply
+// number in a row). A dispatch that names an attempt is the reconciler launching one (cli/reconciler.js STEPS.launch), under the
+// Lead's role but no Lead's rework, so it counts for nothing. Three rounds are allowed; after the third the Lead may not rework again until a human rules (a human reply
 // or decision), a passing verify names the thread's evidence head, or the Lead records a rethink (an event with `rethink`).
 export const REWORK_LIMIT = 3, RETHINK_MIN = 20;
 const REWORK_KINDS = new Set(["reply", "decision", "dispatch"]);
@@ -116,7 +117,7 @@ function foldRework(events, threadId) {
     repo ??= e.repo;
     if (e.rethink || (e.role === "human" && (e.kind === "reply" || e.kind === "decision"))) reset();
     else if (e.kind === "evidence" && e.role === "worker") { state = "SUBMITTED"; head = e.evidence?.head || head; }
-    else if (state === "SUBMITTED" && e.role === LEAD_ROLE && REWORK_KINDS.has(e.kind)) { rounds++; state = "IDLE"; if (rounds > peak) peak = rounds; }
+    else if (state === "SUBMITTED" && e.role === LEAD_ROLE && REWORK_KINDS.has(e.kind) && !(e.kind === "dispatch" && e.attempt)) { rounds++; state = "IDLE"; if (rounds > peak) peak = rounds; }
   }
   return { rounds, state, peak };
 }

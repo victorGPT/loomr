@@ -11,7 +11,7 @@ import { strays } from "./strays.js";
 import { AUTO_DEFAULTS, autoSettings } from "../cli/config.js";
 import { parseContract } from "../cli/contract.js";
 import { SANDBOX_EXEC, detectSandbox, outboxRoot, readOutboxMeta, writeOutboxDraft } from "../cli/confine.js";
-import { foldAutoState, orthogonalBatch, planReconcile, resolvePortfolio, runReconcileTick, autoStatus, energyOf, shipCommand, selfArgv, outputTail } from "../cli/reconciler.js";
+import { foldAutoState, orthogonalBatch, planReconcile, resolvePortfolio, runReconcileTick, autoStatus, confirmed, energyOf, shipCommand, selfArgv, outputTail } from "../cli/reconciler.js";
 
 // --- rig -------------------------------------------------------------------------------------------------------------------
 // The repo "app" with main checked out; hc: a table of live terminals; harness.sh logs its arguments, merges, and turns RED
@@ -867,14 +867,81 @@ test("plan order: reap before ship before verify before launch", () => {
   expect(plan(left, { wipLimit: 1 })).toEqual({ action: "noop" });
 });
 
+// --- the three gaps the deterministic simulation hit (cli/reconciler.js confirm, planReconcile, ratchet) ----------------------
+test("a crash after a deliver that verifies the thread itself, before auto_ship_ok, ships again and confirms instead of stalling", async () => {
+  const r = rig();
+  await r.goal("A"); await r.goal("B", "--needs", "A"); await r.tick();
+  const head = await r.deliver("A", 1); await r.tick();
+  // Like loomr's own harness.sh ship: the deliver merges, writes the verify itself, and the process dies before confirm.
+  const shipFn = async (job) => { await r.exec(shipCommand(job)); await r.cli(["verify", "--repo", "app", "--head", head, "--cmd", "deliver", "--exit", "0"]); Bun.spawnSync(["chmod", "400", r.file]); return { ok: true }; };
+  await expect(r.tick({ shipFn })).rejects.toThrow();
+  Bun.spawnSync(["chmod", "600", r.file]);
+  expect([(await r.thread("A")).verified, (await r.auto("A")).attempts.map((a) => a.status), (await r.kinds("A")).includes("auto_ship_ok")]).toEqual([true, ["proven"], false]);
+  const events = await readEvents(r.file);
+  expect(planReconcile({ threads: foldThreads(events), autoState: foldAutoState(events), liveTerminals: [...r.hc.live.keys()], repo: "app" })).toMatchObject({ action: "ship", thread: "A", attempt: "a1" });
+  expect(await r.tick()).toMatchObject({ action: "ship", thread: "A", ok: true, retired: "retired" });
+  expect([(await r.kinds("A")).at(-1), (await r.auto("A")).attempts[0].status, r.hc.killed]).toEqual(["auto_ship_ok", "shipped", ["w1"]]);
+  expect(r.ships()).toEqual(["ship --merge wt/a-a1", "ship --merge wt/a-a1"]); // the second deliver is a no-op: main holds the head
+  expect(await r.tick()).toMatchObject({ action: "launch", thread: "B" });
+});
+
+test("confirm writes the verify and auto_ship_ok in one append: a log that refuses it keeps neither", async () => {
+  const r = rig();
+  await r.goal("A"); await r.tick();
+  await r.deliver("A", 1); await r.tick();
+  const log = readFileSync(r.file, "utf8"), shipFn = async (job) => { await r.exec(shipCommand(job)); Bun.spawnSync(["chmod", "400", r.file]); return { ok: true }; };
+  await expect(r.tick({ shipFn })).rejects.toThrow();
+  Bun.spawnSync(["chmod", "600", r.file]);
+  expect(readFileSync(r.file, "utf8")).toBe(log);
+  expect(await r.tick()).toMatchObject({ action: "ship", thread: "A", ok: true });
+  const tail = (await readEvents(r.file)).slice(-2);
+  expect(tail.map((e) => [e.kind, e.thread])).toEqual([["verify", null], ["auto_ship_ok", "A"]]);
+});
+
+test("plan: a verify of the head a proven attempt holds is no confirmation until it ships; a verify of another head still is", () => {
+  const verify = (head) => ev({ kind: "verify", role: "system", thread: null, evidence: { cmd: "deliver", exit: 0, head, summary: null } });
+  const base = [intent("A"), intent("B", "L0", { needs: ["A"] }), dispatch("A", "a1"), evidence("A"), proof("A", "a1"), verify("abcdef1")];
+  const threads = foldThreads(base), autoState = foldAutoState(base);
+  expect([confirmed(threads[0], autoState.threads.get("A")), energyOf(threads[0], autoState.threads.get("A"), { probe: null })]).toEqual([false, 2]);
+  expect(plan(base)).toEqual({ action: "ship", thread: "A", attempt: "a1", proof: { branch: "wt/Aa1", head: "abcdef1" } });
+  const shipped = [...base, ev({ kind: "auto_ship_ok", role: "system", thread: "A", attempt: "a1" })];
+  expect(plan(shipped)).toMatchObject({ action: "launch", thread: "B" });
+  // A human shipped another commit and verified it: the goal is done, and its stale proven attempt is left alone.
+  const other = [intent("A"), intent("B", "L0", { needs: ["A"] }), dispatch("A", "a1"), evidence("A"), proof("A", "a1"), evidence("A", { evidence: { cmd: "t", exit: 0, head: "1234567", summary: null } }), verify("1234567")];
+  expect(plan(other)).toMatchObject({ action: "launch", thread: "B" });
+});
+
+test("plan: a goal that needs a thread withdrawn with no successor is held with its reason, not left waiting in silence", () => {
+  const base = [intent("t1"), intent("t2", "L0", { needs: ["t1"] })];
+  expect(plan([...base, ev({ kind: "withdraw", thread: "t1", body: "no longer needed" })], { liveTerminals: [] })).toEqual({ action: "hold", thread: "t2", reason: "needs retired thread t1 with no successor" });
+  // Superseded: the successor may still meet it, so the goal waits. Verified before it was withdrawn: the need is met.
+  expect(plan([...base, ev({ kind: "intent", thread: "t3", title: "t3" }), ev({ kind: "supersede", thread: "t1", successor: "t3" })], { liveTerminals: [] })).toEqual({ action: "noop" });
+  const met = [...base, evidence("t1"), ev({ kind: "verify", role: "system", thread: null, evidence: { cmd: "c", exit: 0, head: "abcdef1", summary: null } }), ev({ kind: "withdraw", thread: "t1" })];
+  expect(plan(met)).toMatchObject({ action: "launch", thread: "t2" });
+  // Once held, the goal no longer moves, so it is not held twice.
+  expect(plan([...base, ev({ kind: "withdraw", thread: "t1" }), ev({ kind: "auto_hold", role: "system", thread: "t2", body: "x" })], { liveTerminals: [] })).toEqual({ action: "noop" });
+});
+
+test("a tick holds a goal whose need was withdrawn and tells the repo's live lead", async () => {
+  const r = rig({ env: { LOOM_NO_NOTIFY: "0" } });
+  r.hc.live.set("lead1", { cwd: r.dir, agent: "claude" });
+  await r.goal("A"); await r.goal("B", "--needs", "A");
+  await r.cli(["withdraw", "A", "not needed"], { FEED_TERMINAL: "lead1" });
+  expect(await r.tick()).toMatchObject({ action: "hold", thread: "B", held: "needs retired thread A with no successor" });
+  expect((await r.auto("B")).held).toMatchObject({ reason: "needs retired thread A with no successor" });
+  expect(await r.tick()).toEqual({ action: "noop" });
+  expect((await autoStatus({ file: r.file, env: r.env, exec: r.exec }))[0].goals.find((g) => g.thread === "B")).toMatchObject({ state: "held" });
+});
+
 const item = (id, ...changedFiles) => ({ id, changedFiles }), PANEL = "mods/spec01-panel/panel.js";
 test("orthogonalBatch: disjoint proofs batch, a shared closure forces serial, and the split keeps every item in order", () => {
   const split = (items, closures) => { const r = orthogonalBatch(items, closures); return [r.batch, r.serial].map((l) => l.map((x) => x.id).join("")); };
-  const web = item("w", "web/src/app.js"), mods = item("m", "mods/loomr/pure.js"), cli = item("c", "cli/kernel.js", "tests/kernel.test.js"), panel = item("p", PANEL), feed = item("f", "cli/feed.js");
+  // Every closure reads cli/, and cli reads the mods its tests load, so only these three kinds of change commute in Loomr.
+  const web = item("w", "web/index.html"), mods = item("m", "mods/loomr/main.js"), cli = item("c", "scripts/bench.js", "tests/kernel.test.js"), panel = item("p", PANEL), feed = item("f", "cli/feed.js");
   for (const [items, want] of [
-    [[], ["", ""]], [[feed], ["f", ""]], [[web, mods], ["wm", ""]], [[cli, web, mods], ["cwm", ""]],
-    [[web, item("x", "web/index.html")], ["w", "x"]], [[web, item("x", "web/src/app.js")], ["w", "x"]],
-    [[web, panel], ["w", "p"]], [[feed, mods], ["f", "m"]], [[panel, feed], ["p", "f"]], [[web, mods, feed, cli], ["wmc", "f"]],
+    [[], ["", ""]], [[feed], ["f", ""]], [[web, mods], ["wm", ""]], [[web, cli], ["wc", ""]], [[cli, web, mods], ["cw", "m"]],
+    [[web, item("x", "web/smoke.js")], ["w", "x"]], [[web, item("x", "web/index.html")], ["w", "x"]], [[web, item("x", "web/src/app.js")], ["w", "x"]],
+    [[web, panel], ["w", "p"]], [[feed, mods], ["f", "m"]], [[panel, feed], ["p", "f"]], [[web, mods, feed, cli], ["wm", "fc"]],
     [[feed, web, mods], ["wm", "f"]], // the largest set, not the first that fits
     [[item("i", "install.sh"), web, cli], ["wc", "i"]], [[item("i", "install.sh"), web], ["i", "w"]], [[{ id: "u" }, web], ["u", "w"]],
   ]) expect([items.map((x) => x.id).join(""), split(items)]).toEqual([items.map((x) => x.id).join(""), want]);
@@ -884,7 +951,7 @@ test("orthogonalBatch: disjoint proofs batch, a shared closure forces serial, an
 // A goal of repo that is proven and waits to ship, with the files its proof names.
 const waiting = (repo, thread, files, o = {}) => [intent(thread, "L0", { repo, ...o }), ev({ kind: "dispatch", repo, thread, attempt: "a1", branch: "wt/" + thread, assignee: { worker: "w", terminal: "t" + thread, runtime: "hc" } }), ev({ kind: "proof", role: "system", repo, thread, attempt: "a1", proof: { branch: "wt/" + thread, head: "abcdef1", changedFiles: files } })];
 test("orthogonal_batch: a ship step names the goals whose proofs commute; the step itself is unchanged", () => {
-  const W = waiting("loomr", "W", ["web/a.js"]), C = waiting("loomr", "C", ["cli/kernel.js"]), P = waiting("loomr", "P", [PANEL]), F = waiting("loomr", "F", ["cli/feed.js"]), at = (...events) => plan(events.flat(), { repo: "loomr" });
+  const W = waiting("loomr", "W", ["web/a.js"]), C = waiting("loomr", "C", ["scripts/bench.js"]), P = waiting("loomr", "P", [PANEL]), F = waiting("loomr", "F", ["cli/feed.js"]), at = (...events) => plan(events.flat(), { repo: "loomr" });
   expect(at(W, P, C)).toEqual({ action: "ship", thread: "W", attempt: "a1", proof: { branch: "wt/W", head: "abcdef1", changedFiles: ["web/a.js"] }, orthogonal_batch: { batch: ["W", "C"], serial: ["P"] } });
   expect(at(P, F).orthogonal_batch).toEqual({ batch: ["P"], serial: ["F"] });
   expect(at(W)).not.toHaveProperty("orthogonal_batch"); // nothing to compose with
@@ -897,7 +964,7 @@ test("orthogonal_batch: a ship step names the goals whose proofs commute; the st
 
 test("loomr auto status --json has orthogonal_batch per repo: null with nothing proven or the repo stopped, and reading it writes nothing", async () => {
   const r = rig({ repo: "loomr" }), put = (...events) => { mkdirSync(dirname(r.file), { recursive: true }); appendFileSync(r.file, events.flat().map((e) => JSON.stringify(e) + "\n").join("")); };
-  const status = async () => JSON.parse(await r.cli(["auto", "status", "--repo", "loomr", "--json"]))[0], goals = [waiting("loomr", "W", ["web/a.js"]), waiting("loomr", "F", ["cli/feed.js"]), waiting("loomr", "M", ["mods/loomr/pure.js"])];
+  const status = async () => JSON.parse(await r.cli(["auto", "status", "--repo", "loomr", "--json"]))[0], goals = [waiting("loomr", "W", ["web/a.js"]), waiting("loomr", "F", ["cli/feed.js"]), waiting("loomr", "M", ["mods/loomr/main.js"])];
   put(intent("N", "L0", { repo: "loomr" }));
   expect((await status()).orthogonal_batch).toBeNull();
   put(...goals);

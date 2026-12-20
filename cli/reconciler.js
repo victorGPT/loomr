@@ -1,7 +1,8 @@
 // Autonomous delivery: a level-triggered reconciler. It keeps no state: every tick folds the feed, compares it with the live
 // terminals, and takes at most one step toward "every ready goal is verified". Run it as often as you like, from anywhere; a
 // crash between two writes leaves a state the next tick continues from.
-// Every step lowers one goal's energy (energyOf): 4 open, 3 candidate, 2 proven, 1 delivered, 0 verified. How a repo checks,
+// energyOf says how far a goal is from done: 4 open, 3 candidate, 2 proven, 1 delivered, 0 verified. Not every step lowers it:
+// a launch, a reaped terminal or a refused gate spends an attempt instead, and a goal with none left is held. How a repo checks,
 // delivers and probes is its own .loomr/contract.json, read from its main; a repo without one gets no such step.
 // Tiers, set on the intent: L0 launches one model, L1 several at once and the first proven one wins, L2 never launches and
 // waits for a human. An L0 goal that already failed once launches as L1. A branch is delivered only with a proof from cli/kernel.js,
@@ -10,7 +11,7 @@
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { readEvents, appendEvent, makeEvent, externalize, fullBody, foldThreads, sameHead, tryLock, Exit, LEAD_ROLE, DEFAULT_FILE } from "./ledger.js";
+import { readEvents, appendEvent, appendEvents, makeEvent, externalize, fullBody, foldThreads, sameHead, tryLock, Exit, LEAD_ROLE, DEFAULT_FILE } from "./ledger.js";
 import { oneLine, clip } from "../mods/spec01-panel/panel.js";
 import { DEFAULT_CLOSURES, areClosuresDisjoint } from "./cache.js";
 import { AUTO_DEFAULTS, decisionOf, entryName, readAutoSettings } from "./config.js";
@@ -28,8 +29,9 @@ const ALIVE = new Set(["running", "candidate", "proven", "delivered"]);
 const CONTRACTED = new Set(["launch", "verify_proof", "ship", "probe"]); // the steps that need the repo's contract
 const has = (goal, status) => Boolean(goal?.attempts?.some((a) => a.status === status));
 // Done: shipped by a tick, or verified by more than the deliver command's own word. While a probe is still to pass, a verify
-// that command wrote does not count.
-export const confirmed = (thread, goal) => has(goal, "shipped") || (Boolean(thread?.verified) && !has(goal, "delivered"));
+// that command wrote does not count, nor does a verify of the head a proven attempt holds: that is the deliver command's word
+// (or a crash after it), and the tick that ships it again, a no-op once main holds the head, writes auto_ship_ok.
+export const confirmed = (thread, goal) => has(goal, "shipped") || (Boolean(thread?.verified) && !has(goal, "delivered") && !goal?.attempts?.some((a) => a.status === "proven" && sameHead(a.proof?.head, thread.verify?.head)));
 // How far a goal is from done. 0 verified, 1 delivered but its probe has not passed, 2 proven, 3 a candidate commit, 4 open.
 export function energyOf(thread, autoEntry, contract) {
   if (confirmed(thread, autoEntry)) return 0;
@@ -178,6 +180,9 @@ export function planReconcile({ threads, autoState, liveTerminals, wipLimit = 2,
   const running = (r) => auto.filter((g) => g.repo === r && aliveOf(g).length).length;
   for (const g of goals) {
     const t = byId.get(g.thread);
+    // A need withdrawn with no successor is never met: the goal would wait for ever, so it is held, which tells the Lead.
+    const orphan = Object.entries(t.needs_retired ?? {}).find(([id, successor]) => !successor && !confirmed(byId.get(id), autoState.threads.get(id)))?.[0];
+    if (orphan && !g.attempts.some((a) => !a.retired)) return { action: "hold", thread: g.thread, reason: "needs retired thread " + orphan + " with no successor" };
     if (g.parked || t.blocked_kind || t.shell || g.attempts.some((a) => !a.retired) || running(g.repo) >= wipLimit || !(t.needs ?? []).every((id) => confirmed(byId.get(id), autoState.threads.get(id)))) continue;
     if (g.tier === "L2") return { action: "park_l2", thread: g.thread };
     // One model already got stuck here: the same one alone would sit in the same local optimum, so several race instead.
@@ -294,7 +299,10 @@ async function tickOnce({ file = DEFAULT_FILE, repo = null, repoDir = null, dryR
     if (step.action === "ship" && handoffFn) { await handoffFn({ file, repo, repoDir: dir, env }); return { ...step, handed_off: true }; }
     const t = threads.find((x) => x.thread === step.thread), goal = autoState.threads.get(step.thread), attempt = goal.attempts.find((a) => a.id === step.attempt);
     const ctx = { file, env, exec, t, goal, attempt, load, dir, repo, threads, contract, decideFn, shipFn, launchFn, cancelFn, sandbox: confinement(env, sandbox) };
-    ctx.write = async (build) => (await appendEvent(file, null, async (events) => makeEvent({ author: AUTHOR, role: "system", terminal: env.FEED_TERMINAL || env.HC_TERMINAL_ID || null, thread: t.thread, repo: t.repo, ...(await externalize(file, typeof build === "function" ? await build(events) : build)) }))).event;
+    const stamp = async (fields) => makeEvent({ author: AUTHOR, role: "system", terminal: env.FEED_TERMINAL || env.HC_TERMINAL_ID || null, thread: t.thread, repo: t.repo, ...(await externalize(file, fields)) });
+    // writeAll: every event build(events) returns, in one append, or none of them. write: one event.
+    ctx.writeAll = async (build) => appendEvents(file, async (events) => Promise.all((await build(events)).map(stamp)));
+    ctx.write = async (build) => (await ctx.writeAll(async (events) => [typeof build === "function" ? await build(events) : build]))[0];
     try { return { ...step, ...(await STEPS[step.action](ctx, step)) }; }
     catch (e) { if (e instanceof Moved) return { action: "noop", reason: e.message }; throw e; }
   } finally { closeSync(fd); }
@@ -360,6 +368,7 @@ const STEPS = {
     return settle(c);
   },
   hold_exhausted: (c) => settle(c),
+  hold: (c, { reason }) => hold(c, reason),
   async ship(c, { proof }) {
     const synced = await syncBranch(c, proof.branch);
     if (synced) return failAttempt(c, synced);
@@ -559,12 +568,15 @@ async function bounce(c, v) {
   return terminal;
 }
 
-// The end of a goal: the verify its dependents wait for. auto_ship_ok goes last, so a crash before it repeats the last step.
+// The end of a goal: the verify its dependents wait for, unless the deliver command wrote it, and auto_ship_ok, in one append.
+// A crash before it leaves the attempt proven or delivered, so the next tick ships (a no-op once main holds the head) or probes again.
 async function confirm(c, proof, cmd) {
   const cancelled = await cancelSiblings(c);
   await restoreHead(c, proof);
-  if (!(await threadOf(c)).verified) await c.write({ kind: "verify", thread: null, evidence: { cmd, exit: 0, head: proof.head, summary: "auto-shipped " + c.t.thread } });
-  await c.write({ kind: "auto_ship_ok", attempt: c.attempt.id, body: "shipped " + proof.branch + " at " + proof.head.slice(0, 7) });
+  await c.writeAll((events) => [
+    ...(foldThreads(events).find((x) => x.thread === c.t.thread).verified ? [] : [{ kind: "verify", thread: null, evidence: { cmd, exit: 0, head: proof.head, summary: "auto-shipped " + c.t.thread } }]),
+    { kind: "auto_ship_ok", attempt: c.attempt.id, body: "shipped " + proof.branch + " at " + proof.head.slice(0, 7) },
+  ]);
   return { ok: true, cancelled, retired: await retireWinner(c) };
 }
 async function red(c, reason) {

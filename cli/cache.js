@@ -6,11 +6,13 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { spawnExec } from "./runtime.js";
 
-// Loomr's own actions, as declared. Another repo passes its own {name: patterns}; these say nothing about its files.
+// Loomr's own actions, as declared. Another repo passes its own {name: patterns}; these say nothing about its files. Each one is
+// closed under import: whatever a file it covers imports, statically or not, it covers too (tests/cache.test.js walks them). So
+// all three read cli/, since cli/feed.js reaches every module of it, and cli reads the parts of web/src and mods that tests/ load.
 export const DEFAULT_CLOSURES = {
-  web: ["web/", "cli/serve.js", "cli/outline.js", "cli/prompts.js", "cli/orch-bridge.js", "cli/skills.js", "cli/chat.js", "cli/feed.js", "cli/ledger.js", "mods/spec01-panel/panel.js", "package.json", ".loomr/contract.json"],
-  mods: ["mods/", "tests/loomr/", "tests/panel.test.mjs", "tests/panel-outline.test.mjs", "cli/orch-bridge.js", "cli/outline.js", "cli/feed.js", "cli/ledger.js", "package.json", ".loomr/contract.json"],
-  cli: ["cli/", "tests/", "scripts/", "mods/spec01-panel/panel.js", "package.json", ".loomr/contract.json"],
+  web: ["web/", "cli/", "mods/spec01-panel/panel.js", "mods/loomr-flockbook/pure.js", "mods/loomr/agylog.js", "mods/loomr/pure.js", "skills/loomr/SKILL.md", "package.json", ".loomr/contract.json"],
+  mods: ["mods/", "tests/loomr/", "tests/panel.test.mjs", "tests/panel-outline.test.mjs", "cli/", "web/dist/index.html", "skills/loomr/SKILL.md", "package.json", ".loomr/contract.json"],
+  cli: ["cli/", "tests/", "scripts/", "mods/", "web/src/", "web/dist/index.html", "skills/loomr/SKILL.md", "package.json", ".loomr/contract.json"],
 };
 
 // What the browser smoke (web/smoke.js) reads, wider than `web`, which says which changes commute: the smoke runs the CLI and
