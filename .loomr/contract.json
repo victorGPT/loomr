@@ -14,6 +14,7 @@
     "tests/acyclic.test.js",
     "tests/purity.test.js",
     "tests/cache.test.js",
+    "tests/dst.test.js",
     ".loomr/contract.json"
   ],
   "check": "./scripts/harness.sh check",
