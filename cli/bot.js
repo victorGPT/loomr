@@ -5,9 +5,14 @@
 // ticket the human confirms in the Inbox, never an approval (G1). What it reads is scrubbed of what is Loomr's own business:
 // terminals, worktree paths, liveness (G7). Every refusal is one of the contract's declared error codes, with a fix_hint and
 // the calls that make sense next; anything else is a fault of this server and throws.
-import { createHash, timingSafeEqual } from "node:crypto";
-import { readEvents, foldThreads, appendEvent, makeEvent, newEventId, feedStamp, LEAD_ROLE } from "./ledger.js";
-import { SPEC, validate, exportMcp, exportOpenApi, relayBody, pendingRelay } from "../core/bot-contract.js";
+import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
+import { readEvents, foldThreads, appendEvent, makeEvent, newEventId, feedStamp, usage, LEAD_ROLE } from "./ledger.js";
+import { readBots, saveWebConfig } from "./config.js";
+import { HTTP_URL } from "./decide.js";
+import { noticeToLead } from "./commands.js";
+import { liveSnapshot, workerNotice } from "./notify-queue.js";
+import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
+import { SPEC, BOT_ID_RE, validate, exportMcp, exportOpenApi, relayBody, pendingRelay } from "../core/bot-contract.js";
 import { isObsoleteAsk, clip } from "../core/view.js";
 import { reworkRoundsOf, REWORK_LIMIT } from "../core/ratchet.js";
 
@@ -41,8 +46,26 @@ const answerBody = (a, approval) => (approval ? relayBody(a.decision, a.rev, a.n
 const answerBodies = (a) => (a.decision === "choose" ? [answerBody(a, false)] : a.decision === "dismiss" ? [answerBody(a, true), answerBody(a, false)] : [answerBody(a, true)]);
 const proposalBody = (author, a) => "Proposed by " + author + " for the Lead to review and dispatch.\n\n" + a.body.trim();
 
-export function makeEngine({ file, principal, now = () => Date.now() }) {
+export function makeEngine({ file, principal, now = () => Date.now(), env = process.env, exec = spawnExec }) {
   const author = "bot:" + principal.id, inScope = (repo) => principal.repos.includes(repo);
+  // What a bot wrote goes out on the single notification bus, so it moves at once. The write already stands: a notice that
+  // cannot be sent changes nothing in what the bot is told.
+  const tell = async (send) => {
+    if (env.LOOM_NO_NOTIFY === "1") return;
+    try { await send(liveSnapshot({ file, env, exec })); } catch {}
+  };
+  const toLead = (snap, target, kind, summary, text) => noticeToLead({ file, env, exec, snap, target, note: { kind, summary, text }, sender: null });
+  // An answered question reaches the worker that asked; with none live to take it, the repo's Lead.
+  const answered = (t, event) => tell(async (snap) => {
+    const summary = clip(event.body, 80), wt = t.terminal;
+    if (wt) {
+      const rt = makeRuntime(t.runtime ?? runtimeOf(wt), { env, exec }), live = await snap.live(rt.name);
+      const key = [wt, wt.replace(/^hc:/, "")].find((k) => live.has(k));
+      if (key !== undefined && !["offline", "error"].includes(live.get(key))
+        && (await rt.send(wt, workerNotice({ thread: t.thread, role: "bot", kind: event.kind, summary, eventId: event.id }))).ok) return;
+    }
+    await toLead(snap, t, "reply", summary, author + " answered (" + summary + ")");
+  });
   const load = async () => {
     const events = await readEvents(file), snaps = foldThreads(events), byId = new Map(snaps.map((t) => [t.thread, t])), of = new Map();
     for (const e of events) if (e.thread && byId.has(e.thread)) (of.get(e.thread) ?? of.set(e.thread, []).get(e.thread)).push(e);
@@ -102,6 +125,7 @@ export function makeEngine({ file, principal, now = () => Date.now() }) {
     },
     async answer(a) {
       const same = (e) => e.thread === a.card_id && answerBodies(a).includes(e.body);
+      let question = null;
       const w = await write(a.idempotency_key, same, (events, byId) => {
         const t = findCard(byId, a.card_id);
         if (t.retired) throw E("CARD_RETIRED", "card " + t.thread + " is " + (t.retired.successor ? "superseded by " + t.retired.successor : "withdrawn"), nextOf(t));
@@ -112,8 +136,11 @@ export function makeEngine({ file, principal, now = () => Date.now() }) {
         if (approval && a.decision === "dismiss" && !isObsoleteAsk(t)) throw E("DECISION_INVALID", "card " + t.thread + " still asks for approval: approve or reject it; dismiss is for an obsolete one", nextOf(t));
         if (!approval && (a.decision === "approve" || a.decision === "reject")) throw E("DECISION_INVALID", "a question takes choose (with a choice) or dismiss", nextOf(t));
         if (a.decision === "choose" && !opts.includes(a.choice.trim())) throw E("CHOICE_INVALID", "choice must be one of: " + opts.join(", "), nextOf(t));
+        if (!approval) question = t;
         return { kind: approval || a.decision === "choose" ? "reply" : "decision", thread: t.thread, repo: t.repo, body: answerBody(a, approval) };
       });
+      // An approval is only a ticket for the human to confirm: nobody is told of it.
+      if (!w.duplicate && question) await answered(question, w.event);
       const relay = w.event.body.startsWith("relay ");
       return { card_id: w.event.thread, duplicate: w.duplicate, receipt: w.event.id, state: relay ? "pending_human_confirm" : "answered",
         message: relay ? "Relayed. The human confirms it with one tap in the Loomr Inbox; nothing is approved, merged or closed before that." : "Answered. It is on the card for its worker and Lead.",
@@ -134,6 +161,8 @@ export function makeEngine({ file, principal, now = () => Date.now() }) {
         // G6: an intent with no tier, no owned paths and no parent: the Lead's to review; nothing runs before it dispatches.
         return { kind: "intent", thread: "t" + newEventId(now()).slice(1, 11), repo: a.repo, title: a.title.trim(), needs, body };
       });
+      const short = clip(a.title.trim(), 80);
+      if (!w.duplicate) await tell((snap) => toLead(snap, w.event, "reply", short, author + " proposed a goal to review (" + short + ")"));
       return { card_id: w.event.thread, duplicate: w.duplicate, state: "proposed", message: "Proposed. The repo's Lead reviews and dispatches it; nothing runs before that.",
         allowed_next: [{ verb: "card", args: { card_id: w.event.thread } }] };
     },
@@ -268,14 +297,14 @@ function stream(req, call, file, { tickMs, beatMs }) {
 
 // The /v1 handler cli/serve.js mounts. bots() reads the roster on every request, so a config edit needs no restart.
 export const STREAM_TICK_MS = 1000, STREAM_BEAT_MS = 15_000;
-export function botHandler({ file, bots, now = () => Date.now(), tickMs = STREAM_TICK_MS, beatMs = STREAM_BEAT_MS }) {
+export function botHandler({ file, bots, now = () => Date.now(), tickMs = STREAM_TICK_MS, beatMs = STREAM_BEAT_MS, env, exec }) {
   return async (req) => {
     const url = new URL(req.url), path = url.pathname.replace(/\/+$/, "") || "/", method = req.method;
     let roster;
     try { roster = bots(); } catch { roster = null; }
     const principal = roster && principalOf(req.headers.get("authorization"), roster);
     if (!principal) return refuse(E("SCOPE_DENIED", roster ? "send Authorization: Bearer <token> with a token this server's config knows" : "this server's bot roster cannot be read: tell the human to check the bots section of loomr's config"), { "www-authenticate": 'Bearer realm="loomr"' });
-    const call = makeEngine({ file, principal, now });
+    const call = makeEngine({ file, principal, now, env, exec });
     if (method === "GET" && path === "/v1") return send(200, { ...INDEX(), allowed_next: INDEX().allowed_next.map(linkOf) });
     if (method === "GET" && path === "/v1/openapi.json") return send(200, exportOpenApi());
     if (method === "GET" && path === "/v1/mcp") return send(200, exportMcp());
@@ -298,4 +327,36 @@ export function botHandler({ file, bots, now = () => Date.now(), tickMs = STREAM
     if (!r.ok) return send(r.status, { ...r, allowed_next: r.allowed_next.map(linkOf) });
     return send(SPEC.verbs[verb].write && !r.duplicate ? 201 : 200, { ...r, allowed_next: r.allowed_next.map(linkOf) });
   };
+}
+
+// --- loomr bot add|ls|revoke ---------------------------------------------------------------------------------------------
+// Issues and withdraws the bearer tokens principalOf reads. The config file keeps a token's sha256 only: the token itself is
+// in add's output, once. → {data (for --json), text}
+export const DEFAULT_BOT_HOST = "http://127.0.0.1:4200";
+export function botCommand({ args, repos, host, env }) {
+  const [sub, id, ...extra] = args;
+  if (!["add", "ls", "revoke"].includes(sub) || extra.length || (sub === "ls") !== (id === undefined)) usage("bot takes add <id> --repos <r1,r2> [--host <url>] | ls | revoke <id>");
+  if (sub !== "add" && (repos !== undefined || host !== undefined)) usage("--repos and --host go with bot add only");
+  const bots = readBots(env);
+  if (sub === "ls") {
+    const data = bots.map((b) => ({ id: b.id, repos: b.repos, token_sha256: b.token_sha256.slice(0, 12) }));
+    return { data: { ok: true, bots: data }, text: data.map((b) => b.id + "\t" + b.repos.join(",") + "\t" + b.token_sha256 + "\n").join("") || "no bots\n" };
+  }
+  const rest = bots.filter((b) => b.id !== id);
+  if (sub === "revoke") {
+    if (rest.length === bots.length) usage("no bot " + id);
+    saveWebConfig(env, { bots: rest });
+    return { data: { ok: true, id, revoked: true }, text: "revoked " + id + "\n" };
+  }
+  if (!new RegExp(BOT_ID_RE).test(id)) usage("bot id must match " + BOT_ID_RE);
+  if (rest.length !== bots.length) usage("bot " + id + " exists: loomr bot revoke " + id + " first");
+  const list = [...new Set((repos ?? "").split(",").map((r) => r.trim()).filter(Boolean))];
+  if (!list.length) usage("bot add needs --repos <r1,r2>");
+  const base = (host ?? DEFAULT_BOT_HOST).replace(/\/+$/, "");
+  if (!HTTP_URL.test(base)) usage("--host must be an http(s) URL, got " + JSON.stringify(host));
+  const token = "lmr_bot_" + randomBytes(24).toString("hex"), url = base + "/v1/mcp";
+  saveWebConfig(env, { bots: [...bots, { id, token_sha256: sha256(token), repos: list }] });
+  const mcpConfig = { mcpServers: { loomr: { type: "http", url, headers: { Authorization: "Bearer " + token } } } };
+  return { data: { ok: true, id, repos: list, token, url, mcp: mcpConfig },
+    text: "added " + id + " · repos " + list.join(",") + "\ntoken  " + token + "\n       shown this once: only its sha256 is saved\nMCP client config (remote HTTP):\n" + JSON.stringify(mcpConfig, null, 2) + "\n" };
 }

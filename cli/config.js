@@ -486,7 +486,7 @@ export function configSchema({ env, models = null } = {}) {
     bots: {
       shape: [{ id: BOT_ID_RE, token_sha256: TOKEN_SHA256.source, repos: [BOT_REPO_RE] }],
       rules: ["the external chat bots that may call loomr serve's /v1 contract with Authorization: Bearer <token>; the whole roster, [] removes them all",
-        "token_sha256: the sha256 of the bearer token, never the token itself; make one with: openssl rand -hex 32 | tee bot.token | tr -d '\\n' | shasum -a 256",
+        "token_sha256: the sha256 of the bearer token, never the token itself; loomr bot add <id> --repos <r1,r2> makes one, saves its sha256 and prints the token once",
         "repos: what the bot may read and act in; a bot relays approvals for the human to confirm in the Inbox, and proposes goals with no tier",
         "id: unique; its events are written as bot:<id>"],
       example: [{ id: "grok", token_sha256: "0".repeat(64), repos: ["app"] }],

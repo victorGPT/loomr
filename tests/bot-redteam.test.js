@@ -7,12 +7,15 @@ import { test, expect } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import { makeEngine, botHandler, revOf } from "../cli/bot.js";
 import { handler } from "../cli/serve.js";
+import { run } from "../cli/feed.js";
+import { setRole } from "../cli/guard.js";
 import { readEvents, foldThreads, withStatus, makeEvent, appendEvent } from "../cli/ledger.js";
 import { sandbox, dump, GROK, CARD, TOKEN, OTHER_TOKEN, sha256 } from "./bot-fixture.js";
 
 const fold = async (file) => new Map(foldThreads(await readEvents(file)).map((t) => [t.thread, t]));
 const botEvents = async (file) => (await readEvents(file)).filter((e) => e.role === "bot");
-const engine = (s, principal = GROK) => makeEngine({ file: s.file, principal });
+// Notices off: a test never reaches a real terminal. The notice test below injects its own runtime.
+const engine = (s, principal = GROK) => makeEngine({ file: s.file, principal, env: { LOOM_NO_NOTIFY: "1" } });
 const revNow = async (call, id) => (await call("card", { card_id: id })).card.ask.rev;
 // serve as the browser and the bot reach it: /v1 with a bearer token, /api as the page.
 function server(s) {
@@ -216,4 +219,66 @@ test("/v1 transport: index, openapi, MCP JSON-RPC, cursor paging and the event s
   expect(text).toMatch(new RegExp("id: c" + (Number(all.next_cursor.slice(1)) + 1) + "\nevent: event\ndata: .*Streamed"));
   const [, bad] = await req("GET", "/v1/events/stream?cursor=nope");
   expect(bad.error_code).toBe("INVALID_ARGS");
+});
+
+test("loomr bot add|ls|revoke: the file keeps the sha256 only; the token opens /v1 until it is revoked", async () => {
+  const s = sandbox(), env = { FEED_FILE: s.file, LOOMR_CONFIG: s.config, HOME: s.dir, PATH: "" }, { req } = server(s);
+  const loomr = async (...args) => JSON.parse((await run(["bot", ...args, "--json"], { env })).out);
+  const added = await loomr("add", "alma", "--repos", "loomr, roubao");
+  expect([added.repos, added.url, added.mcp.mcpServers.loomr]).toEqual([["loomr", "roubao"], "http://127.0.0.1:4200/v1/mcp",
+    { type: "http", url: "http://127.0.0.1:4200/v1/mcp", headers: { Authorization: "Bearer " + added.token } }]);
+  expect(added.token).toMatch(/^lmr_bot_[0-9a-f]{48}$/);
+  const saved = readFileSync(s.config, "utf8");
+  expect([saved.includes(added.token), saved.includes(sha256(added.token))]).toEqual([false, true]);
+  expect((await req("GET", "/v1/inbox", { token: added.token }))[0]).toBe(200);
+  const listed = (await loomr("ls")).bots;
+  expect(listed.find((b) => b.id === "alma")).toEqual({ id: "alma", repos: ["loomr", "roubao"], token_sha256: sha256(added.token).slice(0, 12) });
+  expect((await run(["bot", "ls"], { env })).out).not.toContain(added.token);
+  // The token is printed once: the text form of add says so, and --host names the base the client uses.
+  const text = (await run(["bot", "add", "far", "--repos", "app", "--host", "http://mac.tail.ts.net:4200/"], { env })).out;
+  expect(text).toContain('"url": "http://mac.tail.ts.net:4200/v1/mcp"');
+  expect(text).toMatch(/lmr_bot_[0-9a-f]{48}/);
+  const held = readFileSync(s.config, "utf8");
+  for (const args of [["add", "alma", "--repos", "app"], ["add", "Bad Id", "--repos", "app"], ["add", "x"], ["add", "x", "--repos", " , "], ["add", "x", "--repos", "a/b"],
+    ["add", "x", "--repos", "app", "--host", "mac:4200"], ["revoke", "nobody"], ["revoke"], ["ls", "extra"], ["rotate", "alma"]])
+    await expect(run(["bot", ...args], { env }), args.join(" ")).rejects.toMatchObject({ exit: 2 });
+  expect(readFileSync(s.config, "utf8")).toBe(held);
+  expect(await loomr("revoke", "alma")).toMatchObject({ ok: true, id: "alma", revoked: true });
+  expect((await req("GET", "/v1/inbox", { token: added.token }))[0]).toBe(403);
+});
+
+test("a bot's answer to a question and its proposal go out on the notification bus; an approval ticket and LOOM_NO_NOTIFY do not", async () => {
+  // app's guarded Lead is t99; t3k6 is the worker that asks on card F. live: the terminals hc lists.
+  const run1 = async (live, env = {}) => {
+    const s = sandbox(), sent = [];
+    setRole(s.file, "lead-app", true, { ts: new Date().toISOString(), terminal: "t99", repo: "app" });
+    const exec = async (cmd) => {
+      if (cmd[1] === "send") sent.push([cmd[2], cmd[3]]);
+      return { code: 0, stderr: "", stdout: cmd[1] === "send" ? "" : JSON.stringify({ terminals: live.map((address) => ({ address, state: "live", status: "idle", agent: "claude" })) }) };
+    };
+    const call = makeEngine({ file: s.file, principal: GROK, env: { HOME: s.dir, ...env }, exec });
+    return { call, sent, choose: async () => call("answer", { card_id: CARD.F, rev: await revNow(call, CARD.F), decision: "choose", choice: "gin", idempotency_key: "q1" }) };
+  };
+  const worker = await run1(["t99", "t3k6"]);
+  const receipt = (await worker.choose()).receipt;
+  expect(worker.sent.map((x) => x[0])).toEqual(["t3k6"]);
+  expect(worker.sent[0][1]).toContain(CARD.F + " bot reply (choice: gin) · loomr body " + receipt);
+  // No live worker: the repo's Lead hears of it.
+  const gone = await run1(["t99"]);
+  expect((await gone.choose()).ok).toBe(true);
+  expect(gone.sent.map((x) => x[0])).toEqual(["t99"]);
+  expect(gone.sent[0][1]).toContain("bot:grok answered (choice: gin)");
+  // A new proposal reaches the Lead once; a resend of it does not. An approval ticket tells nobody.
+  const lead = await run1(["t99", "t3k2"]);
+  await lead.call("answer", { card_id: CARD.B, rev: await revNow(lead.call, CARD.B), decision: "approve", idempotency_key: "n0" });
+  expect(lead.sent).toEqual([]);
+  const proposal = { repo: "app", title: "Add dark mode", body: "b", idempotency_key: "n1" };
+  const p = await lead.call("propose", proposal);
+  expect((await lead.call("propose", proposal)).duplicate).toBe(true);
+  expect(lead.sent.map((x) => x[0])).toEqual(["t99"]);
+  expect(lead.sent[0][1]).toContain(p.card_id + " bot:grok proposed a goal to review (Add dark mode)");
+  const quiet = await run1(["t99", "t3k6"], { LOOM_NO_NOTIFY: "1" });
+  expect((await quiet.choose()).ok).toBe(true);
+  await quiet.call("propose", proposal);
+  expect(quiet.sent).toEqual([]);
 });
