@@ -1087,3 +1087,75 @@ test("POST /api/config/handoff falls back to the repo's web Chat, and with no Le
   const [code, body] = await down.call({ repo: "alpha" });
   expect([code, body.ok, body.delivered, body.reason]).toEqual([200, true, null, expect.stringMatching(/^the send to Lead t5 failed: /)]);
 });
+
+test("POST /api/reply with one idempotency key logs one event however often it comes, even after the question it answered closed", async () => {
+  const { file, hc, post } = await setup();
+  const count = async () => (await readEvents(file)).length, before = await count();
+  hc.calls.length = 0;
+  const body = { thread: "B1", text: "A", idempotency_key: "k-12345678" };
+  const first = await post(body);
+  expect(first.status).toBe(200);
+  expect(await first.json()).toEqual({ ok: true, thread: "B1", sent: "t9" });
+  const again = await post(body);
+  expect(again.status).toBe(200);
+  expect(await again.json()).toEqual({ ok: true, thread: "B1", sent: null, duplicate: true });
+  expect(await count()).toBe(before + 1);
+  expect((await readEvents(file)).at(-1)).toMatchObject({ thread: "B1", kind: "reply", role: "human", body: "A", idempotency_key: "web:B1:k-12345678" });
+  expect(hc.calls.filter((c) => c[1] === "send").length).toBe(1);
+
+  // The header carries it too; the same key on another thread is another write.
+  const keyed = (k) => ({ "content-type": "application/json", "idempotency-key": k });
+  expect(await (await post({ thread: "L1", text: "note" }, keyed("k-12345678"))).json()).toEqual({ ok: true, thread: "L1", sent: null });
+  expect(await (await post({ thread: "L1", text: "note" }, keyed("k-12345678"))).json()).toEqual({ ok: true, thread: "L1", sent: null, duplicate: true });
+  expect(await count()).toBe(before + 2);
+
+  // Two at once (a double tap): the log's lock lets one through.
+  const twin = { thread: "L1", text: "twice", idempotency_key: "tap-87654321" };
+  const both = await Promise.all([post(twin), post(twin)].map(async (r) => (await r).json()));
+  expect(both.filter((j) => j.ok).length).toBe(2);
+  expect(both.filter((j) => j.duplicate).length).toBe(1);
+  expect(await count()).toBe(before + 3);
+
+  // A Dismiss is one write too.
+  await run(["reply", "B1", "--kind", "blocked", "--blocked-kind", "needs_input", "again?"], { env: { FEED_FILE: file, FEED_AUTHOR: "w1", FEED_TERMINAL: "t9" }, exec: hc.exec, stdin: () => "" });
+  const dismiss = { thread: "B1", dismiss: true, idempotency_key: "dismiss-0001" };
+  expect(await (await post(dismiss)).json()).toEqual({ ok: true, thread: "B1", dismissed: true, sent: null });
+  expect(await (await post(dismiss)).json()).toEqual({ ok: true, thread: "B1", dismissed: true, sent: null, duplicate: true });
+  expect(await count()).toBe(before + 5);
+
+  // A key that is not one, or two keys that disagree, write nothing.
+  for (const [b, h] of [[{ thread: "L1", text: "x", idempotency_key: "short" }], [{ thread: "L1", text: "x", idempotency_key: 7 }], [{ thread: "L1", text: "x", idempotency_key: "k-aaaaaaaa" }, keyed("k-bbbbbbbb")], [{ thread: "L1", text: "x" }, keyed("bad key!")]]) {
+    expect((await post(b, h)).status).toBe(400);
+  }
+  expect(await count()).toBe(before + 5);
+});
+
+test("the page's write() keeps one key across its retries: a reply whose answer a weak network lost is logged once", async () => {
+  const { write, writeKey } = await import("../web/src/data.js");
+  const { base, file } = await setup();
+  const before = (await readEvents(file)).length, real = globalThis.fetch, sent = [];
+  let calls = 0, drop = true;
+  globalThis.fetch = async (path, init) => {
+    calls++;
+    sent.push(init.headers["idempotency-key"]);
+    expect(JSON.parse(init.body).idempotency_key).toBeUndefined();
+    const r = await real(base + path, init);
+    if (drop) { drop = false; throw new TypeError("The network connection was lost."); }
+    return r;
+  };
+  try {
+    expect(await write("/api/reply", { thread: "L1", text: "weak" }, { backoffMs: 1 })).toEqual({ ok: true, thread: "L1", sent: null, duplicate: true });
+    expect(calls).toBe(2);
+    expect(sent[0]).toBe(sent[1]);
+    const events = await readEvents(file);
+    expect(events.length).toBe(before + 1);
+    expect(events.at(-1)).toMatchObject({ thread: "L1", body: "weak", idempotency_key: "web:L1:" + sent[0] });
+    // A refusal is an answer: no retry.
+    calls = 0;
+    await expect(write("/api/reply", { thread: "NOPE", text: "x" }, { backoffMs: 1 })).rejects.toThrow("unknown or retired thread");
+    expect(calls).toBe(1);
+  } finally { globalThis.fetch = real; }
+  const k = writeKey();
+  expect(k).toMatch(/^[0-9a-z]{26}$/);
+  expect(writeKey()).not.toBe(k);
+});

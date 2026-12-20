@@ -11,13 +11,29 @@ import { adoptMarks, blank, createHistory, fromServer, newId, promoteError, queu
 // often the ages on screen move.
 const POLL_MS = 3000, SAFETY_MS = 30_000, CLOCK_MS = 60_000;
 
-// keepalive: the request outlives the page (a save as the tab closes).
-export async function api(path, body, { keepalive = false } = {}) {
-  const r = await fetch(path, body === undefined ? undefined : { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), keepalive });
+// keepalive: the request outlives the page (a save as the tab closes). headers: more request headers for a POST.
+export async function api(path, body, { keepalive = false, headers = {} } = {}) {
+  const r = await fetch(path, body === undefined ? undefined : { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body), keepalive });
   const j = await r.json().catch(() => ({ ok: false, error: "HTTP " + r.status }));
   // step: which step failed; kind: why a send was refused (runtime.js SEND_NOTE); sent: the terminal the text reached even so.
   if (!r.ok || j.ok === false) throw Object.assign(new Error(j.error || "HTTP " + r.status), { step: j.step, kind: j.kind ?? null, sent: j.sent ?? null, stale: j.stale === true });
   return j;
+}
+
+// A key for one user action that writes the log: random, 26 base-32 characters. crypto.getRandomValues, unlike
+// randomUUID, also works on a plain-http tailnet page.
+export const writeKey = (fill = (a) => crypto.getRandomValues(a)) => Array.from(fill(new Uint8Array(26)), (b) => "0123456789abcdefghjkmnpqrstvwxyz"[b & 31]).join("");
+// A write to the log (POST /api/reply): one idempotency key per user action, in the Idempotency-Key header, sent again by every retry. A request that got no
+// answer (a phone's network dropped it) is retried; serve logs an action once however often its key arrives.
+export const WRITE_TRIES = 3, WRITE_BACKOFF_MS = 600;
+export async function write(path, body, { key = writeKey(), tries = WRITE_TRIES, backoffMs = WRITE_BACKOFF_MS } = {}) {
+  for (let n = 1; ; n++) {
+    try { return await api(path, body, { headers: { "idempotency-key": key } }); }
+    catch (err) {
+      if (!(err instanceof TypeError) || n >= tries) throw err;
+      await new Promise((r) => setTimeout(r, backoffMs * n));
+    }
+  }
 }
 
 // The version of the question a card shows, sent with its answer or its Dismiss: serve refuses either (409 stale) once the

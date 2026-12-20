@@ -153,19 +153,26 @@ export const openTarget = (url, home) => { const u = String(url ?? ""); return h
 
 export const streamOf = (threads) => threads.filter((t) => !t.retired).sort((a, b) => (a.updated < b.updated ? 1 : a.updated > b.updated ? -1 : 0)).slice(0, STREAM_LIMIT);
 
-const parsed = (r) => { if (r.code !== 0) throw new Error(firstLine(r.stderr || r.stdout) || "feed exit " + r.code); return JSON.parse(r.stdout); };
-export async function loadFeed(feed, cache = new Map(), extra = []) {
-  const threads = parsed(await feed(["ls", "--json"]));
+// The threads a panel draws events for: the stream, then each extra (an expanded card) the stream left out. `loomr view` reads these.
+export function viewedThreads(threads, extra = []) {
   const want = streamOf(threads);
   if (extra.length) {
     const seen = new Set(want.map((t) => t.thread)), need = new Set(extra);
     for (const t of threads) if (!t.retired && need.has(t.thread) && !seen.has(t.thread)) want.push(t);
   }
-  const entries = await Promise.all(want.map(async (t) => {
-    const stamp = t.updated + "|" + t.events, hit = cache.get(t.thread);
-    return hit?.stamp === stamp ? [t.thread, hit] : [t.thread, { stamp, events: parsed(await feed(["show", t.thread, "--json"])).events }];
-  }));
-  return { threads, events: new Map(entries) };
+  return want;
+}
+const parsed = (r) => { if (r.code !== 0) throw new Error(firstLine(r.stderr || r.stdout) || "feed exit " + r.code); return JSON.parse(r.stdout); };
+// One feed process a refresh, whatever the number of threads. A thread whose update stamp did not move keeps its cached
+// entry, the same object, so what renders from it is not redone.
+export async function loadFeed(feed, cache = new Map(), extra = []) {
+  const view = parsed(await feed(["view", "--json", ...(extra.length ? ["--threads", extra.join(",")] : [])]));
+  const byId = new Map(view.threads.map((t) => [t.thread, t]));
+  const entries = Object.entries(view.events).map(([id, events]) => {
+    const t = byId.get(id), stamp = t.updated + "|" + t.events, hit = cache.get(id);
+    return [id, hit?.stamp === stamp ? hit : { stamp, events }];
+  });
+  return { threads: view.threads, events: new Map(entries) };
 }
 
 const MD_HINT = /[`~#>\-*+[_]/;

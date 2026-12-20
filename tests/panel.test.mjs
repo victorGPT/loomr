@@ -5,7 +5,7 @@ import { cpSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  loadFeed, pendingOf, streamOf, streamCards, taskStatus, eventBodyText, evidenceUrl, isNoiseEvent, latestEventOf, historySlice, HISTORY_PAGE, HISTORY_STEP,
+  loadFeed, viewedThreads, pendingOf, streamOf, streamCards, taskStatus, eventBodyText, evidenceUrl, isNoiseEvent, latestEventOf, historySlice, HISTORY_PAGE, HISTORY_STEP,
   deliverableGroups, GROUP_ROWS, FRESH_WINDOW_MS, freshCount, STATES, threadState, isWorking, isVerified, SNOOZE_1D_MS, SNOOZE_3D_MS, QUOTE_SHARED_KEY,
   snoozeFile, parseSnooze, pruneSnooze, setSnoozeEntry, nextSnoozeExpiry, snoozeLeft, quoteTextFor, sliceGroup,
   plain, calmText, summaryOf, fullPostText, SUMMARY_CHARS, postsOf, handleOf, postByline, evidenceLine, foldHint, matches, replyArgs, deliverReply, focusCommand,
@@ -19,6 +19,7 @@ import { SKINS, inkOf, nativeTheme } from "../mods/spec01-kit/skins.js";
 import { fake, reset } from "./loomr/stub/herdr.mjs";
 import { byId, textOf } from "./loomr/stub/ui.mjs";
 import { fakeCx } from "./loomr/fake-cx.mjs";
+import { run } from "../cli/main.js";
 
 // A fold snapshot: status VERIFIED always comes with verified true, so the helper sets it unless a test says otherwise.
 const snap = (thread, status, extra = {}) => ({ thread, status, repo: "r", title: thread + " title", updated: "2026-12-07T00:00:00Z", events: 1, terminal: null, needs: [], needs_open: [], verified: String(status).startsWith("VERIFIED"), ...extra });
@@ -105,21 +106,60 @@ test("a reply the feed refuses says so, at the reply step, and nothing else was 
   assert.deepEqual(calls, ["reply"]);
 });
 
-test("loadFeed re-reads a thread only when its update stamp changed", async () => {
+test("loadFeed is one view call a refresh, and keeps a thread's cached entry while its update stamp holds", async () => {
   const calls = [];
   let threads = [snap("a", "OPEN"), snap("b", "OPEN")];
   const feed = async (args) => {
     calls.push(args.join(" "));
-    if (args[0] === "ls") return { code: 0, stdout: JSON.stringify(threads), stderr: "" };
-    return { code: 0, stdout: JSON.stringify({ thread: {}, events: [ev(args[1] + calls.length, "worker", "progress")], cursor: "x" }), stderr: "" };
+    return { code: 0, stdout: JSON.stringify({ threads, events: Object.fromEntries(threads.map((t) => [t.thread, [ev(t.thread + calls.length, "worker", "progress")]])) }), stderr: "" };
   };
   const first = await loadFeed(feed);
   threads = [snap("a", "OPEN"), snap("b", "OPEN", { events: 2 })];
   calls.length = 0;
-  const second = await loadFeed(feed, first.events);
-  assert.deepEqual(calls, ["ls --json", "show b --json"]);
+  const second = await loadFeed(feed, first.events, ["x", "y"]);
+  assert.deepEqual(calls, ["view --json --threads x,y"]);
   assert.equal(second.events.get("a"), first.events.get("a"));
+  assert.notEqual(second.events.get("b"), first.events.get("b"));
+  assert.equal(second.events.get("b").stamp, "2026-12-07T00:00:00Z|2");
   await assert.rejects(loadFeed(async () => ({ code: 2, stdout: "", stderr: "feed: boom\n" })), /feed: boom/);
+});
+
+// The cold refresh that cost 1 + N feed processes (ls, then a show per streamed or expanded thread) is one view now.
+test("against the real feed CLI, loadFeed reads 20 pending threads and the expanded ones in one feed process, as ls plus a show each did", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec01-view-"));
+  const env = { FEED_FILE: join(dir, "feed.jsonl"), FEED_LIVE: "", FEED_AUTHOR: "test", FEED_TERMINAL: "", LOOM_NO_NOTIFY: "1" };
+  // One second a command, so no two posts tie and T0, T2 rank past the stream.
+  let clock = Date.now() - 3600e3;
+  const feed = async (args) => {
+    try { const r = await run(args, { env, stdin: () => "", now: (clock += 1000) }); return { code: r.code, stdout: r.out, stderr: "" }; }
+    catch (e) { return { code: e.exit ?? 2, stdout: "", stderr: e.message }; }
+  };
+  let calls = 0;
+  const counted = (args) => { calls++; return feed(args); };
+  try {
+    for (let i = 0; i < 46; i++) assert.equal((await feed(["post", "--repo", "r", "--title", "T" + i, "--thread", "T" + i])).code, 0);
+    for (let i = 26; i < 46; i++) assert.equal((await feed(["reply", "T" + i, "--kind", "blocked", "--blocked-kind", "needs_input", "q" + i])).code, 0);
+    assert.equal((await feed(["withdraw", "T1"])).code, 0);
+    const expanded = ["T0", "T2", "T1", "NOPE"];
+    const got = await loadFeed(counted, new Map(), expanded);
+    assert.equal(calls, 1);
+    // What the N+1 load read: ls, then one show for each streamed thread and each expanded one the stream left out.
+    const ls = JSON.parse((await feed(["ls", "--json"])).stdout), want = streamOf(ls), seen = new Set(want.map((t) => t.thread));
+    for (const t of ls) if (!t.retired && expanded.includes(t.thread) && !seen.has(t.thread)) want.push(t);
+    const shows = [];
+    for (const t of want) shows.push([t.thread, JSON.parse((await feed(["show", t.thread, "--json"])).stdout).events]);
+    assert.deepEqual(got.threads, ls);
+    assert.deepEqual([...got.events].map(([id, e]) => [id, e.events]), shows);
+    assert.equal(pendingOf(got.threads).length, 20);
+    assert.deepEqual(["T0", "T2", "T1", "NOPE"].map((id) => got.events.has(id)), [true, true, false, false]);
+    assert.equal(got.events.size, 42);
+    calls = 0;
+    const warm = await loadFeed(counted, got.events, expanded);
+    assert.equal(calls, 1);
+    for (const [id, e] of warm.events) assert.equal(e, got.events.get(id));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });
 
 test("badge click focuses the pane showing the terminal, else the agent, else peeks", () => {
@@ -708,14 +748,12 @@ test("historySlice batches expanded timeline to newest 10 first with 更早 pagi
   assert.equal(all.rest, 0);
   assert.deepEqual(historySlice([]), { items: [], rest: 0, total: 0 });
 
-  // loadFeed with extra fetches an expanded thread even when it ranks past STREAM_LIMIT (40).
+  // The panel's view keeps an expanded thread even when it ranks past STREAM_LIMIT (40).
   const many = Array.from({ length: 45 }, (_, i) => snap("T" + i, "OPEN", { updated: `2026-12-07T00:${String(i).padStart(2, "0")}:00Z` }));
-  const feed = async (args) => args[0] === "ls"
-    ? { code: 0, stdout: JSON.stringify(many), stderr: "" }
-    : { code: 0, stdout: JSON.stringify({ thread: {}, events: [ev(args[1] + "-e", "worker", "progress")], cursor: "x" }), stderr: "" };
-  const loaded = await loadFeed(feed, new Map(), ["T0"]);
-  assert.equal(loaded.events.has("T0"), true, "oldest thread T0 loaded because it is expanded");
-  assert.equal(loaded.events.size, 41);
+  const viewed = viewedThreads(many, ["T0"]).map((t) => t.thread);
+  assert.equal(viewed.includes("T0"), true, "oldest thread T0 viewed because it is expanded");
+  assert.equal(viewed.length, 41);
+  assert.deepEqual(viewedThreads(many).map((t) => t.thread), streamOf(many).map((t) => t.thread));
 });
 
 test("deliverableGroups: Inbox, Snoozed and one group per state; Unverified and Verified newest activity first; search reaches every group", () => {

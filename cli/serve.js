@@ -86,6 +86,18 @@ const hasRex = (ix) => liveCandidates(ix.snapshots).some((t) => t.runtime === "r
 // that moved last; `verified_total` counts them all and GET /api/threads pages through the rest. `held`: terminals still live,
 // whose settled threads stay in too, for the rail and the WorkerView show them. No event and no liveness is in it.
 export const VERIFIED_WINDOW = 20;
+// A write's idempotency key: the JSON body's idempotency_key or the Idempotency-Key header (both: they agree). The log keeps it
+// scoped to the thread, so a key a client reuses elsewhere never swallows another thread's write. {key: null}: none was sent.
+const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9_.:-]{8,128}$/;
+export function idempotencyKey(req, input, thread) {
+  const header = req.headers.get("idempotency-key"), body = input?.idempotency_key;
+  if (body !== undefined && body !== null && typeof body !== "string") return { error: "idempotency_key is a string when set" };
+  if (header !== null && body != null && header !== body) return { error: "the Idempotency-Key header and idempotency_key differ" };
+  const key = body ?? header;
+  if (key === null || key === undefined) return { key: null };
+  if (!IDEMPOTENCY_KEY_RE.test(key)) return { error: "an idempotency key is 8-128 of A-Z a-z 0-9 _ . : -" };
+  return { key: "web:" + thread + ":" + key };
+}
 // The body of the human decision a Dismiss writes (POST /api/reply {dismiss: true}).
 export const DISMISS_TEXT = "dismissed: obsolete";
 export async function state(file, { repo = null, held = new Set() } = {}) {
@@ -683,29 +695,35 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
         if (dismiss !== undefined && dismiss !== true) return bad(400, "dismiss is true when set");
         if (dismiss && input.text !== undefined) return bad(400, "dismiss takes no text");
         if (!thread || (!dismiss && !text)) return bad(400, "reply needs JSON {thread, text} or {thread, dismiss: true} with non-empty strings");
+        const idem = idempotencyKey(req, input, thread); if (idem.error) return bad(400, idem.error);
         // The version of the question the page showed: an answer to an older one, from a stale tab or a late click, approves nothing.
         const pin = {};
         for (const k of ["expected_event_id", "expected_head"]) if (input[k] != null) { if (!str(input, k)) return bad(400, k + " is a non-empty string when set"); pin[k] = input[k]; }
-        const snapshots = foldThreads(await readEvents(file)), t = snapshots.find((x) => x.thread === thread && !x.retired);
+        const events = await readEvents(file);
+        // A retry of a write that landed (its answer lost on the way back) changes nothing and says so, before any check
+        // that the write itself may have made false (the question it answered is closed now).
+        if (idem.key && events.some((e) => e.idempotency_key === idem.key)) return json({ ok: true, thread, ...(dismiss ? { dismissed: true } : {}), sent: null, duplicate: true });
+        const snapshots = foldThreads(events), t = snapshots.find((x) => x.thread === thread && !x.retired);
         if (!t) return bad(404, "unknown or retired thread: " + thread);
         const stale = staleApproval(t, pin.expected_event_id, pin.expected_head) || (dismiss && !t.blocked_kind ? "dismiss: " + thread + " asks nothing now" : null);
         if (stale) return json({ ok: false, stale: true, error: stale }, 409);
         // One bus with the CLI: the answer goes into the log, and `loomr reply` alone tells whoever can act on it (the live
         // worker, as one notice naming the event; else the repo's Lead). `sent` names the worker terminal it reached, or null.
         // The writer is the human in the browser, not the terminal serve was started from.
-        const human = { ...env, FEED_TERMINAL: "", HC_TERMINAL_ID: "", REX_BLOCK: "" };
+        const human = { ...env, FEED_TERMINAL: "", HC_TERMINAL_ID: "", REX_BLOCK: "" }, keyArgs = idem.key ? ["--idempotency-key", idem.key] : [];
         if (dismiss) {
-          try { await run(["reply", t.thread, "--kind", "decision", "--role", "human", "-"], { env: { ...human, LOOM_NO_NOTIFY: "1" }, exec, stdin: () => DISMISS_TEXT }); }
+          let dup = false;
+          try { dup = (await run(["reply", t.thread, "--kind", "decision", "--role", "human", ...keyArgs, "-"], { env: { ...human, LOOM_NO_NOTIFY: "1" }, exec, stdin: () => DISMISS_TEXT })).duplicate === true; }
           catch (e) { return json({ ok: false, step: "dismiss", error: String(e?.message ?? e) }, 500); }
           states.poke();
-          return json({ ok: true, thread, dismissed: true, sent: null });
+          return json({ ok: true, thread, dismissed: true, sent: null, ...(dup ? { duplicate: true } : {}) });
         }
         const pinArgs = [...(pin.expected_event_id ? ["--for-event", pin.expected_event_id] : []), ...(pin.expected_head ? ["--for-head", pin.expected_head] : [])];
-        let sent = null;
-        try { sent = (await run(["reply", t.thread, "--kind", "reply", "--role", "human", ...pinArgs, "-"], { env: human, exec, stdin: () => text })).delivered ?? null; }
+        let sent = null, dup = false;
+        try { const r = await run(["reply", t.thread, "--kind", "reply", "--role", "human", ...pinArgs, ...keyArgs, "-"], { env: human, exec, stdin: () => text }); sent = r.delivered ?? null; dup = r.duplicate === true; }
         catch (e) { return json({ ok: false, step: "reply", ...(e?.stale ? { stale: true } : {}), error: String(e?.message ?? e) }, e?.stale ? 409 : 500); }
         states.poke();
-        return json({ ok: true, thread, sent });
+        return json({ ok: true, thread, sent, ...(dup ? { duplicate: true } : {}) });
       }
       return bad(404, "not found");
     } catch (e) { return bad(500, String(e?.message ?? e)); }

@@ -3,7 +3,7 @@ import { dirname } from "node:path";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 import { armWatchdog, classifyInterrupt, deliverToLead, enqueueNotification, holds, liveSnapshot, serveAlive, workerNotice } from "./notify-queue.js";
 import { isOrchestrator } from "./registry.js";
-import { clip, oneLine, isLive } from "../mods/spec01-panel/panel.js";
+import { clip, oneLine, isLive, viewedThreads } from "../mods/spec01-panel/panel.js";
 import { evaluateRatchet, reworkRoundsOf, breakerRefusal, REWORK_LIMIT, RETHINK_MIN, WINDOW_DAYS } from "./ratchet.js";
 import { LEAD_ROLE, storedRole, shownRole, AUTO_TIERS, RETIRE_KINDS, IDLE_MS, DEFAULT_FILE, refusesApproval, Exit, newEventId, makeEvent, readEvents, sha256, preview, externalize, fullBody, appendEvent, shortHead, sameHead, expansions, foldThreads, threadStatus, withStatus, parseDuration, pruneCandidates, liveCandidates, sortThreads, FILTERS, selectThreads, relTime, fmtElapsed, repoOfCwd, staleApproval } from "./ledger.js";
 import { decisionOf } from "./config.js";
@@ -130,6 +130,7 @@ export const USAGE = [
   "loomr ls [--repo <r>] [--filter current|open|ready|stale|blocked|live|all] [--ready|--stale|--all] [--json]",
   "loomr show <thread> [--since <id>] [--full] [--json] | body <event_id> | search <query> [--repo <r>] [--limit N] [--all] [--json]",
   "loomr brief [--repo <r>] [--json]",
+  "loomr view [--repo <r>] [--filter ...|--ready|--stale|--all] [--threads <a,b>] [--json]   one read for a whole panel: {threads, events}. threads is what ls prints for the same flags; events maps each thread the panel streams (the newest non-retired ones) and each one --threads names to the events show prints for it",
   "loomr lead [--dir <path>] [--agent agy|claude|codex|pi] [--model <m>] [--repo <r>] [--print-cmd] [--force] [--name <label>] [--effort <e>] [--resume [<session-id>]]   start the repo's lead here (agent and model: see loomr config; --name: what the web and Herdr call it, at most 32 characters): L0 brief warm-start, guard on; claude, agy and pi also deny file edits, codex by its hook; refused while the repo has another live lead, unless --force. --resume: continue the agent's most recent session, or that one, with no new brief or prompt",
   "loomr lead rename <terminal> --name <label>   name a live lead, --name \"\" for its default again",
   "loomr config [--json] | config --schema [--json] | config apply [--file <path>] [--json] | config set lead.agent|lead.model|lead.effort|worker.agent|worker.model|worker.effort|decision.provider|decision.light_model|decision.heavy_model <value>   show which agent and model the lead and the workers get and where each comes from, or save one (\"\" clears it). Order: --agent/--model, env, config file, first agent CLI on PATH (lead: agy, claude, codex, pi; worker: claude, codex, agy, pi); another vendor's model is refused, except on pi. Optional decision model (off by default, needs its API key): with both tiers set, post|dispatch --launch without --model asks it light or heavy and takes that tier's model; any failure keeps the usual model. --schema: every section, field and rule the file takes, with live models, an example and the current values, written from the checks themselves. apply: a JSON object on stdin (or --file) with any of lead, worker, workers, auto, decision, each section whole; all of it holds or nothing is written (exit 2 names the refusal)",
@@ -149,7 +150,7 @@ export const USAGE = [
 ].join("\n");
 
 const FLAGS = new Set(["json", "force", "help", "full", "all", "launch", "dry-run", "retire", "ready", "stale", "raw", "print-cmd", "queue", "auto", "schema"]);
-const VALUES = new Set(["repo", "filter", "since", "title", "thread", "parent", "needs", "role", "idempotency-key", "body", "worker", "terminal", "accept", "runtime", "kind", "blocked-kind", "cmd", "exit", "head", "summary", "file", "by", "repo-dir", "agent", "model", "limit", "option", "recommend", "dead-end", "session", "settings", "host", "port", "url", "older-than", "cwd", "dir", "name", "files", "tier", "owns", "reason", "for-event", "for-head", "effort", "rethink"]);
+const VALUES = new Set(["repo", "filter", "since", "title", "thread", "parent", "needs", "role", "idempotency-key", "body", "worker", "terminal", "accept", "runtime", "kind", "blocked-kind", "cmd", "exit", "head", "summary", "file", "by", "repo-dir", "agent", "model", "limit", "option", "recommend", "dead-end", "session", "settings", "host", "port", "url", "older-than", "cwd", "dir", "name", "files", "threads", "tier", "owns", "reason", "for-event", "for-head", "effort", "rethink"]);
 export function parseArgv(args) {
   const values = {}, positionals = [];
   for (let i = 0; i < args.length; i++) {
@@ -496,10 +497,19 @@ export async function run(argv, deps = {}) {
     const byId = new Map(snapshots.map((t) => [t.thread, t])), ranked = hits.map((h) => ({ ...byId.get(h.id), score: h.score }));
     return emit(ranked, ranked.length ? ranked.map((t) => formatLsLine(t, now)).join("\n") + "\n" : `no hits for "${query}" in ${pool.length} threads (--all includes retired)\n`);
   }
+  const lsFilter = () => (v.all ? "all" : v.ready ? "ready" : v.stale ? "stale" : v.filter ?? "current");
   if (command === "ls") {
-    const { snapshots } = await load(), repo = v.repo ?? null, filter = v.all ? "all" : v.ready ? "ready" : v.stale ? "stale" : v.filter ?? "current";
-    const shown = selectThreads(snapshots, { filter, repo }), set = new Set(shown);
+    const { snapshots } = await load(), repo = v.repo ?? null;
+    const shown = selectThreads(snapshots, { filter: lsFilter(), repo }), set = new Set(shown);
     return emit(shown, formatLs(shown, now, snapshots.filter((t) => (!repo || t.repo === repo) && t.retired && !set.has(t)).length));
+  }
+  // ls and the show of every thread a panel draws, from one read of the log and one look at the live terminals.
+  if (command === "view") {
+    if (positionals.length) usage("view takes no positional arguments: --threads <a,b> names threads");
+    const { events, snapshots } = await load(), threads = selectThreads(snapshots, { filter: lsFilter(), repo: v.repo ?? null });
+    const named = (v.threads ?? "").split(",").map((t) => t.trim()).filter(Boolean), own = new Map(viewedThreads(threads, named).map((t) => [t.thread, []]));
+    for (const e of events) own.get(e.thread)?.push(e);
+    return emit({ threads, events: Object.fromEntries(own) }, formatLs(threads, now, 0) + `events of ${own.size} threads: --json prints them\n`);
   }
   if (command === "show") {
     if (!positionals[0]) usage("show needs <thread>");

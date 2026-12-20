@@ -5,7 +5,7 @@ import { Drawer, ScrollArea, Select, Skeleton, TabsList, TabsTrigger, cn } from 
 import { Chat } from "./chat.jsx";
 import { Deliverables, Pending, TerminalSheet, livePending } from "./work.jsx";
 import { REPO_RE, Sidebar, WorkerView } from "./herd.jsx";
-import { api, copyText, questionPin, createChat, createFeed, createMedia, createOrch, createOrchs, createOutline, createSnooze, createTheme, createThreadEvents, createThreadRows } from "./data.js";
+import { api, write, copyText, questionPin, createChat, createFeed, createMedia, createOrch, createOrchs, createOutline, createSnooze, createTheme, createThreadEvents, createThreadRows } from "./data.js";
 import { OUTLINE_KEYS, Outline } from "./outline.jsx";
 import { leadsOf, readSide, writeSide } from "./rail.js";
 import { createTree } from "./tree.js";
@@ -142,11 +142,11 @@ export default function App() {
   const failed = (to, err) => "Failed " + (err.step || "http") + " → " + to + " · " + err.message;
   // The text reached the terminal but the log write failed (err.sent): delivered, so no resend that would give it twice.
   const unlogged = (err) => "Delivered → " + err.sent + " · not logged: " + err.message;
-  async function deliver(to, path, body, done) {
+  async function deliver(to, post, body, done) {
     body.text = String(body.text ?? "").trim();
     if (!body.text || held(to)) return false;
     hold(to, true); notify(true, "Sending → " + to);
-    try { notify(true, done(await api(path, body))); delete drafts[to]; return true; }
+    try { notify(true, done(await post(body))); delete drafts[to]; return true; }
     catch (err) {
       if (err.sent) { notify(false, unlogged(err)); delete drafts[to]; return true; }
       notify(false, failed(to, err)); return false;
@@ -187,7 +187,7 @@ export default function App() {
       try { const j = await api("/api/body?id=" + encodeURIComponent(id)); setBodies((b) => Object.fromEntries([...Object.entries(b), [id, j.body]].slice(-BODIES_KEPT))); }
       catch (err) { notify(false, "Expand failed " + id + " · " + err.message); }
     },
-    send: (thread, text) => deliver(thread, "/api/reply", { thread, text }, replied(thread)),
+    send: (thread, text) => deliver(thread, (b) => write("/api/reply", b), { thread, text }, replied(thread)),
     // An Inbox answer (an option or a custom reply): the card leaves at once; a failed send brings it back with a toast. The
     // answer names the question it saw (its blocked event and head): if the thread asks something else by now, serve refuses it
     // (409 stale) and the reload shows the new question.
@@ -197,7 +197,7 @@ export default function App() {
       if (!text || held(thread)) return false;
       hold(thread, true);
       setAnswered((m) => new Map(m).set(thread, Date.now()));
-      try { notify(true, replied(thread)(await api("/api/reply", { thread, text, ...questionPin(t) }))); return true; }
+      try { notify(true, replied(thread)(await write("/api/reply", { thread, text, ...questionPin(t) }))); return true; }
       catch (err) {
         if (err.sent) { notify(false, unlogged(err)); return true; }
         setAnswered((m) => { const n = new Map(m); n.delete(thread); return n; });
@@ -213,7 +213,7 @@ export default function App() {
       hold(thread, true);
       setDismissErr(({ [thread]: _, ...rest }) => rest);
       setAnswered((m) => new Map(m).set(thread, Date.now()));
-      try { await api("/api/reply", { thread, dismiss: true, ...questionPin(t) }); notify(true, "Dismissed → " + clip(t.title ?? thread, 24)); return true; }
+      try { await write("/api/reply", { thread, dismiss: true, ...questionPin(t) }); notify(true, "Dismissed → " + clip(t.title ?? thread, 24)); return true; }
       catch (err) {
         setAnswered((m) => { const n = new Map(m); n.delete(thread); return n; });
         setDismissErr((m) => ({ ...m, [thread]: "Dismiss failed · " + (err.stale ? "the question changed, here is the new one" : err.message) }));
@@ -228,7 +228,7 @@ export default function App() {
         el?.focus?.({ preventScroll: true });
       }, 80);
     },
-    sendTerm: (id, text) => deliver(id, "/api/terminal/send", { id, text }, () => "Delivered → " + id),
+    sendTerm: (id, text) => deliver(id, (b) => api("/api/terminal/send", b), { id, text }, () => "Delivered → " + id),
     copy: (text) => copyText(text).then(() => notify(true, "Copied " + text), (err) => notify(false, "Copy failed · " + err.message)),
   };
 

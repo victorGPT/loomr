@@ -1940,3 +1940,27 @@ test("brief sums up verified threads whose rework breaker tripped, newest first,
   const many = await readEvents(file);
   expect(briefView(many, foldThreads(many), { now: Date.now() }).ratchet.map((r) => r.thread)).toEqual(["M1", "M2", "M3", "M4", "M5"]);
 });
+
+test("view: the threads ls prints for the same flags, and the events show prints for each streamed or named thread", async () => {
+  const file = tempFile();
+  expect((await feed(file, ["post", "--repo", "a", "--title", "A", "--thread", "A1"])).code).toBe(0);
+  expect((await feed(file, ["post", "--repo", "b", "--title", "B", "--thread", "B1"])).code).toBe(0);
+  expect((await feed(file, ["reply", "B1", "--kind", "blocked", "--blocked-kind", "needs_input", "q?"])).code).toBe(0);
+  expect((await feed(file, ["post", "--repo", "a", "--title", "G", "--thread", "G1"])).code).toBe(0);
+  expect((await feed(file, ["withdraw", "G1"])).code).toBe(0);
+  const json = async (args) => JSON.parse((await feed(file, args, { live: "" })).out);
+  for (const flags of [[], ["--all"], ["--repo", "a"], ["--filter", "blocked"], ["--threads", "A1,G1,NOPE"], ["--all", "--threads", "G1"]]) {
+    const view = await json(["view", ...flags, "--json"]), lsFlags = flags.includes("--threads") ? flags.slice(0, flags.indexOf("--threads")) : flags;
+    expect(view.threads).toEqual(await json(["ls", ...lsFlags, "--json"]));
+    expect(Object.keys(view.events)).toEqual(panel.viewedThreads(view.threads).map((t) => t.thread));
+    for (const [id, events] of Object.entries(view.events)) expect(events).toEqual((await json(["show", id, "--json"])).events);
+  }
+  // --all lists the retired G1, but a retired thread has no events here: the panel never draws one.
+  const all = await json(["view", "--all", "--json"]);
+  expect(all.threads.map((t) => t.thread)).toContain("G1");
+  expect(Object.keys(all.events)).toEqual(["B1", "A1"]);
+  const text = await feed(file, ["view"], { live: "" });
+  expect(text.out).toEndWith("events of 2 threads: --json prints them\n");
+  expect(text.out).toContain("B1 BLOCKED:needs_input");
+  expect(await feed(file, ["view", "B1"])).toMatchObject({ code: 2, err: expect.stringContaining("--threads <a,b> names threads") });
+});
