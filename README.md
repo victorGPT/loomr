@@ -30,7 +30,7 @@ Built on [Herdr](https://herdr.dev) ([herdr-core / hc](https://github.com/herdrd
 
 - **Extreme Purity (Agent is fuel; pure code is the rail):** Agents write code and emit facts inside isolated worktrees or OS-sandboxed private clones; pure deterministic code owns the DAG, the reconciler, the verification kernel, the state machine, and the one ledger bus every message rides. A model can hallucinate, compact, or stall without denting the pipeline.
 - **Extreme Universality (4 frontier coding CLIs on equal footing):** Zero vendor lock-in. **Claude Code, Codex, Antigravity (`agy`), and Pi** plug into the exact same rail — single-engine `L0` sprints or cross-engine `L1` races with Cancel-on-Win, unified under one quiet cockpit.
-- **Extreme Lightweight (Pure code, zero bloat):** No Docker stack, no database, no Redis, no message broker, no sprawling framework glue. The entire OS-grade control plane is **~7,600 lines of pure JS (`cli/*.js`)** plus one append-only JSONL ledger, a native desktop/mobile cockpit, and zero-residue uninstall.
+- **Extreme Lightweight (Pure code, zero bloat):** No Docker stack, no database, no Redis, no message broker, no sprawling framework glue. The entire OS-grade control plane is **~9,200 lines of pure JS (`cli/*.js` + `core/*.js`)** plus one append-only JSONL ledger, a native desktop/mobile cockpit, and zero-residue uninstall.
 
 | Dimension | Sub-Agent Orchestrator | Super Agent | **Loomr (Pure-Code Control Plane)** |
 | --- | --- | --- | --- |
@@ -38,7 +38,7 @@ Built on [Herdr](https://herdr.dev) ([herdr-core / hc](https://github.com/herdrd
 | **Who certifies "Done"** | Agents self-report completion in prose or chat state | The same agent that wrote the code evaluates its own run | **Independent verification kernel (`cli/kernel.js`)** — 5 ordered deterministic gates + `HEAD`-bound cryptographic proof, re-judged on latest `main` before ship |
 | **Engine lock-in** | Coupled to one agent SDK or single-vendor harness | Single vendor CLI and model ecosystem | **Zero lock-in, 4-engine parity** — Claude Code, Codex, Antigravity (`agy`), and Pi on equal footing, with `L0` sprints and `L1` races + Cancel-on-Win |
 | **Crash / compaction resilience** | Context compaction or a dropped manager stalls the run | Session crash or compaction loses in-flight plan trajectory | **Stateless ledger folding** — kill the daemon, reboot, or compact any agent; the reconciler resumes from append-only `feed-v2.jsonl` with zero state loss |
-| **Footprint & human surface** | Heavy framework glue, brokers/DBs, noisy transcripts | Single terminal or chat window per task | **~7,600 LOC pure JS, zero DB/Docker/Redis** — native Herdr desktop mod + mobile/web cockpit, Quiet Lead Chat, and zero-residue uninstall |
+| **Footprint & human surface** | Heavy framework glue, brokers/DBs, noisy transcripts | Single terminal or chat window per task | **~9,200 LOC pure JS, zero DB/Docker/Redis** — native Herdr desktop mod + mobile/web cockpit, Quiet Lead Chat, and zero-residue uninstall |
 
 ---
 
@@ -88,9 +88,9 @@ Loomr splits autonomous software engineering along one electrifying seam: an **o
                       | candidate commit (E3)                 | proven (E2)
                       v                                       v
   +---------------------------------------+   +------------------------------+
-  |  MINIMAL TCB (cli/kernel.js, 243 LOC) |   |  SHIP, CACHE & MEMORY        |
+  |  MINIMAL TCB (cli/kernel.js, 237 LOC) |   |  SHIP, CACHE & MEMORY        |
   |  Reads main's .loomr/contract.json    |   |  Re-judge on latest main     |
-  |  1. 3-Tier Policy (10 critical files) |   |  1-shot bounce to live worker|
+  |  1. 3-Tier Policy (18 critical files) |   |  1-shot bounce to live worker|
   |  2. Fail-Closed OWNS boundaries       |   |  Merkle action cache         |
   |  3. Goodhart V2 + main's own tests    |   |  Serial contract.deliver     |
   |  4. 5D Health Manifold + Purity Seal  |   |  Circuit breaker & auto_hold |
@@ -128,19 +128,19 @@ Approve a multi-step plan and feel **Completion Gravity**: every autonomous goal
 
 Autonomous workers share no `.git` and never write the ledger. [`cli/confine.js`](cli/confine.js) runs each attempt in its own `--no-hardlinks` private clone under the OS kernel sandbox — `sandbox-exec` on macOS (about 5 ms of one-time startup), `bwrap` on Linux — with every write denied except its clone, its tmp dir, and its own outbox; secrets stay unreadable and the cockpit port stays closed. Replies leave as drafts in a **single-writer outbox**, and the reconciler posts them under the attempt's trusted identity, whatever a draft claims. A host without a sandbox fails closed (`LOOMR_NO_SANDBOX=1` opts out).
 
-[`cli/kernel.js`](cli/kernel.js) is a **243-line, zero-dependency** Trusted Computing Base reading strictly from git and declared scope — zero prose trust. Every candidate branch clears **five ordered gates** before signing a `proof`:
+[`cli/kernel.js`](cli/kernel.js) is a **237-line, zero-dependency** Trusted Computing Base reading strictly from git and declared scope — zero prose trust. Every candidate branch clears **five ordered gates** before signing a `proof`:
 
-1. **3-Tier Policy as Code ([`cli/policy.js`](cli/policy.js)):** Evaluated strictly against `main` before merge so no branch can downgrade its own tier. The **10-file critical TCB** is read from `.loomr/contract.json`:
+1. **3-Tier Policy as Code ([`cli/policy.js`](cli/policy.js) + [`core/policy.js`](core/policy.js)):** Evaluated strictly against `main` before merge so no branch can downgrade its own tier. The **18-file critical TCB** is read from `.loomr/contract.json`:
 
 | Tier | Matched Paths (in Loomr) | Gate |
 | --- | --- | --- |
 | **`docs`** | Root `*.md`, `docs/`, `preview.png` | Fast gate (`tests/public-surface.test.js`) |
 | **`standard`** | Everything else | Full `check` |
-| **`critical`** | `cli/guard.js`, `cli/policy.js`, `cli/kernel.js`, `cli/contract.js`, `cli/manifold.js`, `cli/cache.js`, `cli/confine.js`, `scripts/harness.sh`, `install.sh`, `.loomr/contract.json` | Full `check` + human sign-off (`--ack-critical`); **hard-refused for autonomous merge** |
+| **`critical`** | `cli/guard.js`, `cli/registry.js`, `cli/policy.js`, `core/policy.js`, `cli/kernel.js`, `cli/contract.js`, `core/contract.js`, `core/manifold.js`, `cli/cache.js`, `cli/confine.js`, `scripts/harness.sh`, `install.sh`, `tests/acyclic.test.js`, `tests/purity.test.js`, `tests/layers.test.js`, `tests/cache.test.js`, `tests/dst.test.js`, `.loomr/contract.json` | Full `check` + human sign-off (`--ack-critical`); **hard-refused for autonomous merge** |
 
 2. **Fail-Closed `OWNS` Boundaries:** Every modified path must stay within declared `OWNS`; missing or empty `OWNS` refuses every path on sight.
 3. **Goodhart V2 Test Invariants:** Strips comments and string literals across test diffs to reject skipped tests, empty stubs, tautology assertions, commented-out assertions, net test drops, unreplaced test deletions, and silent assertion erosion. Then it runs **`main`'s own version** of every changed test (and every suite using a changed helper) against the branch's code in a clean, confined overlay clone — a branch cannot disarm the tests that judge it.
-4. **5D Health Manifold & Static Purity Seal ([`cli/manifold.js`](cli/manifold.js) + [`tests/purity.test.js`](tests/purity.test.js)):** **57 lines. Zero imports. Zero I/O. ~0.1 µs.** Projects each branch onto three historical MAD axes (3.5-sigma statistical gate over files touched, log-scale line delta, and directories spanned) plus two baseline-free structural guards (untested production bulk and massive rewrites) — permanently sealed against I/O and impure globals by a recursive static import-closure purity proof.
+4. **5D Health Manifold & Static Purity Seal ([`core/manifold.js`](core/manifold.js) + [`tests/purity.test.js`](tests/purity.test.js)):** **57 lines. Zero imports. Zero I/O. ~0.1 µs.** Projects each branch onto three historical MAD axes (3.5-sigma statistical gate over files touched, log-scale line delta, and directories spanned) plus two baseline-free structural guards (untested production bulk and massive rewrites) — the whole `core/` kernel is sealed against I/O and impure globals by a recursive static import-closure purity proof, alongside static gates for zero import cycles ([`tests/acyclic.test.js`](tests/acyclic.test.js)), layering ([`tests/layers.test.js`](tests/layers.test.js)) and cache closures ([`tests/cache.test.js`](tests/cache.test.js)), plus a 2,000-round deterministic simulation of the autonomous loop ([`tests/dst.test.js`](tests/dst.test.js)).
 5. **Optional Monotonic Semantic Brake ([`cli/decide.js`](cli/decide.js)):** Off by default. When enabled, runs strictly last and strictly one-way — it can escalate or hold, never downgrade a tier or override a deterministic rejection.
 
 **Re-Judge Before Ship & Human-Only Approval:** A proof is one line in a log, and `main` moves. So every ship judges the branch again on top of `main` as it is now (rebase, kernel gates, contract check) and ships only a verdict that matches the proof. A fixable gate (policy, `OWNS`, Goodhart, manifold, check, rebase) bounces **once** to the still-live worker with the reason and the check's tail. Only a human reply settles an `awaiting_approval` card: a refusal (`"Not now"`, deny, reject) closes it approving nothing, and a goal that asked ships only the exact head the human approved.
@@ -154,7 +154,7 @@ Any repository plugs straight into Loomr through **4 declarative slots** in `.lo
 ```json
 {
   "version": 1,
-  "critical": ["cli/guard.js", "cli/policy.js", "cli/kernel.js", "cli/contract.js", "cli/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", ".loomr/contract.json"],
+  "critical": ["cli/guard.js", "cli/registry.js", "cli/policy.js", "core/policy.js", "cli/kernel.js", "cli/contract.js", "core/contract.js", "core/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", "tests/acyclic.test.js", "tests/purity.test.js", "tests/layers.test.js", "tests/cache.test.js", "tests/dst.test.js", ".loomr/contract.json"],
   "check": "./scripts/harness.sh check",
   "deliver": "./scripts/harness.sh ship --merge \"$LOOMR_BRANCH\" --retire",
   "probe": null
@@ -166,7 +166,7 @@ Any repository plugs straight into Loomr through **4 declarative slots** in `.lo
 
 ### 5. Quiet Cockpit & Agent-Native Config
 
-One pure state model ([`mods/spec01-panel/panel.js`](mods/spec01-panel/panel.js)) powers both the **native Herdr desktop mod** and the **mobile/web workbench** (`loomr serve`, reachable across devices over Tailscale with zero login ceremony — your tailnet is the boundary and foreign-`Origin` writes get `403`):
+One pure kernel, [`core/`](core) (thread and card rules in [`core/view.js`](core/view.js)), drives the CLI, the **native Herdr desktop mod** and the **mobile/web workbench** (`loomr serve`, reachable across devices over Tailscale with zero login ceremony — your tailnet is the boundary and foreign-`Origin` writes get `403`):
 
 - **Quiet Lead Chat & One-Tap Andon Inbox:** Routine worker chatter and quiet tool calls collapse into clean expandable summaries, and the Delta Digest folds into one muted line, so your 1:1 thread with the Lead stays pure signal. Real decisions and `L2` gates surface as crisp one-tap cards; a verified thread never asks again, and **Dismiss** closes an obsolete card for good, approving nothing and waking nobody.
 - **Clean Brakes, Thumb-Sized Terminal:** **Stop** halts a working Lead through `hc interrupt`, and a message a Stop dropped is sent again once. The **Terminal** sheet carries a touch keypad that drives TUI prompts from your phone through `hc keys`.

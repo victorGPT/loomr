@@ -1,5 +1,5 @@
-// The loomr entry. It is the one module that loads both the command router (cli/feed.js) and the server (cli/serve.js), which
-// calls back into the router: `serve` starts the server, every other command goes to the router.
+// The loomr entry and the only top-level dispatcher: `serve` starts the server (cli/serve.js), every other command goes to the
+// router (cli/feed.js). The two share cli/commands.js and never import each other.
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { run as route, parseArgv, USAGE } from "./feed.js";

@@ -30,7 +30,7 @@
 
 - **极致纯粹（Agent 是燃料，纯代码是铁轨）：** Agent 只在隔离的 worktree 或 OS 沙箱私有 clone 中写代码、交事实；整条流水线的 DAG、无状态调谐器、验证内核、状态机，以及承载每一条消息的唯一账本总线，全部焊死在纯确定性代码里。哪怕模型产生幻觉、压缩上下文或中途失速，流水线也毫发无损。
 - **极致通用（四大前沿编程 CLI 平起平坐）：** 零厂商绑定。**Claude Code、Codex、Antigravity（`agy`）与 Pi** 插在同一条轨道上——既能单引擎 `L0` 冲刺，也能跨引擎 `L1` 赛马并胜者即取消，统一收归一座安静的驾驶舱。
-- **极致轻量（纯代码，零冗余膨胀）：** 没有 Docker 全家桶，没有数据库，没有 Redis，没有消息队列，也没有十万行框架胶水。整座操作系统级控制面不过 **~7,600 行纯 JS（`cli/*.js`）** 加一份只追加 JSONL 账本，自带原生桌面/移动驾驶舱，并支持零残留一键卸载。
+- **极致轻量（纯代码，零冗余膨胀）：** 没有 Docker 全家桶，没有数据库，没有 Redis，没有消息队列，也没有十万行框架胶水。整座操作系统级控制面不过 **~9,200 行纯 JS（`cli/*.js` + `core/*.js`）** 加一份只追加 JSONL 账本，自带原生桌面/移动驾驶舱，并支持零残留一键卸载。
 
 | 对比维度 | Sub-Agent 编排器 | Super Agent | **Loomr（纯代码控制面）** |
 | --- | --- | --- | --- |
@@ -38,7 +38,7 @@
 | **谁来认证「Done」** | Agent 在对话或上下文中自行宣告完成 | 写代码的同一个 Agent 在环内自审输出 | **独立验证内核（`cli/kernel.js`）**——五道有序确定性门禁 + 绑定 `HEAD` 的密码学证明，ship 前在最新 `main` 上重判 |
 | **引擎锁定与协同** | 通常绑定单一框架 SDK 或单厂商运行时 | 绑定单一厂商 CLI 与模型生态 | **零绑定、四引擎平权**——Claude Code、Codex、Antigravity（`agy`）、Pi 共享同一铁轨，支持 `L0` 冲刺与 `L1` 赛马 + 胜者即取消 |
 | **崩溃与压缩韧性** | 上下文压缩或主控掉线易导致流程断档 | 会话重置或压缩会丢失进行中的推进轨迹 | **无状态账本折叠**——强杀进程、重启机器或任意 Agent 压缩上下文，调谐器从只追加 `feed-v2.jsonl` 无损续跑，零状态丢失 |
-| **体量与人类交互面** | 依赖框架胶水、数据库/队列与嘈杂的多路日志 | 单任务单终端或单聊天窗口 | **~7,600 行纯 JS，零数据库 / Docker / Redis**——原生 Herdr 桌面 mod + 移动/Web 驾驶舱，安静 Lead 对话，零残留卸载 |
+| **体量与人类交互面** | 依赖框架胶水、数据库/队列与嘈杂的多路日志 | 单任务单终端或单聊天窗口 | **~9,200 行纯 JS，零数据库 / Docker / Redis**——原生 Herdr 桌面 mod + 移动/Web 驾驶舱，安静 Lead 对话，零残留卸载 |
 
 ---
 
@@ -88,9 +88,9 @@ Loomr 沿着一道清澈到发亮的分界线重塑自主软件工程：**外环
                       | 候选提交 (E3)                         | 已证分支 (E2)
                       v                                       v
   +---------------------------------------+   +------------------------------+
-  | 最小可信计算基 (cli/kernel.js, 243行) |   | Ship、缓存与复利记忆         |
+  | 最小可信计算基 (cli/kernel.js, 237行) |   | Ship、缓存与复利记忆         |
   | 只读 main 上的 .loomr/contract.json   |   | 在最新 main 上重判           |
-  | 1. 三级策略 (10 个核心 TCB 文件)      |   | 一次性退回在线 worker        |
+  | 1. 三级策略 (18 个核心 TCB 文件)      |   | 一次性退回在线 worker        |
   | 2. 默认拒绝 OWNS 能力边界             |   | Merkle 动作缓存              |
   | 3. Goodhart V2 + main 自己的测试      |   | 串行 contract.deliver        |
   | 4. 5 维健康流形 + 静态纯度封印        |   | 熔断器与 auto_hold 队列      |
@@ -128,19 +128,19 @@ Loomr 沿着一道清澈到发亮的分界线重塑自主软件工程：**外环
 
 自主 worker 不共享任何 `.git`，也永远写不了账本。[`cli/confine.js`](cli/confine.js) 让每次尝试跑在自己的 `--no-hardlinks` 私有 clone 里，套上 OS 内核沙箱——macOS 用 `sandbox-exec`（一次性启动开销约 5 ms），Linux 用 `bwrap`——默认禁写，只放行它的 clone、tmp 目录与自己的 outbox；密钥不可读，驾驶舱端口不可达。回复以草稿形式落进**单写者 outbox**，由调谐器以该次尝试的可信身份代为入账，草稿自称是谁都没用。宿主机没有沙箱即失败关闭（`LOOMR_NO_SANDBOX=1` 可显式退出）。
 
-[`cli/kernel.js`](cli/kernel.js) 是一座 **243 行、零外部依赖**的最小可信计算基，只读 git 底层事实与线程声明边界，不看半句主观自述。每条候选分支在签出 `proof` 前，必须连闯**五道有序门禁**：
+[`cli/kernel.js`](cli/kernel.js) 是一座 **237 行、零外部依赖**的最小可信计算基，只读 git 底层事实与线程声明边界，不看半句主观自述。每条候选分支在签出 `proof` 前，必须连闯**五道有序门禁**：
 
-1. **三级代码即策略（[`cli/policy.js`](cli/policy.js)）：** 严格在合并*前*按 `main` 规则定档，分支永远无法给自己降档。**10 个核心 TCB 文件**从 `.loomr/contract.json` 读取：
+1. **三级代码即策略（[`cli/policy.js`](cli/policy.js) + [`core/policy.js`](core/policy.js)）：** 严格在合并*前*按 `main` 规则定档，分支永远无法给自己降档。**18 个核心 TCB 文件**从 `.loomr/contract.json` 读取：
 
 | 档位 | 命中路径（以 Loomr 自身为例） | 门禁 |
 | --- | --- | --- |
 | **`docs`** | 仅根目录 `*.md`、`docs/`、`preview.png` | 快速门禁（`tests/public-surface.test.js`） |
 | **`standard`** | 其他代码改动 | 完整 `check` |
-| **`critical`** | `cli/guard.js`、`cli/policy.js`、`cli/kernel.js`、`cli/contract.js`、`cli/manifold.js`、`cli/cache.js`、`cli/confine.js`、`scripts/harness.sh`、`install.sh`、`.loomr/contract.json` | 完整 `check` + 人工签批（`--ack-critical`）；**自主合并一律硬拒** |
+| **`critical`** | `cli/guard.js`、`cli/registry.js`、`cli/policy.js`、`core/policy.js`、`cli/kernel.js`、`cli/contract.js`、`core/contract.js`、`core/manifold.js`、`cli/cache.js`、`cli/confine.js`、`scripts/harness.sh`、`install.sh`、`tests/acyclic.test.js`、`tests/purity.test.js`、`tests/layers.test.js`、`tests/cache.test.js`、`tests/dst.test.js`、`.loomr/contract.json` | 完整 `check` + 人工签批（`--ack-critical`）；**自主合并一律硬拒** |
 
 2. **默认拒绝的 `OWNS` 能力边界：** 每个变动路径都必须落在声明的 `OWNS` 之内；未声明或留空即全量拒放。
 3. **Goodhart V2 测试不变量：** 剥离测试 diff 两侧的注释与字符串字面量，硬性拦截新增跳过测试、空壳测试、重言式断言、注释掉断言、测试总数净下降、无替代删除测试文件以及静默缩水断言。随后在干净、受沙箱约束的叠加 clone 里，用 **`main` 自己版本**的每个被改测试（以及用到被改 helper 的套件）去跑分支代码——分支没法拆掉审判它的测试。
-4. **5 维健康流形与静态纯度封印（[`cli/manifold.js`](cli/manifold.js) + [`tests/purity.test.js`](tests/purity.test.js)）：** **57 行代码，0 个 import，0 次 I/O，~0.1 微秒完成裁决。** 将每条分支投射到三条历史 MAD 统计轴（以 3.5σ 门禁衡量触及文件数、对数级改动行数与跨越目录数）以及两道零基线结构红线（未测大块生产代码、巨型重写）——并由递归静态导入闭包纯度证明永久封死 I/O 与不纯全局对象。
+4. **5 维健康流形与静态纯度封印（[`core/manifold.js`](core/manifold.js) + [`tests/purity.test.js`](tests/purity.test.js)）：** **57 行代码，0 个 import，0 次 I/O，~0.1 微秒完成裁决。** 将每条分支投射到三条历史 MAD 统计轴（以 3.5σ 门禁衡量触及文件数、对数级改动行数与跨越目录数）以及两道零基线结构红线（未测大块生产代码、巨型重写）——整个 `core/` 纯内核由递归静态导入闭包纯度证明永久封死 I/O 与不纯全局对象；同样静态把关的还有零导入环（[`tests/acyclic.test.js`](tests/acyclic.test.js)）、分层（[`tests/layers.test.js`](tests/layers.test.js)）与缓存闭包（[`tests/cache.test.js`](tests/cache.test.js)），另有 2,000 轮自主循环确定性仿真（[`tests/dst.test.js`](tests/dst.test.js)）。
 5. **可选单调语义刹车（[`cli/decide.js`](cli/decide.js)）：** 默认关闭。启用后严格排在最后且绝对单向——只能升档或刹停，永远不能降档或推翻确定性拒绝。
 
 **Ship 前重判与人类独占审批：** proof 只是日志里的一行，而 `main` 一直在动。所以每次 ship 都在当下的 `main` 之上重判分支（rebase、内核门禁、契约 check），只交付与 proof 一致的裁决。可修复的门禁（policy、`OWNS`、Goodhart、流形、check、rebase）会**一次性**退回仍在线的 worker，附上原因与 check 输出尾部。`awaiting_approval` 卡片只有人类答复能结案：拒绝（`"Not now"`、deny、reject）只关卡不批准；问过人的目标，只交付人类批准的那个 head。
@@ -154,7 +154,7 @@ Loomr 沿着一道清澈到发亮的分界线重塑自主软件工程：**外环
 ```json
 {
   "version": 1,
-  "critical": ["cli/guard.js", "cli/policy.js", "cli/kernel.js", "cli/contract.js", "cli/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", ".loomr/contract.json"],
+  "critical": ["cli/guard.js", "cli/registry.js", "cli/policy.js", "core/policy.js", "cli/kernel.js", "cli/contract.js", "core/contract.js", "core/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", "tests/acyclic.test.js", "tests/purity.test.js", "tests/layers.test.js", "tests/cache.test.js", "tests/dst.test.js", ".loomr/contract.json"],
   "check": "./scripts/harness.sh check",
   "deliver": "./scripts/harness.sh ship --merge \"$LOOMR_BRANCH\" --retire",
   "probe": null
@@ -166,7 +166,7 @@ Loomr 沿着一道清澈到发亮的分界线重塑自主软件工程：**外环
 
 ### 5. 安静驾驶舱与 Agent 原生配置
 
-同一套纯代码状态模型（[`mods/spec01-panel/panel.js`](mods/spec01-panel/panel.js)）同时驱动**原生 Herdr 桌面 mod** 与**移动/Web 工作台**（`loomr serve`，经 Tailscale 跨设备直连，零登录繁文缛节——你的 tailnet 就是边界，跨源写请求一律回以 `403`）：
+同一个纯内核 [`core/`](core)（线程与卡片规则在 [`core/view.js`](core/view.js)）同时驱动 CLI、**原生 Herdr 桌面 mod** 与**移动/Web 工作台**（`loomr serve`，经 Tailscale 跨设备直连，零登录繁文缛节——你的 tailnet 就是边界，跨源写请求一律回以 `403`）：
 
 - **安静 Lead 对话与一键安灯 Inbox：** 后台 worker 常规汇报与静默工具调用默认折叠为简洁摘要，增量摘要也收成一行灰字，让你与 Lead 的 1:1 专线只剩高纯度信号。真正需要拍板的决策与 `L2` 门禁以一键卡片浮出；已验证的线程不再发问，**Dismiss** 则把过时卡片永久关掉，不批准任何东西，也不叫醒任何人。
 - **干净刹车，拇指可达的终端：** **Stop** 经 `hc interrupt` 叫停正在干活的 Lead，被 Stop 吞掉的消息会自动补发一次。**Terminal** 面板自带触控小键盘，经 `hc keys` 在手机上直接应答 TUI 提示。
