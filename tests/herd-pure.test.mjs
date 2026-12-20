@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { visibleRows, foldLabel, shownIndexOf, pureFor, FOLD, orchestrators, guardedTerminals, realName, engineOf, agentTitle, tabTitle } from "../core/herd.js";
+import { visibleRows, foldLabel, shownIndexOf, pureFor, FOLD, orchestrators, guardedTerminals, realName, engineOf, agentTitle, tabTitle, linkedKids } from "../core/herd.js";
 
 const root = new URL("../", import.meta.url).pathname;
 const me = (id, text) => ({ id, k: "user", text });
@@ -149,4 +149,21 @@ test("layouts/loomr.json: left/middle on the standalone loomr mod · no top bar 
 test("layouts/ holds loomr.json alone, and the repo ships no theme of its own", () => {
   assert.deepEqual(readdirSync(join(root, "layouts")), ["loomr.json"]);
   assert.throws(() => readdirSync(join(root, "themes")), { code: "ENOENT" });
+});
+
+test("linkedKids: a live worktree worker of a gone parent joins the Lead of that checkout; only when leadCwds is given", () => {
+  const terms = [
+    { address: "kid", parent: "w", cwd: "/x" },
+    { address: "w", parent: "t38w", cwd: "/r/roubao-tm1" },
+    { address: "main", parent: "t38w", cwd: "/r/roubao" },
+    { address: "web", parent: "t38w", cwd: "/r/roubao-web-tm2" },
+    { address: "solo", parent: null, cwd: "/r/roubao" },
+    { address: "other", parent: "t38w", cwd: "/r/roubaox" },
+    { address: "hidden", parent: "shell", cwd: "/r/roubao" },
+    { address: "gone", parent: "t38w", cwd: "/r/roubao", state: "exited" },
+  ];
+  const cwds = new Map([["t3b2", "/r/roubao"], ["web-lead", "/r/roubao-web"]]);
+  const out = linkedKids(["t3b2", "web-lead"], terms, cwds, new Set(["t3b2", "web-lead", "shell", "kid", "w"]));
+  assert.deepEqual(out.map((k) => [k.key, k.parent]), [["w", "t3b2"], ["main", "t3b2"], ["web", "web-lead"], ["kid", "w"]]);
+  assert.deepEqual(linkedKids(["t3b2"], terms), []);
 });

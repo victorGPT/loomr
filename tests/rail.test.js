@@ -105,6 +105,22 @@ test("spacesOf: no terminal is ever lost or shown twice, whatever the parents (e
   expect(seen.sort()).toEqual([...odd.map((t) => t.address), "late"].sort());
 });
 
+test("spacesOf: a live worker whose Lead is gone joins its repo's live Lead with its own subtree; a session and a live parent stay", () => {
+  const terms = [
+    { address: "t3b2", agent: "claude-code", repo: "roubao" },
+    { address: "w", agent: "claude-code", repo: "roubao", parent: "t38w", thread: "A" },
+    { address: "ww", agent: "codex", repo: "roubao", parent: "w" },
+    { address: "solo", agent: "codex", repo: "roubao", parent: null },
+    { address: "p", agent: "codex", repo: "roubao" },
+    { address: "c", agent: "codex", repo: "roubao", parent: "p" },
+    { address: "far", agent: "codex", repo: "nolead", parent: "t38w" },
+  ];
+  const all = spacesOf(terms, [{ terminal: "t3b2", repo: "roubao", guarded: true }]), s = orchOnly(all).get("roubao");
+  expect(ids(s.orchs[0].workers)).toEqual([["w", 1], ["ww", 2]]);
+  expect(ids(all.get("roubao").sessions)).toEqual([["solo", 0], ["p", 0], ["c", 1]]);
+  expect(ids(all.get("nolead").sessions)).toEqual([["far", 0]]);
+});
+
 test("placeOf: the workspace a terminal sits in, and its Lead's fold when it is a worker; a session hides under none", () => {
   const s = spacesOf(R, [{ terminal: "t237", repo: "alpha" }]);
   expect(placeOf(s, "t237")).toEqual({ repo: "alpha", group: null });

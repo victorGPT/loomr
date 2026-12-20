@@ -216,14 +216,25 @@ export function sessionTitle(tab, lead, k) {
 // Cross-directory children: live terminals whose HC `parent` chain reaches a key in `have` (the rows already
 // listed), though their own tab is elsewhere (a worker started in a sibling worktree, so another space). Each once,
 // a parent before its children; a key already listed is never added again. Item: { key, parent, term }.
-export function linkedKids(have, terms = []) {
+// `leadCwds` (the listed Leads, key → folder): a terminal whose parent is gone also hangs under the Lead whose checkout it
+// works in, that folder or a `<repo>-<thread>` worktree of it (the longest folder wins). `alive`: every live terminal's key,
+// for a caller whose `terms` leaves some out, so a parent that is only hidden never counts as gone.
+export function linkedKids(have, terms = [], leadCwds = null, alive = null) {
   const known = new Set(have), out = [];
-  const live = (terms ?? []).filter((k) => k?.parent && (k.state ?? "live") === "live");
+  const running = (terms ?? []).filter((k) => (k?.state ?? "live") === "live");
+  const up = alive ?? new Set(running.map((k) => bare(k.address)));
+  const leads = [...(leadCwds ?? [])].map((l) => (Array.isArray(l) ? { key: l[0], cwd: l[1] } : l))
+    .filter((l) => l.cwd).sort((a, b) => b.cwd.length - a.cwd.length);
+  const heir = (cwd) => cwd && leads.find((l) => cwd === l.cwd || cwd.startsWith(l.cwd + "-"));
+  const live = running.filter((k) => k?.parent);
   for (let grew = true; grew;) {
     grew = false;
     for (const k of live) {
-      const key = bare(k.address), p = bare(k.parent);
-      if (key && !known.has(key) && known.has(p)) { known.add(key); out.push({ key, parent: p, term: k }); grew = true; }
+      const key = bare(k.address);
+      if (!key || known.has(key)) continue;
+      let p = bare(k.parent);
+      if (!known.has(p)) p = up.has(p) ? null : bare(heir(k.cwd)?.key);
+      if (p && known.has(p)) { known.add(key); out.push({ key, parent: p, term: k }); grew = true; }
     }
   }
   return out;

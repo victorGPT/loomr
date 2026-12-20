@@ -42,7 +42,12 @@ export function sideRows(space = activeSpace(), agentsOnly = false) {
   }
   const settled = new Set((space?.tabs ?? []).filter((x) => x.settled).map((x) => x.id));
   const terms = t.filter((k) => { const a = agentBy.get(bare(k.address)); return !(a && a.space === space?.id && settled.has(a.tab)) && !skip(a, k); });
-  for (const { key, parent, term } of linkedKids(nodes.map((n) => n.key), terms)) {
+  const leadCwds = nodes.filter((n) => isOrch(n.agent)).map((n) => {
+    const k = termOf(n.key);
+    return { key: n.key, cwd: frame().cwds[n.key] || k?.foreground?.cwd || k?.cwd };
+  });
+  const alive = new Set(t.filter((k) => (k.state ?? "live") === "live").map((k) => bare(k.address)));
+  for (const { key, parent, term } of linkedKids(nodes.map((n) => n.key), terms, leadCwds, alive)) {
     const a = agentBy.get(key) ?? null;
     nodes.push({ key, parent, ext: true, tab: a ? tabOf(a) : null, agent: a, term, lead: false });
   }

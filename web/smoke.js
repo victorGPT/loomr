@@ -106,7 +106,7 @@ const HC = { terminals: [
   { address: "t5", agent: "zsh", cwd: "/Users/me/alpha", state: "live", turn: 0, where: "Software factory / 3" },
   { address: "t4", name: "beta-docs", agent: "claude-code", cwd: "/Users/me/beta", state: "live", status: "done", turn: 2, where: "beta / 1" },
   { address: "t3", agent: "claude-code", cwd: "/Users/me/alpha", state: "exited", where: "Software factory / 4" },
-  { address: "t11", name: "release-notes", agent: "claude-code", parent: "t3", cwd: "/Users/me/alpha", state: "live", status: "idle", turn: 1, where: "Software factory / 8" }, // its parent is gone: an independent session
+  { address: "t11", name: "release-notes", agent: "claude-code", parent: "t3", cwd: "/Users/me/alpha", state: "live", status: "idle", turn: 1, where: "Software factory / 8" }, // its parent is gone: it joins the repo's live Lead, t1
 ] };
 // The live orchestrators' structured conversations, as flockbook-modfeed would stream them; hc send to one appends the turn
 // and its answer, like the real orchestrator replying in Herdr. t4 (beta) is live but unknown to modfeed: an error row.
@@ -788,7 +788,7 @@ scenes.desk = async () => {
     same(await chatLight(chatPane), "amber Idle", "the header of an idle Lead");
   });
   await step("rail LEDs are a strict traffic light: green only on a working terminal, amber on done / idle / no status, red on a blocked terminal or thread", async () => {
-    const want = { t1: "amber", t9: "green", t8: "amber", t6: "red", t7: "red", t2: "green", t2qm: "amber", t11: "amber", t4: "amber" }; // t7 is done, its thread waits for the human
+    const want = { t1: "amber", t9: "green", t8: "amber", t6: "red", t7: "red", t11: "amber", t2: "green", t2qm: "amber", t4: "amber" }; // t7 is done, its thread waits for the human
     const rail = page.locator('aside[aria-label="Projects and live terminals"]');
     same(await railLights(rail), want, "the rail's LEDs");
     const green = await rail.locator(".dot.green[data-led]").evaluateAll((els) => els.map((e) => e.closest("[data-terminal]").dataset.terminal).sort());
@@ -801,7 +801,7 @@ scenes.desk = async () => {
     if ((await orchRow.getAttribute("data-orch-terminal")) !== "t1" || !(await orchRow.getAttribute("title"))?.includes("t1")) throw new Error("Lead row lost its t1 tooltip");
     if (await rail.locator('[data-terminal="t1"]').count()) throw new Error("the active Lead t1 is rendered again as a tree row");
     const roles = await rail.locator("[data-terminal]").evaluateAll((els) => els.map((e) => [e.dataset.terminal, e.dataset.depth, e.dataset.role]));
-    const want = [["t9", "1", "Worker"], ["t8", "2", "Session"], ["t6", "1", "Worker"], ["t7", "1", "Worker"], ["t2", "0", "Session"], ["t2qm", "0", "Session"], ["t11", "0", "Session"], ["t4", "0", "Session"]];
+    const want = [["t9", "1", "Worker"], ["t8", "2", "Session"], ["t6", "1", "Worker"], ["t7", "1", "Worker"], ["t11", "1", "Session"], ["t2", "0", "Session"], ["t2qm", "0", "Session"], ["t4", "0", "Session"]];
     if (JSON.stringify(roles) !== JSON.stringify(want)) throw new Error("rail rows " + JSON.stringify(roles));
     const row = (t) => rail.locator(`[data-terminal="${t}"]`);
     if ((await row("t9").locator("[data-row-label]").innerText()).trim() !== "React + Vite 重做工作台：统一顶栏与三栏节奏、消除重复项目选择器") throw new Error("t9 should read its thread title");
@@ -1322,7 +1322,7 @@ scenes.worker = async () => {
     await scopeIs("alpha", "a worker picked under All Workspaces");
     await rail.locator('[data-terminal="t11"]').click();
     await tree.locator('section[data-worker="t11"]').waitFor();
-    await greyIs(tree, "t11", "session");
+    await greyIs(tree, "t11", "an adopted worker");
     await rail.locator('[data-terminal="t2"]').click();
     await tree.locator('[data-chat-mode="herdr"][data-orch="t2"]').waitFor();
     await greyIs(tree, "t2", "a plain session in the Chat");
@@ -1339,9 +1339,9 @@ scenes.worker = async () => {
     const m = await rail.evaluate((el) => {
       const folder = el.querySelector('[data-folder="alpha"]'), x = (s) => Math.round(folder.querySelector(s + " .dot").getBoundingClientRect().left);
       return { tops: [...folder.children].map((c) => c.querySelector("[data-orch-row]")?.dataset.orchRow ?? c.dataset.terminal ?? c.outerHTML.slice(0, 80)).join(" "),
-        headers: el.querySelectorAll("[data-sessions]").length, says: /Sessions \(/.test(el.innerText), dots: [x('[data-orch-row="t1"]'), ...["t2", "t2qm", "t11"].map((t) => x(`[data-terminal="${t}"]`))] };
+        headers: el.querySelectorAll("[data-sessions]").length, says: /Sessions \(/.test(el.innerText), dots: [x('[data-orch-row="t1"]'), ...["t2", "t2qm"].map((t) => x(`[data-terminal="${t}"]`))] };
     });
-    if (m.headers || m.says || m.tops.split(" ")[0] !== "t1" || m.tops.split(" ").sort().join(" ") !== "t1 t11 t2 t2qm" || new Set(m.dots).size !== 1) throw new Error(JSON.stringify(m));
+    if (m.headers || m.says || m.tops.split(" ")[0] !== "t1" || m.tops.split(" ").sort().join(" ") !== "t1 t2 t2qm" || new Set(m.dots).size !== 1) throw new Error(JSON.stringify(m));
   });
   await step("rail: one fold chevron, the same outline icon at the left of workspace and Lead rows, turned 90° while open; a Lead's count ends its row bare", async () => {
     const look = () => rail.evaluate((el) => [...el.querySelectorAll("[data-space-fold], [data-fold]")].map((b) => {
@@ -1351,22 +1351,21 @@ scenes.worker = async () => {
     const all = await look(), kinds = new Set(all.map((k) => [k.icon, k.fill, k.size, k.ink].join("|")));
     if (all.map((k) => k.id).join(" ") !== "alpha orch:t1 beta" || kinds.size !== 1 || all.some((k) => !k.first || !k.left || k.fill !== "none" || k.open !== k.turned || k.text)) throw new Error(JSON.stringify(all));
     const end = await rail.locator('[data-count="orch:t1"]').evaluate((e) => ({ text: e.textContent, icons: e.querySelectorAll("svg").length, last: e.parentElement.lastElementChild === e, right: Math.round(e.closest(".srow").getBoundingClientRect().right - e.lastElementChild.getBoundingClientRect().right) }));
-    if (JSON.stringify(end) !== JSON.stringify({ text: "4", icons: 0, last: true, right: 12 })) throw new Error("the count: " + JSON.stringify(end));
+    if (JSON.stringify(end) !== JSON.stringify({ text: "5", icons: 0, last: true, right: 12 })) throw new Error("the count: " + JSON.stringify(end));
     if (/[▸▾▴▶▼]/.test(await rail.innerText())) throw new Error("a solid triangle in the rail");
   });
-  await step("rail: Lead folds its 4 workers alone; folded over blocked ones the red ! badge shows beside its count", async () => {
+  await step("rail: Lead folds its 5 workers alone; folded over blocked ones the red ! badge shows beside its count", async () => {
     const fold = rail.locator('[data-fold="orch:t1"]'), count = rail.locator('[data-count="orch:t1"]'), alarm = count.locator("[data-alert]");
-    if ((await count.innerText()).trim() !== "4") throw new Error("count reads " + (await count.innerText()));
+    if ((await count.innerText()).trim() !== "5") throw new Error("count reads " + (await count.innerText()));
     if (await alarm.count()) throw new Error("alarm shown while the blocked rows are visible");
     await fold.click();
-    for (const t of ["t9", "t8", "t6", "t7"]) await gone(`[data-terminal="${t}"]`);
+    for (const t of ["t9", "t8", "t6", "t7", "t11"]) await gone(`[data-terminal="${t}"]`);
     await alarm.waitFor();
     const red = await alarm.evaluate((e) => getComputedStyle(e).backgroundColor), want = await tree.evaluate(() => { const d = document.body.appendChild(document.createElement("i")); d.style.color = "var(--red)"; const c = getComputedStyle(d).color; d.remove(); return c; });
     if (red !== want) throw new Error("alarm is " + red + ", want " + want);
     if ((await fold.getAttribute("aria-expanded")) !== "false") throw new Error("aria-expanded");
     await tree.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
     await rail.locator('[data-terminal="t2"]').waitFor();
-    await rail.locator('[data-terminal="t11"]').waitFor();
     await greyIs(tree, "t1", "folded Lead");
     await assertInkOnly(tree, "rail folded");
     await assertNoOverflow(tree);
@@ -1518,7 +1517,7 @@ scenes.lead = async () => {
     await omSwitch.click();
     await omRail.locator('[data-space="beta"]').waitFor({ state: "detached" });
     await pressed("true");
-    same(await railRows(), { spaces: "*:- alpha:true", rows: "t1 t9 t8 t6 t7", sessions: 0, all: fullRail.all }, "Lead mode rail");
+    same(await railRows(), { spaces: "*:- alpha:true", rows: "t1 t9 t8 t6 t7 t11", sessions: 0, all: fullRail.all }, "Lead mode rail");
     same(await railBadge('button[aria-label^="Lead mode"]'), "!", "beta's decision, hidden, on the switch");
     same(await omSwitch.getAttribute("aria-label"), "Lead mode, 1 blocked in hidden workspaces", "the switch's name");
     if (await omRail.getByRole("button", { name: /Show shell/ }).count()) throw new Error("Show shell offered in Lead mode");
@@ -1546,14 +1545,16 @@ scenes.lead = async () => {
     await omRail.getByRole("button", { name: /Show shell/ }).click();
   });
   await step("Lead mode: hiding the viewed session or the scoped workspace leaves no grey row behind, keeps the view and widens the scope to All", async () => {
-    await omRail.locator('[data-terminal="t11"]').click();
-    await om.locator('section[data-worker="t11"]').waitFor();
+    await omRail.locator('[data-terminal="t9"]').click(); // focusing a worker opens alpha in Lead mode too, folded there above
+    await om.locator('section[data-worker="t9"]').waitFor();
+    await omRail.locator('[data-terminal="t2"]').click();
+    await om.locator('[data-chat-mode="herdr"][data-orch="t2"]').waitFor();
     await omSwitch.click();
-    await omRail.locator('[data-terminal="t11"]').waitFor({ state: "detached" });
-    await om.locator('section[data-worker="t11"]').waitFor();
+    await omRail.locator('[data-terminal="t2"]').waitFor({ state: "detached" });
+    await om.locator('[data-chat-mode="herdr"][data-orch="t2"]').waitFor();
     await greyIs(om, null, "the viewed session is hidden");
     await omSwitch.click();
-    await greyIs(om, "t11", "the session is back");
+    await greyIs(om, "t2", "the session is back");
     await omRail.locator('[data-space="beta"]').click();
     await om.locator('[data-chat-mode="herdr"][data-orch="t4"]').waitFor();
     same(await inbox(), "BETA-ASK", "Inbox scoped to beta");
@@ -1720,7 +1721,7 @@ scenes.rename = async () => {
       if (box.height < 40) throw new Error(w + "px switch is only " + box.height + "px tall");
       await sw.click();
       await dlg.locator('[data-space="beta"]').waitFor({ state: "detached" });
-      if (await dlg.locator('[data-terminal="t11"]').count()) throw new Error(w + "px drawer kept a session");
+      if (await dlg.locator('[data-terminal="t2"]').count()) throw new Error(w + "px drawer kept a session");
       await dlg.locator('[data-terminal="t9"]').waitFor();
       await assertNoOverflow(p);
       await assertInkOnly(p, w + " drawer Lead mode");

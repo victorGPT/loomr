@@ -127,6 +127,16 @@ test("sideRows: workers in sibling-worktree spaces hang under their Lead, multi-
   assert.deepEqual(treeBits(byId(el, "side-agent-t-x1")).filter((b) => /-(line|rail|bend)-/.test(b)), ["side-agent-t-x1-line-0", "side-agent-t-x1-bend-0"], "a parent kid: only its own ╰, no stub down");
 });
 
+test("sideRows: a live worktree worker of a gone Lead hangs under this space's Lead; a parentless terminal stays out", () => {
+  world();
+  fake.terminals[0].cwd = "/Users/v/nawaban";
+  fake.terminals.push({ address: "t-orphan", agent: "claude-code", cwd: "/Users/v/nawaban-t9", parent: "t-gone", state: "live" },
+    { address: "t-free", agent: "claude-code", cwd: "/Users/v/nawaban", state: "live" });
+  const rows = sideRows();
+  assert.deepEqual(rows.filter((r) => r.key === "t-orphan").map((r) => [r.parent, r.depth, r.ext]), [["t-orch", 1, true]]);
+  assert.ok(!rows.some((r) => r.key === "t-free"));
+});
+
 test("clicks on cross-directory rows: an agent opens in its own space and tab; a plain terminal opens its terminal window", () => {
   world();
   const el = render();

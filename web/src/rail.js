@@ -30,7 +30,7 @@ export function treeOf(terms) {
 // The rail's directory: Map(repo → { repo, orchs, sessions, away }). `list` is /api/orch/list's answer (the Chat capsules'
 // list); its real Leads (leadsOf) are `orchs`, each with its whole subtree as `workers`. A worker stays under the Lead that
 // runs it even when its thread belongs to another repo: that repo only counts it in `away` ([{ t, repo: where it sits }]).
-// Every other root, with its own subtree, is a session of its repo. A Lead somebody named carries `name`; Leads of one repo that
+// Every other root, with its own subtree, is a session of its repo (an orphaned worker joins a Lead, below). A Lead somebody named carries `name`; Leads of one repo that
 // would read the same (one name, or unnamed on one engine) also get `tag`, the "#1"/"#2" of their Chat capsules.
 // `workspace`: what Herdr calls the space its Leads (else its sessions) sit in, a label a person may rename; the repo stays the key.
 export function spacesOf(terms, list = []) {
@@ -41,8 +41,16 @@ export function spacesOf(terms, list = []) {
     const lead = { id: o.terminal, repo: o.repo, t: { address: o.terminal, agent: o.agent, status: o.status, cwd: o.cwd, workspace: o.workspace ?? null }, workers: [], ...(o.custom_name ? { name: o.custom_name } : {}) };
     leads.set(o.terminal, lead); at(o.repo).orchs.push(lead);
   }
+  // A worker whose parent is gone (its Lead was restarted in a new terminal; hc never rewrites `parent`) goes under its
+  // repo's first live Lead.
+  const live = new Set(terms.filter((t) => (t.state ?? "live") === "live").map((t) => t.address));
+  const rehomed = terms.map((t) => {
+    if (leads.has(t.address)) return { ...t, parent: null };
+    const heir = t.parent && live.has(t.address) && !live.has(t.parent) && out.get(t.repo)?.orchs[0];
+    return heir ? { ...t, parent: heir.id } : t;
+  });
   let home = null;
-  for (const { t, depth } of treeOf(terms.map((t) => (leads.has(t.address) ? { ...t, parent: null } : t)))) {
+  for (const { t, depth } of treeOf(rehomed)) {
     const lead = depth ? null : leads.get(t.address);
     if (lead) { lead.t = t; home = { repo: lead.repo, rows: lead.workers }; continue; }
     if (!depth) home = { repo: t.repo, rows: at(t.repo).sessions };
