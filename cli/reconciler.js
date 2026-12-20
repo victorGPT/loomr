@@ -337,7 +337,7 @@ async function sweep({ file, dryRun, env, exec, handoffFn = handoffShip, ...effe
 // is never one: its .git, its contract and its hooks are its worker's. Where it came from is read off the path the tick
 // recorded, <checkout>-<slug>, never off the clone.
 async function findCheckout({ repo, threads, autoState, env, exec }) {
-  const [{ gitRepoName, hcTerminals }, { slugOf }] = await Promise.all([import("./orch-bridge.js"), import("./launch.js")]);
+  const [{ gitRepoName, hcTerminals }, { slugOf }] = await Promise.all([import("./terminals.js"), import("./launch.js")]);
   const real = (p) => { try { return realpathSync(p); } catch { return p; } };
   const attempts = [...autoState.threads.values()].flatMap((g) => g.attempts.filter((a) => a.worktree).map((a) => ({ ...a, suffix: "-" + slugOf(g.thread + "-" + a.id) }))).sort((a, b) => b.seq - a.seq);
   const seats = attempts.map((a) => real(a.worktree)), inSeat = (dir) => { const d = real(dir); return seats.some((s) => d === s || d.startsWith(s + "/")); };
@@ -347,9 +347,9 @@ async function findCheckout({ repo, threads, autoState, env, exec }) {
   return cut.find(here) ?? trees.find(here) ?? (await hcTerminals(exec)).map((t) => t.cwd).find(here) ?? [join(env.HOME || homedir(), repo)].find(here) ?? null;
 }
 
-// What starts this same loomr: the compiled binary alone, or bun with cli/feed.js. import.meta cannot tell them apart, since
+// What starts this same loomr: the compiled binary alone, or bun with cli/main.js. import.meta cannot tell them apart, since
 // the binary keeps the source paths it was built from.
-export const selfArgv = () => [process.execPath, ...(Bun.main.startsWith("/$bunfs/") ? [] : [join(import.meta.dir, "feed.js")])];
+export const selfArgv = () => [process.execPath, ...(Bun.main.startsWith("/$bunfs/") ? [] : [join(import.meta.dir, "main.js")])];
 
 // Shipping Loomr itself restarts serve, and launchd then ends serve's whole process group: a ship inside serve would be cut
 // off before it is recorded, and started again by the next serve, for ever. So it runs as its own loomr auto tick in its own

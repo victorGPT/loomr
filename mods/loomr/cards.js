@@ -5,7 +5,8 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState } from "gpui-base";
 import { shared, setShared } from "herdr";
-import { icon, revealTerminal } from "./state.js";
+import { icon } from "./state.js";
+import { revealTerminal } from "./terminal.js";
 import * as sidecar from "./sidecar.js";
 
 export const CARD_MS = 1500;

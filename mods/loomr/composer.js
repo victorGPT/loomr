@@ -6,7 +6,8 @@
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState } from "gpui-base";
 import { agents, panes, exec, hc, window } from "herdr";
-import { icon, SPIN_MS, revealTerminal } from "./state.js";
+import { icon, SPIN_MS } from "./state.js";
+import { revealTerminal } from "./terminal.js";
 import * as sidecar from "./sidecar.js";
 import { setting, textScale } from "./config.js";
 import { watchComposerQuote, skillList } from "./loomr.js";

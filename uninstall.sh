@@ -47,7 +47,7 @@ remove_dir() {
 }
 loomr_cli() {
   if [ -x "$src/bin/loomr" ]; then "$src/bin/loomr" "$@"
-  elif command -v bun >/dev/null; then bun "$src/cli/feed.js" "$@"
+  elif command -v bun >/dev/null; then bun "$src/cli/main.js" "$@"
   else echo "skip   $*: neither $src/bin/loomr nor bun is here" >&2; return 0
   fi
 }

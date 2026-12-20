@@ -2,8 +2,8 @@
 // No 56 px top bar is rendered (BAR_H = 0); SideView owns startTop(..., "side").
 import { div, svg } from "gpui-kit";
 import { layout, window, settings, run, setAgentOrder, nextCommand, shared, setShared } from "herdr";
-import { spaceAgents, spaceTabs, activeTab, currentTerminal, screenFor, openTerminal, icon, SPIN_MS,
-  toggleSidebar, loadSidebar, showScreen, showSettings, KEY_FIND, viewOnScreen, windowUp } from "./state.js";
+import { spaceAgents, spaceTabs, activeTab, currentTerminal, screenFor, icon, SPIN_MS, toggleSidebar, loadSidebar, showScreen, showSettings, KEY_FIND, viewOnScreen, windowUp } from "./state.js";
+import { openTerminal } from "./terminal.js";
 import { loadConfig, stepTextSize } from "./config.js";
 import { toggleResources, pollResources, KEY_ON } from "./resources.js";
 import { hasCommand } from "./sidecar.js";

@@ -1,0 +1,26 @@
+// The terminal window over an agent's terminal: opening, closing and revealing it. Its title bar is termbar.js.
+import { agents, shared, setShared, openOverlay, closeOverlay } from "herdr";
+import { theme } from "./paper.js";
+import { KEY_TERM } from "./state.js";
+import { agentLabel } from "./leads.js";
+
+export function agentName(a) { return a ? agentLabel(a) : ""; }
+
+export function openTerminal(a) {
+  const open = shared(KEY_TERM);
+  if (open) { setShared(KEY_TERM, null); closeOverlay(open); return; }
+  if (!a) return;
+  const id = openOverlay({
+    kind: "window", key: "flockbook-terminal", width: 0.7, height: 0.7, frame: "none",
+    layout: { type: "column", background: "background", radius: 16, border: { width: 1, color: theme().border }, shadow: "lg", children: [
+      { type: "block", size: { px: 42 }, content: { mod: "loomr", props: { view: "termbar", terminal: a.address, name: agentName(a) } } },
+      { type: "block", content: { terminal: a.address } },
+    ] },
+  });
+  setShared(KEY_TERM, id);
+}
+// Shows `address`'s terminal window, also when one is open already (openTerminal alone would only close that one).
+export function revealTerminal(address) {
+  if (shared(KEY_TERM)) openTerminal(null);
+  openTerminal(agents().find((a) => a.address === address) ?? { address });
+}

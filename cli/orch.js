@@ -2,7 +2,8 @@
 import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { Exit } from "./ledger.js";
-import { isOrchestrator, nameTerminal, setRole, terminalMarkers } from "./guard.js";
+import { setRole } from "./guard.js";
+import { isOrchestrator, nameTerminal, terminalMarkers } from "./registry.js";
 import { effortArgs } from "./config.js";
 
 export const DENIED = "Edit,Write,NotebookEdit";

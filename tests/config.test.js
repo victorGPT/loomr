@@ -10,7 +10,7 @@ import { AUTO_DEFAULTS, CLAUDE_MODELS, CODEX_FALLBACK, EFFORT_LEVELS, ROLES, aut
 import { AGENTS as LAUNCH } from "../cli/launch.js";
 import { orchPlan } from "../cli/orch.js";
 
-const ROOT = join(import.meta.dir, ".."), SRC = join(ROOT, "cli/feed.js");
+const ROOT = join(import.meta.dir, ".."), SRC = join(ROOT, "cli/main.js");
 function rig({ clis = [], config, env = {} } = {}) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "config-"))), bin = join(home, "bin"), repo = join(home, "app"), feed = join(home, "feed.jsonl");
   const path = join(home, ".config/loomr/config.json"), runs = [];

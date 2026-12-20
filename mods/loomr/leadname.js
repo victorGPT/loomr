@@ -4,7 +4,7 @@ import { div } from "gpui-kit";
 import { h_flex, Input, InputState } from "gpui-base";
 import { checking, notify } from "herdr";
 import { LEAD } from "./pure.js";
-import { renameLead, leadById } from "./loomr.js";
+import { renameLead, leadById } from "./leads.js";
 import { takeLeadRename } from "./menu.js";
 
 const CONTEXT = "LoomrLeadName", CLOSE = "loomr_lead_name_close";

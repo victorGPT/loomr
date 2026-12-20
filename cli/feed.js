@@ -2,13 +2,14 @@ import { statSync, existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 import { armWatchdog, classifyInterrupt, deliverToLead, enqueueNotification, holds, liveSnapshot, serveAlive, workerNotice } from "./notify-queue.js";
+import { isOrchestrator } from "./registry.js";
 import { clip, oneLine, isLive } from "../mods/spec01-panel/panel.js";
 import { evaluateRatchet, reworkRoundsOf, breakerRefusal, REWORK_LIMIT, RETHINK_MIN, WINDOW_DAYS } from "./ratchet.js";
 import { LEAD_ROLE, storedRole, shownRole, AUTO_TIERS, RETIRE_KINDS, IDLE_MS, DEFAULT_FILE, refusesApproval, Exit, newEventId, makeEvent, readEvents, sha256, preview, externalize, fullBody, appendEvent, shortHead, sameHead, expansions, foldThreads, threadStatus, withStatus, parseDuration, pruneCandidates, liveCandidates, sortThreads, FILTERS, selectThreads, relTime, fmtElapsed, repoOfCwd, staleApproval } from "./ledger.js";
 import { decisionOf } from "./config.js";
 
 const fail = (m) => { throw new Exit(2, m); };
-const usage = (m) => { throw new Exit(2, m, true); };
+export const usage = (m) => { throw new Exit(2, m, true); };
 export const BRIEF_BYTES = 3072, SHOW_TAIL = 3;
 export const BRIEF_HINT = "L1: loomr show <T> --since <cursor> · L2: loomr body <event_id>";
 // A human answer named a question, or a head, the thread no longer asks about: nothing is written.
@@ -124,7 +125,7 @@ export function formatShow({ thread: t, events, cursor }, { since = null, now = 
   return [...lines, "cursor " + cursor].join("\n") + "\n";
 }
 
-const USAGE = [
+export const USAGE = [
   "loomr skills [--cwd <dir>] [--json]",
   "loomr ls [--repo <r>] [--filter current|open|ready|stale|blocked|live|all] [--ready|--stale|--all] [--json]",
   "loomr show <thread> [--since <id>] [--full] [--json] | body <event_id> | search <query> [--repo <r>] [--limit N] [--all] [--json]",
@@ -204,7 +205,7 @@ export function unlockedByVerify(before, after) {
   return after.filter((t) => !t.retired && !t.verified && !t.tier && t.needs.length > 0 && t.needs_open.length === 0 && (was.get(t.thread)?.needs_open.length ?? 0) > 0);
 }
 async function isGuardedLead(file, terminal, repo) {
-  try { const { terminalMarkers } = await import("./guard.js"); return terminalMarkers(file).some((m) => bareId(m.terminal) === bareId(terminal) && m.repo === repo); } catch { return false; }
+  try { const { terminalMarkers } = await import("./registry.js"); return terminalMarkers(file).some((m) => bareId(m.terminal) === bareId(terminal) && m.repo === repo); } catch { return false; }
 }
 const REPLY_KINDS = ["progress", "evidence", "decision", "blocked", "reply"];
 const textArg = async (v, stdin) => (v === "-" ? await stdin() : v ?? null);
@@ -304,7 +305,7 @@ async function runGuard(rest, { env, stdin, now, exec }) {
   if (!session) usage(`guard ${sub} needs --session <id> (or run it inside Claude Code, hc or rex)`);
   const terminal = env.FEED_TERMINAL || env.HC_TERMINAL_ID || env.REX_BLOCK || null;
   if (sub !== "status" && !guardMod.setRole(file, session, sub === "on", { ts: new Date(now).toISOString(), terminal, cwd: env.PWD ?? null })) usage("bad session id: " + session);
-  return { code: 0, out: (guardMod.isOrchestrator(file, session) ? "lead " : "not lead ") + session + "\n" };
+  return { code: 0, out: (isOrchestrator(file, session) ? "lead " : "not lead ") + session + "\n" };
 }
 
 // decide has its own argv: --choice and --score shape the --q before them, so order matters.
@@ -514,7 +515,7 @@ export async function run(argv, deps = {}) {
       if (!r.ok) throw new Exit(r.code === 400 ? 2 : 1, r.error);
       return emit(r, `named ${r.terminal} ${r.name ?? "(default)"}\n`);
     }
-    const [{ ORCH_AGENTS, orchPlan, codexInstructions, guardKey, startOrch, otherOrchs, refusal }, { cleanName }, { resolve, basename }, { resolveAgent, checkModel, effortProblem }] = await Promise.all([import("./orch.js"), import("./guard.js"), import("node:path"), import("./config.js")]);
+    const [{ ORCH_AGENTS, orchPlan, codexInstructions, guardKey, startOrch, otherOrchs, refusal }, { cleanName }, { resolve, basename }, { resolveAgent, checkModel, effortProblem }] = await Promise.all([import("./orch.js"), import("./registry.js"), import("node:path"), import("./config.js")]);
     const picked = resolveAgent("lead", { flags: v, env }), { agent, model, effort } = picked, cwd = resolve(v.dir ?? process.cwd());
     const effortBad = effortProblem(agent, effort);
     if (effortBad) usage((picked.effortFrom === "--effort" ? "--" : "") + effortBad);
@@ -790,11 +791,6 @@ export async function run(argv, deps = {}) {
       return { kind: "auto_" + sub, role, thread: null, repo: v.repo, body: reason };
     });
   }
-  if (command === "serve") {
-    const port = v.port === undefined ? 4200 : /^\d+$/.test(v.port) && Number(v.port) < 65536 ? Number(v.port) : usage("--port must be 0-65535");
-    const { serve } = await import("./serve.js"), server = serve({ host: v.host ?? "127.0.0.1", port, env, exec });
-    return { code: 0, out: `loomr serve on ${server.url} · ${file}\n` };
-  }
   if (command === "send") {
     const target = positionals[0] || usage("send needs <terminal>"), text = (await textArg(positionals[1], stdin)) || usage("send needs a text (or -)");
     guardMod ??= await import("./guard.js");
@@ -811,14 +807,3 @@ export async function run(argv, deps = {}) {
   }
   usage("unknown command: " + command);
 }
-
-export async function main(argv, deps) {
-  try { const { code, out } = await run(argv, deps); if (out) await Bun.write(Bun.stdout, out); return code; }
-  catch (err) { await Bun.write(Bun.stderr, `feed: ${err.message}\n${err.usage ? "usage: feed --help\n" : ""}`); return err instanceof Exit ? err.exit : 2; }
-}
-if (import.meta.main) {
-  const a = process.argv.slice(2);
-  if (a[0] === "guard" && ((a.length === 1 && !process.env.HC_TERMINAL_ID) || (a.length === 2 && (a[1] === "stop" || a[1] === "brief"))) && !existsSync(dirname(process.env.FEED_FILE || DEFAULT_FILE) + "/orchestrators")) process.exit(0);
-  main(a).then((code) => { process.exitCode = code; });
-}
-

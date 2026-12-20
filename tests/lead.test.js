@@ -6,7 +6,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { parseEvents } from "../cli/ledger.js";
 import { run } from "../cli/feed.js";
-import { customNames, guardedTerminals, isOrchestrator, markerOf, setRole } from "../cli/guard.js";
+import { setRole } from "../cli/guard.js";
+import { customNames, guardedTerminals, isOrchestrator, markerOf } from "../cli/registry.js";
 import { startOrch } from "../cli/orch.js";
 
 const ROOT = join(import.meta.dir, ".."), tmp = () => mkdtempSync(join(tmpdir(), "lead-"));
@@ -88,7 +89,7 @@ test("the skill is skills/lead, and it uses the new words only", () => {
 });
 
 // The real process, from the source and as the compiled binary: what a terminal runs when somebody types `loomr lead`.
-const SRC = join(ROOT, "cli/feed.js");
+const SRC = join(ROOT, "cli/main.js");
 // A stub agent: says who it is, keeps the marker it found, checks SIGPIPE still kills, echoes a line of stdin, exits 7.
 const STUB = `#!/bin/sh
 { echo "pid $$"; echo "ppid $PPID"; echo "cwd $(pwd -P)"; echo "argc $#"; } > "$OUT/who"

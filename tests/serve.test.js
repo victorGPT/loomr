@@ -3,7 +3,7 @@ import { chmodSync, mkdtempSync, mkdirSync, existsSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { readEvents, reduceThreads, foldThreads } from "../cli/ledger.js";
-import { run } from "../cli/feed.js";
+import { run } from "../cli/main.js";
 import { serve, handler, hostOk, state, terminalsView, configHandoffText, DISMISS_TEXT } from "../cli/serve.js";
 import { setRole } from "../cli/guard.js";
 import { chatHub, spawnAgent } from "../cli/chat.js";
@@ -463,7 +463,7 @@ test("GET /api/state/stream sends the current etag on connect, then a new one wi
 
   // Another process appends: the push names the state that holds the event.
   let t0 = performance.now();
-  expect(await Bun.spawn(["bun", join(import.meta.dir, "../cli/feed.js"), "reply", "B1", "--kind", "progress", "from outside"], { env: { ...process.env, ...noNotify(file), FEED_LIVE: "" }, stdout: "ignore" }).exited).toBe(0);
+  expect(await Bun.spawn(["bun", join(import.meta.dir, "../cli/main.js"), "reply", "B1", "--kind", "progress", "from outside"], { env: { ...process.env, ...noNotify(file), FEED_LIVE: "" }, stdout: "ignore" }).exited).toBe(0);
   t0 = Math.max(t0, statSync(file).mtimeMs - performance.timeOrigin);
   expect(await s.until(2)).toBe(2);
   expect(s.events[1].at - t0).toBeLessThan(500);

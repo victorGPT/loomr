@@ -8,7 +8,7 @@ const RUNS = Number(process.argv[3] ?? 100);
 const dir = mkdtempSync(join(tmpdir(), "feed-bench-"));
 
 Bun.spawnSync(["sh", "-c", "git -C \"$0\" archive \"$1\" cli bin | tar -x -C \"$2\"", ROOT, BASE, dir]);
-Bun.spawnSync(["bun", "build", "--compile", "--minify", "--bytecode", join(ROOT, "cli/feed.js"), "--outfile", join(ROOT, "bin/feed")], { stdout: "ignore", cwd: dir });
+Bun.spawnSync(["bun", "build", "--compile", "--minify", "--bytecode", join(ROOT, "cli/main.js"), "--outfile", join(ROOT, "bin/feed")], { stdout: "ignore", cwd: dir });
 
 const legacy = (e) => JSON.stringify({ ...e, resolution: null });
 const real = readFileSync(join(ROOT, ".state/feed-v2.jsonl"), "utf8").trim().split("\n").map((l) => legacy(JSON.parse(l))).join("\n") + "\n";
@@ -34,7 +34,7 @@ function stress(threads) {
 const datasets = { "real-25": real, "stress-500": stress(500) };
 const variants = {
   "node (before)": ["node", join(dir, "bin/feed")],
-  "bun cli/feed.js": ["bun", join(ROOT, "cli/feed.js")],
+  "bun cli/main.js": ["bun", join(ROOT, "cli/main.js")],
   "bin/feed (after)": [join(ROOT, "bin/feed")],
 };
 

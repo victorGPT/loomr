@@ -20,6 +20,7 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 
 - Code is the single source of truth. Agents emit only facts and artifacts; code alone derives and enforces state, transitions and gates.
 - No legacy baggage and no compatibility shims. Build and refactor straight to the target state, with no fallback paths, deprecation wrappers or transitional shims. The append-only log invariants above still hold: old events are never rewritten and stay readable.
+- The product code (`cli/`, `web/src/`, `mods/`) has no import cycle, static or dynamic (`tests/acyclic.test.js`). When a module needs one above it, split the module; a lazy `import()` does not break a cycle.
 - `./scripts/harness.sh check` is the only acceptance path, and `./scripts/harness.sh ship` is the only release path. Do not assemble a substitute.
 - Commit before you run `check`, and do not edit files while it runs. A run that changes the checkout is RED.
 - When the harness contract drifts, change `scripts/harness.sh` and `tests/harness.test.js` in one commit. Never bypass the harness.
@@ -39,10 +40,13 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 | Path | Holds |
 | --- | --- |
 | `cli/ledger.js` | The ledger leaf: event schema, log I/O (`flock`, idempotency, blobs), thread fold and status rules. Imports no other `cli/` module |
-| `cli/feed.js` | CLI entry: argv, routing and the `ls`, `show` and `brief` views over the ledger. Only `cli/serve.js` imports it |
+| `cli/main.js` | The entry, and the one module that loads both the router and the server: `serve` starts `cli/serve.js`, every other command goes to `cli/feed.js`. Nothing imports it |
+| `cli/feed.js` | CLI router: argv, routing and the `ls`, `show` and `brief` views over the ledger. Only `cli/main.js` and `cli/serve.js` import it |
 | `cli/runtime.js` | `hc` and `rex` adapter: live terminals and send |
 | `cli/launch.js`, `cli/retire.js` | `dispatch --launch` (worktree, worker start, first prompt) and its inverse |
-| `cli/guard.js` | Hooks for Claude, AGY and Codex: Lead edit guard, `hc send` envelope, stop and brief |
+| `cli/guard.js`, `cli/registry.js` | Hooks for Claude, AGY and Codex: Lead edit guard, `hc send` envelope, stop and brief; the Lead marker registry they read |
+| `cli/store.js` | One small JSON file per key beside the log, with a per-key lock: lead cursors, watchdog arms, the Stop gate's breaker |
+| `cli/terminals.js` | The live terminals as `hc` lists them, the repo each one is filed under, and the live Leads among them |
 | `cli/orch.js`, `cli/orch-bridge.js`, `cli/config.js` | `loomr lead`, the bridge to a live Lead, agent and model choice |
 | `cli/serve.js`, `cli/chat.js`, `cli/notify-queue.js` | `loomr serve` HTTP API and SSE, the web Chat process, queued Lead notices |
 | `cli/contract.js`, `.loomr/contract.json` | The per-repo contract is the SSOT for critical paths and the check, deliver and probe commands, read from `main`; `loomr init` writes it |

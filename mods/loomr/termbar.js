@@ -1,4 +1,4 @@
-// The title bar of the terminal window (state.openTerminal): the agent's name and Close.
+// The title bar of the terminal window (terminal.js openTerminal): the agent's name and Close.
 // The bar drags the window; Esc goes to the terminal, so Close is the way out.
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";

@@ -3,9 +3,11 @@ import { appendFileSync, existsSync, mkdtempSync, readFileSync, statSync, utimes
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../cli/feed.js";
-import { isOrchestrator, guardedTerminals, markerOf, setRole } from "../cli/guard.js";
+import { setRole } from "../cli/guard.js";
+import { isOrchestrator, guardedTerminals, markerOf } from "../cli/registry.js";
 import { SEND_NOTE, makeRuntime, sendOutcome } from "../cli/runtime.js";
-import { listLiveOrchestrators, readOrchFeed, sendToOrch, interruptOrch, sendKeysOrch, ALLOWED_KEYS, sendCode, parseModfeed, foldOrch, isNote, modfeedBin, herdrHome, readOrchCard, answerOrch, approveOrch, cleanAnswers, parseHelper } from "../cli/orch-bridge.js";
+import { readOrchFeed, sendToOrch, interruptOrch, sendKeysOrch, ALLOWED_KEYS, sendCode, parseModfeed, foldOrch, isNote, modfeedBin, herdrHome, readOrchCard, answerOrch, approveOrch, cleanAnswers, parseHelper } from "../cli/orch-bridge.js";
+import { listLiveOrchestrators } from "../cli/terminals.js";
 import { serve, handler, ORCH_FEED_TTL_MS, ORCH_FEED_MAX_AGE_MS } from "../cli/serve.js";
 
 const MODFEED = "/fake/flockbook-modfeed";

@@ -2,6 +2,7 @@
   "version": 1,
   "critical": [
     "cli/guard.js",
+    "cli/registry.js",
     "cli/policy.js",
     "cli/kernel.js",
     "cli/contract.js",
@@ -10,6 +11,9 @@
     "cli/confine.js",
     "scripts/harness.sh",
     "install.sh",
+    "tests/acyclic.test.js",
+    "tests/purity.test.js",
+    "tests/cache.test.js",
     ".loomr/contract.json"
   ],
   "check": "./scripts/harness.sh check",

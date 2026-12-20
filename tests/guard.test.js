@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readEvents, foldThreads } from "../cli/ledger.js";
 import { run } from "../cli/feed.js";
-import { installPi, hook, verdict, bashTargets, bareHcSend, install, asksHuman, asksToContinue, pseudoPromptVerdict, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, PIPELINE_REASON, STOP_REASON, isOrchestrator, preToolUse, stopGate, evidenceReason, WAITING_REASON, EVIDENCE_WINDOW_MS, BREAKER_DIR, breakerPath, owedEvidence, ASK_QUESTION_REASON, installAgent, uninstall, AGENT_HOOKS, customNames, guardedTerminals, markerOf, nameTerminal, HOOK_MATCHER, BRIEF_MATCHER } from "../cli/guard.js";
+import { installPi, hook, verdict, bashTargets, bareHcSend, install, asksHuman, asksToContinue, pseudoPromptVerdict, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, PIPELINE_REASON, STOP_REASON, preToolUse, stopGate, evidenceReason, WAITING_REASON, EVIDENCE_WINDOW_MS, BREAKER_DIR, breakerPath, owedEvidence, ASK_QUESTION_REASON, installAgent, uninstall, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER } from "../cli/guard.js";
+import { isOrchestrator, customNames, guardedTerminals, markerOf, nameTerminal } from "../cli/registry.js";
 import { checkWaitingForHuman, WAITING_QUESTION } from "../cli/decide.js";
 
 const box = () => {
@@ -540,7 +541,7 @@ test("compiled binary: the non-lead pass path lets the call through, its median 
   const b = box();
   const bin = join(b.home, "loomr");
   // cwd: with a read-only bun (Homebrew), --compile leaves a clone of bun in its cwd.
-  const built = Bun.spawnSync(["bun", "build", "--compile", "--minify", "--bytecode", join(import.meta.dir, "../cli/feed.js"), "--outfile", bin], { cwd: b.home });
+  const built = Bun.spawnSync(["bun", "build", "--compile", "--minify", "--bytecode", join(import.meta.dir, "../cli/main.js"), "--outfile", bin], { cwd: b.home });
   expect(built.exitCode).toBe(0);
   const input = Buffer.from(call(b, ...edits(b)[0]));
   const env = { HOME: b.home, FEED_FILE: b.feed, PATH: process.env.PATH };
@@ -725,7 +726,7 @@ test("Codex's shared background server: its env names another terminal, so only 
   const fake = join(b.home, "codex"), env = { ...at, PATH: process.env.PATH, HOME: b.home, FEED_FILE: b.feed };
   writeFileSync(fake, '#!/bin/sh\nsh -c \'"$0" "$@"; exit $?\' "$BUN" "$FEED" guard --agent codex\nexit $?\n');
   chmodSync(fake, 0o755);
-  const under = (...args) => Bun.spawnSync([fake, ...args], { stdin: Buffer.from(input), env: { ...env, BUN: process.execPath, FEED: join(import.meta.dir, "../cli/feed.js") } }).exitCode;
+  const under = (...args) => Bun.spawnSync([fake, ...args], { stdin: Buffer.from(input), env: { ...env, BUN: process.execPath, FEED: join(import.meta.dir, "../cli/main.js") } }).exitCode;
   expect(under("app-server", "--listen", "unix://")).toBe(0);
   expect(under("--no-daemon", "-c", "x=1", "read /bin/codex app-server")).toBe(2);
   await cli(b, ["guard", "on", "--session", "X1"]);
@@ -948,7 +949,7 @@ async function piHost(b, terminal) {
   mkdirSync(join(b.home, ".pi/agent"), { recursive: true });
   mkdirSync(join(b.home, ".local/bin"), { recursive: true });
   const bin = join(b.home, ".local/bin/loomr");
-  writeFileSync(bin, '#!/bin/sh\nexec env -i PATH="$PATH" HOME="' + b.home + '" FEED_FILE="' + b.feed + '" FEED_LIVE="" ' + (terminal ? "HC_TERMINAL_ID=" + terminal : "") + ' "' + process.execPath + '" "' + join(import.meta.dir, "../cli/feed.js") + '" "$@"\n');
+  writeFileSync(bin, '#!/bin/sh\nexec env -i PATH="$PATH" HOME="' + b.home + '" FEED_FILE="' + b.feed + '" FEED_LIVE="" ' + (terminal ? "HC_TERMINAL_ID=" + terminal : "") + ' "' + process.execPath + '" "' + join(import.meta.dir, "../cli/main.js") + '" "$@"\n');
   chmodSync(bin, 0o755);
   await cli(b, ["guard", "install"]);
   const on = {}, ctx = { cwd: b.repo, sessionManager: { getSessionId: () => "P1" } };

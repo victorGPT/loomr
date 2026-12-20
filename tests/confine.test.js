@@ -11,7 +11,7 @@ import { dropClone, ensureClone } from "../cli/launch.js";
 import { retireOne, worktreeGuard } from "../cli/retire.js";
 import { spawnExec } from "../cli/runtime.js";
 
-const SRC = join(import.meta.dir, "../cli/feed.js");
+const SRC = join(import.meta.dir, "../cli/main.js");
 // Inside a sandbox already (a confined check runs this suite), sandbox-exec cannot apply another: its tests skip.
 const SBX = ((s) => (s === "sandbox-exec" && Bun.spawnSync([SANDBOX_EXEC, "-p", "(version 1)(allow default)", "/usr/bin/true"]).exitCode !== 0 ? null : s))(detectSandbox());
 const GITENV = { GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t", GIT_CONFIG_NOSYSTEM: "1" };

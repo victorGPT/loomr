@@ -12,8 +12,9 @@ export const CONTRACT_PATH = ".loomr/contract.json";
 // since policy.js has a top-level await that the --bytecode binary cannot bundle and this file has none.
 // DOCS: prose and the preview image, the paths a docs-only change may touch.
 export const DOCS = [/^[^/]+\.md$/, /^docs\//, /^preview\.png$/];
-// CRITICAL: the guard, the gates, the merge judge with its contract, manifold and cache, the worker sandbox, the installer.
-export const CRITICAL = ["cli/guard.js", "cli/policy.js", "cli/kernel.js", "cli/contract.js", "cli/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", CONTRACT_PATH];
+// CRITICAL: the guard with its Lead registry, the gates, the merge judge with its contract, manifold and cache, the worker
+// sandbox, the installer, and the tests that hold the architecture (no import cycle, a pure core, closed cache closures).
+export const CRITICAL = ["cli/guard.js", "cli/registry.js", "cli/policy.js", "cli/kernel.js", "cli/contract.js", "cli/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", "tests/acyclic.test.js", "tests/purity.test.js", "tests/cache.test.js", CONTRACT_PATH];
 
 const unDot = (p) => String(p).trim().replace(/^(\.\/)+/, "");
 const WILD = /[*?]/;

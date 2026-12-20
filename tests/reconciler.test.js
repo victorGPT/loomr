@@ -630,8 +630,8 @@ test("a sweep hands a ship to its own process, which outlives the serve that sta
   }
 }, 30000);
 
-test("the command a ship is handed to: bun with cli/feed.js from source, the binary alone once compiled", () => {
-  expect(selfArgv()).toEqual([process.execPath, join(import.meta.dir, "../cli/feed.js")]);
+test("the command a ship is handed to: bun with cli/main.js from source, the binary alone once compiled", () => {
+  expect(selfArgv()).toEqual([process.execPath, join(import.meta.dir, "../cli/main.js")]);
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "self-"))), entry = join(dir, "entry.js"), bin = join(dir, "loomr");
   writeFileSync(entry, "import { selfArgv } from " + JSON.stringify(join(import.meta.dir, "../cli/reconciler.js")) + ";\nconsole.log(JSON.stringify(selfArgv()));\n");
   const built = Bun.spawnSync([process.execPath, "build", "--compile", "--minify", "--bytecode", entry, "--outfile", bin], { cwd: dir }); // install.sh's flags
@@ -657,7 +657,7 @@ test("G1 -> G2 -> G3 reaches main through an OWNS rejection, a restart, and an L
   await r.deliver("G1", 2);
   expect(await r.tick()).toMatchObject({ action: "verify_proof", thread: "G1", attempt: "a2", ok: true });
   // The restart: another process, which knows nothing but the feed, ships what this one proved.
-  const tick = Bun.spawnSync([process.execPath, join(import.meta.dir, "../cli/feed.js"), "auto", "tick", "--json"], { cwd: r.dir, env: { ...r.env, PATH: stubHc(r.root) } });
+  const tick = Bun.spawnSync([process.execPath, join(import.meta.dir, "../cli/main.js"), "auto", "tick", "--json"], { cwd: r.dir, env: { ...r.env, PATH: stubHc(r.root) } });
   expect([tick.exitCode, JSON.parse(tick.stdout.toString() || "{}")]).toMatchObject([0, { action: "ship", thread: "G1", attempt: "a2", ok: true }]);
   // G2: one model dies, one wins, one is cancelled
   expect((await r.tick()).launched.map((l) => l.agent)).toEqual(["claude", "agy", "codex"]);

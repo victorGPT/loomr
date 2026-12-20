@@ -11,7 +11,7 @@ import { worktreeGuard } from "../cli/retire.js";
 import { convertBoard } from "../cli/import-sample.js";
 import * as panel from "../mods/spec01-panel/panel.js";
 
-const SRC = join(import.meta.dir, "../cli/feed.js");
+const SRC = join(import.meta.dir, "../cli/main.js");
 const tempFile = () => join(mkdtempSync(join(tmpdir(), "feed-")), "feed-v2.jsonl");
 
 const listing = { hc: (live) => ({ terminals: live.map((address) => ({ address, state: "live" })).concat([{ address: "tdead", state: "finished" }]) }), rex: (live) => ({ blocks: live.map((block_id) => ({ block_id })) }) };
@@ -1306,8 +1306,9 @@ test("a thread's artifacts are its own latest 2 pins: explicit --url first, newe
   expect(pins.K3).toEqual([]);
 });
 
-// The layering: cli/ledger.js is a leaf, cli/feed.js is the CLI over it and only serve.js loads it, and feed.js re-exports
-// nothing of the ledger. Specifiers are read from the source, static and dynamic alike.
+// The layering: cli/ledger.js is a leaf; cli/feed.js is the CLI over it, loaded only by the entry cli/main.js and by serve.js,
+// which only the entry loads; nothing loads the entry; and feed.js re-exports nothing of the ledger. Specifiers are read from
+// the source, static and dynamic alike.
 const CLI_DIR = join(import.meta.dir, "../cli");
 const specifiers = (file) => [...readFileSync(join(CLI_DIR, file), "utf8").matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s+)["'`]([^"'`]+)["'`]/gm)].map((m) => m[1]);
 test("cli/ledger.js imports no cli/ module, statically or dynamically", () => {
@@ -1315,9 +1316,11 @@ test("cli/ledger.js imports no cli/ module, statically or dynamically", () => {
   expect(specs.length).toBeGreaterThan(0);
   expect(specs.filter((s) => !s.startsWith("node:") && !s.startsWith("bun:") && s !== "../mods/spec01-panel/panel.js")).toEqual([]);
 });
-test("no cli/ module but serve.js imports cli/feed.js", () => {
-  const importers = readdirSync(CLI_DIR).filter((f) => f.endsWith(".js") && specifiers(f).some((s) => /(^|\/)feed\.js$/.test(s) && (s.startsWith("./") || s.includes("/cli/"))));
-  expect(importers).toEqual(["serve.js"]);
+test("no cli/ module but main.js and serve.js imports cli/feed.js, none but main.js imports cli/serve.js, and none imports cli/main.js", () => {
+  const importers = (name) => readdirSync(CLI_DIR).filter((f) => f.endsWith(".js") && specifiers(f).some((s) => new RegExp("(^|/)" + name + "\\.js$").test(s) && (s.startsWith("./") || s.includes("/cli/")))).sort();
+  expect(importers("feed")).toEqual(["main.js", "serve.js"]);
+  expect(importers("serve")).toEqual(["main.js"]);
+  expect(importers("main")).toEqual([]);
 });
 test("cli/feed.js re-exports nothing of cli/ledger.js", async () => {
   const [feed, ledger] = await Promise.all([import("../cli/feed.js"), import("../cli/ledger.js")]);

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { run } from "../cli/feed.js";
 import { setRole } from "../cli/guard.js";
 import { REPO_RE } from "../cli/chat.js";
-import { gitRepoName, listLiveOrchestrators, terminalRepos, workspaceOf } from "../cli/orch-bridge.js";
+import { gitRepoName, listLiveOrchestrators, terminalRepos, workspaceOf } from "../cli/terminals.js";
 import { handler, terminalsView } from "../cli/serve.js";
 
 // Herdr's workspace name is a label a person renames; the repo a terminal belongs to must not move with it.

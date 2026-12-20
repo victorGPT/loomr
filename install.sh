@@ -61,7 +61,7 @@ mkdir -p "$dst/layouts" "$dst/mods"
 tmp="$src/bin/loomr.tmp.$$"
 # Its own cwd: with a read-only bun (Homebrew), --compile leaves a clone of bun in its cwd.
 cwd=$(mktemp -d)
-(cd "$cwd" && bun build --compile --minify --bytecode "$src/cli/feed.js" --outfile "$tmp" >/dev/null)
+(cd "$cwd" && bun build --compile --minify --bytecode "$src/cli/main.js" --outfile "$tmp" >/dev/null)
 "$tmp" --help >/dev/null
 mv -f "$tmp" "$src/bin/loomr"
 echo "built  $src/bin/loomr"

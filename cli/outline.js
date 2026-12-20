@@ -11,7 +11,8 @@ import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, 
 import { basename, dirname } from "node:path";
 import { readEvents, foldThreads, withStatus, liveCandidates, lockExclusive, DEFAULT_FILE } from "./ledger.js";
 import { REPO_RE } from "./chat.js";
-import { hcTerminals, listLiveOrchestrators, sendToOrch, ORCH_TERMINAL_RE } from "./orch-bridge.js";
+import { sendToOrch, ORCH_TERMINAL_RE } from "./orch-bridge.js";
+import { hcTerminals, listLiveOrchestrators } from "./terminals.js";
 import { makeRuntime, spawnExec } from "./runtime.js";
 
 export const NODE_ID_RE = /^[A-Za-z0-9_-]{1,40}$/;

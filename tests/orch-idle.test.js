@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join, dirname, basename } from "node:path";
 import { run } from "../cli/feed.js";
 import { nudgeIdle, nudgeText, serve, DAY_MS } from "../cli/serve.js";
-import { customNames, nameTerminal, setRole, markerOf } from "../cli/guard.js";
+import { setRole } from "../cli/guard.js";
+import { customNames, nameTerminal, markerOf } from "../cli/registry.js";
 import { AGENTS as LAUNCH_AGENTS } from "../cli/launch.js";
 import { AGY_SETTINGS, ORCH_AGENTS, ORCH_ROLE, guardKey, orchPlan } from "../cli/orch.js";
 

@@ -7,7 +7,7 @@ import { textOf, byId } from "./stub/ui.mjs";
 import { fakeCx } from "./fake-cx.mjs";
 import { agent, space } from "./fixtures.mjs";
 import { readMarkers, repeatTags, agentTitle, tabTitle } from "../../mods/loomr/pure.js";
-import { agentLabel, isOrch, renameLead } from "../../mods/loomr/loomr.js";
+import { agentLabel, isOrch, renameLead } from "../../mods/loomr/leads.js";
 import { SideView } from "../../mods/loomr/side.js";
 import { act, takeLeadRename, tabItems } from "../../mods/loomr/menu.js";
 

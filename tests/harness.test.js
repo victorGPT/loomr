@@ -533,7 +533,7 @@ test("no rot: every path the script requires exists, and the repo still honours 
   expect(JSON.parse(real("web/package.json")).scripts.build).toBe("vite build");
   expect(real("web/smoke.js")).toContain('" checks passed"');
   expect(script).toContain("http://127.0.0.1:4200/");
-  expect(real("cli/feed.js")).toContain("v.port === undefined ? 4200");
+  expect(real("cli/main.js")).toContain("v.port === undefined ? 4200");
   expect(real("cli/feed.js")).toMatch(/loomr verify --repo <r> --head <h> \(--cmd <c> --exit <n> .*--summary <s>\] \[--retire\]/);
   expect(real("cli/retire.js")).toContain('kept: "kept", partial: "partial"');
   expect(script).toContain('bun "$ROOT/cli/policy.js"');
