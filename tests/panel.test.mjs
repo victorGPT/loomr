@@ -8,7 +8,7 @@ import { stageMod } from "./stage-mod.mjs";
 import {
   loadFeed, viewedThreads, pendingOf, streamOf, streamCards, taskStatus, eventBodyText, evidenceUrl, isNoiseEvent, latestEventOf, historySlice, HISTORY_PAGE, HISTORY_STEP,
   deliverableGroups, GROUP_ROWS, FRESH_WINDOW_MS, freshCount, STATES, threadState, isWorking, isVerified, SNOOZE_1D_MS, SNOOZE_3D_MS, QUOTE_SHARED_KEY,
-  snoozeFile, parseSnooze, pruneSnooze, setSnoozeEntry, nextSnoozeExpiry, snoozeLeft, quoteTextFor, sliceGroup,
+  feedBin, stateDir, snoozeFile, parseSnooze, pruneSnooze, setSnoozeEntry, nextSnoozeExpiry, snoozeLeft, quoteTextFor, sliceGroup,
   plain, calmText, summaryOf, fullPostText, SUMMARY_CHARS, postsOf, handleOf, postByline, evidenceLine, foldHint, matches, replyArgs, deliverReply, focusCommand,
   ROLE_NAME, ROLE_TAG, scopeRepo, shownRepo, inScope, offScopeBlocked, choicesOf,
   pinArtifacts, hrefOf, openTarget,
@@ -847,6 +847,8 @@ test("Snooze 持久化辅助、到期自动回弹进 needsYou、非 BLOCKED 忽�
   assert.deepEqual(parseSnooze("not-json"), {});
   assert.deepEqual(parseSnooze('{"A": 123, "B": -5, "C": "bad"}'), { A: 123 });
   assert.equal(snoozeFile("/Users/v"), "/Users/v/loomr/.state/snooze.json");
+  assert.equal(stateDir("/h"), "/h/loomr/.state");
+  assert.equal(feedBin("/h"), "/h/.local/bin/loomr"); // the link install.sh makes, wherever the clone lives
   assert.equal(snoozeLeft(now + 30_000, now), "due now");
   assert.equal(snoozeLeft(now + 25 * 60_000, now), "in 25m");
   assert.equal(snoozeLeft(now + 5 * 3600_000, now), "in 5h");
