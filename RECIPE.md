@@ -165,7 +165,7 @@ The layout names `flockbook-light` and `flockbook`, Flockbook's themes; the repo
 
 ### Programs it runs
 
-- **`loomr`**, the CLI in this repo. The panel calls `~/loomr/bin/loomr` with `ls --json`, `show <thread> --json`, `send --raw`, `reply --kind reply --role human` and `withdraw`. The sidebar and composer call `loomr lead rename` and `loomr skills --json`. `feed` is an alias of the same binary.
+- **`loomr`**, the CLI in this repo. The panel calls `~/.local/bin/loomr` with `ls --json`, `show <thread> --json`, `send --raw`, `reply --kind reply --role human` and `withdraw`. The sidebar and composer call `loomr lead rename` and `loomr skills --json`. `feed` is an alias of the same binary.
 - **`hc`** ([herdr-core](https://github.com/herdrdev/herdr-core)), which keeps the terminals alive. The composer uses it to empty an agent's own input box when text is stuck there.
 - **`flockbook-modfeed`**, Flockbook's helper: reads agent logs and the screen, sends messages, and answers approvals.
 - **`osascript`**, the macOS file picker behind the composer's `+`.
@@ -180,7 +180,7 @@ The layout names `flockbook-light` and `flockbook`, Flockbook's themes; the repo
 **Setup it assumes**
 
 - Herdr and `herdr-core` (`hc`) come first, then [Bun](https://bun.sh), which builds the `loomr` binary. Loomr bundles none of them.
-- Clone to `~/loomr` and run `./install.sh`. The path matters: the right panel has `~/loomr/bin/loomr` and `~/loomr/.state` hard-coded.
+- Run `./install.sh` from your clone. The right panel has `~/.local/bin/loomr` (the link `install.sh` makes) and `~/loomr/.state` hard-coded.
 - `install.sh` downloads the `flockbook-modfeed` binary if it is missing and refuses it unless its SHA256 matches. `LOOMR_SKIP_MODFEED=1` skips the download, and then the chat cannot read any agent.
 - The `flockbook` and `flockbook-light` themes and the `new-menu` mod are not in this repo, and `install.sh` does not add them. Without the themes, pick others in Herdr or name your own in the layout.
 - `install.sh` links `layouts/loomr.json` only together with the `loomr` mod, and adds `layout:loomr` keys only by copying an existing `layout:flockbook` section. Without Flockbook there is none, so add the keys yourself, as `loomr.<command>`: `terminal`, `sidebar`, `settings`, `resources`, `find`, `find-next`, `find-prev`, `text-smaller`, `text-larger`, `text-default`, `move-left`, `move-right`.

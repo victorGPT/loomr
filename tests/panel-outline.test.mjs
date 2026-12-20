@@ -248,7 +248,7 @@ function fakeServe({ up = true, promote = null } = {}) {
   };
   return state;
 }
-const host = (threads = []) => ({ threads, repo: null, toasts: [], opened: [], bin: () => "/h/loomr/bin/loomr", workspaceRepo: () => "loomr",
+const host = (threads = []) => ({ threads, repo: null, toasts: [], opened: [], bin: () => "/h/.local/bin/loomr", workspaceRepo: () => "loomr",
   toast(ok, text) { this.toasts.push([ok, text]); }, toneColor: (t) => "#" + t, openThread(id) { this.opened.push(id); }, empty: (t) => t });
 // The stub field with what GPUI's InputState also has: a caret (at the end after set_value), focus and blur.
 function caretField(f) {
@@ -295,7 +295,7 @@ test("with serve down the tab reads through the CLI and turns read-only: no capt
   reset(); Object.assign(INK, SKINS["linear-light"]);
   fakeServe({ up: false });
   const { tab } = await openTab();
-  expect(log.exec.map((c) => c[0])).toEqual(["curl", "/h/loomr/bin/loomr"]);
+  expect(log.exec.map((c) => c[0])).toEqual(["curl", "/h/.local/bin/loomr"]);
   expect(log.exec[1][1]).toEqual(["outline", "read", "--repo", "loomr", "--json"]);
   expect(tab.readOnly()).toBe(true);
   tab.hover = "a";
