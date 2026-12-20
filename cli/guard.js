@@ -514,6 +514,11 @@ export function uninstall(settingsPath, { dryRun = false, key = "hooks", drop = 
   return removed;
 }
 
+// The loomr path as the hooks write it: "$HOME/..." when bin is under home, so a synced settings file works under another
+// user name; any other bin stays absolute. Checked per agent: Claude Code, Codex and AGY run a hook command in a shell,
+// which expands $HOME; Pi's extension spawns with no shell and reads HOME itself (piExtension).
+export const homeBin = (bin, home) => (home && bin.startsWith(home + "/") ? "$HOME" + bin.slice(home.length) : bin);
+
 export function install(settingsPath, bin, { dryRun = false } = {}) {
   const doc = readHooks(settingsPath), settings = doc.json;
   settings.hooks ??= {};
@@ -552,9 +557,10 @@ export function installAgent(path, bin, agent, { dryRun = false } = {}) {
 const PI_MARK = "// loomr-guard: managed by Loomr.";
 export const piExtension = (bin) => PI_MARK + String.raw` "loomr guard install" overwrites this file, "loomr guard uninstall" removes it.
 import { spawn } from "node:child_process";
+import { homedir } from "node:os";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
-const LOOMR = ${JSON.stringify(bin)};
+const LOOMR = ${bin.startsWith("$HOME/") ? "(process.env.HOME || homedir()) + " + JSON.stringify(bin.slice(5)) : JSON.stringify(bin)};
 const GUARDED = new Set(["edit", "write", "bash"]);
 
 type Result = { code: number | null; stdout: string; stderr: string };

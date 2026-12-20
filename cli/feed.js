@@ -168,7 +168,7 @@ async function runGuard(rest, { env, stdin, now, exec }) {
     return { code: 0, out: out ? out + "\n" : "" };
   }
   if (sub === "install" || sub === "uninstall") {
-    const settings = v.settings ?? home + "/.claude/settings.json", bin = home + "/.local/bin/loomr", dry = Boolean(v["dry-run"]), bad = [];
+    const settings = v.settings ?? home + "/.claude/settings.json", bin = guardMod.homeBin(home + "/.local/bin/loomr", home), dry = Boolean(v["dry-run"]), bad = [];
     // --settings names one Claude file; without it AGY's and Codex's hooks and Pi's extension go along. A file that does
     // not parse, or an extension loomr did not write, is left alone and reported after the others are done.
     let out = "";

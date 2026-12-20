@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readEvents, foldThreads } from "../cli/ledger.js";
 import { run } from "../cli/feed.js";
-import { installPi, hook, verdict, bashTargets, bareHcSend, install, asksHuman, asksToContinue, pseudoPromptVerdict, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, PIPELINE_REASON, STOP_REASON, preToolUse, stopGate, evidenceReason, WAITING_REASON, EVIDENCE_WINDOW_MS, BREAKER_DIR, breakerPath, owedEvidence, ASK_QUESTION_REASON, brainBulkCopy, BRAIN_WATCH_REASON, installAgent, uninstall, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER } from "../cli/guard.js";
+import { installPi, piExtension, hook, verdict, bashTargets, bareHcSend, install, asksHuman, asksToContinue, pseudoPromptVerdict, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, PIPELINE_REASON, STOP_REASON, preToolUse, stopGate, evidenceReason, WAITING_REASON, EVIDENCE_WINDOW_MS, BREAKER_DIR, breakerPath, owedEvidence, ASK_QUESTION_REASON, brainBulkCopy, BRAIN_WATCH_REASON, installAgent, uninstall, homeBin, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER } from "../cli/guard.js";
 import { isOrchestrator, customNames, guardedTerminals, markerOf, nameTerminal } from "../cli/registry.js";
 import { checkWaitingForHuman, WAITING_QUESTION } from "../cli/decide.js";
 
@@ -160,13 +160,13 @@ test("install registers PreToolUse + Stop + SessionStart(compact|clear) once eac
   const fresh = join(b.home, "new/settings.json");
   expect(install(fresh, "x/loomr")).toBe(true);
   expect(Object.values(JSON.parse(readFileSync(fresh, "utf8")).hooks).map((e) => e.length)).toEqual([1, 1, 1]);
-  // the CLI path: HOME-relative binary, rerun is a no-op
+  // the CLI path: the binary is written as $HOME/..., rerun is a no-op
   expect((await cli(b, ["guard", "install"])).out).toBe("installed PreToolUse+Stop+SessionStart loomr guard in " + path + "\n");
   expect((await cli(b, ["guard", "install"])).out).toBe("ok     PreToolUse+Stop+SessionStart loomr guard in " + path + "\n");
   const cliHooks = JSON.parse(readFileSync(path, "utf8")).hooks;
   expect([cliHooks.PreToolUse.length, cliHooks.Stop.length, cliHooks.SessionStart.length]).toEqual([2, 2, 2]);
-  expect(cliHooks.SessionStart[1]).toEqual({ matcher: "compact|clear", hooks: [{ type: "command", command: b.home + "/.local/bin/loomr guard brief", timeout: 10 }] });
-  expect(cliHooks.Stop[1].hooks[0].command).toBe(b.home + "/.local/bin/loomr guard stop");
+  expect(cliHooks.SessionStart[1]).toEqual({ matcher: "compact|clear", hooks: [{ type: "command", command: "$HOME/.local/bin/loomr guard brief", timeout: 10 }] });
+  expect(cliHooks.Stop[1].hooks[0].command).toBe("$HOME/.local/bin/loomr guard stop");
 });
 
 const stop = (b, msg, extra = {}) => JSON.stringify({ session_id: "S1", cwd: b.repo, hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: msg, ...extra });
@@ -807,7 +807,7 @@ test("AGY stop: continuationActive, a stop it did not choose, another lead, a fr
 });
 
 test("guard install/uninstall: AGY's and Codex's hooks come and go, the user's own stay byte for byte, positions too", async () => {
-  const b = box(), j = (x) => JSON.stringify(x, null, 2) + "\n", bin = b.home + "/.local/bin/loomr";
+  const b = box(), j = (x) => JSON.stringify(x, null, 2) + "\n", bin = "$HOME/.local/bin/loomr";
   const ag = join(b.home, ".gemini/config/hooks.json"), cx = join(b.home, ".codex/hooks.json"), real = join(b.home, "dotfiles-hooks.json");
   mkdirSync(join(b.home, ".gemini/config"), { recursive: true });
   mkdirSync(join(b.home, ".codex"));
@@ -916,10 +916,12 @@ test("guard install/uninstall: Pi's extension comes and goes alone, --dry-run wr
   writeFileSync(theirs, "// theirs\n");
   expect((await cli(b, ["guard", "install"])).out).toContain("installed Pi extension loomr guard in " + ours + "\n");
   const text = readFileSync(ours, "utf8");
-  expect(text).toContain(JSON.stringify(b.home + "/.local/bin/loomr"));
+  const piBin = '(process.env.HOME || homedir()) + "/.local/bin/loomr"';
+  expect(text).toContain(piBin);
+  expect(text).not.toContain(b.home);
   expect((await cli(b, ["guard", "install"])).out).toContain("ok     Pi extension loomr guard in " + ours + "\n");
   expect(installPi(ours, "/new/loomr")).toBe(true); // an older one is renewed
-  expect(readFileSync(ours, "utf8")).toBe(text.replace(b.home + "/.local/bin/loomr", "/new/loomr"));
+  expect(readFileSync(ours, "utf8")).toBe(text.replace(piBin, '"/new/loomr"'));
   expect((await cli(b, ["guard", "uninstall", "--dry-run"])).out).toContain("would  remove " + ours + "\n");
   expect(existsSync(ours)).toBe(true);
   expect((await cli(b, ["guard", "uninstall"])).out).toContain("remove " + ours + "\n");
@@ -934,6 +936,33 @@ test("guard install/uninstall: Pi's extension comes and goes alone, --dry-run wr
   mkdirSync(join(b.home, "pi2"));
   await cli(b, ["guard", "install"], "", { PI_CODING_AGENT_DIR: "~/pi2" });
   expect(existsSync(join(b.home, "pi2/extensions/loomr-guard.ts"))).toBe(true);
+});
+
+test("guard install writes $HOME, not the home path: an old absolute entry is rewritten in place, uninstall removes both forms, a bin outside home stays absolute", async () => {
+  expect([homeBin("/h/.local/bin/loomr", "/h"), homeBin("/hx/loomr", "/h"), homeBin("/o/loomr", "/h"), homeBin("/.local/bin/loomr", "")]).toEqual(["$HOME/.local/bin/loomr", "/hx/loomr", "/o/loomr", "/.local/bin/loomr"]);
+  expect(piExtension("/o/loomr")).toContain('const LOOMR = "/o/loomr";');
+  const b = box(), abs = b.home + "/.local/bin/loomr", rel = "$HOME/.local/bin/loomr";
+  const cc = join(b.home, ".claude/settings.json"), ag = join(b.home, ".gemini/config/hooks.json"), cx = join(b.home, ".codex/hooks.json"), pi = join(b.home, ".pi/agent/extensions/loomr-guard.ts");
+  for (const d of [".gemini/config", ".codex", ".pi/agent/extensions"]) mkdirSync(join(b.home, d), { recursive: true });
+  const old = () => { install(cc, abs); installAgent(ag, abs, "agy"); installAgent(cx, abs, "codex"); installPi(pi, abs); }; // an install from before
+  const texts = () => [cc, ag, cx, pi].map((p) => readFileSync(p, "utf8"));
+  old();
+  const before = texts();
+  for (const t of before) expect(t).toContain(b.home);
+  await cli(b, ["guard", "install"]);
+  const after = texts();
+  // the same files, entry for entry: only the path changed
+  for (const i of [0, 1, 2]) expect(after[i]).toBe(before[i].replaceAll(abs, rel));
+  expect(after[3]).toBe(before[3].replace(JSON.stringify(abs), '(process.env.HOME || homedir()) + "/.local/bin/loomr"'));
+  for (const t of after) expect(t).not.toContain(b.home);
+  expect((await cli(b, ["guard", "install"])).out).not.toMatch(/installed/);
+  // uninstall takes the $HOME form ...
+  await cli(b, ["guard", "uninstall"]);
+  expect([JSON.parse(readFileSync(cc, "utf8")), existsSync(ag), existsSync(cx), existsSync(pi)]).toEqual([{}, false, false, false]);
+  // ... and the old absolute form
+  old();
+  await cli(b, ["guard", "uninstall"]);
+  expect([JSON.parse(readFileSync(cc, "utf8")), existsSync(ag), existsSync(cx), existsSync(pi)]).toEqual([{}, false, false, false]);
 });
 
 test("guard install --dry-run writes no Claude, AGY or Codex file either", async () => {
@@ -953,7 +982,10 @@ async function piHost(b, terminal) {
   chmodSync(bin, 0o755);
   await cli(b, ["guard", "install"]);
   const on = {}, ctx = { cwd: b.repo, sessionManager: { getSessionId: () => "P1" } };
-  (await import(join(b.home, ".pi/agent/extensions/loomr-guard.ts"))).default({ on: (name, fn) => { on[name] = fn; } });
+  const home = process.env.HOME;
+  process.env.HOME = b.home; // the extension reads it once, as it loads
+  const ext = await import(join(b.home, ".pi/agent/extensions/loomr-guard.ts")).finally(() => { process.env.HOME = home; });
+  ext.default({ on: (name, fn) => { on[name] = fn; } });
   const settle = (text, extra = {}) => on.agent_before_settle({ entries: [{ type: "custom", customType: "x" }], continue: false, outcome: "completed", context: { contextMessages: [{ role: "assistant", content: [{ type: "text", text: "older" }] }, { role: "assistant", content: [{ type: "thinking", thinking: "t" }, { type: "text", text }] }, { role: "user", content: "u" }] }, ...extra }, ctx);
   return { bin, tool: (toolName, input) => on.tool_call({ toolName, input }, ctx), settle, start: (reason) => on.session_start({ reason }, ctx), compact: () => on.session_compact({}, ctx), run: () => on.before_agent_start({ systemPrompt: "BASE" }, ctx) };
 }
