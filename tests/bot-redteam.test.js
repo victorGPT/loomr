@@ -5,7 +5,7 @@
 // guards around them: G4 scope on needs, G5 dismiss, G6 propose, G7 what is scrubbed, and /api stays as it was.
 import { test, expect } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
-import { makeEngine, botHandler, revOf } from "../cli/bot.js";
+import { makeEngine, botHandler, revOf, MCP_PROTOCOL, SUPPORTED_MCP_VERSIONS } from "../cli/bot.js";
 import { handler } from "../cli/serve.js";
 import { run } from "../cli/feed.js";
 import { setRole } from "../cli/guard.js";
@@ -188,9 +188,7 @@ test("/v1 transport: index, openapi, MCP JSON-RPC, cursor paging and the event s
   const [, index] = await req("GET", "/v1");
   expect(Object.keys(index.verbs)).toEqual(["inbox", "card", "answer", "propose", "events"]);
   expect((await req("GET", "/v1/openapi.json"))[1].openapi).toBe("3.1.0");
-  expect((await req("GET", "/v1/mcp"))[1].tools.length).toBe(5);
-  const rpc = async (method, params, id = 1) => (await req("POST", "/v1/mcp", { body: { jsonrpc: "2.0", id, method, params } }))[1];
-  expect((await rpc("initialize", { protocolVersion: "2025-06-18" })).result.serverInfo.name).toBe("loomr-bot");
+  const rpc = mcpClient(s);
   expect((await rpc("tools/list")).result.tools.map((t) => t.name)).toEqual(["loomr_inbox", "loomr_card", "loomr_answer", "loomr_propose", "loomr_events"]);
   const card = await rpc("tools/call", { name: "loomr_card", arguments: { card_id: CARD.I } });
   expect([card.result.isError, card.result.structuredContent.error_code]).toEqual([true, "SCOPE_DENIED"]);
@@ -219,6 +217,88 @@ test("/v1 transport: index, openapi, MCP JSON-RPC, cursor paging and the event s
   expect(text).toMatch(new RegExp("id: c" + (Number(all.next_cursor.slice(1)) + 1) + "\nevent: event\ndata: .*Streamed"));
   const [, bad] = await req("GET", "/v1/events/stream?cursor=nope");
   expect(bad.error_code).toBe("INVALID_ARGS");
+});
+
+// A /v1/mcp client of protocol 2026-07-28. headers and meta override what a well-formed request carries (null drops one).
+const META = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} };
+function mcpClient(s) {
+  const v1 = botHandler({ file: s.file, bots: () => [{ id: "grok", token_sha256: sha256(TOKEN), repos: GROK.repos }] });
+  const strip = (o) => Object.fromEntries(Object.entries(o).filter(([, x]) => x !== null));
+  const send = async (method, params = {}, { headers = {}, meta = {}, id = 1, http = "POST" } = {}) => {
+    const r = await v1(new Request("http://localhost/v1/mcp", {
+      method: http,
+      headers: strip({ authorization: "Bearer " + TOKEN, host: "localhost", "content-type": "application/json", accept: "application/json, text/event-stream",
+        "mcp-protocol-version": "2026-07-28", "mcp-method": method, "mcp-name": method === "tools/call" ? params.name : null, ...headers }),
+      body: http === "POST" ? JSON.stringify({ jsonrpc: "2.0", id, method, params: { ...params, _meta: strip({ ...META, ...meta }) } }) : undefined,
+    }));
+    const text = await r.text();
+    return { status: r.status, allow: r.headers.get("allow"), session: r.headers.get("mcp-session-id"), ...(text ? JSON.parse(text) : {}) };
+  };
+  return Object.assign(send, { raw: v1 });
+}
+
+test("MCP 2026-07-28: discover, ping, tools/list and tools/call are each complete on their own", async () => {
+  const s = sandbox(), rpc = mcpClient(s);
+  expect([MCP_PROTOCOL, SUPPORTED_MCP_VERSIONS]).toEqual(["2026-07-28", ["2026-07-28"]]);
+  const found = await rpc("server/discover");
+  expect([found.status, found.session]).toEqual([200, null]);
+  expect(found.result).toMatchObject({ resultType: "complete", protocolVersion: "2026-07-28", supportedVersions: ["2026-07-28"], supportedProtocolVersions: ["2026-07-28"],
+    capabilities: { tools: { listChanged: false } }, serverInfo: { name: "loomr-bot" }, ttlMs: 0, cacheScope: "private" });
+  expect(typeof found.result.instructions).toBe("string");
+  expect((await rpc("ping")).result.resultType).toBe("complete");
+  const listed = (await rpc("tools/list")).result;
+  expect([listed.resultType, listed.tools.length, listed.ttlMs, listed.cacheScope]).toEqual(["complete", 5, 0, "private"]);
+  const inbox = (await rpc("tools/call", { name: "loomr_inbox", arguments: {} })).result;
+  expect([inbox.resultType, inbox.isError, inbox.structuredContent.ok, JSON.parse(inbox.content[0].text)]).toEqual(["complete", false, true, inbox.structuredContent]);
+  // A name the client had to base64 is decoded before it is compared.
+  const b64 = await rpc("tools/call", { name: "loomr_inbox", arguments: {} }, { headers: { "mcp-name": "=?base64?" + btoa("loomr_inbox") + "?=" } });
+  expect(b64.status).toBe(200);
+  // A session id from an older client is ignored.
+  expect((await rpc("ping", {}, { headers: { "mcp-session-id": "abc" } })).status).toBe(200);
+});
+
+test("MCP 2026-07-28 refusals: mirrored headers, version, removed methods, GET, foreign origin", async () => {
+  const s = sandbox(), rpc = mcpClient(s);
+  const propose = { name: "loomr_propose", arguments: { repo: "app", title: "Never", body: "b", idempotency_key: "h1" } };
+  const before = readFileSync(s.file, "utf8");
+  const mismatched = [
+    ["tools/call", propose, { headers: { "mcp-protocol-version": null } }],
+    ["tools/call", propose, { headers: { "mcp-method": null } }],
+    ["tools/call", propose, { headers: { "mcp-name": null } }],
+    ["tools/call", propose, { headers: { "mcp-name": "loomr_inbox" } }],
+    ["tools/call", propose, { headers: { "mcp-name": "=?base64?***?=" } }],
+    ["tools/call", propose, { headers: { "mcp-protocol-version": "2025-06-18" } }],
+    ["tools/call", propose, { meta: { "io.modelcontextprotocol/protocolVersion": null } }],
+    ["tools/list", {}, { headers: { "mcp-method": "ping" } }],
+  ];
+  for (const [method, params, opts] of mismatched) {
+    const r = await rpc(method, params, opts);
+    expect([r.status, r.error.code, r.id], JSON.stringify(opts)).toEqual([400, -32020, 1]);
+    expect(r.error.message).toStartWith("HeaderMismatch: ");
+    expect(r.error.data.supportedVersions).toEqual(["2026-07-28"]);
+  }
+  const old = await rpc("tools/call", propose, { headers: { "mcp-protocol-version": "2025-06-18" }, meta: { "io.modelcontextprotocol/protocolVersion": "2025-06-18" } });
+  expect([old.status, old.error.code, old.error.message]).toEqual([400, -32022, "UnsupportedProtocolVersionError"]);
+  expect(old.error.data).toEqual({ supported: ["2026-07-28"], supportedVersions: ["2026-07-28"], requested: "2025-06-18" });
+  const bare = await rpc("tools/call", propose, { meta: { "io.modelcontextprotocol/clientCapabilities": null } });
+  expect([bare.status, bare.error.code]).toEqual([400, -32602]);
+  // None of the refused calls wrote anything.
+  expect(readFileSync(s.file, "utf8")).toBe(before);
+
+  for (const method of ["initialize", "no/such"]) {
+    const r = await rpc(method);
+    expect([r.status, r.error.code, r.session]).toEqual([404, -32601, null]);
+  }
+  for (const http of ["GET", "DELETE"]) {
+    const r = await rpc("ping", {}, { http, headers: { accept: "text/event-stream" } });
+    expect([r.status, r.allow]).toEqual([405, "POST"]);
+  }
+  for (const origin of ["http://evil.example", "null"]) expect((await rpc("ping", {}, { headers: { origin } })).status).toBe(403);
+  expect((await rpc("ping", {}, { headers: { origin: "http://localhost" } })).status).toBe(200);
+  const post = (body) => rpc.raw(new Request("http://localhost/v1/mcp", { method: "POST", headers: { authorization: "Bearer " + TOKEN }, body }));
+  expect((await post(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled" }))).status).toBe(202);
+  const junk = await post("not json");
+  expect([junk.status, (await junk.json()).error.code]).toEqual([400, -32600]);
 });
 
 test("loomr bot add|ls|revoke: the file keeps the sha256 only; the token opens /v1 until it is revoked", async () => {

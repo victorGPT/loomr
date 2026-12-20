@@ -299,23 +299,55 @@ async function requestArgs(req, verb, fromPath) {
   return args;
 }
 
-// MCP over HTTP (JSON-RPC 2.0, answered as one JSON body): initialize, ping, tools/list, tools/call. A tool's refusal is its
-// result with isError, the same shape as HTTP's; only a malformed message is a JSON-RPC error.
-export const MCP_PROTOCOL = "2025-06-18";
-async function mcp(call, msg) {
-  const reply = (result) => ({ jsonrpc: "2.0", id: msg.id, result }), no = (code, message) => ({ jsonrpc: "2.0", id: msg?.id ?? null, error: { code, message } });
-  if (msg === null || typeof msg !== "object" || Array.isArray(msg) || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") return no(-32600, "one JSON-RPC 2.0 request per POST");
-  if (msg.id === undefined) return null;
-  const p = msg.params ?? {};
-  if (msg.method === "initialize") return reply({ protocolVersion: typeof p.protocolVersion === "string" ? p.protocolVersion : MCP_PROTOCOL, capabilities: { tools: { listChanged: false } },
-    serverInfo: { name: SPEC.name, version: String(SPEC.version) }, instructions: "Five tools: read the inbox or a card, answer a card with the rev you showed the human, propose a goal, follow events. A refusal names its error_code, fix_hint and allowed_next." });
+// MCP 2026-07-28 over Streamable HTTP, the stateless core only: every POST is complete on its own (no initialize handshake, no
+// session, no standalone GET stream) and is answered as one JSON body. The headers that mirror the body must agree with it
+// before anything runs, so a gateway that routes on them sees what the engine executes. A tool's refusal is its result with
+// isError, the same shape as HTTP's.
+export const MCP_PROTOCOL = "2026-07-28";
+export const SUPPORTED_MCP_VERSIONS = [MCP_PROTOCOL];
+const META_VERSION = "io.modelcontextprotocol/protocolVersion", META_CAPS = "io.modelcontextprotocol/clientCapabilities";
+const isObject = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
+// A header value the client could not send as plain ASCII arrives as =?base64?…?=; one that does not decode matches nothing.
+const headerValue = (raw) => {
+  const m = raw === null ? null : /^=\?base64\?(.*)\?=$/.exec(raw);
+  if (!m) return raw;
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(Uint8Array.from(atob(m[1]), (c) => c.charCodeAt(0))); } catch { return null; }
+};
+async function mcp(req, call) {
+  const origin = req.headers.get("origin");
+  // DNS rebinding: a browser names the page it speaks for, and no page but this server's own may speak here.
+  if (origin !== null && URL.parse(origin)?.host !== req.headers.get("host")) return new Response(null, { status: 403 });
+  const msg = await req.json().catch(() => undefined);
+  const no = (status, code, message, data) => send(status, { jsonrpc: "2.0", id: msg?.id ?? null, error: { code, message, ...(data ? { data } : {}) } });
+  if (!isObject(msg) || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") return no(400, -32600, "one JSON-RPC 2.0 request per POST");
+  if (msg.id === undefined) return new Response(null, { status: 202 });
+  const p = isObject(msg.params) ? msg.params : {}, meta = isObject(p._meta) ? p._meta : {};
+  const mirrored = [["MCP-Protocol-Version", meta[META_VERSION]], ["Mcp-Method", msg.method], ...(msg.method === "tools/call" ? [["Mcp-Name", p.name]] : [])];
+  for (const [header, expected] of mirrored) {
+    const raw = req.headers.get(header), received = header === "Mcp-Name" ? headerValue(raw) : raw;
+    if (typeof expected === "string" && received === expected) continue;
+    return no(400, -32020, "HeaderMismatch: " + header + (raw === null ? " header is required" : " header differs from the body"),
+      { header, expected: expected ?? null, received, supportedVersions: SUPPORTED_MCP_VERSIONS });
+  }
+  const version = meta[META_VERSION];
+  if (!SUPPORTED_MCP_VERSIONS.includes(version)) return no(400, -32022, "UnsupportedProtocolVersionError",
+    { supported: SUPPORTED_MCP_VERSIONS, supportedVersions: SUPPORTED_MCP_VERSIONS, requested: version });
+  if (!isObject(meta[META_CAPS])) return no(400, -32602, 'params._meta["' + META_CAPS + '"] is required');
+
+  const serverInfo = { name: SPEC.name, version: String(SPEC.version) };
+  const reply = (result) => send(200, { jsonrpc: "2.0", id: msg.id, result: { resultType: "complete", ...result, _meta: { "io.modelcontextprotocol/serverInfo": serverInfo } } });
+  // Nothing here varies between requests of one server build, but a token's answers are its own.
+  const cache = { ttlMs: 0, cacheScope: "private" };
+  if (msg.method === "server/discover") return reply({ protocolVersion: MCP_PROTOCOL, supportedVersions: SUPPORTED_MCP_VERSIONS, supportedProtocolVersions: SUPPORTED_MCP_VERSIONS,
+    capabilities: { tools: { listChanged: false } }, serverInfo, ...cache,
+    instructions: "Five tools: read the inbox or a card, answer a card with the rev you showed the human, propose a goal, follow events. A refusal names its error_code, fix_hint and allowed_next." });
   if (msg.method === "ping") return reply({});
-  if (msg.method === "tools/list") return reply({ tools: exportMcp().tools });
+  if (msg.method === "tools/list") return reply({ tools: exportMcp().tools, ...cache });
   if (msg.method === "tools/call") {
-    const name = typeof p.name === "string" ? p.name : "", r = await call(name.startsWith("loomr_") ? name.slice(6) : name, p.arguments ?? {});
+    const r = await call(p.name.startsWith("loomr_") ? p.name.slice(6) : p.name, p.arguments ?? {});
     return reply({ content: [{ type: "text", text: JSON.stringify(r) }], structuredContent: r, isError: !r.ok });
   }
-  return no(-32601, "no method " + msg.method);
+  return no(404, -32601, "no method " + msg.method);
 }
 
 // GET /v1/events/stream: the events verb as server-sent events, each with its cursor as the event id, from ?cursor= or the
@@ -366,11 +398,7 @@ export function botHandler({ file, bots, now = () => Date.now(), tickMs = STREAM
     const call = makeEngine({ file, principal, roster, now, env, exec });
     if (method === "GET" && path === "/v1") return send(200, { ...INDEX(), allowed_next: INDEX().allowed_next.map(linkOf) });
     if (method === "GET" && path === "/v1/openapi.json") return send(200, exportOpenApi());
-    if (method === "GET" && path === "/v1/mcp") return send(200, exportMcp());
-    if (method === "POST" && path === "/v1/mcp") {
-      const msg = await req.json().catch(() => undefined), out = await mcp(call, msg === undefined ? null : msg);
-      return out ? send(200, out) : new Response(null, { status: 202 });
-    }
+    if (path === "/v1/mcp") return method === "POST" ? mcp(req, call) : new Response(null, { status: 405, headers: { allow: "POST" } });
     if (method === "GET" && path === "/v1/events/stream") return stream(req, call, file, { tickMs, beatMs });
     let verb = null, fromPath = {}, m;
     if (path === "/v1/inbox") verb = "inbox";
