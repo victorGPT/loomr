@@ -65,6 +65,16 @@ need() { local c; for c in "$@"; do command -v "$c" > /dev/null || fail "missing
 # Hooks and fsmonitor off: a merged branch, or anything else that wrote .git, must not run code in the main checkout.
 git_() { git -C "$ROOT" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
 
+# Every run leaves its log directory to be read, so only the newest 10 of a log base are kept, this run's among them.
+rotate_logs() {
+  local d kept=1
+  ls -1dt "${LOGS%/*}"/loomr-harness.* 2> /dev/null | while IFS= read -r d; do
+    [ "$d" != "$LOGS" ] && [ -d "$d" ] || continue
+    kept=$((kept + 1))
+    [ "$kept" -le 10 ] || rm -rf "$d"
+  done
+}
+
 # --- undo, on every exit -----------------------------------------------------------------------------------------------
 gh_user() { gh config get -h github.com user 2> /dev/null; }
 restore_gh() {
@@ -359,6 +369,7 @@ main() {
   # TMPDIR: a sandboxed check may write its own tmp dir and not /tmp.
   LOGS=${LOOMR_LOG_BASE:-${TMPDIR:-/tmp}}
   LOGS=$(mktemp -d "${LOGS%/}/loomr-harness.XXXXXX") || fail "cannot create a log directory" "" 2
+  rotate_logs
   WORK="$LOGS/work"; mkdir "$WORK"
   trap finish EXIT
   # Trapped, a signal waits for the running child, so the account is never given back under a push still in flight.

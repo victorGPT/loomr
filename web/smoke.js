@@ -25,7 +25,7 @@
 // through /api/config shows on Refresh or reopen. Edit with Lead posts /api/config/handoff: the sheet closes, the Chat
 // opens, and the live Lead t1 gets the <loomr> CONFIG: request.
 // Uses Playwright's cached chrome-headless-shell (never the user's Chrome, so no keychain prompt); CHROME_PATH overrides.
-import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, renameSync, writeFileSync, readdirSync, existsSync } from "node:fs";
+import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
@@ -64,6 +64,9 @@ if (!only) {
   report(checks);
 }
 const dir = mkdtempSync(join(tmpdir(), "loomr-web-feed-"));
+// The exit hook also covers a setup that throws before the scene's try; the screenshots in `out` stay.
+const dropDir = () => { try { rmSync(dir, { recursive: true, force: true }); } catch {} };
+process.on("exit", dropDir);
 const file = join(dir, "feed-v2.jsonl");
 const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", FEED_LIVE: "t6,t7,t9" };
 // The server reads liveness and runtime status from the hc fixture (no FEED_LIVE), so terminal_status reaches the page.
@@ -4179,6 +4182,7 @@ try {
   serverDeck.stop(true);
   serverCards.stop(true);
   await chat.close();
+  dropDir();
 }
 check("0 console errors and 0 page errors" + (errors.length ? " · " + errors.join(" | ") : ""), errors.length === 0);
 report(checks);

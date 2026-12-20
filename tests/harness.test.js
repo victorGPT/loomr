@@ -4,7 +4,7 @@
 // with nothing after it having run. The bun shim hands cli/policy.js and cli/cache.js to the real bun and the real files,
 // so the tiers and the cache keys here are the ones a real run gets. The last tests tie the script to the real files it names.
 import { test as bunTest, expect, afterAll } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
@@ -186,6 +186,17 @@ test("check: all green in <= 1 KB, installs missing deps, writes nothing tracked
   expect(readFileSync(join(b.root, "test-env"), "utf8")).not.toMatch(/^(FEED_|HC_|LOOMR_)/m);
   expect(b.state()).toEqual(before);
   expect(r.out).toMatch(new RegExp("^tree +" + before.head + " clean$", "m"));
+}, 60000);
+
+test("check rotates its log directories: the newest 10 stay, this run's among them", async () => {
+  const b = sandbox(), old = (i) => join(b.root, "loomr-harness.old" + String(i).padStart(2, "0"));
+  for (let i = 0; i < 12; i++) { write(join(old(i), "contract.log"), ""); utimesSync(old(i), 1000 + i, 1000 + i); }
+  const r = await b.run(["check"]);
+  expectGreen(r, "check");
+  const left = readdirSync(b.root).filter((n) => n.startsWith("loomr-harness."));
+  expect(left.length).toBe(10);
+  expect(existsSync(r.out.match(/^logs +(.+)$/m)[1])).toBe(true);
+  expect([0, 1, 2, 3, 11].map((i) => existsSync(old(i)))).toEqual([false, false, false, true, true]);
 }, 60000);
 
 test("check keeps its logs under TMPDIR without LOOMR_LOG_BASE: a sandboxed check may write no other tmp", async () => {
