@@ -4,7 +4,9 @@
 // an enum, a route or an error code. contractSnapshot() is the whole export, which core/bot-contract.lock.json pins by hash:
 // a change to SPEC changes the snapshot, and the lock is bumped in the same commit (tests/bot-contract.test.js holds both).
 // The engine that runs the verbs is cli/bot.js; the relay helpers at the end are the one format a bot's relayed approval takes
-// in the feed, read by cli/serve.js and the web Inbox.
+// in the feed, read by cli/serve.js and the web Inbox. A new workspace takes no verb of its own: propose names a repo outside the
+// bot's repos, and core/workspace.js holds what follows (a pending card the human confirms; nothing is made before that).
+import { WORKSPACE_SLUG_RE, MAX_PENDING_NEW_REPOS } from "./workspace.js";
 export const CARD_RE = "^[a-z0-9][a-z0-9-]{2,63}$", REPO_RE = "^[A-Za-z0-9._-]{1,64}$", REV_RE = "^r_[0-9a-f]{12}$", CURSOR_RE = "^c[0-9]{1,9}$";
 // A platform's own message id is a fine idempotency key: Telegram's 4021, Slack's 1712345678.123456, a UUID, a snowflake.
 export const KEY_RE = "^[A-Za-z0-9_.:@=+/-]{1,128}$";
@@ -43,7 +45,7 @@ export const SPEC = {
     },
     propose: {
       write: true, route: ["POST", "/v1/proposals"],
-      desc: "Propose a new goal in a repo. It lands as a pending card, with no tier and no owned paths, for that repo's Lead to review and dispatch; nothing runs until the Lead does.",
+      desc: "Propose a new goal in a repo. It lands as a pending card, with no tier and no owned paths, for that repo's Lead to review and dispatch; nothing runs until the Lead does. A bot allowed new repos may name a repo outside its repos, a new workspace slug (" + WORKSPACE_SLUG_RE.source + "): the answer's state is then pending_workspace_confirm, nothing is made on disk and nothing starts until the human confirms it in the Loomr Inbox, at most " + MAX_PENDING_NEW_REPOS + " such slugs wait at once, and an unconfirmed one lapses after 72 hours.",
       args: {
         repo: { type: "string", required: true, pattern: REPO_RE, desc: "The repo" },
         title: { type: "string", required: true, maxLength: 200, desc: "One line" },
@@ -51,7 +53,7 @@ export const SPEC = {
         needs: { type: "array", items: { type: "string", pattern: CARD_RE }, maxItems: 10, desc: "Card ids that must be verified first" },
         idempotency_key: { type: "string", required: true, pattern: KEY_RE, desc: "Stable per human message: the chat message id" },
       },
-      pre: ["in_scope", "deps_live", "key_fresh"],
+      pre: ["in_scope", "new_workspace", "deps_live", "key_fresh"],
     },
     events: {
       write: false, route: ["GET", "/v1/events"],
@@ -66,7 +68,8 @@ export const SPEC = {
   // Each precondition, the error code it raises when it fails, and what it holds.
   preconditions: {
     exists: { error_code: "NOT_FOUND", desc: "the card exists" },
-    in_scope: { error_code: "SCOPE_DENIED", desc: "the repo, the card and every card it needs are in this bot's repos" },
+    in_scope: { error_code: "SCOPE_DENIED", desc: "the repo, the card and every card it needs are in this bot's repos, or are a new workspace this bot proposed" },
+    new_workspace: { error_code: "SCOPE_DENIED", desc: "a repo outside this bot's repos is a new workspace: the bot is allowed new repos, the slug matches " + WORKSPACE_SLUG_RE.source + " (else INVALID_ARGS), no repo or other proposer has it, and fewer than " + MAX_PENDING_NEW_REPOS + " of its own wait on the human" },
     not_retired: { error_code: "CARD_RETIRED", desc: "the card is not withdrawn or superseded" },
     asking: { error_code: "NOT_ASKING", desc: "the card has an open question" },
     rev_current: { error_code: "STALE_REV", desc: "rev names the question the card asks now" },

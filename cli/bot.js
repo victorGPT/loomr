@@ -12,7 +12,8 @@ import { HTTP_URL } from "./decide.js";
 import { noticeToLead } from "./commands.js";
 import { liveSnapshot, workerNotice } from "./notify-queue.js";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
-import { SPEC, BOT_ID_RE, validate, exportMcp, exportOpenApi, relayBody, pendingRelay } from "../core/bot-contract.js";
+import { SPEC, BOT_ID_RE, REV_RE, validate, exportMcp, exportOpenApi, relayBody, pendingRelay } from "../core/bot-contract.js";
+import { foldWorkspaces, admitNewWorkspace, knownRepos, askOf as workspaceAsk, PHASE } from "../core/workspace.js";
 import { isObsoleteAsk, clip } from "../core/view.js";
 import { reworkRoundsOf, REWORK_LIMIT } from "../core/ratchet.js";
 
@@ -45,9 +46,44 @@ const answerBody = (a, approval) => (approval ? relayBody(a.decision, a.rev, a.n
 // The bodies an answer could have logged: a relay on an approval, a choice or a dismissal on a question.
 const answerBodies = (a) => (a.decision === "choose" ? [answerBody(a, false)] : a.decision === "dismiss" ? [answerBody(a, true), answerBody(a, false)] : [answerBody(a, true)]);
 const proposalBody = (author, a) => "Proposed by " + author + " for the Lead to review and dispatch.\n\n" + a.body.trim();
+const iso = (ms) => new Date(ms).toISOString();
+// A new card's thread: the time-ordered id of now, moved on a millisecond while the log has it already. The id keeps one random
+// byte, so two proposals in one millisecond would otherwise share a thread one time in 256 (and each other's card).
+function freshThread(events, at) {
+  const taken = new Set(events.map((e) => e.thread));
+  for (;; at++) { const id = "t" + newEventId(at).slice(1, 11); if (!taken.has(id)) return id; }
+}
 
-export function makeEngine({ file, principal, now = () => Date.now(), env = process.env, exec = spawnExec }) {
-  const author = "bot:" + principal.id, inScope = (repo) => principal.repos.includes(repo);
+// --- Workspaces --------------------------------------------------------------------------------------------------------------
+export const workspacesOf = (events, { roster = [], now }) => foldWorkspaces(events, { knownRepos: knownRepos(events, roster), liveOrchs: [], now: iso(now) });
+// The rev of a workspace question (core/workspace.js askOf): the proposal it is about and the hold it follows, so a ruling on an
+// older one, or on a proposal declined or lapsed since, is stale.
+export const workspaceRevOf = (ask) => (ask ? "r_" + sha256("workspace|" + ask.key).slice(0, 12) : null);
+// The human's ruling on a workspace question, from the Inbox (POST /api/reply {thread, workspace, rev}): one reply by role
+// human naming the proposal, written under the feed's lock only while rev names the question asked now. A bot has no way to it:
+// the ledger refuses a workspace ruling from anyone but a human. → {event, duplicate}, or throws a BotError.
+export async function workspaceVerdict({ file, thread, verdict, rev, key = null, author, now = () => Date.now() }) {
+  if (verdict !== "confirm" && verdict !== "decline") throw new BotError("INVALID_ARGS", "workspace is confirm or decline", [], [{ field: "workspace", problem: "must be confirm|decline" }]);
+  if (typeof rev !== "string" || !new RegExp(REV_RE).test(rev)) throw new BotError("INVALID_ARGS", "rev must match " + REV_RE, [], [{ field: "rev", problem: "must match " + REV_RE }]);
+  const w = await appendEvent(file, key, async (events, stored) => {
+    const intent = events.find((e) => e.thread === thread && e.kind === "intent");
+    if (!intent) throw new BotError("NOT_FOUND", "no card " + thread);
+    const ask = workspaceAsk(workspacesOf(events, { now: now() }), thread);
+    if (!ask || workspaceRevOf(ask) !== rev) throw new BotError("STALE_REV", "card " + thread + (ask ? " now asks about rev " + workspaceRevOf(ask) + ", not " + rev : " asks no workspace question now: it was ruled on, declined, or has lapsed"));
+    const what = ask.op === "create" ? "creating workspace " + ask.slug : "waking the Lead of " + ask.slug;
+    return makeEvent({ kind: "reply", role: "human", author, terminal: null, thread, repo: intent.repo, idempotency_key: stored,
+      body: (verdict === "confirm" ? "Confirmed: " : "Declined: ") + what + " (proposed by " + ask.bot + ")", workspace: { verdict, of: ask.proposal } }, now());
+  }, { same: (e) => e.thread === thread && e.workspace?.verdict === verdict });
+  if (w.conflict) throw new BotError("IDEMPOTENCY_CONFLICT", "that idempotency key was used for another request");
+  return { event: w.event, duplicate: w.duplicate };
+}
+
+export function makeEngine({ file, principal, roster = [principal], now = () => Date.now(), env = process.env, exec = spawnExec }) {
+  const author = "bot:" + principal.id, rosterRepos = roster.flatMap((b) => b.repos);
+  // Its repos, and the new workspaces it proposed itself, so it can follow their cards. Read again with every load.
+  let scope = new Set(principal.repos);
+  const rescope = (events) => { scope = new Set(principal.repos); for (const e of events) if (e.kind === "intent" && e.author === author && e.workspace?.op === "create") scope.add(e.repo); };
+  const inScope = (repo) => scope.has(repo);
   // What a bot wrote goes out on the single notification bus, so it moves at once. The write already stands: a notice that
   // cannot be sent changes nothing in what the bot is told.
   const tell = async (send) => {
@@ -69,7 +105,8 @@ export function makeEngine({ file, principal, now = () => Date.now(), env = proc
   const load = async () => {
     const events = await readEvents(file), snaps = foldThreads(events), byId = new Map(snaps.map((t) => [t.thread, t])), of = new Map();
     for (const e of events) if (e.thread && byId.has(e.thread)) (of.get(e.thread) ?? of.set(e.thread, []).get(e.thread)).push(e);
-    return { events, snaps, byId, eventsOf: (id) => of.get(id) ?? [] };
+    rescope(events);
+    return { events, snaps, byId, eventsOf: (id) => of.get(id) ?? [], workspaces: workspacesOf(events, { roster: rosterRepos, now: now() }) };
   };
   const askOf = (t, list) => {
     if (!t.blocked_kind) return null;
@@ -86,9 +123,15 @@ export function makeEngine({ file, principal, now = () => Date.now(), env = proc
     if (isApproval(t)) return [{ verb: "answer", args: { ...base, decision: isObsoleteAsk(t) ? "dismiss" : "approve|reject" } }];
     return [{ verb: "answer", args: { ...base, decision: "choose", choice: (t.blocked_options ?? []).map((o) => o.label).join("|") || "<one of the options>" } }, { verb: "answer", args: { ...base, decision: "dismiss" } }];
   };
-  const cardView = (t, all, list) => {
-    const r = reworkRoundsOf(all, t.thread), out = { card_id: t.thread, repo: t.repo, title: scrub(t.title), state: stateOf(t), ask: askOf(t, list), updated: t.updated,
-      successor: t.retired?.successor ?? null, needs_open: t.needs_open ?? [], rework: { rounds: r.rounds, limit: REWORK_LIMIT, tripped: r.tripped } };
+  // A card a new workspace hangs on: the slug's phase, and what waits on the human. No path leaves (G7).
+  const workspaceOf = (t, workspaces) => {
+    const w = [...workspaces.values()].find((x) => x.thread === t.thread), ask = workspaceAsk(workspaces, t.thread);
+    return w || ask ? { slug: (w ?? workspaces.get(ask.slug)).slug, phase: w ? w.state + " " + PHASE[w.state] + (w.why ? " " + w.why : "") : null, waiting_for: ask ? (ask.op === "create" ? "the human's confirm in the Loomr Inbox to create it" : "the human's confirm in the Loomr Inbox to wake its Lead") : null } : null;
+  };
+  const cardView = (t, all, list, workspaces) => {
+    const r = reworkRoundsOf(all, t.thread), ws = workspaceOf(t, workspaces), pending = ws?.phase?.startsWith("S1 ");
+    const out = { card_id: t.thread, repo: t.repo, title: scrub(t.title), state: pending ? "pending_workspace_confirm" : stateOf(t), ask: askOf(t, list), updated: t.updated,
+      successor: t.retired?.successor ?? null, needs_open: t.needs_open ?? [], rework: { rounds: r.rounds, limit: REWORK_LIMIT, tripped: r.tripped }, ...(ws ? { workspace: ws } : {}) };
     if (r.tripped) out.attention = "Rework breaker tripped: " + r.rounds + " rounds of evidence and rework with no human ruling. Only the human can rule now (in Loomr), or the Lead must rethink. Tell the human; do not push for more rework.";
     return out;
   };
@@ -117,11 +160,12 @@ export function makeEngine({ file, principal, now = () => Date.now(), env = proc
       const cards = mine.filter((t) => t.blocked_kind && !isObsoleteAsk(t)).sort((a, b) => (a.blocked_at < b.blocked_at ? 1 : a.blocked_at > b.blocked_at ? -1 : 0)).map(row);
       const obsolete = mine.filter((t) => t.blocked_kind && isObsoleteAsk(t)).map((t) => ({ ...row(t), why: "its work was verified after it asked: dismiss it, or leave it" }));
       const attention = mine.filter((t) => reworkRoundsOf(eventsOf(t.thread), t.thread).tripped).map((t) => ({ card_id: t.thread, repo: t.repo, title: scrub(t.title), why: "rework breaker tripped: needs a human ruling in Loomr" }));
-      return { cards, obsolete, attention, scope: principal.repos, allowed_next: cards.slice(0, 3).map((c) => ({ verb: "card", args: { card_id: c.card_id } })) };
+      const pending_workspaces = [...workspacesOf(events, { roster: rosterRepos, now: now() }).values()].filter((w) => w.bot === author && w.state === "S1").map((w) => ({ card_id: w.thread, repo: w.slug, why: "a new workspace you proposed: waits for the human's confirm in the Loomr Inbox" }));
+      return { cards, obsolete, attention, pending_workspaces, scope: principal.repos, allowed_next: cards.slice(0, 3).map((c) => ({ verb: "card", args: { card_id: c.card_id } })) };
     },
     async card({ card_id }) {
-      const { events, byId, eventsOf } = await load(), t = findCard(byId, card_id);
-      return { card: cardView(t, events, eventsOf(t.thread)), allowed_next: nextOf(t) };
+      const { events, byId, eventsOf, workspaces } = await load(), t = findCard(byId, card_id);
+      return { card: cardView(t, events, eventsOf(t.thread), workspaces), allowed_next: nextOf(t) };
     },
     async answer(a) {
       const same = (e) => e.thread === a.card_id && answerBodies(a).includes(e.body);
@@ -147,10 +191,19 @@ export function makeEngine({ file, principal, now = () => Date.now(), env = proc
         allowed_next: [{ verb: "card", args: { card_id: w.event.thread } }] };
     },
     async propose(a) {
-      if (!inScope(a.repo)) throw E("SCOPE_DENIED", "repo " + a.repo + " is outside this bot's scope", [{ verb: "inbox", args: {} }]);
       const needs = [...new Set(a.needs ?? [])], body = proposalBody(author, a);
       const same = (e) => e.kind === "intent" && e.repo === a.repo && e.title === a.title.trim() && e.body === body && e.needs.join() === needs.join();
+      let op = null;
       const w = await write(a.idempotency_key, same, (events, byId) => {
+        rescope(events);
+        // A repo outside its repos is a new workspace, or nothing (core/workspace.js): decided here, under the feed's lock, so
+        // two proposals at once cannot both take the last place of the quota.
+        if (!principal.repos.includes(a.repo)) {
+          const v = admitNewWorkspace({ slug: a.repo, bot: author, allowNew: principal.allow_new_repos === true, workspaces: workspacesOf(events, { roster: rosterRepos, now: now() }), knownRepos: knownRepos(events, rosterRepos) });
+          if (v.error === "INVALID_ARGS") throw new BotError("INVALID_ARGS", v.message, [], [{ field: "repo", problem: v.message }]);
+          if (v.error) throw E(v.error, v.message, [{ verb: "inbox", args: {} }]);
+          op = v.op;
+        }
         for (const n of needs) {
           const d = byId.get(n);
           if (!d || !d.title) throw E("NOT_FOUND", "needs names no card " + n, [{ verb: "inbox", args: {} }]);
@@ -158,10 +211,15 @@ export function makeEngine({ file, principal, now = () => Date.now(), env = proc
           if (d.retired) throw E("DEP_RETIRED", "needed card " + n + " is " + (d.retired.successor ? "superseded by " + d.retired.successor : "withdrawn"),
             [{ verb: "propose", args: { ...a, idempotency_key: KEY_HINT, needs: needs.flatMap((x) => (x !== n ? [x] : d.retired.successor ? [d.retired.successor] : [])) } }]);
         }
-        // G6: an intent with no tier, no owned paths and no parent: the Lead's to review; nothing runs before it dispatches.
-        return { kind: "intent", thread: "t" + newEventId(now()).slice(1, 11), repo: a.repo, title: a.title.trim(), needs, body };
+        // G6: an intent with no tier, no owned paths and no parent: the Lead's to review; nothing runs before it dispatches. A new
+        // workspace's is marked so, and waits for the human: nothing is made on disk and nothing starts before the confirm.
+        return { kind: "intent", thread: freshThread(events, now()), repo: a.repo, title: a.title.trim(), needs, body, ...(op === "create" ? { workspace: { op: "create" } } : {}) };
       });
-      const short = clip(a.title.trim(), 80);
+      const short = clip(a.title.trim(), 80), created = w.event.workspace?.op === "create";
+      if (created || op === "attach") return { card_id: w.event.thread, duplicate: w.duplicate, state: "pending_workspace_confirm",
+        message: created ? "Proposed a new workspace " + w.event.repo + ". The human confirms or declines it in the Loomr Inbox; nothing is made on disk and nothing starts before that, and it lapses unconfirmed after 72 hours."
+          : "Proposed. Workspace " + w.event.repo + " still waits for the human's confirm in the Loomr Inbox; its Lead reviews this once it is made.",
+        allowed_next: [{ verb: "card", args: { card_id: w.event.thread } }] };
       if (!w.duplicate) await tell((snap) => toLead(snap, w.event, "reply", short, author + " proposed a goal to review (" + short + ")"));
       return { card_id: w.event.thread, duplicate: w.duplicate, state: "proposed", message: "Proposed. The repo's Lead reviews and dispatches it; nothing runs before that.",
         allowed_next: [{ verb: "card", args: { card_id: w.event.thread } }] };
@@ -170,6 +228,7 @@ export function makeEngine({ file, principal, now = () => Date.now(), env = proc
     // repeats an event, with no sequence number stored.
     async events({ cursor, limit }) {
       const all = await readEvents(file), max = limit ?? 50, out = [];
+      rescope(all);
       let i = cursor ? Number(cursor.slice(1)) : 0;
       for (; i < all.length && out.length < max; i++) {
         const e = all[i];
@@ -304,7 +363,7 @@ export function botHandler({ file, bots, now = () => Date.now(), tickMs = STREAM
     try { roster = bots(); } catch { roster = null; }
     const principal = roster && principalOf(req.headers.get("authorization"), roster);
     if (!principal) return refuse(E("SCOPE_DENIED", roster ? "send Authorization: Bearer <token> with a token this server's config knows" : "this server's bot roster cannot be read: tell the human to check the bots section of loomr's config"), { "www-authenticate": 'Bearer realm="loomr"' });
-    const call = makeEngine({ file, principal, now, env, exec });
+    const call = makeEngine({ file, principal, roster, now, env, exec });
     if (method === "GET" && path === "/v1") return send(200, { ...INDEX(), allowed_next: INDEX().allowed_next.map(linkOf) });
     if (method === "GET" && path === "/v1/openapi.json") return send(200, exportOpenApi());
     if (method === "GET" && path === "/v1/mcp") return send(200, exportMcp());

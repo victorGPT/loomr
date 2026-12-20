@@ -3,8 +3,9 @@ import { homedir } from "node:os";
 import { realpathSync, statSync, watch } from "node:fs";
 import { readEvents, feedStamp, foldThreads, withStatus, sortThreads, liveCandidates, fullBody, relTime, staleApproval, DEFAULT_FILE, Exit } from "./ledger.js";
 import { liveTerminals, executeBrief, executeReply, humanCaller } from "./commands.js";
-import { configPath, discoverModels, readBots, readWebConfig, saveWebConfig } from "./config.js";
-import { botHandler } from "./bot.js";
+import { configPath, discoverModels, readBots, readWebConfig, readWorkspaceRoot, saveWebConfig } from "./config.js";
+import { BotError, botHandler, workspaceVerdict, workspaceRevOf, workspacesOf } from "./bot.js";
+import { askOf as workspaceAsk } from "../core/workspace.js";
 import { pendingRelay } from "../core/bot-contract.js";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 import { flushNotifyQueue, tickWorkerWatchdog, writeServePid, clearServePid } from "./notify-queue.js";
@@ -61,15 +62,24 @@ async function feedIndex(file) {
   if (!ix) {
     const snapshots = foldThreads(events), current = snapshots.filter((t) => !t.retired), eventsOf = new Map(current.map((t) => [t.thread, []]));
     for (const e of events) eventsOf.get(e.thread)?.push(e);
-    ix = { snapshots, current, eventsOf, byId: new Map(current.map((t) => [t.thread, t])), settled: current.filter(isSettled).sort(byActivity), open: sortThreads(current.filter((t) => !isSettled(t))) };
+    ix = { snapshots, current, eventsOf, byId: new Map(current.map((t) => [t.thread, t])), settled: current.filter(isSettled).sort(byActivity), open: sortThreads(current.filter((t) => !isSettled(t))),
+      workspaces: workspacesOf(events, { now: Date.now() }) };
     INDEX.set(events, ix);
   }
   return ix;
 }
 // relay: a bot's relayed ruling on the approval a card asks for now (cli/bot.js), for the human to confirm or decline.
-const rowOf = (ix, t, hit = null) => {
+// workspace: the workspace question a card asks the human (core/workspace.js askOf): create a bot's new workspace, or wake a
+// dormant Lead, with the rev a ruling names. One that lapsed since the log last moved is left out.
+const workspaceOf = (ix, t) => {
+  const ask = workspaceAsk(ix.workspaces, t.thread);
+  if (!ask || (ask.expires_at && Date.parse(ask.expires_at) <= Date.now())) return null;
+  return { op: ask.op, slug: ask.slug, bot: ask.bot, hold: ask.hold, expires_at: ask.expires_at, rev: workspaceRevOf(ask) };
+};
+const rowOf = (ix, t, hit = null, root = null) => {
   const row = compactThread(t, ix.eventsOf.get(t.thread), hit), relay = t.blocked_kind === "awaiting_approval" ? pendingRelay(ix.eventsOf.get(t.thread), t.blocked_event_id) : null;
-  return relay ? { ...row, relay: { decision: relay.decision, by: relay.by, note: relay.note, ts: relay.ts } } : row;
+  const ws = workspaceOf(ix, t), workspace = ws && ws.op === "create" && root ? { ...ws, dir: root + "/" + ws.slug } : ws;
+  return { ...row, ...(relay ? { relay: { decision: relay.decision, by: relay.by, note: relay.note, ts: relay.ts } } : {}), ...(workspace ? { workspace } : {}) };
 };
 const inRepo = (list, repo) => (repo ? list.filter((t) => t.repo === repo) : list);
 
@@ -106,11 +116,13 @@ export function idempotencyKey(req, input, thread) {
 }
 // The body of the human decision a Dismiss writes (POST /api/reply {dismiss: true}).
 export const DISMISS_TEXT = "dismissed: obsolete";
-export async function state(file, { repo = null, held = new Set() } = {}) {
+// workspaceRoot: where a confirmed new workspace is made (cli/config.js), so a create card can show its folder (dir); null when
+// the config cannot say.
+export async function state(file, { repo = null, held = new Set(), workspaceRoot = null } = {}) {
   const ix = await feedIndex(file), stats = new Map();
   for (const t of ix.current) {
     const s = stats.get(t.repo) ?? stats.set(t.repo, { blocked: 0, verified: 0, latest: "" }).get(t.repo);
-    if (isPending(t)) s.blocked++;
+    if (isPending(t) || workspaceOf(ix, t)) s.blocked++;
     if (isSettled(t)) s.verified++;
     if ((t.updated ?? "") > s.latest) s.latest = t.updated ?? "";
   }
@@ -118,7 +130,7 @@ export async function state(file, { repo = null, held = new Set() } = {}) {
   const repos = [...stats.keys()].sort().map((r) => ({ repo: r, blocked: stats.get(r).blocked, verified: stats.get(r).verified }));
   let chat_repo = null, best = "";
   for (const { repo: r } of repos) { const { latest } = stats.get(r); if (latest > best) { best = latest; chat_repo = r; } }
-  return { repo, threads: threads.map((t) => rowOf(ix, t)), verified_total: settled.length, repos, chat_repo };
+  return { repo, threads: threads.map((t) => rowOf(ix, t, null, workspaceRoot)), verified_total: settled.length, repos, chat_repo };
 }
 
 // GET /api/threads: the rows /api/state leaves out. `ids` names them; else one `group` (verified: the settled, newest first;
@@ -367,7 +379,9 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
     let hit = respCache.get(repo ?? "");
     if (!hit || hit.sig !== sig) {
       if (repo && !repos.has(repo) && !(await feedIndex(file)).snapshots.some((t) => t.repo === repo)) return null;
-      hit = { ...packed(await state(file, { repo, held })), sig };
+      let workspaceRoot = null;
+      try { workspaceRoot = readWorkspaceRoot(env); } catch {}
+      hit = { ...packed(await state(file, { repo, held, workspaceRoot })), sig };
       if (respCache.size >= 32) respCache.clear();
       respCache.set(repo ?? "", hit);
     }
@@ -697,8 +711,24 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
       }
       // {thread, text}: the human's answer. {thread, dismiss: true}: the human closes an obsolete card, approving nothing (a
       // human decision closes an awaiting_approval question and never records an approval, cli/ledger.js) and waking nobody.
+      // {thread, workspace: confirm|decline, rev}: the human's ruling on a workspace question (cli/bot.js workspaceVerdict),
+      // pinned to the rev the card showed: one on a question ruled on, declined or lapsed since is 409 STALE_REV and writes nothing.
       if (path === "/api/reply") {
         const { input, error } = await jsonPost(req); if (error) return error;
+        if (input?.workspace !== undefined) {
+          const thread = str(input, "thread");
+          if (!thread || input.text !== undefined || input.dismiss !== undefined) return bad(400, "a workspace ruling is JSON {thread, workspace: confirm|decline, rev}, with no text or dismiss");
+          const idem = idempotencyKey(req, input, thread); if (idem.error) return bad(400, idem.error);
+          try {
+            const r = await workspaceVerdict({ file, thread, verdict: input.workspace, rev: input.rev, key: idem.key, author: humanCaller(env).author });
+            states.poke();
+            return json({ ok: true, thread, workspace: input.workspace, receipt: r.event.id, ...(r.duplicate ? { duplicate: true } : {}) });
+          } catch (e) {
+            if (!(e instanceof BotError)) throw e;
+            const status = { STALE_REV: 409, NOT_FOUND: 404, IDEMPOTENCY_CONFLICT: 409 }[e.code] ?? 400;
+            return json({ ok: false, error_code: e.code, ...(e.code === "STALE_REV" ? { stale: true } : {}), error: e.message }, status);
+          }
+        }
         const dismiss = input?.dismiss, thread = str(input, "thread"), text = str(input, "text", true);
         if (dismiss !== undefined && dismiss !== true) return bad(400, "dismiss is true when set");
         if (dismiss && input.text !== undefined) return bad(400, "dismiss takes no text");

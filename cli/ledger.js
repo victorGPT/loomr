@@ -11,7 +11,8 @@ export const ROLES = ["orchestrator", "worker", "human", "system", "bot"], LEAD_
 export const storedRole = (r) => (r === "lead" ? LEAD_ROLE : r);
 export const shownRole = (r) => (r === LEAD_ROLE ? "lead" : r);
 export const KINDS = ["intent", "dispatch", "progress", "evidence", "decision", "blocked", "reply", "verify", "withdraw", "supersede", "reparent",
-  "attempt_fail", "attempt_bounce", "attempt_cancel", "proof", "auto_hold", "auto_resume", "auto_pause", "auto_unpause", "auto_delivered", "auto_ship_fail", "auto_ship_ok"];
+  "attempt_fail", "attempt_bounce", "attempt_cancel", "proof", "auto_hold", "auto_resume", "auto_pause", "auto_unpause", "auto_delivered", "auto_ship_fail", "auto_ship_ok",
+  "workspace_hold", "workspace_ready"];
 export const RETIRE_KINDS = ["withdraw", "supersede"];
 export const BLOCKED_KINDS = ["needs_input", "awaiting_approval"];
 export const FIELDS = ["id", "ts", "thread", "parent_thread", "needs", "repo", "author", "role", "terminal", "kind", "blocked_kind", "idempotency_key", "title", "body", "body_ref", "evidence", "assignee", "successor", "options"];
@@ -22,7 +23,7 @@ export const FIELDS = ["id", "ts", "thread", "parent_thread", "needs", "repo", "
 // Versioned approval: blocked_head, the commit a blocked question is about; approval_of and approved_head, on a human reply, the
 // blocked event it answered and that event's head. An approval binds to that one snapshot: a newer question or head voids it.
 // rethink: on a lead's reply, decision or dispatch, the root cause and new approach that reset the rework breaker (core/ratchet.js).
-export const OPTIONAL_FIELDS = ["dead_ends", "tier", "owns", "attempt", "branch", "gate", "proof", "blocked_head", "approval_of", "approved_head", "rethink"], AUTO_TIERS = ["L0", "L1", "L2"];
+export const OPTIONAL_FIELDS = ["dead_ends", "tier", "owns", "attempt", "branch", "gate", "proof", "blocked_head", "approval_of", "approved_head", "rethink", "workspace"], AUTO_TIERS = ["L0", "L1", "L2"];
 export const INLINE_BYTES = 1024, IDLE_MS = 3600e3;
 export const DEFAULT_FILE = process.env.HOME + "/loomr/.state/feed-v2.jsonl";
 
@@ -39,7 +40,7 @@ const REFUSAL = /^(?:no|nope|nah|not|never|deny|denied|declined?|reject(?:ed)?|r
 export const refusesApproval = (body) => REFUSAL.test(String(body ?? "").replace(/^[\s"'`*_>(\[-]+/, ""));
 const FIELD_SET = new Set([...FIELDS, ...OPTIONAL_FIELDS]);
 // About a repo, not a thread. And the facts only the reconciler may state: a worker's CLI has no way to write them.
-const REPO_KINDS = new Set(["auto_pause", "auto_unpause"]), SYSTEM_KINDS = new Set(["attempt_fail", "attempt_bounce", "attempt_cancel", "proof", "auto_delivered", "auto_ship_fail", "auto_ship_ok"]);
+const REPO_KINDS = new Set(["auto_pause", "auto_unpause"]), SYSTEM_KINDS = new Set(["attempt_fail", "attempt_bounce", "attempt_cancel", "proof", "auto_delivered", "auto_ship_fail", "auto_ship_ok", "workspace_hold", "workspace_ready"]);
 const ISO_FAST = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,6})?Z$/;
 const SHA64 = /^[0-9a-f]{64}$/, LINK = /https?:\/\/[^\s"'<>()[\]{}\uff0c\u3002\u3001\uff1b\uff01\uff1f]+/i;
 const dirname = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
@@ -63,6 +64,23 @@ function checkKeys(o, req, opt, msg) {
 const EV_REQ = new Set(["cmd", "exit", "head", "summary"]), EV_OPT = new Set(["url"]);
 const AS_REQ = new Set(["worker", "terminal"]), AS_OPT = new Set(["runtime", "worktree"]);
 const BR_REQ = new Set(["sha256", "bytes"]), OPT_REQ = new Set(["label", "recommended"]);
+const WS_STEP = new Set(["op", "of", "dir"]), WS_VERDICT = new Set(["verdict", "of"]);
+// The workspace phase (core/workspace.js): a bot's proposal of a new workspace, a human's ruling on a proposal, and the
+// reconciler's hold and ready. Only a human rules: a bot's confirm, or a workspace_ready from anyone but the system, is refused.
+function checkWorkspace(e) {
+  const ws = e.workspace;
+  if (e.kind === "workspace_hold" || e.kind === "workspace_ready") {
+    const msg = e.kind + " carries workspace {op: create|wake, of: <proposal event id>, dir: path|null}";
+    checkKeys(ws, WS_STEP, null, msg);
+    if ((ws.op !== "create" && ws.op !== "wake") || !isText(ws.of) || !isTextOrNull(ws.dir) || !isText(e.body)) fail(msg);
+  } else if (ws === undefined) return;
+  else if (e.kind === "intent") { if (e.role !== "bot" || !isObj(ws) || Object.keys(ws).length !== 1 || ws.op !== "create") fail('workspace on an intent is {op: "create"}, on a bot\'s proposal of a new workspace only'); }
+  else if (e.kind === "reply") {
+    if (e.role !== "human") fail("workspace on a reply is a human's ruling only: a bot never confirms a workspace");
+    checkKeys(ws, WS_VERDICT, null, "workspace on a reply is {verdict: confirm|decline, of: <proposal event id>}");
+    if ((ws.verdict !== "confirm" && ws.verdict !== "decline") || !isText(ws.of)) fail("workspace on a reply is {verdict: confirm|decline, of: <proposal event id>}");
+  } else fail("workspace is set on intent, reply, workspace_hold and workspace_ready events only");
+}
 
 export function checkEvent(e) {
   if (!isText(e.id)) fail("id required");
@@ -112,6 +130,7 @@ export function checkEvent(e) {
   if (e.rethink !== undefined && ((e.kind !== "reply" && e.kind !== "decision" && e.kind !== "dispatch") || e.role !== LEAD_ROLE || !isText(e.rethink))) fail("rethink is a non-empty string, on a lead's reply, decision or dispatch only");
   if ((e.kind === "proof") !== (e.proof !== undefined) || (e.proof !== undefined && (!isObj(e.proof) || !isText(e.proof.branch) || !isText(e.proof.head) || !isText(e.attempt)))) fail("proof is {branch, head, ...} with an attempt, on proof events and only there");
   if ((e.kind === "supersede") !== isText(e.successor)) fail("successor is set on supersede events and only there");
+  checkWorkspace(e);
   if (e.evidence !== null) {
     checkKeys(e.evidence, EV_REQ, EV_OPT, "evidence keys must be exactly cmd, exit, head, summary, and an optional url");
     if ("url" in e.evidence && !isText(e.evidence.url)) fail("evidence.url is a non-empty string when set");

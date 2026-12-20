@@ -82,6 +82,12 @@ async function probe(name) {
     case "decision_fits": return answer(CARD.A, { rev: await rev(CARD.A), decision: "dismiss" });
     case "choice_listed": return answer(CARD.F, { rev: await rev(CARD.F), decision: "choose", choice: "hash" });
     case "deps_live": return call("propose", { repo: "app", title: "t", body: "b", needs: [CARD.G], idempotency_key: "k" });
+    case "new_workspace": {
+      // A bot that may propose new repos, one past its quota of pending ones (core/workspace.js MAX_PENDING_NEW_REPOS).
+      const open = makeEngine({ file: s.file, principal: { ...GROK, allow_new_repos: true } });
+      for (let i = 0; i < 3; i++) await open("propose", { repo: "fresh" + i, title: "t", body: "b", idempotency_key: "nw" + i });
+      return open("propose", { repo: "fresh3", title: "t", body: "b", idempotency_key: "nw3" });
+    }
     case "key_fresh": await answer(CARD.A, { rev: await rev(CARD.A), decision: "approve" }); return answer(CARD.B, { rev: await rev(CARD.B), decision: "approve" });
   }
   return null;

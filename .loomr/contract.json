@@ -22,6 +22,8 @@
     "core/bot-contract.lock.json",
     "tests/bot-contract.test.js",
     "tests/bot-redteam.test.js",
+    "core/workspace.js",
+    "tests/workspace-phase.test.js",
     ".loomr/contract.json"
   ],
   "check": "./scripts/harness.sh check",

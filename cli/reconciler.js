@@ -8,13 +8,15 @@
 // waits for a human. An L0 goal that already failed once launches as L1. A branch is delivered only with a proof from cli/kernel.js,
 // and, once the goal asked a human for approval, only at the head that human approved.
 // Two callers: loomr auto tick takes one step in the repo it runs in; serve ticks every repo with an unfinished goal.
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { readEvents, appendEvent, appendEvents, makeEvent, externalize, fullBody, foldThreads, sameHead, tryLock, Exit, LEAD_ROLE, DEFAULT_FILE } from "./ledger.js";
 import { oneLine, clip } from "../core/view.js";
 import { DEFAULT_CLOSURES, areClosuresDisjoint } from "./cache.js";
-import { AUTO_DEFAULTS, decisionOf, entryName, readAutoSettings } from "./config.js";
+import { AUTO_DEFAULTS, addBotRepo, decisionOf, entryName, readAutoSettings, readBots, readWorkspaceRoot } from "./config.js";
+import { terminalMarkers } from "./registry.js";
+import { betaTrust, foldWorkspaces, isValidWorkspaceSlug, knownRepos, planWorkspaces } from "../core/workspace.js";
 import { SAFE_GIT, SERVE_PORT, confineArgv, detectSandbox, drainOutbox, isPrivateClone, outboxRoot, prepareOutbox } from "./confine.js";
 import { loadContract, runContract } from "./contract.js";
 import { contractCommand } from "../core/contract.js";
@@ -273,8 +275,8 @@ export async function runReconcileTick(opts = {}) {
   const step = await tickOnce(opts);
   return drainError ? { ...step, drain_error: drainError } : step;
 }
-async function tickOnce({ file = DEFAULT_FILE, repo = null, repoDir = null, dryRun = false, env = process.env, exec = spawnExec, shipFn = shipBranch, launchFn = launchAttempt, cancelFn = closeAttempt, decideFn, handoffFn, sandbox = detectSandbox(env) } = {}) {
-  if (!repo && !repoDir) return sweep({ file, dryRun, env, exec, shipFn, launchFn, cancelFn, decideFn, handoffFn, sandbox });
+async function tickOnce({ file = DEFAULT_FILE, repo = null, repoDir = null, dryRun = false, env = process.env, exec = spawnExec, shipFn = shipBranch, launchFn = launchAttempt, cancelFn = closeAttempt, decideFn, handoffFn, sandbox = detectSandbox(env), workspace = {} } = {}) {
+  if (!repo && !repoDir) return sweep({ file, dryRun, env, exec, shipFn, launchFn, cancelFn, decideFn, handoffFn, sandbox, workspace });
   const { cwdRepo } = await import("./outline.js"), dir = repoDir && (await mainCheckout(resolve(repoDir), exec)), dirRepo = dir && (await cwdRepo(dir, exec));
   repo ??= dirRepo;
   if (!repo) throw new Exit(2, dir + " names no repo");
@@ -317,9 +319,13 @@ export async function drainOutboxes(file) {
   return drainOutbox(root, { append: async (fields) => (await appendEvent(file, fields.idempotency_key, async () => makeEvent(await externalize(file, fields)))).event });
 }
 
-// {action: "sweep", steps: [{repo, ...step}]}. One repo's failure never costs another its step: they are thrown together, last.
-async function sweep({ file, dryRun, env, exec, handoffFn = handoffShip, ...effects }) {
-  const events = await readEvents(file), threads = foldThreads(events), autoState = foldAutoState(events), steps = [], failed = [];
+// {action: "sweep", steps: [{repo, ...step}], workspaces}. One repo's failure never costs another its step: they are thrown
+// together, last. The workspace phase goes first (tickWorkspaces; workspace: its test seams), so a Lead it starts is there for
+// the goals.
+async function sweep({ file, dryRun, env, exec, handoffFn = handoffShip, workspace = {}, ...effects }) {
+  const failed = [];
+  const workspaces = await tickWorkspaces({ ...workspace, file, dryRun, env, exec }).catch((e) => { failed.push("workspaces: " + (e?.message ?? e)); return null; });
+  const events = await readEvents(file), threads = foldThreads(events), autoState = foldAutoState(events), steps = [];
   for (const repo of new Set(openGoals(threads, autoState).map((g) => g.repo))) {
     try {
       const { dryRun: _, ...planned } = await runReconcileTick({ file, repo, dryRun: true, env, exec });
@@ -330,14 +336,14 @@ async function sweep({ file, dryRun, env, exec, handoffFn = handoffShip, ...effe
     } catch (e) { failed.push(repo + ": " + (e?.message ?? e)); }
   }
   if (failed.length) throw new Error(failed.join("; "));
-  return { action: "sweep", steps };
+  return { action: "sweep", steps, ...(workspaces?.steps?.length ? { workspaces: workspaces.steps } : {}) };
 }
 
 // A folder inside a checkout of the repo, or null. First the checkouts its attempts were cloned from, newest first, then the
 // worktrees its threads ran in, then where a live terminal sits, then ~/<repo>. An attempt's own clone, or a folder in it,
 // is never one: its .git, its contract and its hooks are its worker's. Where it came from is read off the path the tick
 // recorded, <checkout>-<slug>, never off the clone.
-async function findCheckout({ repo, threads, autoState, env, exec }) {
+async function findCheckout({ repo, threads, autoState, env, exec, root = null }) {
   const [{ gitRepoName, hcTerminals }, { slugOf }] = await Promise.all([import("./terminals.js"), import("./launch.js")]);
   const real = (p) => { try { return realpathSync(p); } catch { return p; } };
   const attempts = [...autoState.threads.values()].flatMap((g) => g.attempts.filter((a) => a.worktree).map((a) => ({ ...a, suffix: "-" + slugOf(g.thread + "-" + a.id) }))).sort((a, b) => b.seq - a.seq);
@@ -345,7 +351,106 @@ async function findCheckout({ repo, threads, autoState, env, exec }) {
   const here = (dir) => typeof dir === "string" && !inSeat(dir) && gitRepoName(dir) === repo;
   const cut = attempts.filter((a) => a.worktree.endsWith(a.suffix)).map((a) => a.worktree.slice(0, -a.suffix.length));
   const trees = threads.filter((t) => t.repo === repo && t.worktree).sort((a, b) => (a.dispatched_at < b.dispatched_at ? 1 : -1)).map((t) => t.worktree);
-  return cut.find(here) ?? trees.find(here) ?? (await hcTerminals(exec)).map((t) => t.cwd).find(here) ?? [join(env.HOME || homedir(), repo)].find(here) ?? null;
+  return cut.find(here) ?? trees.find(here) ?? (await hcTerminals(exec)).map((t) => t.cwd).find(here) ?? [...(workspaceRootOr(env, root) ? [join(workspaceRootOr(env, root), repo)] : []), join(env.HOME || homedir(), repo)].find(here) ?? null;
+}
+
+// --- Workspaces --------------------------------------------------------------------------------------------------------------
+// The phase core/workspace.js folds, acted on: a slug a human confirmed is nucleated, a dormant Lead a bot's proposal waits on is
+// woken, or the human is asked first. Like the goals, nothing is kept here: each tick folds the log, looks at the disk and the
+// live Leads, and redoes only what is missing, so a crash between any two steps leaves a state the next tick finishes. One tick
+// at a time (workspace.lock beside the log). A refusal (a folder that is not ours to touch, a Lead that would not start) is a
+// workspace_hold on the proposal's card, until the human confirms again.
+const WS_AUTHOR = "loomr-workspace";
+// Whether a Lead runs in repo: a lead marker of that repo on a live terminal, or the terminal startLead names for it.
+export async function liveLead({ file, repo, env, exec }) {
+  const live = await makeRuntime("hc", { env, exec }).liveStatus(), alive = (t) => live.has(t) || live.has("hc:" + t) || live.has(t.replace(/^hc:/, ""));
+  return live.has(leadName(repo)) || terminalMarkers(file).some((m) => m.terminal && (m.repo ?? basename(m.cwd ?? "")) === repo && alive(m.terminal));
+}
+const leadName = (repo) => "lead-" + repo;
+// The default start: loomr lead in its own hc terminal, named for the repo, so a second tick sees it at once.
+export const startLead = ({ dir, repo, thread, env, exec }) => makeRuntime("hc", { env, exec }).launch({ cwd: dir, argv: [...selfArgv(), "lead"], label: thread, name: leadName(repo) });
+const workspaceRootOr = (env, root) => { if (root) return root; try { return readWorkspaceRoot(env); } catch { return null; } };
+const lstatOf = (p) => { try { return lstatSync(p); } catch (e) { if (e.code === "ENOENT") return null; throw e; } };
+
+// {action: "workspaces", steps: [{action, slug, thread, ...outcome}]}. onStep(name, step) runs after each nucleation step:
+// mkdir, git, lead, scope; a test throws from it to crash the tick there.
+export async function tickWorkspaces({ file = DEFAULT_FILE, env = process.env, exec = spawnExec, dryRun = false, now = () => Date.now(), startLeadFn = startLead, leadsLive = liveLead, onStep = () => {}, root = null } = {}) {
+  const events = await readEvents(file), at = new Date(now()).toISOString();
+  let roster = [];
+  try { roster = readBots(env); } catch {}
+  const known = knownRepos(events, roster.flatMap((b) => b.repos));
+  // Liveness only where it decides something: an approved slug, or one with a wake request.
+  const first = foldWorkspaces(events, { knownRepos: known, liveOrchs: [], now: at }), live = [];
+  for (const w of first.values()) if ((w.state === "S2" || w.state === "S5") && (w.state === "S2" || w.wakes.some((r) => !r.done && !r.expired)) && (await leadsLive({ file, repo: w.slug, env, exec }))) live.push(w.slug);
+  const workspaces = foldWorkspaces(events, { knownRepos: known, liveOrchs: live, now: at }), trust = new Map();
+  const plan = planWorkspaces({ workspaces, trustOf: (bot) => trust.get(bot) ?? trust.set(bot, betaTrust(events, bot, { now: at })).get(bot) });
+  if (dryRun || !plan.length) return { action: "workspaces", steps: plan, ...(dryRun ? { dryRun: true } : {}) };
+  mkdirSync(dirname(file), { recursive: true });
+  const fd = openSync(join(dirname(file), "workspace.lock"), "a");
+  try {
+    if (!(await tryLock(fd))) return { action: "busy" };
+    const write = (step, kind, fields, key = null) => appendEvent(file, key, async () => makeEvent({ author: WS_AUTHOR, role: "system", terminal: null, thread: step.thread, repo: step.slug, kind, idempotency_key: key, ...fields }, now()));
+    const hold = async (step, op, reason, dir = null) => { await write(step, "workspace_hold", { body: reason, workspace: { op, of: step.proposal, dir } }); return { held: reason }; };
+    const out = [];
+    for (const step of plan) {
+      if (step.action === "ask_wake") out.push({ ...step, ...(await hold(step, "wake", "The Lead of " + step.slug + " is dormant and " + step.bot + " proposed this; " + step.bot + "'s record does not let it wake the Lead alone. Confirm to wake it.")) });
+      else if (step.action === "nucleate") out.push({ ...step, ...(await nucleate(step, { file, env, exec, root: root ?? readWorkspaceRoot(env), startLeadFn, leadsLive, onStep, hold, write })) });
+      else if (step.action === "wake") out.push({ ...step, ...(await wake(step, { file, env, exec, root, startLeadFn, leadsLive, hold, write, events })) });
+    }
+    return { action: "workspaces", steps: out };
+  } finally { closeSync(fd); }
+}
+
+// The four steps, each done only when missing: the folder, its git, its Lead, the bot's scope; then workspace_ready, once (its
+// idempotency key is the proposal's). The folder is made only right under root, never through a link, and never in one that
+// holds anything but a git repo: such a folder is held, untouched.
+async function nucleate(step, { file, env, exec, root, startLeadFn, leadsLive, onStep, hold, write }) {
+  const { slug } = step, dir = join(root, slug);
+  if (!isValidWorkspaceSlug(slug)) return hold(step, "create", "refused: " + JSON.stringify(slug) + " is not a workspace slug");
+  mkdirSync(root, { recursive: true });
+  const realRoot = realpathSync(root), here = () => lstatOf(dir), git = join(dir, ".git");
+  let st = here();
+  if (st?.isSymbolicLink()) return hold(step, "create", dir + " is a symbolic link: nothing was changed", dir);
+  if (st && !st.isDirectory()) return hold(step, "create", dir + " exists and is not a folder: nothing was changed", dir);
+  if (realpathSync(dirname(dir)) !== realRoot) return hold(step, "create", dir + " does not sit right under " + root + ": nothing was changed", dir);
+  if (st && !lstatOf(git) && readdirSync(dir).length) return hold(step, "create", dir + " exists, is not empty and is not a git repo: nothing was changed. Empty or move it, then confirm again", dir);
+  if (lstatOf(git)?.isSymbolicLink()) return hold(step, "create", git + " is a symbolic link: nothing was changed", dir);
+  if (!st) {
+    try { mkdirSync(dir); } catch (e) { if (e.code !== "EEXIST") throw e; }
+    st = here();
+    if (!st?.isDirectory() || st.isSymbolicLink() || realpathSync(dir) !== join(realRoot, slug)) return hold(step, "create", dir + " changed under the tick: nothing more was done", dir);
+  }
+  await onStep("mkdir", step);
+  if (!lstatOf(git)) {
+    const r = await exec(["git", "init", "--quiet", "--", dir]);
+    if (r.code !== 0 || !lstatOf(git)) return hold(step, "create", "git init " + dir + " failed: " + oneLine(r.stderr || r.stdout || "exit " + r.code), dir);
+  }
+  await onStep("git", step);
+  if (!(await leadsLive({ file, repo: slug, env, exec }))) {
+    const r = await startLeadFn({ file, dir, repo: slug, thread: step.thread, env, exec });
+    if (!r?.ok) return hold(step, "create", "the Lead of " + slug + " did not start: " + (r?.note ?? "no answer"), dir);
+  }
+  await onStep("lead", step);
+  const scoped = addBotRepo(env, step.bot.replace(/^bot:/, ""), slug);
+  await onStep("scope", step);
+  await write(step, "workspace_ready", { body: "Workspace " + slug + " is ready at " + dir + ": git, its Lead, and " + step.bot + (scoped.bot ? " may act in it" : " is no longer on the roster"), workspace: { op: "create", of: step.proposal, dir } }, "workspace_ready:" + step.proposal);
+  return { dir, ready: true };
+}
+
+// A dormant Lead woken for a proposal: started in the workspace's folder, or the repo's checkout, unless one runs by now.
+async function wake(step, { file, env, exec, root, startLeadFn, leadsLive, hold, write, events }) {
+  let dir = step.dir;
+  if (!dir) {
+    const threads = foldThreads(events);
+    dir = await findCheckout({ repo: step.slug, threads, autoState: foldAutoState(events), env, exec, root });
+  }
+  if (!dir) return hold(step, "wake", "the Lead of " + step.slug + " cannot be woken: no checkout of it was found");
+  if (!(await leadsLive({ file, repo: step.slug, env, exec }))) {
+    const r = await startLeadFn({ file, dir, repo: step.slug, thread: step.thread, env, exec });
+    if (!r?.ok) return hold(step, "wake", "the Lead of " + step.slug + " did not start: " + (r?.note ?? "no answer"), dir);
+  }
+  await write(step, "workspace_ready", { body: "Woke the Lead of " + step.slug + " for " + step.bot + "'s proposal", workspace: { op: "wake", of: step.proposal, dir } }, "workspace_ready:" + step.proposal);
+  return { dir, woken: true };
 }
 
 // What starts this same loomr: the compiled binary alone, or bun with cli/main.js. import.meta cannot tell them apart, since

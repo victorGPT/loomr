@@ -60,6 +60,7 @@ export function readConfig(path) {
   }
   workerProfiles(data, (m) => bad(`config ${path}: ${m}`));
   botPrincipals(data, (m) => bad(`config ${path}: ${m}`));
+  if (data.workspace_root != null) workspaceRootOf(data, {}, (m) => bad(`config ${path}: ${m}`));
   return data;
 }
 
@@ -67,7 +68,9 @@ export function readConfig(path) {
 // unset. The file holds a token's sha256 only, never the token: serve hashes the bearer token a request brings and looks for
 // it here. id: a slug, unique (its events are written as bot:<id>); token_sha256: 64 lowercase hex, unique; repos: the repos
 // it may read and act in, at least one. no(message) reports a breach.
-export const BOT_FIELDS = ["id", "token_sha256", "repos"], TOKEN_SHA256 = /^[0-9a-f]{64}$/;
+// allow_new_repos: true lets the bot propose a repo outside its repos, a new workspace (core/workspace.js), which waits for the
+// human's confirm in the Inbox; false or unset, such a proposal is refused. Kept in the file only when true.
+export const BOT_FIELDS = ["id", "token_sha256", "repos", "allow_new_repos"], TOKEN_SHA256 = /^[0-9a-f]{64}$/;
 export function botPrincipals(data, no = bad) {
   const list = data?.bots ?? [];
   if (!Array.isArray(list)) no('bots must be an array like [{"id": "grok", "token_sha256": "<64 hex>", "repos": ["app"]}]');
@@ -82,12 +85,35 @@ export function botPrincipals(data, no = bad) {
     if (typeof b.token_sha256 !== "string" || !TOKEN_SHA256.test(b.token_sha256)) no(`${at}.token_sha256 must be the token's sha256, 64 lowercase hex`);
     if (hashes.has(b.token_sha256)) no(`${at}.token_sha256 is another bot's token`);
     if (!Array.isArray(b.repos) || !b.repos.length || !b.repos.every((r) => typeof r === "string" && repoRe.test(r))) no(`${at}.repos must be a non-empty list of repo names matching ${BOT_REPO_RE}`);
+    if (b.allow_new_repos !== undefined && typeof b.allow_new_repos !== "boolean") no(`${at}.allow_new_repos must be true or false`);
     ids.add(b.id); hashes.add(b.token_sha256);
-    return { id: b.id, token_sha256: b.token_sha256, repos: [...new Set(b.repos)] };
+    return { id: b.id, token_sha256: b.token_sha256, repos: [...new Set(b.repos)], ...(b.allow_new_repos ? { allow_new_repos: true } : {}) };
   });
 }
 // The bots as the file holds them now, read on every call so an edit takes effect without a restart.
 export const readBots = (env) => botPrincipals(readConfig(configPath(env)));
+// Adds repo to one bot's repos, once: what the reconciler does when a workspace that bot proposed is ready. The file is
+// replaced whole (writeConfig renames a full copy over it). → {bot: whether the bot is still on the roster, added}.
+export function addBotRepo(env, id, repo) {
+  const bots = readBots(env), bot = bots.find((b) => b.id === id);
+  if (!bot || bot.repos.includes(repo)) return { bot: Boolean(bot), added: false };
+  saveWebConfig(env, { bots: bots.map((b) => (b.id === id ? { ...b, repos: [...b.repos, repo] } : b)) });
+  return { bot: true, added: true };
+}
+
+// The file's "workspace_root": the folder a confirmed new workspace is made in, as <workspace_root>/<slug>. An absolute path,
+// or one under the home folder as "~/..."; unset, ~/Developer. no(message) reports a breach.
+export const WORKSPACE_ROOT_DEFAULT = "~/Developer";
+export function workspaceRootOf(data, env, no = bad) {
+  const raw = data?.workspace_root ?? WORKSPACE_ROOT_DEFAULT;
+  if (typeof raw !== "string" || !raw.trim() || raw.includes("\0")) no("workspace_root must be a non-empty path, like " + JSON.stringify(WORKSPACE_ROOT_DEFAULT));
+  const p = raw.trim().replace(/\/+$/, "") || "/";
+  if (!(p.startsWith("/") || p === "~" || p.startsWith("~/"))) no("workspace_root must be absolute or start with ~/, got " + JSON.stringify(raw));
+  if (p.split("/").includes("..")) no("workspace_root must not hold .., got " + JSON.stringify(raw));
+  if (p === "/" || p === "~") no("workspace_root must be a folder below / or ~, got " + JSON.stringify(raw));
+  return p.startsWith("~") ? (env.HOME ?? "") + p.slice(1) : p;
+}
+export const readWorkspaceRoot = (env) => workspaceRootOf(readConfig(configPath(env)), env, (m) => bad(`config ${configPath(env)}: ${m}`));
 
 // The config file for the decision model only: unreadable means no decision model, not an error.
 export function decisionOf(env) {
@@ -484,14 +510,14 @@ export function configSchema({ env, models = null } = {}) {
       example: { provider: PROVIDER_NAMES[0], light_model: CLAUDE_MODELS[1], heavy_model: CLAUDE_MODELS[0] },
     },
     bots: {
-      shape: [{ id: BOT_ID_RE, token_sha256: TOKEN_SHA256.source, repos: [BOT_REPO_RE] }],
+      shape: [{ id: BOT_ID_RE, token_sha256: TOKEN_SHA256.source, repos: [BOT_REPO_RE], allow_new_repos: "boolean, false when left out" }],
       rules: ["the external chat bots that may call loomr serve's /v1 contract with Authorization: Bearer <token>; the whole roster, [] removes them all",
         "token_sha256: the sha256 of the bearer token, never the token itself; loomr bot add <id> --repos <r1,r2> makes one, saves its sha256 and prints the token once",
         "repos: what the bot may read and act in; a bot relays approvals for the human to confirm in the Inbox, and proposes goals with no tier",
-        "id: unique; its events are written as bot:<id>"],
+        "id: unique; its events are written as bot:<id>",
+        "allow_new_repos: true lets it propose a repo outside its repos as a new workspace: nothing is made before the human confirms it in the Inbox, and then the repo joins its repos, made as <workspace_root>/<slug> (the file's workspace_root, an absolute or ~/ path; unset, " + WORKSPACE_ROOT_DEFAULT + ")"],
       example: [{ id: "grok", token_sha256: "0".repeat(64), repos: ["app"] }],
-    },
-  };
+    },  };
   let current = null, status = null, problem = null;
   try {
     const w = readWebConfig(env);

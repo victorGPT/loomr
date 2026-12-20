@@ -61,12 +61,14 @@ function useOverflow() {
 }
 
 const isSnoozed = (map, t, now) => (map[t.thread] ?? 0) > now;
-// What the Inbox shows: blocked threads, minus the snoozed ones and the ones just answered (optimistic, until the feed agrees).
-export const livePending = (threads, snoozed, now, answered) => pendingOf(threads).filter((t) => !isSnoozed(snoozed, t, now) && !answered?.has(t.thread));
+// What the Inbox shows: blocked threads, and the workspace questions (cli/serve.js row.workspace: create a bot's new workspace,
+// or wake a dormant Lead), minus the snoozed ones and the ones just answered (optimistic, until the feed agrees).
+const withWorkspaces = (threads) => { const blocked = pendingOf(threads), ids = new Set(blocked.map((t) => t.thread)); return [...blocked, ...threads.filter((t) => t.workspace && !ids.has(t.thread))]; };
+export const livePending = (threads, snoozed, now, answered) => withWorkspaces(threads).filter((t) => !isSnoozed(snoozed, t, now) && !answered?.has(t.thread));
 
 export function Pending(props) {
   const shown = createMemo(() => livePending(props.threads, props.act.snoozed, Date.now(), props.act.answered));
-  const parked = () => pendingOf(props.threads).filter((t) => isSnoozed(props.act.snoozed, t, Date.now())).length;
+  const parked = () => withWorkspaces(props.threads).filter((t) => isSnoozed(props.act.snoozed, t, Date.now())).length;
   return (
     <Show when={shown().length} fallback={
       <div class="flex min-w-0 flex-col items-center gap-2.5">
@@ -75,7 +77,7 @@ export function Pending(props) {
       </div>
     }>
       <div class="flex min-w-0 flex-col gap-3.5">
-        <For each={shown()} keyed={(t) => t.thread}>{(t) => <PendingCard t={t()} act={props.act} />}</For>
+        <For each={shown()} keyed={(t) => t.thread}>{(t) => <AnyPending t={t()} act={props.act} />}</For>
       </div>
     </Show>
   );
@@ -115,7 +117,7 @@ export function ChatPending(props) {
       <section data-chat-pending={shown().length} aria-label="Pending decisions" class="-mx-5 flex min-w-0 flex-col lg:-mx-8">
         <div ref={(el) => { ro.disconnect(); track = el; if (el) ro.observe(el); }} data-chat-track onScroll={onScroll}
           class="no-scrollbar -mt-1 -mb-5 flex min-w-0 items-end snap-x snap-mandatory scroll-px-5 gap-3 overflow-x-auto overflow-y-hidden overscroll-x-contain px-5 pt-1 pb-7 lg:scroll-px-8 lg:px-8">
-          <For each={shown()} keyed={(t) => t.thread}>{(t) => <PendingCard t={t()} act={props.act} chat />}</For>
+          <For each={shown()} keyed={(t) => t.thread}>{(t) => <AnyPending t={t()} act={props.act} chat />}</For>
         </div>
         <Show when={shown().length > 1}>
           <div class="relative flex items-center justify-center gap-1 text-[12px] text-ink-3">
@@ -176,6 +178,36 @@ function RelayTicket(props) {
     </div>
   );
 }
+
+// A bot's workspace question (core/workspace.js): create a new workspace it proposed, or wake the dormant Lead of a repo for its
+// proposal. Nothing is made, and no Lead starts, before Confirm; the ruling names the rev the card shows, so one on a question
+// that was ruled on, declined or has lapsed since is refused (409) and the reload shows what stands now.
+const WS_SAYS = { create: "create a new workspace", wake: "wake the dormant Lead of" };
+function WorkspaceCard(props) {
+  const w = () => props.t.workspace, busy = () => props.act.busy || props.act.sending?.(props.t.thread);
+  return (
+    <article data-pending-card={props.chat ? undefined : props.t.thread} data-chat-card={props.chat ? props.t.thread : undefined} data-workspace-card={props.t.thread}
+      class={cn("card animate-in fade-in-0 duration-200", props.chat && "w-full shrink-0 snap-start snap-always")}>
+      <Kick dot={LED_COLOR.blocked} label={w().op === "create" ? "New workspace" : "Wake Lead"} age={age(props.t.updated, props.act.now)} repo={props.t.repo} />
+      <h3 class="card-title clamp-2" title={props.t.title ?? ""}>{props.t.title ?? "(no intent)"}</h3>
+      <div data-workspace={w().op} role="note" class="flex min-w-0 flex-col gap-1.5 rounded-[10px] bg-fill px-2.5 py-2">
+        <p class="min-w-0 text-[12.5px] text-ink break-words [overflow-wrap:anywhere]">
+          {w().bot ?? "A bot"} asks you to <span class="font-[560]">{WS_SAYS[w().op] ?? w().op}</span> <span class="font-[560]">{w().slug}</span>. Nothing happens until you confirm.
+        </p>
+        <Show when={w().op === "create"}>
+          <p class="min-w-0 text-[12.5px] text-ink-2 break-words">Folder <Mono data-workspace-dir>{w().dir ?? "<workspace_root>/" + w().slug}</Mono>: made, then git init, its Lead started, and {w().bot ?? "the bot"} may act in it.</p>
+        </Show>
+        <Show when={w().hold}>{(why) => <p data-workspace-hold class="min-w-0 text-[12.5px] text-ink-2 break-words">Held: {why()}</p>}</Show>
+        <Show when={w().expires_at && !w().hold}>{(at) => <p class="min-w-0 text-[12px] text-ink-3">Lapses unconfirmed in {Math.max(0, Math.ceil((Date.parse(at()) - props.act.now) / 3600e3))}h</p>}</Show>
+        <div class="flex items-center gap-1.5">
+          <Button size="sm" data-workspace-confirm={props.t.thread} disabled={busy()} onClick={() => props.act.workspace(props.t, "confirm")}><Check />Confirm</Button>
+          <Button size="sm" variant="ghost" data-workspace-decline={props.t.thread} disabled={busy()} onClick={() => props.act.workspace(props.t, "decline")}><X />Decline</Button>
+        </div>
+      </div>
+    </article>
+  );
+}
+const AnyPending = (props) => (props.t.workspace && !props.t.blocked_kind ? <WorkspaceCard t={props.t} act={props.act} chat={props.chat} /> : <PendingCard t={props.t} act={props.act} chat={props.chat} />);
 
 // chat: a slide of the Chat lane. Its own attribute keeps it apart from its Inbox twin on a desk, where both are on screen.
 function PendingCard(props) {
