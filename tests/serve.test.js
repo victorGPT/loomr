@@ -819,7 +819,7 @@ test("POST /api/config refuses a mismatched model, an unknown agent, wip < 1, an
     [{ decision: { provider: "custom", api_key: "sk-1" } }, "decision takes provider, model, base_url, api_format, api_key_env, light_model, heavy_model, not api_key"],
     [{ decision: { provider: "custom", model: 5 } }, "decision.model must be a string"],
     [{ decision: "gemini" }, "decision must be an object"],
-    [{ prefs: {} }, "settings take lead, worker, workers, auto, decision, not prefs"],
+    [{ prefs: {} }, "settings take lead, worker, workers, auto, decision, bots, not prefs"],
     [null, "settings must be an object"],
   ];
   for (const [body, error] of cases) {

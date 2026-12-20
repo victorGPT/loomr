@@ -10,7 +10,7 @@ export const DOCS = [/^[^/]+\.md$/, /^docs\//, /^preview\.png$/];
 // CRITICAL: the guard with its Lead registry, the gates, the merge judge with its contract, manifold and cache, the worker
 // sandbox, the installer, and the tests that hold the architecture (no import cycle, a pure core, the layers, closed cache
 // closures, the deterministic simulation of the autonomous loop). A gate's pure half in core/ is as critical as its shell.
-export const CRITICAL = ["cli/guard.js", "cli/registry.js", "cli/policy.js", "core/policy.js", "cli/kernel.js", "cli/contract.js", "core/contract.js", "core/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", "tests/acyclic.test.js", "tests/purity.test.js", "tests/layers.test.js", "tests/cache.test.js", "tests/dst.test.js", CONTRACT_PATH];
+export const CRITICAL = ["cli/guard.js", "cli/registry.js", "cli/policy.js", "core/policy.js", "cli/kernel.js", "cli/contract.js", "core/contract.js", "core/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", "tests/acyclic.test.js", "tests/purity.test.js", "tests/layers.test.js", "tests/cache.test.js", "tests/dst.test.js", "core/bot-contract.js", "core/bot-contract.lock.json", "tests/bot-contract.test.js", "tests/bot-redteam.test.js", CONTRACT_PATH];
 
 const unDot = (p) => String(p).trim().replace(/^(\.\/)+/, "");
 const WILD = /[*?]/;

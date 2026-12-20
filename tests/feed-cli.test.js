@@ -257,7 +257,15 @@ test("schema rejects guessed or inconsistent fields, and close no longer exists"
   expect(() => makeEvent({ ...ok, kind: "blocked" })).toThrow(/blocked_kind/);
   expect(() => makeEvent({ ...ok, blocked_kind: "needs_input" })).toThrow(/blocked_kind/);
   expect(() => makeEvent({ ...ok, title: "x" })).toThrow(/title/);
-  expect(() => makeEvent({ ...ok, role: "bot" })).toThrow(/role/);
+  expect(() => makeEvent({ ...ok, role: "robot" })).toThrow(/role/);
+  // A bot (cli/bot.js) writes as bot:<id> from no terminal, replies, decides and proposes, and never carries an approval (G1).
+  const bot = { ...ok, role: "bot", author: "bot:grok", terminal: null };
+  expect(makeEvent(bot).role).toBe("bot");
+  expect(() => makeEvent({ ...ok, role: "bot" })).toThrow(/bot:<id>/);
+  expect(() => makeEvent({ ...bot, terminal: "t39x" })).toThrow(/bot:<id>/);
+  expect(() => makeEvent({ ...bot, kind: "evidence", evidence: { cmd: "c", exit: 0, head: "h" } })).toThrow(/a bot writes/);
+  for (const field of [{ approval_of: "e1" }, { approved_head: "abc" }]) expect(() => makeEvent({ ...bot, ...field })).toThrow(/only a human approves/);
+  expect(() => makeEvent({ ...bot, kind: "intent", title: "x", tier: "L1" })).toThrow(/carries no tier/);
   expect(() => makeEvent({ ...ok, evidence: { cmd: "x" } })).toThrow(/evidence/);
   expect(() => makeEvent({ ...ok, kind: "verify", thread: null })).toThrow(/verify needs evidence/);
   expect(() => makeEvent({ ...ok, needs: ["A"] })).toThrow(/intent events only/);
@@ -1819,7 +1827,7 @@ test("loomr config apply: invalid JSON, unknown keys, another vendor's model, a 
     ["", "config apply needs a JSON object on stdin or --file, e.g. {"],
     ["[]", "config apply needs a non-empty JSON object with any of lead, worker, workers, auto, decision"],
     ["{}", "config apply needs a non-empty JSON object with any of lead, worker, workers, auto, decision"],
-    ['{"leed": {"agent": "claude"}}', "settings take lead, worker, workers, auto, decision, not leed"],
+    ['{"leed": {"agent": "claude"}}', "settings take lead, worker, workers, auto, decision, bots, not leed"],
     ['{"lead": {"agent": "claude", "efort": "high"}}', "lead takes agent, model, effort, not efort"],
     ['{"auto": {"wip": 2, "l2": ["claude:opus"]}}', "auto takes wip, l0, l1, not l2"],
     ['{"auto": {"l0": [{"agent": "claude", "model": "opus", "tier": "L0"}]}}', "auto.l0[0] takes agent, model, effort, not tier"],

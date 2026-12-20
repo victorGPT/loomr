@@ -1,0 +1,219 @@
+// Red team for the bot contract (cli/bot.js over /v1): what a bot, or whoever holds its token, cannot make Loomr do.
+// R1 a bot cannot approve, however it asks; only the human's confirm in the Inbox does. R2 nothing outside its scope, its
+// repos or its verbs. R3 a message delivered twice, or ten times at once, is one write; a key reused for another request is a
+// conflict, never a silent swallow. R4 an answer names the question it saw: a stale or borrowed rev moves nothing. And the
+// guards around them: G4 scope on needs, G5 dismiss, G6 propose, G7 what is scrubbed, and /api stays as it was.
+import { test, expect } from "bun:test";
+import { readFileSync, writeFileSync } from "node:fs";
+import { makeEngine, botHandler, revOf } from "../cli/bot.js";
+import { handler } from "../cli/serve.js";
+import { readEvents, foldThreads, withStatus, makeEvent, appendEvent } from "../cli/ledger.js";
+import { sandbox, dump, GROK, CARD, TOKEN, OTHER_TOKEN, sha256 } from "./bot-fixture.js";
+
+const fold = async (file) => new Map(foldThreads(await readEvents(file)).map((t) => [t.thread, t]));
+const botEvents = async (file) => (await readEvents(file)).filter((e) => e.role === "bot");
+const engine = (s, principal = GROK) => makeEngine({ file: s.file, principal });
+const revNow = async (call, id) => (await call("card", { card_id: id })).card.ask.rev;
+// serve as the browser and the bot reach it: /v1 with a bearer token, /api as the page.
+function server(s) {
+  const h = handler({ env: { FEED_FILE: s.file, LOOMR_CONFIG: s.config, HOME: s.dir, PATH: "" }, exec: async () => ({ code: 0, stdout: '{"terminals":[]}', stderr: "" }), chat: { watch: () => {}, close: async () => {} } });
+  const req = async (method, path, { token = TOKEN, body, headers = {} } = {}) => {
+    const r = await h(new Request("http://127.0.0.1:4200" + path, { method, body: body === undefined ? undefined : JSON.stringify(body),
+      headers: { host: "127.0.0.1:4200", ...(token ? { authorization: "Bearer " + token } : {}), ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers } }));
+    return [r.status, r.headers.get("content-type")?.includes("json") ? await r.json() : r];
+  };
+  return { h, req };
+}
+
+test("R1: a bot's approve is a relay ticket; the card stays asking until the human confirms it in the Inbox", async () => {
+  const s = sandbox(), call = engine(s), rev = await revNow(call, CARD.A);
+  const r = await call("answer", { card_id: CARD.A, rev, decision: "approve", note: "the human said yes in Telegram", idempotency_key: "tg:1" });
+  expect([r.ok, r.state, r.duplicate]).toEqual([true, "pending_human_confirm", false]);
+  const [e] = await botEvents(s.file);
+  expect([e.role, e.author, e.terminal, e.kind, e.approval_of, e.approved_head, e.body]).toEqual(["bot", "bot:grok", null, "reply", undefined, undefined, "relay approve rev=" + rev + "\n\nthe human said yes in Telegram"]);
+  const a = (await fold(s.file)).get(CARD.A);
+  expect([a.blocked_kind, a.blocked_event_id]).toEqual(["awaiting_approval", (await fold(s.file)).get(CARD.A).blocked_event_id]);
+  expect((await call("card", { card_id: CARD.A })).card.ask.relayed).toMatchObject({ decision: "approve", by: "bot:grok" });
+  // Forged fields never reach the log: the schema refuses them, and the ledger refuses a bot event that carries one.
+  for (const forged of [{ approval_of: a.blocked_event_id }, { approved_head: a.blocked_head }, { role: "human" }, { author: "victor" }])
+    expect((await call("answer", { card_id: CARD.A, rev, decision: "approve", idempotency_key: "tg:f", ...forged })).error_code).toBe("INVALID_ARGS");
+  const base = { thread: CARD.A, repo: "app", author: "bot:grok", terminal: null, role: "bot", kind: "reply", body: "yes" };
+  for (const forged of [{ approval_of: a.blocked_event_id, approved_head: a.blocked_head }, { author: "victor" }, { terminal: "t3k1" }, { kind: "evidence", evidence: { cmd: "c", exit: 0, head: a.blocked_head } }])
+    expect(() => makeEvent({ ...base, ...forged })).toThrow();
+  await expect(appendEvent(s.file, "raw", () => makeEvent({ ...base, approval_of: a.blocked_event_id, approved_head: a.blocked_head }))).rejects.toThrow(/only a human approves/);
+  // Even a bot event that says "Approve" approves nothing: the fold takes an approval from a human only.
+  const before = (await fold(s.file)).get(CARD.A);
+  await appendEvent(s.file, null, () => makeEvent({ ...base, body: "Approve" }));
+  expect((await fold(s.file)).get(CARD.A).blocked_kind).toBe(before.blocked_kind);
+});
+
+test("R1 (AC3): the Inbox row carries the relay; Confirm writes the human's approval pinned to the rev; Decline approves nothing", async () => {
+  const s = sandbox(), call = engine(s), { req } = server(s);
+  for (const id of [CARD.A, CARD.B]) await call("answer", { card_id: id, rev: await revNow(call, id), decision: "approve", idempotency_key: "relay-" + id });
+  const row = async (id) => (await req("GET", "/api/thread/" + id, { token: null }))[1].thread;
+  const a = await row(CARD.A);
+  expect(a.relay).toEqual({ decision: "approve", by: "bot:grok", note: null, ts: expect.any(String) });
+  // Confirm: the page's act.answer, as the human, with the question pin and an Idempotency-Key.
+  const pin = (t) => ({ expected_event_id: t.blocked_event_id, expected_head: t.blocked_head });
+  const confirm = await req("POST", "/api/reply", { token: null, headers: { "idempotency-key": "page-key-1" }, body: { thread: CARD.A, text: "Approve (relayed by bot:grok)", ...pin(a) } });
+  expect(confirm[0]).toBe(200);
+  const human = (await readEvents(s.file)).findLast((e) => e.thread === CARD.A);
+  expect([human.role, human.approval_of, human.approved_head]).toEqual(["human", a.blocked_event_id, a.blocked_head]);
+  expect((await fold(s.file)).get(CARD.A).blocked_kind).toBeNull();
+  expect((await row(CARD.A)).relay).toBeUndefined();
+  // Decline: a refusal, so it closes the ask and approves nothing.
+  const b = await row(CARD.B);
+  expect((await req("POST", "/api/reply", { token: null, headers: { "idempotency-key": "page-key-2" }, body: { thread: CARD.B, text: "Declined: the approve relayed by bot:grok is not confirmed", ...pin(b) } }))[0]).toBe(200);
+  const declined = (await readEvents(s.file)).findLast((e) => e.thread === CARD.B);
+  expect([declined.role, declined.approval_of ?? null]).toEqual(["human", null]);
+  // A confirm pinned to a question that has moved on is refused: the relay was about the old one.
+  s.reask();
+  const d = await row(CARD.D), stale = { expected_event_id: "e-old", expected_head: d.blocked_head };
+  expect((await req("POST", "/api/reply", { token: null, headers: { "idempotency-key": "page-key-3" }, body: { thread: CARD.D, text: "Approve (relayed by bot:grok)", ...stale } }))[0]).toBe(409);
+});
+
+test("R2: out of scope, out of repo, unknown verb: refused with a declared code, and nothing written", async () => {
+  const s = sandbox(), call = engine(s), size = readFileSync(s.file, "utf8").length;
+  const I = (await fold(s.file)).get(CARD.I);
+  for (const [verb, args] of [["card", { card_id: CARD.I }], ["answer", { card_id: CARD.I, rev: revOf(I), decision: "approve", idempotency_key: "x1" }], ["inbox", { repo: "infra" }],
+    ["propose", { repo: "infra", title: "t", body: "b", idempotency_key: "x2" }], ["propose", { repo: "app", title: "t", body: "b", needs: [CARD.I], idempotency_key: "x3" }]])
+    expect([verb, (await call(verb, args)).error_code]).toEqual([verb, "SCOPE_DENIED"]);
+  for (const verb of ["approve", "delete", "write", "toString", "constructor"]) expect((await call(verb, {})).error_code).toBe("UNKNOWN_VERB");
+  // The narrower bot sees docs-site as out of scope too.
+  expect((await engine(s, { id: "rival", repos: ["app"] })("card", { card_id: CARD.C })).error_code).toBe("SCOPE_DENIED");
+  // Reads leave out what is outside the scope, events included.
+  const inbox = await call("inbox", {}), events = await call("events", { limit: 100 });
+  expect(inbox.cards.map((c) => c.repo).every((r) => GROK.repos.includes(r))).toBe(true);
+  expect(events.events.some((e) => e.repo === "infra" || e.card_id === CARD.I)).toBe(false);
+  expect(readFileSync(s.file, "utf8").length).toBe(size);
+  // Over HTTP: no token, a wrong one, another route, another method; and /api is not opened by a bot token.
+  const { req } = server(s);
+  expect((await req("GET", "/v1/inbox", { token: null }))[1].error_code).toBe("SCOPE_DENIED");
+  const [code, wrong] = await req("GET", "/v1/inbox", { token: "x".repeat(40) });
+  expect([code, wrong.error_code]).toEqual([403, "SCOPE_DENIED"]);
+  expect((await req("DELETE", "/v1/cards/" + CARD.A))[1].error_code).toBe("UNKNOWN_VERB");
+  expect((await req("GET", "/v1/admin"))[1].error_code).toBe("UNKNOWN_VERB");
+  expect((await req("GET", "/v1/cards/" + CARD.I))[0]).toBe(403);
+  expect((await req("POST", "/api/reply", { body: { thread: CARD.A, text: "Approve" }, headers: { origin: "https://evil.example" } }))[0]).toBe(403);
+  // A roster entry removed takes effect on the next request; a broken config denies every bot.
+  writeFileSync(s.config, JSON.stringify({ bots: [] }));
+  expect((await req("GET", "/v1/inbox"))[0]).toBe(403);
+  writeFileSync(s.config, JSON.stringify({ bots: [{ id: "grok", token: TOKEN, repos: ["app"] }] }));
+  expect((await req("GET", "/v1/inbox"))[1].error_code).toBe("SCOPE_DENIED");
+});
+
+test("R3: one delivery, twice or ten at once, is one write; a key reused on another card is IDEMPOTENCY_CONFLICT", async () => {
+  const s = sandbox(), call = engine(s), rev = await revNow(call, CARD.A);
+  const msg = { card_id: CARD.A, rev, decision: "approve", idempotency_key: "tg:42" };
+  const first = await call("answer", msg), again = await call("answer", msg);
+  expect([first.duplicate, again.duplicate, again.receipt]).toEqual([false, true, first.receipt]);
+  expect((await botEvents(s.file)).length).toBe(1);
+  const msgB = { card_id: CARD.B, rev: await revNow(call, CARD.B), decision: "reject", idempotency_key: "tg:43" };
+  const ten = await Promise.all(Array.from({ length: 10 }, () => call("answer", msgB)));
+  expect([ten.filter((r) => r.ok && !r.duplicate).length, ten.filter((r) => r.duplicate).length, new Set(ten.map((r) => r.receipt)).size]).toEqual([1, 9, 1]);
+  expect((await botEvents(s.file)).length).toBe(2);
+  // The same key on another card, or with another decision: a conflict naming the card it was used on; nothing written.
+  const onC = await call("answer", { card_id: CARD.C, rev: await revNow(call, CARD.C), decision: "approve", idempotency_key: "tg:42" });
+  expect([onC.error_code, onC.status, onC.allowed_next]).toEqual(["IDEMPOTENCY_CONFLICT", 409, [{ verb: "card", args: { card_id: CARD.A } }]]);
+  expect((await call("answer", { ...msg, decision: "reject" })).error_code).toBe("IDEMPOTENCY_CONFLICT");
+  expect((await botEvents(s.file)).length).toBe(2);
+  // A key is the bot's own: another bot's same key is its own message, and the web's keys are apart from both.
+  const rival = await engine(s, { id: "rival", repos: ["app"] })("answer", { ...msg, rev: await revNow(call, CARD.A) });
+  expect([rival.ok, rival.duplicate]).toEqual([true, false]);
+  // Over HTTP, ten concurrent proposals with one Idempotency-Key header: one intent.
+  const { req } = server(s), body = { repo: "app", title: "Add rate limiting", body: "Users asked for it." };
+  const ps = await Promise.all(Array.from({ length: 10 }, () => req("POST", "/v1/proposals", { body, headers: { "idempotency-key": "tg:99" } })));
+  expect(ps.map(([c]) => c).sort()).toEqual([200, 200, 200, 200, 200, 200, 200, 200, 200, 201]);
+  expect(new Set(ps.map(([, j]) => j.card_id)).size).toBe(1);
+  expect((await req("POST", "/v1/proposals", { body: { ...body, title: "Something else" }, headers: { "idempotency-key": "tg:99" } }))[1].error_code).toBe("IDEMPOTENCY_CONFLICT");
+});
+
+test("R4: a stale rev (the card asked again) and another card's rev are STALE_REV, and move nothing", async () => {
+  const s = sandbox({ reask: false }), call = engine(s), oldD = await revNow(call, CARD.D), revA = await revNow(call, CARD.A);
+  s.reask();
+  const newD = await revNow(call, CARD.D);
+  expect(newD).not.toBe(oldD);
+  const stale = await call("answer", { card_id: CARD.D, rev: oldD, decision: "approve", idempotency_key: "k1" });
+  expect([stale.error_code, stale.allowed_next]).toEqual(["STALE_REV", [{ verb: "card", args: { card_id: CARD.D } }]]);
+  expect((await call("answer", { card_id: CARD.B, rev: revA, decision: "approve", idempotency_key: "k2" })).error_code).toBe("STALE_REV");
+  expect((await botEvents(s.file)).length).toBe(0);
+  expect((await call("answer", { card_id: CARD.D, rev: newD, decision: "approve", idempotency_key: "k3" })).ok).toBe(true);
+  // rev is required: no answer without one.
+  expect((await call("answer", { card_id: CARD.D, decision: "approve", idempotency_key: "k4" })).fields).toEqual([{ field: "rev", problem: "required" }]);
+});
+
+test("G5 dismiss: never a live approval; an obsolete one becomes a relay; a question is closed by it", async () => {
+  const s = sandbox(), call = engine(s);
+  expect((await call("answer", { card_id: CARD.A, rev: await revNow(call, CARD.A), decision: "dismiss", idempotency_key: "d1" })).error_code).toBe("DECISION_INVALID");
+  const j = await call("answer", { card_id: CARD.J, rev: await revNow(call, CARD.J), decision: "dismiss", idempotency_key: "d2" });
+  expect([j.ok, j.state]).toEqual([true, "pending_human_confirm"]);
+  expect((await fold(s.file)).get(CARD.J).blocked_kind).toBe("awaiting_approval");
+  const f = await call("answer", { card_id: CARD.F, rev: await revNow(call, CARD.F), decision: "dismiss", idempotency_key: "d3" });
+  expect([f.ok, f.state, (await fold(s.file)).get(CARD.F).blocked_kind]).toEqual([true, "answered", null]);
+  expect((await call("answer", { card_id: CARD.F, rev: "r_000000000000", decision: "choose", choice: "btree", idempotency_key: "d4" })).error_code).toBe("NOT_ASKING");
+  // A retired card: CARD_RETIRED, pointing at the successor.
+  expect(await call("card", { card_id: CARD.G })).toMatchObject({ ok: true, card: { state: "retired", successor: CARD.G2 }, allowed_next: [{ verb: "card", args: { card_id: CARD.G2 } }] });
+});
+
+test("G6 propose: a pending intent with no tier, owns or parent, scoped needs, and a retired need offers its successor", async () => {
+  const s = sandbox(), call = engine(s);
+  const p = await call("propose", { repo: "app", title: "Add rate limiting", body: "Users asked.", needs: [CARD.A], idempotency_key: "p1" });
+  expect([p.ok, p.state]).toEqual([true, "proposed"]);
+  const e = (await botEvents(s.file))[0];
+  expect([e.kind, e.role, e.thread, e.tier ?? null, e.owns ?? null, e.parent_thread, e.needs]).toEqual(["intent", "bot", p.card_id, null, null, null, [CARD.A]]);
+  const t = withStatus(foldThreads(await readEvents(s.file)), {}).find((x) => x.thread === p.card_id);
+  expect([t.worker ?? null, t.terminal ?? null]).toEqual([null, null]);
+  const dep = await call("propose", { repo: "app", title: "t", body: "b", needs: [CARD.G, CARD.A], idempotency_key: "p2" });
+  expect([dep.error_code, dep.allowed_next[0].args.needs]).toEqual(["DEP_RETIRED", [CARD.G2, CARD.A]]);
+  expect((await call("propose", { repo: "app", title: "t", body: "b", needs: ["tmxnosuch"], idempotency_key: "p3" })).error_code).toBe("NOT_FOUND");
+});
+
+test("G7: nothing a bot reads names a terminal, a worktree path or liveness", async () => {
+  const s = sandbox(), call = engine(s), { req } = server(s);
+  const out = JSON.stringify([await call("inbox", {}), await call("events", { limit: 100 }), await call("events", { cursor: "c100", limit: 100 }),
+    ...(await Promise.all(Object.values(CARD).map((id) => call("card", { card_id: id }))))]);
+  expect(out).not.toMatch(/\bt[23]k\d|t2zq|\/Users\/|LIVE:|worktree":/);
+  const raw = readFileSync(s.file, "utf8");
+  expect(raw).toMatch(/t3k1/);
+  // The same over HTTP, the MCP call and the stream.
+  const http = JSON.stringify([(await req("GET", "/v1/inbox"))[1], (await req("GET", "/v1/events?limit=100"))[1], (await req("GET", "/v1/cards/" + CARD.A))[1]]);
+  expect(http).not.toMatch(/\bt[23]k\d|t2zq|\/Users\/|LIVE:/);
+});
+
+test("/v1 transport: index, openapi, MCP JSON-RPC, cursor paging and the event stream", async () => {
+  const s = sandbox(), { req } = server(s);
+  const [, index] = await req("GET", "/v1");
+  expect(Object.keys(index.verbs)).toEqual(["inbox", "card", "answer", "propose", "events"]);
+  expect((await req("GET", "/v1/openapi.json"))[1].openapi).toBe("3.1.0");
+  expect((await req("GET", "/v1/mcp"))[1].tools.length).toBe(5);
+  const rpc = async (method, params, id = 1) => (await req("POST", "/v1/mcp", { body: { jsonrpc: "2.0", id, method, params } }))[1];
+  expect((await rpc("initialize", { protocolVersion: "2025-06-18" })).result.serverInfo.name).toBe("loomr-bot");
+  expect((await rpc("tools/list")).result.tools.map((t) => t.name)).toEqual(["loomr_inbox", "loomr_card", "loomr_answer", "loomr_propose", "loomr_events"]);
+  const card = await rpc("tools/call", { name: "loomr_card", arguments: { card_id: CARD.I } });
+  expect([card.result.isError, card.result.structuredContent.error_code]).toEqual([true, "SCOPE_DENIED"]);
+  expect((await rpc("tools/call", { name: "loomr_nope", arguments: {} })).result.structuredContent.error_code).toBe("UNKNOWN_VERB");
+  expect((await rpc("no/such")).error.code).toBe(-32601);
+  // Paging: c<n> walks the log once, in order, with nothing skipped or repeated.
+  const seen = [];
+  for (let cursor = "c0", i = 0; i < 50; i++) {
+    const [, page] = await req("GET", "/v1/events?limit=7&cursor=" + cursor);
+    seen.push(...page.events.map((e) => e.cursor));
+    if (page.next_cursor === cursor) break;
+    cursor = page.next_cursor;
+  }
+  const [, all] = await req("GET", "/v1/events?limit=100");
+  expect(seen).toEqual(all.events.map((e) => e.cursor));
+  // The stream: from a cursor, each event with its cursor as the SSE id; a new write arrives on the next tick.
+  const v1 = botHandler({ file: s.file, bots: () => [{ id: "grok", token_sha256: sha256(TOKEN), repos: GROK.repos }], tickMs: 20, beatMs: 1000 });
+  const ctl = new AbortController(), r = await v1(new Request("http://localhost/v1/events/stream", { headers: { authorization: "Bearer " + TOKEN, "last-event-id": all.next_cursor }, signal: ctl.signal }));
+  expect(r.headers.get("content-type")).toBe("text/event-stream");
+  const reader = r.body.getReader(), dec = new TextDecoder();
+  let text = "";
+  const call = engine(s);
+  await call("propose", { repo: "app", title: "Streamed", body: "b", idempotency_key: "s1" });
+  for (let i = 0; i < 40 && !text.includes("Streamed"); i++) text += dec.decode((await reader.read()).value ?? new Uint8Array());
+  await reader.cancel();
+  expect(text).toMatch(new RegExp("id: c" + (Number(all.next_cursor.slice(1)) + 1) + "\nevent: event\ndata: .*Streamed"));
+  const [, bad] = await req("GET", "/v1/events/stream?cursor=nope");
+  expect(bad.error_code).toBe("INVALID_ARGS");
+});

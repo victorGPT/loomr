@@ -3,7 +3,9 @@ import { homedir } from "node:os";
 import { realpathSync, statSync, watch } from "node:fs";
 import { readEvents, feedStamp, foldThreads, withStatus, sortThreads, liveCandidates, fullBody, relTime, staleApproval, DEFAULT_FILE, Exit } from "./ledger.js";
 import { liveTerminals, executeBrief, executeReply, humanCaller } from "./commands.js";
-import { configPath, discoverModels, readWebConfig, saveWebConfig } from "./config.js";
+import { configPath, discoverModels, readBots, readWebConfig, saveWebConfig } from "./config.js";
+import { botHandler } from "./bot.js";
+import { pendingRelay } from "../core/bot-contract.js";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 import { flushNotifyQueue, tickWorkerWatchdog, writeServePid, clearServePid } from "./notify-queue.js";
 import { chatHub, REPO_RE } from "./chat.js";
@@ -64,7 +66,11 @@ async function feedIndex(file) {
   }
   return ix;
 }
-const rowOf = (ix, t, hit = null) => compactThread(t, ix.eventsOf.get(t.thread), hit);
+// relay: a bot's relayed ruling on the approval a card asks for now (cli/bot.js), for the human to confirm or decline.
+const rowOf = (ix, t, hit = null) => {
+  const row = compactThread(t, ix.eventsOf.get(t.thread), hit), relay = t.blocked_kind === "awaiting_approval" ? pendingRelay(ix.eventsOf.get(t.thread), t.blocked_event_id) : null;
+  return relay ? { ...row, relay: { decision: relay.decision, by: relay.by, note: relay.note, ts: relay.ts } } : row;
+};
 const inRepo = (list, repo) => (repo ? list.filter((t) => t.repo === repo) : list);
 
 // GET /api/terminals, the fast lane: hc's live terminals, and `live`, the runtime status of each live terminal a current thread
@@ -459,10 +465,13 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
     return skills;
   };
 
+  // /v1: the external bot contract (cli/bot.js), its own bearer-token auth, apart from /api's; the roster is read per request.
+  const v1 = botHandler({ file, bots: () => readBots(env) });
   const answer = async (req) => {
     const url = new URL(req.url), path = url.pathname;
     if (!hostOk(req.headers.get("host"))) return bad(403, "host not allowed");
     try {
+      if (path === "/v1" || path.startsWith("/v1/")) return await v1(req);
       if (req.method === "GET" && path === "/") return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...buildHeader } });
       if (req.method === "GET" && path === "/api/state") {
         const repo = url.searchParams.get("repo") || null, hit = await stateOf(repo);

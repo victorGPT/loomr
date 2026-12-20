@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../cli/feed.js";
 import { API_FORMATS, PROVIDER_NAMES } from "../cli/decide.js";
-import { AUTO_DEFAULTS, CLAUDE_MODELS, CODEX_FALLBACK, EFFORT_LEVELS, ROLES, autoSettings, discoverModels, effortArgs, effortProblem, entryName, modelMismatch, parseEntry, parseModelList, configSchema, formatSchema, readConfig, readWebConfig, resolveWorkerProfile, saveWebConfig, workerProfiles } from "../cli/config.js";
+import { AUTO_DEFAULTS, CLAUDE_MODELS, CODEX_FALLBACK, EFFORT_LEVELS, ROLES, autoSettings, botPrincipals, readBots, discoverModels, effortArgs, effortProblem, entryName, modelMismatch, parseEntry, parseModelList, configSchema, formatSchema, readConfig, readWebConfig, resolveWorkerProfile, saveWebConfig, workerProfiles } from "../cli/config.js";
 import { AGENTS as LAUNCH } from "../cli/launch.js";
 import { orchPlan } from "../cli/orch.js";
 
@@ -338,7 +338,7 @@ test("loomr config --schema names every agent, effort level, decision provider a
   const s = JSON.parse((await r.loomr("config", "--schema", "--json")).out), text = (await r.loomr("config", "--schema")).out;
   expect([...s.agents].sort()).toEqual([...new Set([...ROLES.lead.order, ...ROLES.worker.order])].sort());
   expect([s.efforts, s.providers.map((p) => p.name), s.apiFormats]).toEqual([EFFORT_LEVELS, PROVIDER_NAMES, API_FORMATS]);
-  expect(Object.keys(s.sections)).toEqual(["lead", "worker", "workers", "auto", "decision"]);
+  expect(Object.keys(s.sections)).toEqual(["lead", "worker", "workers", "auto", "decision", "bots"]);
   expect([s.sections.lead.shape.agent, s.sections.workers.shape[0].agent, s.sections.decision.shape.provider, s.sections.decision.shape.api_format]).toEqual([s.agents, s.agents, ["off", ...PROVIDER_NAMES], API_FORMATS]);
   expect(s.sections.auto.example).toEqual({ wip: AUTO_DEFAULTS.wip, l0: AUTO_DEFAULTS.l0.map(entryName), l1: AUTO_DEFAULTS.l1.map(entryName) });
   for (const a of s.agents) expect(text).toContain(a + " " + EFFORT_LEVELS[a].join("|"));
@@ -356,6 +356,29 @@ test("loomr config --schema names every agent, effort level, decision provider a
   writeFileSync(r.path, "{");
   const broken = JSON.parse((await r.loomr("config", "--schema", "--json")).out);
   expect([broken.current, broken.problem]).toEqual([null, expect.stringContaining("is not valid JSON")]);
+});
+
+// The /v1 bots (cli/bot.js): the file holds each token's sha256, never the token, and a roster that could not be told apart
+// (a shared id or token) or that leaks a plain token is refused whole, naming the field.
+test("config bots: hashes only, unique ids and tokens, a non-empty repo list; apply replaces the roster", () => {
+  const h = (c) => c.repeat(64);
+  const ok = { id: "grok", token_sha256: h("a"), repos: ["app", "app", "docs"] };
+  expect(botPrincipals({})).toEqual([]);
+  expect(botPrincipals({ bots: [ok] })).toEqual([{ id: "grok", token_sha256: h("a"), repos: ["app", "docs"] }]);
+  for (const [bots, why] of [
+    [{}, "bots must be an array"], [[{ ...ok, token: "s3cret" }], "the file keeps the token's sha256 only"], [[{ ...ok, id: "Grok!" }], "bots[0].id must match"],
+    [[ok, { ...ok, token_sha256: h("b") }], "bots[1].id grok is taken"], [[ok, { ...ok, id: "two" }], "bots[1].token_sha256 is another bot's token"],
+    [[{ ...ok, token_sha256: "abc" }], "64 lowercase hex"], [[{ ...ok, repos: [] }], "bots[0].repos must be a non-empty list"], [[{ ...ok, repos: ["a b"] }], "bots[0].repos must be"],
+  ]) expect(() => botPrincipals({ bots })).toThrow(why);
+  const r = rig({ config: { bots: [ok], note: "mine" } });
+  expect(readBots(r.env)).toEqual([{ id: "grok", token_sha256: h("a"), repos: ["app", "docs"] }]);
+  writeFileSync(r.path, JSON.stringify({ bots: [{ ...ok, token: "s3cret" }] }));
+  expect(() => readBots(r.env)).toThrow("the file keeps the token's sha256 only");
+  writeFileSync(r.path, JSON.stringify({ note: "mine" }));
+  saveWebConfig(r.env, { bots: [{ id: "b2", token_sha256: h("c"), repos: ["x"] }] });
+  expect(r.saved()).toEqual({ note: "mine", bots: [{ id: "b2", token_sha256: h("c"), repos: ["x"] }] });
+  saveWebConfig(r.env, { bots: [] });
+  expect(r.saved()).toEqual({ note: "mine" });
 });
 
 test("formatSchema caps each agent's model line at 20 and counts the rest; configSchema keeps every model", () => {

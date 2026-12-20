@@ -156,6 +156,27 @@ function SnoozeMenu(props) {
   );
 }
 
+// A bot's relayed ruling on this approval (cli/bot.js): nothing is approved until you confirm it here. Confirm writes the ruling
+// as yours, pinned to the question the bot saw (a changed question is refused); Decline closes the ask approving nothing.
+const RELAY_SAYS = { approve: "approve", reject: "reject", dismiss: "dismiss as obsolete" };
+function RelayTicket(props) {
+  const r = () => props.t.relay, by = () => r().by ?? "a bot";
+  const confirm = () => (r().decision === "dismiss" ? props.act.dismiss(props.t) : props.act.answer(props.t, (r().decision === "approve" ? "Approve" : "Reject") + " (relayed by " + by() + ")"));
+  const decline = () => props.act.answer(props.t, "Declined: the " + r().decision + " relayed by " + by() + " is not confirmed");
+  return (
+    <div data-relay={props.t.thread} role="note" class="flex min-w-0 flex-col gap-1.5 rounded-[10px] bg-fill px-2.5 py-2">
+      <p class="min-w-0 text-[12.5px] text-ink break-words [overflow-wrap:anywhere]">
+        <span class="font-[560]">Bot relay</span> · {by()} asks you to <span class="font-[560]">{RELAY_SAYS[r().decision] ?? r().decision}</span>. Nothing happens until you confirm.
+      </p>
+      <Show when={r().note}>{(note) => <p data-relay-note class="clamp-2 min-w-0 text-[12.5px] text-ink-2 break-words">{note()}</p>}</Show>
+      <div class="flex items-center gap-1.5">
+        <Button size="sm" data-relay-confirm={props.t.thread} disabled={props.act.busy || props.act.sending?.(props.t.thread)} onClick={confirm}><Check />Confirm</Button>
+        <Button size="sm" variant="ghost" data-relay-decline={props.t.thread} disabled={props.act.busy || props.act.sending?.(props.t.thread)} onClick={decline}><X />Decline</Button>
+      </div>
+    </div>
+  );
+}
+
 // chat: a slide of the Chat lane. Its own attribute keeps it apart from its Inbox twin on a desk, where both are on screen.
 function PendingCard(props) {
   const ask = () => props.t.ask;
@@ -182,6 +203,7 @@ function PendingCard(props) {
       class={cn("card animate-in fade-in-0 duration-200", props.chat && "w-full shrink-0 snap-start snap-always")}>
       <Kick dot={LED_COLOR.blocked} label={BLOCKED[props.t.blocked_kind] ?? BLOCKED.needs_input} age={age(props.t.updated, props.act.now)} repo={props.t.repo} />
       <h3 class="card-title clamp-2" title={props.t.title ?? ""}>{props.t.title ?? "(no intent)"}</h3>
+      <Show when={props.t.relay && props.t.blocked_kind === "awaiting_approval"}><RelayTicket t={props.t} act={props.act} /></Show>
       <div data-pending-body class="card-body flex min-w-0 flex-col items-start">
         <Show when={more()} fallback={<p ref={measure} class="clamp-2 w-full min-w-0 break-words">{plain(bodyText())}</p>}>
           <Markdown text={bodyText()} class={cn("w-full", props.chat && "max-h-[40dvh] overflow-y-auto overscroll-contain")} />

@@ -7,6 +7,7 @@ import { dirname } from "node:path";
 import { Exit } from "./ledger.js";
 import { API_FORMATS, HTTP_URL, PROVIDERS, PROVIDER_NAMES, decisionSettings } from "./decide.js";
 import { isObj } from "../core/view.js";
+import { BOT_ID_RE, REPO_RE as BOT_REPO_RE } from "../core/bot-contract.js";
 
 export const ROLES = {
   lead: { order: ["agy", "claude", "codex", "pi"], agentEnv: ["LOOMR_LEAD_AGENT", "LOOMR_ORCH_AGENT"], modelEnv: ["LOOMR_LEAD_MODEL"] },
@@ -58,8 +59,35 @@ export function readConfig(path) {
     if (effort) bad(`config ${path}: ${role}.${effort}`);
   }
   workerProfiles(data, (m) => bad(`config ${path}: ${m}`));
+  botPrincipals(data, (m) => bad(`config ${path}: ${m}`));
   return data;
 }
+
+// The file's "bots": the external chat bots that may call the /v1 contract (cli/bot.js), [{id, token_sha256, repos}], [] when
+// unset. The file holds a token's sha256 only, never the token: serve hashes the bearer token a request brings and looks for
+// it here. id: a slug, unique (its events are written as bot:<id>); token_sha256: 64 lowercase hex, unique; repos: the repos
+// it may read and act in, at least one. no(message) reports a breach.
+export const BOT_FIELDS = ["id", "token_sha256", "repos"], TOKEN_SHA256 = /^[0-9a-f]{64}$/;
+export function botPrincipals(data, no = bad) {
+  const list = data?.bots ?? [];
+  if (!Array.isArray(list)) no('bots must be an array like [{"id": "grok", "token_sha256": "<64 hex>", "repos": ["app"]}]');
+  const ids = new Set(), hashes = new Set(), idRe = new RegExp(BOT_ID_RE), repoRe = new RegExp(BOT_REPO_RE);
+  return list.map((b, i) => {
+    const at = `bots[${i}]`;
+    if (!isObj(b)) no(`${at} must be an object like {"id", "token_sha256", "repos"}`);
+    const extra = Object.keys(b).filter((k) => !BOT_FIELDS.includes(k));
+    if (extra.length) no(`${at} takes ${BOT_FIELDS.join(", ")}, not ${extra.join(", ")}` + (extra.some((k) => /token/i.test(k)) ? ": the file keeps the token's sha256 only" : ""));
+    if (typeof b.id !== "string" || !idRe.test(b.id)) no(`${at}.id must match ${BOT_ID_RE}`);
+    if (ids.has(b.id)) no(`${at}.id ${b.id} is taken by another bot`);
+    if (typeof b.token_sha256 !== "string" || !TOKEN_SHA256.test(b.token_sha256)) no(`${at}.token_sha256 must be the token's sha256, 64 lowercase hex`);
+    if (hashes.has(b.token_sha256)) no(`${at}.token_sha256 is another bot's token`);
+    if (!Array.isArray(b.repos) || !b.repos.length || !b.repos.every((r) => typeof r === "string" && repoRe.test(r))) no(`${at}.repos must be a non-empty list of repo names matching ${BOT_REPO_RE}`);
+    ids.add(b.id); hashes.add(b.token_sha256);
+    return { id: b.id, token_sha256: b.token_sha256, repos: [...new Set(b.repos)] };
+  });
+}
+// The bots as the file holds them now, read on every call so an edit takes effect without a restart.
+export const readBots = (env) => botPrincipals(readConfig(configPath(env)));
 
 // The config file for the decision model only: unreadable means no decision model, not an error.
 export function decisionOf(env) {
@@ -275,7 +303,7 @@ export function readWebConfig(env) {
 // loomr config set, a launch, loomr auto and cli/decide.js; every other key of the file (decision.api_key, anything newer)
 // stays as it is. What is sent is held to the keys each section takes, so a typo is refused, never dropped. Nothing is
 // written unless all of it holds. The web never takes an API key: decision names the variable that holds it.
-const ROLE_KEYS = ["lead", "worker"], WEB_KEYS = [...ROLE_KEYS, "workers", "auto", "decision"];
+const ROLE_KEYS = ["lead", "worker"], WEB_KEYS = [...ROLE_KEYS, "workers", "auto", "decision", "bots"];
 export const ROLE_FIELDS = ["agent", "model", "effort"], AUTO_FIELDS = ["wip", "l0", "l1"], ENTRY_FIELDS = ROLE_FIELDS;
 const onlyKeys = (o, keys, at) => { const extra = Object.keys(o).filter((k) => !keys.includes(k)); if (extra.length) bad(`${at} takes ${keys.join(", ")}, not ${extra.join(", ")}`); };
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
@@ -339,6 +367,10 @@ export function saveWebConfig(env, input) {
   if ("decision" in input) {
     const decision = decisionInput(input.decision, isObj(data.decision) ? data.decision : {});
     if (Object.keys(decision).length) next.decision = decision; else delete next.decision;
+  }
+  if ("bots" in input) {
+    const bots = botPrincipals({ bots: input.bots ?? [] });
+    if (bots.length) next.bots = bots; else delete next.bots;
   }
   writeConfig(path, next);
   return readWebConfig(env);
@@ -451,12 +483,20 @@ export function configSchema({ env, models = null } = {}) {
         "base_url: an http(s) URL; api_format only where the provider has no fixed format", "light_model, heavy_model: worker models; with both set, a --launch without --model asks it which to take"],
       example: { provider: PROVIDER_NAMES[0], light_model: CLAUDE_MODELS[1], heavy_model: CLAUDE_MODELS[0] },
     },
+    bots: {
+      shape: [{ id: BOT_ID_RE, token_sha256: TOKEN_SHA256.source, repos: [BOT_REPO_RE] }],
+      rules: ["the external chat bots that may call loomr serve's /v1 contract with Authorization: Bearer <token>; the whole roster, [] removes them all",
+        "token_sha256: the sha256 of the bearer token, never the token itself; make one with: openssl rand -hex 32 | tee bot.token | tr -d '\\n' | shasum -a 256",
+        "repos: what the bot may read and act in; a bot relays approvals for the human to confirm in the Inbox, and proposes goals with no tier",
+        "id: unique; its events are written as bot:<id>"],
+      example: [{ id: "grok", token_sha256: "0".repeat(64), repos: ["app"] }],
+    },
   };
   let current = null, status = null, problem = null;
   try {
     const w = readWebConfig(env);
     current = { lead: w.lead, worker: w.worker, workers: w.workers.map((p) => Object.fromEntries(Object.entries(p).filter(([, x]) => x !== null))),
-      auto: { wip: w.auto.wip, l0: w.auto.l0.map(entryName), l1: w.auto.l1.map(entryName) }, decision: Object.fromEntries(DECISION_FIELDS.map((k) => [k, w.decision[k]])) };
+      auto: { wip: w.auto.wip, l0: w.auto.l0.map(entryName), l1: w.auto.l1.map(entryName) }, decision: Object.fromEntries(DECISION_FIELDS.map((k) => [k, w.decision[k]])), bots: readBots(env) };
     status = { decision: w.decision.status, autoProblem: w.autoProblem };
   } catch (e) { problem = e.message; }
   return {

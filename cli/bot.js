@@ -1,0 +1,301 @@
+// The external bot engine: the five verbs of core/bot-contract.js over the feed, and their two transports, HTTP (/v1, with
+// server-sent events) and MCP (JSON-RPC at /v1/mcp), mounted by cli/serve.js. One engine, so the two cannot drift. Its IO is
+// cli/ledger.js alone: every write goes through the feed's flock and idempotency check, and each precondition a concurrent
+// write could falsify is checked inside that lock. A bot answers as role "bot", author "bot:<id>": an approval it relays is a
+// ticket the human confirms in the Inbox, never an approval (G1). What it reads is scrubbed of what is Loomr's own business:
+// terminals, worktree paths, liveness (G7). Every refusal is one of the contract's declared error codes, with a fix_hint and
+// the calls that make sense next; anything else is a fault of this server and throws.
+import { createHash, timingSafeEqual } from "node:crypto";
+import { readEvents, foldThreads, appendEvent, makeEvent, newEventId, feedStamp, LEAD_ROLE } from "./ledger.js";
+import { SPEC, validate, exportMcp, exportOpenApi, relayBody, pendingRelay } from "../core/bot-contract.js";
+import { isObsoleteAsk, clip } from "../core/view.js";
+import { reworkRoundsOf, REWORK_LIMIT } from "../core/ratchet.js";
+
+export class BotError extends Error {
+  constructor(code, message, allowed_next = [], fields = null) {
+    if (!Object.hasOwn(SPEC.errors, code)) throw new Error("undeclared bot error code " + code);
+    super(message);
+    Object.assign(this, { code, allowed_next, fields });
+  }
+}
+const E = (code, message, allowed_next = []) => new BotError(code, message, allowed_next);
+export const errorOf = (e) => ({ ok: false, error_code: e.code, status: SPEC.errors[e.code].status, message: e.message, fix_hint: SPEC.errors[e.code].fix_hint,
+  allowed_next: e.allowed_next, ...(e.fields ? { fields: e.fields } : {}) });
+
+// G7: what never leaves. LIVE:<terminal> reads "working"; an absolute or home path, "[path]"; a terminal id, "[terminal]".
+const LIVE = /\bLIVE:\S+/g, PATH = /(?:~|\/(?:Users|home|private|tmp|var|opt|Volumes|root|mnt|srv|workspace))\/[^\s"'`()<>[\]{},;]*/g;
+const TERMINAL = /@?\b(?:hc:)?t\d[0-9a-z]{2,4}\b|\bblock:[\w-]+/g;
+export const scrub = (s) => String(s ?? "").replace(LIVE, "working").replace(PATH, "[path]").replace(TERMINAL, "[terminal]");
+
+const sha256 = (s) => createHash("sha256").update(s).digest("hex");
+// A card's question version: the blocked event and the head it asks about. A newer question, or a new head, is a new rev.
+export const revOf = (t) => (t?.blocked_event_id ? "r_" + sha256(t.blocked_event_id + "|" + (t.blocked_head ?? "")).slice(0, 12) : null);
+const BY = { [LEAD_ROLE]: "lead", worker: "worker", human: "human", system: "loomr", bot: "bot" };
+const KEY_HINT = "<stable per human message>";
+const isApproval = (t) => t.blocked_kind === "awaiting_approval";
+const stateOf = (t) => (t.retired ? "retired" : t.blocked_kind ? (isObsoleteAsk(t) ? "obsolete" : "asking") : t.verified ? "verified" : t.worker ? "dispatched" : "open");
+// The bodies a bot writes, from the request alone, so a resent request can be told from a different one with the same key.
+const noteOf = (a) => (a.note?.trim() ? "\n\n" + a.note.trim() : "");
+const answerBody = (a, approval) => (approval ? relayBody(a.decision, a.rev, a.note?.trim() || null) : a.decision === "choose" ? "choice: " + a.choice.trim() + noteOf(a) : "dismissed" + noteOf(a));
+// The bodies an answer could have logged: a relay on an approval, a choice or a dismissal on a question.
+const answerBodies = (a) => (a.decision === "choose" ? [answerBody(a, false)] : a.decision === "dismiss" ? [answerBody(a, true), answerBody(a, false)] : [answerBody(a, true)]);
+const proposalBody = (author, a) => "Proposed by " + author + " for the Lead to review and dispatch.\n\n" + a.body.trim();
+
+export function makeEngine({ file, principal, now = () => Date.now() }) {
+  const author = "bot:" + principal.id, inScope = (repo) => principal.repos.includes(repo);
+  const load = async () => {
+    const events = await readEvents(file), snaps = foldThreads(events), byId = new Map(snaps.map((t) => [t.thread, t])), of = new Map();
+    for (const e of events) if (e.thread && byId.has(e.thread)) (of.get(e.thread) ?? of.set(e.thread, []).get(e.thread)).push(e);
+    return { events, snaps, byId, eventsOf: (id) => of.get(id) ?? [] };
+  };
+  const askOf = (t, list) => {
+    if (!t.blocked_kind) return null;
+    const relay = isApproval(t) ? pendingRelay(list, t.blocked_event_id) : null;
+    return { kind: isApproval(t) ? "approval" : "question", text: scrub(t.blocked_reason), options: (t.blocked_options ?? []).map((o) => o.label),
+      recommended: (t.blocked_options ?? []).find((o) => o.recommended)?.label ?? null, rev: revOf(t), obsolete: isObsoleteAsk(t),
+      relayed: relay ? { decision: relay.decision, by: relay.by, ts: relay.ts, waiting_for: "the human's confirmation in the Loomr Inbox" } : null };
+  };
+  // What a bot may do next with a card: only the moves its preconditions allow (G5: dismiss an approval once it is obsolete only).
+  const nextOf = (t) => {
+    if (t.retired) return t.retired.successor ? [{ verb: "card", args: { card_id: t.retired.successor } }] : [{ verb: "inbox", args: {} }];
+    if (!t.blocked_kind) return [{ verb: "events", args: {} }];
+    const base = { card_id: t.thread, rev: revOf(t), idempotency_key: KEY_HINT };
+    if (isApproval(t)) return [{ verb: "answer", args: { ...base, decision: isObsoleteAsk(t) ? "dismiss" : "approve|reject" } }];
+    return [{ verb: "answer", args: { ...base, decision: "choose", choice: (t.blocked_options ?? []).map((o) => o.label).join("|") || "<one of the options>" } }, { verb: "answer", args: { ...base, decision: "dismiss" } }];
+  };
+  const cardView = (t, all, list) => {
+    const r = reworkRoundsOf(all, t.thread), out = { card_id: t.thread, repo: t.repo, title: scrub(t.title), state: stateOf(t), ask: askOf(t, list), updated: t.updated,
+      successor: t.retired?.successor ?? null, needs_open: t.needs_open ?? [], rework: { rounds: r.rounds, limit: REWORK_LIMIT, tripped: r.tripped } };
+    if (r.tripped) out.attention = "Rework breaker tripped: " + r.rounds + " rounds of evidence and rework with no human ruling. Only the human can rule now (in Loomr), or the Lead must rethink. Tell the human; do not push for more rework.";
+    return out;
+  };
+  const findCard = (byId, id) => {
+    const t = byId.get(id);
+    if (!t || !t.title) throw E("NOT_FOUND", "no card " + id, [{ verb: "inbox", args: {} }]);
+    if (!inScope(t.repo)) throw E("SCOPE_DENIED", "card " + id + " is in a repo outside this bot's scope");
+    return t;
+  };
+  // One write under the feed's lock: check(events, byId) runs the preconditions on the log as it is then, and returns the
+  // event's fields. The key is this principal's (G3): a resend of the same request is a duplicate, another request a conflict.
+  const write = async (key, same, check) => {
+    const w = await appendEvent(file, key, async (events, stored) => {
+      const snaps = foldThreads(events);
+      return makeEvent({ ...(await check(events, new Map(snaps.map((t) => [t.thread, t])))), author, terminal: null, role: "bot", idempotency_key: stored }, now());
+    }, { scope: author, same });
+    if (w.conflict) throw E("IDEMPOTENCY_CONFLICT", "idempotency_key " + key + " was used for another request, on " + w.event.thread, [{ verb: "card", args: { card_id: w.event.thread } }]);
+    return w;
+  };
+
+  const verbs = {
+    async inbox({ repo }) {
+      if (repo && !inScope(repo)) throw E("SCOPE_DENIED", "repo " + repo + " is outside this bot's scope", [{ verb: "inbox", args: {} }]);
+      const { events, snaps, eventsOf } = await load(), mine = snaps.filter((t) => t.title && !t.retired && inScope(t.repo) && (!repo || t.repo === repo));
+      const row = (t) => ({ card_id: t.thread, repo: t.repo, title: scrub(t.title), ask: askOf(t, eventsOf(t.thread)) });
+      const cards = mine.filter((t) => t.blocked_kind && !isObsoleteAsk(t)).sort((a, b) => (a.blocked_at < b.blocked_at ? 1 : a.blocked_at > b.blocked_at ? -1 : 0)).map(row);
+      const obsolete = mine.filter((t) => t.blocked_kind && isObsoleteAsk(t)).map((t) => ({ ...row(t), why: "its work was verified after it asked: dismiss it, or leave it" }));
+      const attention = mine.filter((t) => reworkRoundsOf(eventsOf(t.thread), t.thread).tripped).map((t) => ({ card_id: t.thread, repo: t.repo, title: scrub(t.title), why: "rework breaker tripped: needs a human ruling in Loomr" }));
+      return { cards, obsolete, attention, scope: principal.repos, allowed_next: cards.slice(0, 3).map((c) => ({ verb: "card", args: { card_id: c.card_id } })) };
+    },
+    async card({ card_id }) {
+      const { events, byId, eventsOf } = await load(), t = findCard(byId, card_id);
+      return { card: cardView(t, events, eventsOf(t.thread)), allowed_next: nextOf(t) };
+    },
+    async answer(a) {
+      const same = (e) => e.thread === a.card_id && answerBodies(a).includes(e.body);
+      const w = await write(a.idempotency_key, same, (events, byId) => {
+        const t = findCard(byId, a.card_id);
+        if (t.retired) throw E("CARD_RETIRED", "card " + t.thread + " is " + (t.retired.successor ? "superseded by " + t.retired.successor : "withdrawn"), nextOf(t));
+        if (!t.blocked_kind) throw E("NOT_ASKING", "card " + t.thread + " asks nothing now", [{ verb: "card", args: { card_id: t.thread } }]);
+        if (revOf(t) !== a.rev) throw E("STALE_REV", "card " + t.thread + " now asks a different question (rev " + revOf(t) + "), not the one at " + a.rev, [{ verb: "card", args: { card_id: t.thread } }]);
+        const approval = isApproval(t), opts = (t.blocked_options ?? []).map((o) => o.label);
+        if (approval && a.decision === "choose") throw E("DECISION_INVALID", "an approval takes approve, reject or dismiss, not choose", nextOf(t));
+        if (approval && a.decision === "dismiss" && !isObsoleteAsk(t)) throw E("DECISION_INVALID", "card " + t.thread + " still asks for approval: approve or reject it; dismiss is for an obsolete one", nextOf(t));
+        if (!approval && (a.decision === "approve" || a.decision === "reject")) throw E("DECISION_INVALID", "a question takes choose (with a choice) or dismiss", nextOf(t));
+        if (a.decision === "choose" && !opts.includes(a.choice.trim())) throw E("CHOICE_INVALID", "choice must be one of: " + opts.join(", "), nextOf(t));
+        return { kind: approval || a.decision === "choose" ? "reply" : "decision", thread: t.thread, repo: t.repo, body: answerBody(a, approval) };
+      });
+      const relay = w.event.body.startsWith("relay ");
+      return { card_id: w.event.thread, duplicate: w.duplicate, receipt: w.event.id, state: relay ? "pending_human_confirm" : "answered",
+        message: relay ? "Relayed. The human confirms it with one tap in the Loomr Inbox; nothing is approved, merged or closed before that." : "Answered. It is on the card for its worker and Lead.",
+        allowed_next: [{ verb: "card", args: { card_id: w.event.thread } }] };
+    },
+    async propose(a) {
+      if (!inScope(a.repo)) throw E("SCOPE_DENIED", "repo " + a.repo + " is outside this bot's scope", [{ verb: "inbox", args: {} }]);
+      const needs = [...new Set(a.needs ?? [])], body = proposalBody(author, a);
+      const same = (e) => e.kind === "intent" && e.repo === a.repo && e.title === a.title.trim() && e.body === body && e.needs.join() === needs.join();
+      const w = await write(a.idempotency_key, same, (events, byId) => {
+        for (const n of needs) {
+          const d = byId.get(n);
+          if (!d || !d.title) throw E("NOT_FOUND", "needs names no card " + n, [{ verb: "inbox", args: {} }]);
+          if (!inScope(d.repo)) throw E("SCOPE_DENIED", "needs names a card outside this bot's scope: " + n);
+          if (d.retired) throw E("DEP_RETIRED", "needed card " + n + " is " + (d.retired.successor ? "superseded by " + d.retired.successor : "withdrawn"),
+            [{ verb: "propose", args: { ...a, idempotency_key: KEY_HINT, needs: needs.flatMap((x) => (x !== n ? [x] : d.retired.successor ? [d.retired.successor] : [])) } }]);
+        }
+        // G6: an intent with no tier, no owned paths and no parent: the Lead's to review; nothing runs before it dispatches.
+        return { kind: "intent", thread: "t" + newEventId(now()).slice(1, 11), repo: a.repo, title: a.title.trim(), needs, body };
+      });
+      return { card_id: w.event.thread, duplicate: w.duplicate, state: "proposed", message: "Proposed. The repo's Lead reviews and dispatches it; nothing runs before that.",
+        allowed_next: [{ verb: "card", args: { card_id: w.event.thread } }] };
+    },
+    // cursor c<n>: the n-th event of the append-only log. Nothing rewrites the log (prune appends), so a cursor never skips or
+    // repeats an event, with no sequence number stored.
+    async events({ cursor, limit }) {
+      const all = await readEvents(file), max = limit ?? 50, out = [];
+      let i = cursor ? Number(cursor.slice(1)) : 0;
+      for (; i < all.length && out.length < max; i++) {
+        const e = all[i];
+        if (!e.thread || !inScope(e.repo)) continue;
+        out.push({ cursor: "c" + (i + 1), card_id: e.thread, repo: e.repo, type: e.kind, by: BY[e.role] ?? "loomr", ts: e.ts, text: scrub(clip(e.kind === "intent" ? e.title : e.body ?? "", 240)) });
+      }
+      return { events: out, next_cursor: "c" + i, allowed_next: [{ verb: "events", args: { cursor: "c" + i } }] };
+    },
+  };
+
+  return async function call(verb, args = {}) {
+    try {
+      if (typeof verb !== "string" || !Object.hasOwn(SPEC.verbs, verb)) throw E("UNKNOWN_VERB", "no verb " + verb + "; the verbs are " + Object.keys(SPEC.verbs).join(", "), [{ verb: "inbox", args: {} }]);
+      const bad = validate(verb, args);
+      if (bad) throw new BotError("INVALID_ARGS", bad.map((b) => b.field + ": " + b.problem).join("; "), [], bad);
+      return { ok: true, ...(await verbs[verb](args)) };
+    } catch (e) {
+      if (e instanceof BotError) return errorOf(e);
+      throw e;
+    }
+  };
+}
+
+// --- HTTP and MCP --------------------------------------------------------------------------------------------------------
+// The bot a request's bearer token names, or null. bots: the roster as the config file holds it ([{id, token_sha256, repos}]).
+export function principalOf(authorization, bots) {
+  const m = /^Bearer\s+(\S{16,512})\s*$/i.exec(authorization ?? "");
+  if (!m) return null;
+  const got = Buffer.from(sha256(m[1]), "hex");
+  return bots.find((b) => timingSafeEqual(got, Buffer.from(b.token_sha256, "hex"))) ?? null;
+}
+
+const route = (verb) => SPEC.verbs[verb].route;
+// An allowed_next entry as HTTP: its method and href beside the verb and args.
+const linkOf = ({ verb, args }) => {
+  const [method, tpl] = route(verb), rest = { ...args };
+  const href = tpl.replace(/\{(\w+)\}/g, (_, k) => { const v = rest[k]; delete rest[k]; return encodeURIComponent(v); });
+  const query = method === "GET" ? new URLSearchParams(Object.entries(rest).map(([k, v]) => [k, String(v)])).toString() : "";
+  return { verb, args, method, href: href + (query ? "?" + query : "") };
+};
+const send = (status, body, headers = {}) => Response.json(body, { status, headers: { "cache-control": "no-store", ...headers } });
+const refuse = (e, headers) => send(SPEC.errors[e.code].status, { ...errorOf(e), allowed_next: e.allowed_next.map(linkOf) }, headers);
+const INDEX = () => ({ ok: true, name: SPEC.name, version: SPEC.version, verbs: Object.fromEntries(Object.entries(SPEC.verbs).map(([v, s]) => [v, s.route.join(" ")])),
+  contract: { openapi: "GET /v1/openapi.json", mcp: "GET /v1/mcp (tools); POST /v1/mcp (MCP JSON-RPC)", stream: "GET /v1/events/stream" }, allowed_next: [{ verb: "inbox", args: {} }, { verb: "events", args: {} }] });
+
+// The HTTP request → {verb, args}, or a BotError. A path argument comes from the path, a read's others from the query, a
+// write's from its JSON body; a write's idempotency key may come as the Idempotency-Key header instead (both: they agree).
+async function requestArgs(req, verb, fromPath) {
+  const url = new URL(req.url), v = SPEC.verbs[verb];
+  let args;
+  if (route(verb)[0] === "GET") {
+    args = Object.fromEntries(url.searchParams);
+    if (args.limit !== undefined && /^\d+$/.test(args.limit)) args.limit = Number(args.limit);
+  } else {
+    if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) throw new BotError("INVALID_ARGS", "send the arguments as a JSON object, content-type application/json", [], [{ field: "body", problem: "must be JSON" }]);
+    args = await req.json().catch(() => null);
+    if (args === null || typeof args !== "object" || Array.isArray(args)) throw new BotError("INVALID_ARGS", "the body must be a JSON object", [], [{ field: "body", problem: "must be an object" }]);
+    const header = req.headers.get("idempotency-key");
+    if (header !== null && v.args.idempotency_key) {
+      if (args.idempotency_key !== undefined && args.idempotency_key !== header) throw new BotError("INVALID_ARGS", "the Idempotency-Key header and idempotency_key differ", [], [{ field: "idempotency_key", problem: "differs from the header" }]);
+      args = { ...args, idempotency_key: header };
+    }
+  }
+  for (const [k, x] of Object.entries(fromPath)) {
+    if (args[k] !== undefined && args[k] !== x) throw new BotError("INVALID_ARGS", k + " in the body differs from the path", [], [{ field: k, problem: "differs from the path" }]);
+    args = { ...args, [k]: x };
+  }
+  return args;
+}
+
+// MCP over HTTP (JSON-RPC 2.0, answered as one JSON body): initialize, ping, tools/list, tools/call. A tool's refusal is its
+// result with isError, the same shape as HTTP's; only a malformed message is a JSON-RPC error.
+export const MCP_PROTOCOL = "2025-06-18";
+async function mcp(call, msg) {
+  const reply = (result) => ({ jsonrpc: "2.0", id: msg.id, result }), no = (code, message) => ({ jsonrpc: "2.0", id: msg?.id ?? null, error: { code, message } });
+  if (msg === null || typeof msg !== "object" || Array.isArray(msg) || msg.jsonrpc !== "2.0" || typeof msg.method !== "string") return no(-32600, "one JSON-RPC 2.0 request per POST");
+  if (msg.id === undefined) return null;
+  const p = msg.params ?? {};
+  if (msg.method === "initialize") return reply({ protocolVersion: typeof p.protocolVersion === "string" ? p.protocolVersion : MCP_PROTOCOL, capabilities: { tools: { listChanged: false } },
+    serverInfo: { name: SPEC.name, version: String(SPEC.version) }, instructions: "Five tools: read the inbox or a card, answer a card with the rev you showed the human, propose a goal, follow events. A refusal names its error_code, fix_hint and allowed_next." });
+  if (msg.method === "ping") return reply({});
+  if (msg.method === "tools/list") return reply({ tools: exportMcp().tools });
+  if (msg.method === "tools/call") {
+    const name = typeof p.name === "string" ? p.name : "", r = await call(name.startsWith("loomr_") ? name.slice(6) : name, p.arguments ?? {});
+    return reply({ content: [{ type: "text", text: JSON.stringify(r) }], structuredContent: r, isError: !r.ok });
+  }
+  return no(-32601, "no method " + msg.method);
+}
+
+// GET /v1/events/stream: the events verb as server-sent events, each with its cursor as the event id, from ?cursor= or the
+// Last-Event-ID a reconnect sends. The feed is looked at every tickMs and read only when its stamp moved; a comment line
+// every beatMs keeps proxies from closing a quiet stream.
+function stream(req, call, file, { tickMs, beatMs }) {
+  const url = new URL(req.url), from = req.headers.get("last-event-id") ?? url.searchParams.get("cursor") ?? undefined;
+  const enc = new TextEncoder();
+  let timers = [];
+  return (async () => {
+    const first = await call("events", from === undefined ? {} : { cursor: from });
+    if (!first.ok) return send(first.status, { ...first, allowed_next: first.allowed_next.map(linkOf) });
+    let cursor = first.next_cursor, stamp = feedStamp(file), busy = false;
+    const body = new ReadableStream({
+      start(c) {
+        const out = (text) => { try { c.enqueue(enc.encode(text)); } catch { stop(); } };
+        const stop = () => { for (const t of timers) clearInterval(t); timers = []; };
+        const emit = (list) => { for (const e of list) out("id: " + e.cursor + "\nevent: event\ndata: " + JSON.stringify(e) + "\n\n"); };
+        out(": loomr-bot events\n\n");
+        emit(first.events);
+        timers.push(setInterval(async () => {
+          if (busy || feedStamp(file) === stamp) return;
+          busy = true;
+          try {
+            stamp = feedStamp(file);
+            for (let r = await call("events", { cursor, limit: 100 }); r.ok; r = await call("events", { cursor, limit: 100 })) {
+              emit(r.events); const moved = r.next_cursor !== cursor; cursor = r.next_cursor;
+              if (!moved || r.events.length < 100) break;
+            }
+          } catch { stop(); } finally { busy = false; }
+        }, tickMs), setInterval(() => out(": beat\n\n"), beatMs));
+      },
+      cancel() { for (const t of timers) clearInterval(t); timers = []; },
+    });
+    return new Response(body, { headers: { "content-type": "text/event-stream", "cache-control": "no-store" } });
+  })();
+}
+
+// The /v1 handler cli/serve.js mounts. bots() reads the roster on every request, so a config edit needs no restart.
+export const STREAM_TICK_MS = 1000, STREAM_BEAT_MS = 15_000;
+export function botHandler({ file, bots, now = () => Date.now(), tickMs = STREAM_TICK_MS, beatMs = STREAM_BEAT_MS }) {
+  return async (req) => {
+    const url = new URL(req.url), path = url.pathname.replace(/\/+$/, "") || "/", method = req.method;
+    let roster;
+    try { roster = bots(); } catch { roster = null; }
+    const principal = roster && principalOf(req.headers.get("authorization"), roster);
+    if (!principal) return refuse(E("SCOPE_DENIED", roster ? "send Authorization: Bearer <token> with a token this server's config knows" : "this server's bot roster cannot be read: tell the human to check the bots section of loomr's config"), { "www-authenticate": 'Bearer realm="loomr"' });
+    const call = makeEngine({ file, principal, now });
+    if (method === "GET" && path === "/v1") return send(200, { ...INDEX(), allowed_next: INDEX().allowed_next.map(linkOf) });
+    if (method === "GET" && path === "/v1/openapi.json") return send(200, exportOpenApi());
+    if (method === "GET" && path === "/v1/mcp") return send(200, exportMcp());
+    if (method === "POST" && path === "/v1/mcp") {
+      const msg = await req.json().catch(() => undefined), out = await mcp(call, msg === undefined ? null : msg);
+      return out ? send(200, out) : new Response(null, { status: 202 });
+    }
+    if (method === "GET" && path === "/v1/events/stream") return stream(req, call, file, { tickMs, beatMs });
+    let verb = null, fromPath = {}, m;
+    if (path === "/v1/inbox") verb = "inbox";
+    else if (path === "/v1/events") verb = "events";
+    else if (path === "/v1/proposals") verb = "propose";
+    else if ((m = /^\/v1\/cards\/([^/]+)$/.exec(path))) verb = "card";
+    else if ((m = /^\/v1\/cards\/([^/]+)\/answers$/.exec(path))) verb = "answer";
+    if (m) try { fromPath = { card_id: decodeURIComponent(m[1]) }; } catch { fromPath = { card_id: m[1] }; }
+    if (!verb || route(verb)[0] !== method) return refuse(E("UNKNOWN_VERB", "no route " + method + " " + path + "; GET /v1 lists them", [{ verb: "inbox", args: {} }]));
+    let args;
+    try { args = await requestArgs(req, verb, fromPath); } catch (e) { if (e instanceof BotError) return refuse(e); throw e; }
+    const r = await call(verb, args);
+    if (!r.ok) return send(r.status, { ...r, allowed_next: r.allowed_next.map(linkOf) });
+    return send(SPEC.verbs[verb].write && !r.duplicate ? 201 : 200, { ...r, allowed_next: r.allowed_next.map(linkOf) });
+  };
+}

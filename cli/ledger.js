@@ -5,7 +5,9 @@ import { pinArtifacts, clip, oneLine, isLive, isReady, isStale, isObj } from "..
 
 // The lead's role is stored as "orchestrator", the value every log already holds and every older reader knows (one it does not
 // know makes it drop the whole event). "lead" is the name people use: taken wherever a role is given or read, and shown.
-export const ROLES = ["orchestrator", "worker", "human", "system"], LEAD_ROLE = "orchestrator";
+// "bot": an external chat bot over the /v1 contract (cli/bot.js), never through the CLI. A reader older than it drops a bot's
+// events, which are relays and proposals only: losing one approves nothing.
+export const ROLES = ["orchestrator", "worker", "human", "system", "bot"], LEAD_ROLE = "orchestrator";
 export const storedRole = (r) => (r === "lead" ? LEAD_ROLE : r);
 export const shownRole = (r) => (r === LEAD_ROLE ? "lead" : r);
 export const KINDS = ["intent", "dispatch", "progress", "evidence", "decision", "blocked", "reply", "verify", "withdraw", "supersede", "reparent",
@@ -24,6 +26,8 @@ export const OPTIONAL_FIELDS = ["dead_ends", "tier", "owns", "attempt", "branch"
 export const INLINE_BYTES = 1024, IDLE_MS = 3600e3;
 export const DEFAULT_FILE = process.env.HOME + "/loomr/.state/feed-v2.jsonl";
 
+// What a bot may write: an answer (reply, decision) or a proposal (intent), as "bot:<id>", from no terminal.
+const BOT_KINDS = new Set(["reply", "decision", "intent"]), BOT_AUTHOR = /^bot:[a-z0-9][a-z0-9_-]{0,31}$/;
 const ROLE_SET = new Set(ROLES), KIND_SET = new Set(KINDS), RETIRE_SET = new Set(RETIRE_KINDS), BLOCKED_SET = new Set(BLOCKED_KINDS);
 // Only these answer a blocked question; progress (a note), evidence and intent leave it in the Inbox. A passing verify of the
 // evidence head written after the blocked also clears it (finalizeFold). An awaiting_approval question is a human's alone: only a
@@ -70,6 +74,12 @@ export function checkEvent(e) {
   if (!isText(e.author)) fail("author required");
   if (REPO_KINDS.has(e.kind) ? e.thread !== null : e.kind !== "verify" && !isText(e.thread)) fail(e.kind + (REPO_KINDS.has(e.kind) ? " is about a repo and takes no thread" : " needs a thread"));
   if (SYSTEM_KINDS.has(e.kind) && e.role !== "system") fail(e.kind + " is written by the system only");
+  // G1: a bot never approves, and never states what only a human, the Lead or the reconciler may.
+  if (e.role === "bot") {
+    if (!BOT_KINDS.has(e.kind)) fail("a bot writes reply, decision or intent only, not " + e.kind);
+    if (!BOT_AUTHOR.test(e.author) || e.terminal !== null) fail("a bot writes as bot:<id>, from no terminal");
+    for (const k of ["approval_of", "approved_head", "tier", "owns", "rethink", "dead_ends", "attempt"]) if (e[k] !== undefined) fail("a bot's event carries no " + k + ": only a human approves");
+  }
   if (!isTextOrNull(e.thread) || !isTextOrNull(e.parent_thread) || !isTextOrNull(e.terminal) || !isTextOrNull(e.idempotency_key) || !isTextOrNull(e.body)) fail("thread, parent_thread, terminal, idempotency_key, body are string|null");
   if (!Array.isArray(e.needs) || !e.needs.every(isText)) fail("needs must be string[]");
   if ((e.kind === "intent") !== isText(e.title)) fail("title is set on intent events and only there");
@@ -208,8 +218,21 @@ async function flock() {
 export async function lockExclusive(fd) { if ((await flock())(fd, 2) !== 0) fail("flock failed"); }
 // LOCK_EX | LOCK_NB: false at once when another open file holds it. The lock goes with the descriptor, so a crash frees it.
 export const tryLock = async (fd) => (await flock())(fd, 2 | 4) === 0;
+// The writers of each feed in this process, one at a time. flock blocks the thread: a second writer here that reached it while
+// the first awaited its build would block the very loop the first needs to finish, and the process would hang (serve takes
+// concurrent writes: the page's, and a bot's resent message). Across processes flock alone orders them.
+const writers = new Map();
+async function oneWriter(path, fn) {
+  const prev = writers.get(path) ?? null;
+  let done;
+  const mine = new Promise((r) => { done = r; });
+  writers.set(path, mine);
+  try { if (prev) await prev; return await fn(); }
+  finally { done(); if (writers.get(path) === mine) writers.delete(path); }
+}
 // Appends every event that build(events) returns, or none: one lock, one write, and a write cut short is taken back.
-export async function appendEvents(path, build) {
+export const appendEvents = (path, build) => oneWriter(path, () => appendLocked(path, build));
+async function appendLocked(path, build) {
   mkdirSync(dirname(path), { recursive: true });
   const fd = openSync(path, "a");
   try {
@@ -223,13 +246,19 @@ export async function appendEvents(path, build) {
     return added;
   } finally { closeSync(fd); }
 }
-export async function appendEvent(path, idempotencyKey, build) {
+// One event, or none when its idempotency key is in the log already. scope: whose key it is (a bot principal, "bot:grok"): the
+// log keeps it as scope + ":" + key, so one principal's key never answers for another's, and build sees that stored key as
+// its argument. same(existing): whether the logged event is this same request. A key reused for a different one is a
+// conflict ({conflict: true}, nothing written), never a duplicate that swallows the new request in silence.
+export async function appendEvent(path, idempotencyKey, build, { scope = null, same = null } = {}) {
+  const key = idempotencyKey && scope ? scope + ":" + idempotencyKey : idempotencyKey;
   let existing = null;
   const [event] = await appendEvents(path, async (events) => {
-    existing = (idempotencyKey && events.find((e) => e.idempotency_key === idempotencyKey)) || null;
-    return existing ? [] : [await build(events)];
+    existing = (key && events.find((e) => e.idempotency_key === key)) || null;
+    return existing ? [] : [await build(events, key)];
   });
-  return existing ? { event: existing, duplicate: true } : { event, duplicate: false };
+  if (!existing) return { event, duplicate: false };
+  return same && !same(existing) ? { event: existing, duplicate: false, conflict: true } : { event: existing, duplicate: true };
 }
 
 export const shortHead = (h) => (h ?? "").slice(0, 7);
