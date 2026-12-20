@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readEvents, foldThreads } from "../cli/ledger.js";
 import { run } from "../cli/feed.js";
-import { installPi, hook, verdict, bashTargets, bareHcSend, install, asksHuman, asksToContinue, pseudoPromptVerdict, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, PIPELINE_REASON, STOP_REASON, preToolUse, stopGate, evidenceReason, WAITING_REASON, EVIDENCE_WINDOW_MS, BREAKER_DIR, breakerPath, owedEvidence, ASK_QUESTION_REASON, installAgent, uninstall, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER } from "../cli/guard.js";
+import { installPi, hook, verdict, bashTargets, bareHcSend, install, asksHuman, asksToContinue, pseudoPromptVerdict, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, PIPELINE_REASON, STOP_REASON, preToolUse, stopGate, evidenceReason, WAITING_REASON, EVIDENCE_WINDOW_MS, BREAKER_DIR, breakerPath, owedEvidence, ASK_QUESTION_REASON, brainBulkCopy, BRAIN_WATCH_REASON, installAgent, uninstall, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER } from "../cli/guard.js";
 import { isOrchestrator, customNames, guardedTerminals, markerOf, nameTerminal } from "../cli/registry.js";
 import { checkWaitingForHuman, WAITING_QUESTION } from "../cli/decide.js";
 
@@ -1001,3 +1001,40 @@ test("Pi extension: after a compaction or /new the lead's runs carry a fresh L0 
   h.start("new");
   expect((await h.run()).systemPrompt).toContain("  P2 cursor:");
 }, 30000);
+
+const HOME = "/Users/u", BRAIN = HOME + "/.gemini/antigravity-cli/brain/id1";
+
+test("brainBulkCopy: tree copies and node_modules/.git into brain/ trip, in every spelling of the path", () => {
+  const trips = [
+    "cp -r proto ~/.gemini/antigravity-cli/brain/id1/3191-s1/proto", `cp -a dir ${BRAIN}/x`, "ditto src $HOME/.gemini/antigravity-cli/brain/id1/dst",
+    `cp -r proto "${"${HOME}"}/.gemini/antigravity-cli/brain/id1/p"`, `cp --recursive a ${BRAIN}`, `cp -L a ${BRAIN}/a`, `rsync -a src ${BRAIN}/dst`,
+    `rsync -av --exclude=.git src/ ${BRAIN}/dst/`, `ln -s /repo/node_modules ${BRAIN}/nm`, `mv repo/.git ${BRAIN}/g`, `mv "$REPO/node_modules" ${BRAIN}/`,
+    `cp -r -t ${BRAIN} a b`, `cd ${BRAIN} && cp -r /repo/proto .`, `FOO=1 sudo env command exec /bin/cp -R a ${BRAIN}/a`, `ls; rsync -r a ${BRAIN}/$SUB`,
+  ];
+  for (const c of trips) expect([c, brainBulkCopy(c, { cwd: "/repo", home: HOME })]).toEqual([c, true]);
+  for (const c of ["cp -R ./a ./b", "cp -r /repo/x sub", "ln -s /repo/node_modules"]) expect([c, brainBulkCopy(c, { cwd: BRAIN, home: HOME })]).toEqual([c, true]);
+});
+
+test("brainBulkCopy: single files, excluding rsync, copies elsewhere and prose pass", () => {
+  const passes = [
+    `cp report.md ${BRAIN}/scratch/report.md`, `cp img.png ${BRAIN}/a.png`, `rsync -a --exclude=node_modules --exclude=.git src/ ${BRAIN}/dst/`,
+    `rsync -a --exclude node_modules --exclude .git src/ ${BRAIN}/dst/`, "cp -r proto /tmp/proto", `cp -r ${BRAIN}/out /tmp/out`,
+    `cp -r proto ${HOME}/.gemini/antigravity-cli/brainy`, `echo "cp -r a ${BRAIN}"`, `cd ${BRAIN} && cd /tmp && cp -r a b`,
+  ];
+  for (const c of passes) expect([c, brainBulkCopy(c, { cwd: "/repo", home: HOME })]).toEqual([c, false]);
+  expect(brainBulkCopy("cp -r a $OUT", { cwd: BRAIN, home: HOME })).toBe(false);
+});
+
+test("preToolUse refuses a bulk copy into brain/ to every agent, armed or not", async () => {
+  const b = box(), command = "cp -r proto ~/.gemini/antigravity-cli/brain/id1/proto", deny = (agy) => ({ reason: BRAIN_WATCH_REASON, agy });
+  const agyCall = JSON.stringify({ toolCall: { name: "run_command", args: { CommandLine: command } }, conversationId: "c1" });
+  expect(preToolUse(agyCall, b.feed, b.home, {}, "agy")).toEqual(deny(true));
+  expect(preToolUse(call(b, "Bash", { command }, { agent_id: "sub1" }), b.feed, b.home)).toEqual(deny(false));
+  expect(preToolUse(call(b, "Bash", { command }), b.feed, b.home, {}, "codex")).toEqual(deny(false));
+  expect(preToolUse(call(b, "bash", { command }), b.feed, b.home)).toEqual(deny(false));
+  const inBrain = JSON.stringify({ toolCall: { name: "run_command", args: { CommandLine: "cp -r /repo/x .", Cwd: join(b.home, ".gemini/antigravity-cli/brain/id1") } } });
+  expect(preToolUse(inBrain, b.feed, b.home, {}, "agy")).toEqual(deny(true));
+  await cli(b, ["guard", "on", "--session", "another-lead"]); // the CLI skips the hook on a machine that never had a lead
+  const r = await cli(b, ["guard"], call(b, "Bash", { command }));
+  expect([r.code, r.err]).toEqual([2, BRAIN_WATCH_REASON]);
+});

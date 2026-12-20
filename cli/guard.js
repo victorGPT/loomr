@@ -127,6 +127,53 @@ export function bareHcSend(command) {
   return false;
 }
 
+// agy watches its brain/ tree with kqueue, one descriptor per file: a bulk tree copied or linked into it kills the session.
+export const BRAIN_WATCH_REASON = "agy watches ~/.gemini/antigravity-cli/brain/<id> recursively with kqueue; recursive copy or node_modules into brain/ opens 90k+ FDs and crashes the session with EMFILE. Copy only specific files, put bulk trees in /tmp, or use rsync --exclude=node_modules --exclude=.git.";
+const BULK = /(^|\/)(node_modules|\.git)(\/|$)/;
+const RECURSIVE = { cp: /^-[a-zA-Z]*[rRaL]|^--(recursive|archive)$/, rsync: /^-[a-zA-Z]*[ar]|^--(recursive|archive)$/ };
+// The options whose value is the next word, which is therefore no path.
+const VALUED = { rsync: /^(-[a-zA-Z]*[ef]|--(exclude|include|filter|exclude-from|include-from|rsh))$/, cp: /^-[a-zA-Z]*t$|^--target-directory$/ };
+VALUED.mv = VALUED.ln = VALUED.cp;
+
+// True when the command line copies a tree into agy's brain/, or puts node_modules or .git there by any means.
+export function brainBulkCopy(command, { cwd, home }) {
+  const brain = resolve(home, ".gemini/antigravity-cli/brain");
+  // $HOME reads as ~; every other expansion stays as literal text, so that "$REPO/node_modules" is still seen.
+  const literal = command.replace(/\$(\{HOME\}|HOME\b)/g, "~").replace(/(?<!\\)\$/g, "\\$");
+  let dir = cwd || "/";
+  const abs = (p) => resolve(dir, p.replace(/^~(?=\/|$)/, () => home));
+  for (const words of shellCommands(literal)) {
+    const at = words.findIndex((x) => x === null || !/^(sudo|env|command|exec|nohup|time|\w+=.*)$/.test(x));
+    const name = words[at]?.split("/").pop(), args = words.slice(at + 1).filter((a) => a !== null);
+    if (name === "cd") { dir = abs(args.find((a) => !a.startsWith("-")) ?? "~"); continue; }
+    if (!/^(cp|mv|ln|rsync|ditto)$/.test(name ?? "")) continue;
+    const paths = [], excluded = [];
+    let target = null, recursive = name === "ditto";
+    for (let i = 0, rest = false; i < args.length; i++) {
+      const a = args[i];
+      if (rest || !a.startsWith("-") || a === "-") { paths.push(a); continue; }
+      if (a === "--") { rest = true; continue; }
+      recursive ||= Boolean(RECURSIVE[name]?.test(a));
+      const eq = a.startsWith("--") ? a.indexOf("=") : -1, flag = eq < 0 ? a : a.slice(0, eq);
+      const value = eq >= 0 ? a.slice(eq + 1) : VALUED[name]?.test(a) ? args[++i] ?? "" : null;
+      if (flag === "--exclude") excluded.push(value);
+      else if (name !== "rsync" && value !== null) target = value;
+    }
+    const dest = target ?? (paths.length > 1 ? paths.pop() : name === "ln" ? "." : null);
+    if (dest === null || dest.startsWith("$") || !(abs(dest) + "/").startsWith(brain + "/")) continue;
+    if (paths.some((p) => BULK.test(p))) return true;
+    if (recursive && !(name === "rsync" && excluded.some((x) => /(^|[{,/])node_modules([},/]|$)/.test(x ?? "")))) return true;
+  }
+  return false;
+}
+
+// The command a shell tool call runs, and the directory it runs in; null for any other tool.
+function shellCall(input) {
+  const call = input?.toolCall, tool = call?.name ?? input?.tool_name, ti = call?.args ?? input?.tool_input;
+  const command = tool === "run_command" ? ti?.CommandLine : tool === "Bash" || tool === "bash" ? ti?.command : null;
+  return typeof command === "string" ? { command, cwd: ti.Cwd || input.cwd } : null;
+}
+
 // The files an apply_patch envelope touches; its content lines start with "+", "-" or " ", so they never match.
 const patchTargets = (patch) => [...patch.matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$/gm)].map((m) => m[1]);
 const shellTargets = (command) => [...bashTargets(command), ...(command.includes("*** Begin Patch") && shellCommands(command).some((w) => w[0] === "apply_patch") ? patchTargets(command) : [])];
@@ -187,7 +234,8 @@ export function inCodexServer(pid = process.ppid) {
   return false;
 }
 
-// `loomr guard` as any CLI's PreToolUse hook: null lets the call through, else {reason, agy}. AGY names the call in
+// `loomr guard` as any CLI's PreToolUse hook: null lets the call through, else {reason, agy}. A bulk copy into agy's
+// brain/ is refused to every session, armed or not. AGY names the call in
 // `toolCall` and is refused by JSON on stdout (it ignores a non-zero exit); the others by exit 2. Claude and Pi get the
 // envelope gate and the armed lead's edit gate; for AGY and Codex only an armed lead is ever refused, its subagents included.
 // An armed AGY lead is refused ask_question too (ASK_QUESTION_REASON).
@@ -195,6 +243,8 @@ export function preToolUse(text, feedFile, home, env = {}, agent = null, shared 
   let input = null;
   try { input = JSON.parse(text); } catch {}
   const call = input?.toolCall, agy = Boolean(call) || agent === "agy";
+  const shell = shellCall(input);
+  if (shell && brainBulkCopy(shell.command, { cwd: shell.cwd, home })) return { reason: BRAIN_WATCH_REASON, agy };
   if (!agy && agent !== "codex") { const reason = hook(text, feedFile, home, env); return reason && { reason, agy }; }
   if (!input) return null;
   const on = (...keys) => keys.some((k) => isOrchestrator(feedFile, k));
