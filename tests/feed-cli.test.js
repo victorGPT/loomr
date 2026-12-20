@@ -6,7 +6,7 @@ import { dlopen, FFIType } from "bun:ffi";
 import { makeEvent, appendEvent, readEvents, reduceThreads, parseEvents, blobPath, INLINE_BYTES, foldThreads } from "../cli/ledger.js";
 import { run, unlockedByVerify } from "../cli/feed.js";
 import { briefView, formatBrief, BRIEF_BYTES } from "../cli/commands.js";
-import { pidPath, queuePath } from "../cli/notify-queue.js";
+import { pidPath, queuePath, buildDeltaDigest } from "../cli/notify-queue.js";
 import { makeRuntime, runtimeOf, spawnExec } from "../cli/runtime.js";
 import { worktreeGuard } from "../cli/retire.js";
 import { convertBoard } from "../cli/import-sample.js";
@@ -906,7 +906,7 @@ test("verify --thread binds to the thread's evidence head, marks it VERIFIED and
   expect([out.repo, out.head, out.threads]).toEqual(["app", head, ["T1"]]);
   expect(out.retired).toContain("retired T1 · closed " + ctx.terminal);
   const event = (await readEvents(ctx.file)).find((e) => e.id === out.id);
-  expect([event.kind, event.role, event.thread, event.repo, event.evidence.head]).toEqual(["verify", "system", null, "app", head]);
+  expect([event.kind, event.role, event.thread, event.repo, event.evidence.head]).toEqual(["verify", "system", "T1", "app", head]);
   expect(JSON.parse((await ctx.r(["ls", "--all", "--json"])).out)[0].verified).toBe(true);
   expect(ctx.fake.live.has(ctx.terminal)).toBe(false);
   expect(existsSync(ctx.worktree)).toBe(false);
@@ -928,6 +928,30 @@ test("verify --thread exits 2 and records nothing without an evidence head, on a
   await refused(["--thread", "T1", "--repo", "other"], "conflicts with thread T1 in repo app");
   expect((await verify("--thread", "T1", "--repo", "app", "--head", head.slice(0, 7))).code).toBe(0);
   expect((await readEvents(ctx.file)).at(-1).evidence.head).toBe(head);
+});
+
+test("verify --thread signs off that thread alone, however many threads share its head; --repo --head still signs off all", async () => {
+  const file = tempFile(), head = "abc1234def5678";
+  for (const t of ["T1", "T2"]) {
+    await feed(file, ["post", "--repo", "r", "--thread", t, "--title", t]);
+    await feed(file, ["reply", t, "--kind", "evidence", "--role", "worker", "--cmd", "true", "--exit", "0", "--head", head, "ok"]);
+  }
+  const state = async () => Object.fromEntries(foldThreads(await readEvents(file)).map((t) => [t.thread, t.verified]));
+  const tagged = async () => (await feed(file, ["ls"])).out.split("\n").filter((l) => l.includes("v:abc1234")).map((l) => l.split(" ")[0]).sort();
+  const verify = (...args) => feed(file, ["verify", ...args, "--cmd", "ok", "--exit", "0"]);
+  const digested = async () => (await buildDeltaDigest(file, { repo: "r", terminal: "lead" })).items.map((i) => i.thread);
+  await digested(); // the first read only places the cursor
+  expect((await verify("--thread", "T1")).code).toBe(0);
+  expect(await state()).toEqual({ T1: true, T2: false });
+  expect(await tagged()).toEqual(["T1"]);
+  expect(await digested()).toEqual(["T1"]);
+  // A failing verify bound to T2 leaves T1 signed off.
+  expect((await feed(file, ["verify", "--thread", "T2", "--cmd", "ok", "--exit", "1"])).code).toBe(0);
+  expect(await state()).toEqual({ T1: true, T2: false });
+  expect((await verify("--repo", "r", "--head", head)).code).toBe(0);
+  expect(await state()).toEqual({ T1: true, T2: true });
+  expect((await readEvents(file)).filter((e) => e.kind === "verify").map((e) => e.thread)).toEqual(["T1", "T2", null]);
+  expect(() => makeEvent({ thread: "", repo: "r", author: "ci", role: "system", kind: "verify", evidence: { cmd: "c", exit: 0, head, summary: null } })).toThrow(/null or a thread id/);
 });
 
 test("runtime close: hc kills then removes, rex closes its block", async () => {

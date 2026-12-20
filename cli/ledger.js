@@ -91,6 +91,8 @@ export function checkEvent(e) {
   if (!isText(e.repo)) fail("repo required");
   if (!isText(e.author)) fail("author required");
   if (REPO_KINDS.has(e.kind) ? e.thread !== null : e.kind !== "verify" && !isText(e.thread)) fail(e.kind + (REPO_KINDS.has(e.kind) ? " is about a repo and takes no thread" : " needs a thread"));
+  // A verify is repo-wide (thread null: every thread whose evidence head it names) or bound to one thread.
+  if (e.kind === "verify" && e.thread !== null && !isText(e.thread)) fail("a verify's thread is null or a thread id");
   if (SYSTEM_KINDS.has(e.kind) && e.role !== "system") fail(e.kind + " is written by the system only");
   // G1: a bot never approves, and never states what only a human, the Lead or the reconciler may.
   if (e.role === "bot") {
@@ -316,13 +318,16 @@ const closesQuestion = (t, e) => t.blocked_kind !== "awaiting_approval" || RETIR
 const approves = (t, e) => e.kind === "reply" && e.role === "human" && t.blocked_kind === "awaiting_approval" && Boolean(t.blocked_event_id) && e.approval_of === t.blocked_event_id
   && (e.approved_head ?? null) === t.blocked_head && !refusesApproval(e.body);
 
+// The newest verify per scope (one thread, or "" for repo-wide) and 7-char head.
+const shortKey = (thread, head) => (thread ?? "") + "\0" + head.slice(0, 7);
+
 function foldOne(state, e) {
   if (e.kind === "verify") {
     let b = state.verifies.get(e.repo);
     if (!b) state.verifies.set(e.repo, (b = { list: [], byShort: new Map() }));
-    const v = { id: e.id, ts: e.ts, head: e.evidence.head, exit: e.evidence.exit, cmd: e.evidence.cmd };
+    const v = { id: e.id, thread: e.thread, ts: e.ts, head: e.evidence.head, exit: e.evidence.exit, cmd: e.evidence.cmd };
     state.seq.set(v, ++state.n);
-    b.list.push(v); if (v.head.length >= 7) b.byShort.set(v.head.slice(0, 7), v);
+    b.list.push(v); if (v.head.length >= 7) b.byShort.set(shortKey(v.thread, v.head), v);
     return;
   }
   if (!e.thread) return;
@@ -376,10 +381,13 @@ function finalizeFold(state) {
   for (const t of baseSnaps) {
     const own = state.verifies.get(t.repo);
     if (own) {
+      // A verify bound to another thread never vouches for this one.
+      const mine = (v) => !v.thread || v.thread === t.thread;
       let hit = null;
       if (t.evidence_head && t.evidence_head.length >= 7) {
-        const fast = own.byShort.get(t.evidence_head.slice(0, 7));
-        hit = fast && fast.head === t.evidence_head ? fast : own.list.findLast((v) => names(v.head, t.evidence_head, t.repo));
+        const a = own.byShort.get(shortKey(t.thread, t.evidence_head)), b = own.byShort.get(shortKey(null, t.evidence_head));
+        const fast = a && (!b || state.seq.get(a) > state.seq.get(b)) ? a : b;
+        hit = fast && fast.head === t.evidence_head ? fast : own.list.findLast((v) => mine(v) && names(v.head, t.evidence_head, t.repo));
       }
       t.verify = hit || own.list[own.list.length - 1] || null;
       t.verified = Boolean(hit && hit.exit === 0 && state.seq.get(hit) > (state.evidenceSeq.get(t.thread) ?? 0));

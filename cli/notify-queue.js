@@ -196,7 +196,7 @@ export async function buildDeltaDigest(file, { repo, terminal, maxBytes = 400 } 
   for (const e of fresh) {
     if (e.kind === "auto_ship_ok" && e.thread) latest.set(e.thread, { thread: e.thread, kind: "shipped", summary: oneLineOf(e.body), sha: sha7(snaps.get(e.thread)?.evidence_head) });
     else if (e.kind === "verify" && e.evidence?.exit === 0 && e.evidence.head) {
-      for (const t of snaps.values()) if (t.repo === repo && !t.retired && t.verified && sameHead(t.evidence_head, e.evidence.head))
+      for (const t of snaps.values()) if (t.repo === repo && (!e.thread || t.thread === e.thread) && !t.retired && t.verified && sameHead(t.evidence_head, e.evidence.head))
         latest.set(t.thread, { thread: t.thread, kind: "verified", summary: oneLineOf(e.evidence.summary ?? e.evidence.cmd), sha: sha7(e.evidence.head) });
     } else if ((e.kind === "withdraw" || e.kind === "supersede") && e.thread) latest.set(e.thread, { thread: e.thread, kind: "retired", summary: oneLineOf(e.body ?? e.kind), sha: null });
   }
