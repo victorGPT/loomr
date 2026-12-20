@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { dlopen, FFIType } from "bun:ffi";
 import { makeEvent, appendEvent, readEvents, reduceThreads, parseEvents, blobPath, INLINE_BYTES, foldThreads } from "../cli/ledger.js";
-import { run, briefView, formatBrief, unlockedByVerify, BRIEF_BYTES } from "../cli/feed.js";
+import { run, unlockedByVerify } from "../cli/feed.js";
+import { briefView, formatBrief, BRIEF_BYTES } from "../cli/commands.js";
 import { pidPath, queuePath } from "../cli/notify-queue.js";
 import { makeRuntime, runtimeOf, spawnExec } from "../cli/runtime.js";
 import { worktreeGuard } from "../cli/retire.js";
@@ -1306,9 +1307,10 @@ test("a thread's artifacts are its own latest 2 pins: explicit --url first, newe
   expect(pins.K3).toEqual([]);
 });
 
-// The layering: cli/ledger.js is a leaf; cli/feed.js is the CLI over it, loaded only by the entry cli/main.js and by serve.js,
-// which only the entry loads; nothing loads the entry; and feed.js re-exports nothing of the ledger. Specifiers are read from
-// the source, static and dynamic alike.
+// The layering: cli/ledger.js is a leaf; cli/commands.js holds the domain operations the CLI and the server share; cli/feed.js
+// (the CLI) and cli/serve.js (the server) are two adapters over it that never load each other, both loaded only by the entry
+// cli/main.js; nothing loads the entry; and feed.js re-exports nothing of the ledger or of commands.js. Specifiers are read
+// from the source, static and dynamic alike.
 const CLI_DIR = join(import.meta.dir, "../cli");
 const specifiers = (file) => [...readFileSync(join(CLI_DIR, file), "utf8").matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s+)["'`]([^"'`]+)["'`]/gm)].map((m) => m[1]);
 test("cli/ledger.js imports no cli/ module, statically or dynamically: only node:, bun: and the pure kernel", () => {
@@ -1316,15 +1318,16 @@ test("cli/ledger.js imports no cli/ module, statically or dynamically: only node
   expect(specs.length).toBeGreaterThan(0);
   expect(specs.filter((s) => !s.startsWith("node:") && !s.startsWith("bun:") && !s.startsWith("../core/"))).toEqual([]);
 });
-test("no cli/ module but main.js and serve.js imports cli/feed.js, none but main.js imports cli/serve.js, and none imports cli/main.js", () => {
+test("no cli/ module but main.js imports cli/feed.js or cli/serve.js, none imports cli/main.js, and both adapters load cli/commands.js", () => {
   const importers = (name) => readdirSync(CLI_DIR).filter((f) => f.endsWith(".js") && specifiers(f).some((s) => new RegExp("(^|/)" + name + "\\.js$").test(s) && (s.startsWith("./") || s.includes("/cli/")))).sort();
-  expect(importers("feed")).toEqual(["main.js", "serve.js"]);
+  expect(importers("feed")).toEqual(["main.js"]);
+  expect(importers("commands")).toEqual(expect.arrayContaining(["feed.js", "serve.js"]));
   expect(importers("serve")).toEqual(["main.js"]);
   expect(importers("main")).toEqual([]);
 });
-test("cli/feed.js re-exports nothing of cli/ledger.js", async () => {
-  const [feed, ledger] = await Promise.all([import("../cli/feed.js"), import("../cli/ledger.js")]);
-  expect(Object.keys(feed).filter((k) => k in ledger)).toEqual([]);
+test("cli/feed.js re-exports nothing of cli/ledger.js or cli/commands.js", async () => {
+  const [feed, ledger, commands] = await Promise.all([import("../cli/feed.js"), import("../cli/ledger.js"), import("../cli/commands.js")]);
+  expect(Object.keys(feed).filter((k) => k in ledger || k in commands)).toEqual([]);
   expect(readFileSync(join(CLI_DIR, "feed.js"), "utf8")).not.toMatch(/^export\s*(\*|\{[^}]*\}\s*from)/m);
 });
 test("ledger.js terminalRuntime draws runtime.js runtimeOf's auto line, and the fold uses it", async () => {

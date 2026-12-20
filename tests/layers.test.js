@@ -139,6 +139,16 @@ test("no top-level helper is written twice: verbatim copies across the product a
   expect(verbatimCopies(files, read)).toEqual([]);
 });
 
+// The CLI and the server are two adapters over the shared domain operations of cli/commands.js: no product module but the
+// entry loads the CLI router, so the server can never route through argv again.
+test("no product module but cli/main.js imports cli/feed.js, and cli/commands.js loads neither adapter", () => {
+  const into = (target) => files.filter((f) => importsOf(f, read(f)).some(([, , to]) => to === target)).sort();
+  expect(into("cli/feed.js")).toEqual(["cli/main.js"]);
+  expect(into("cli/serve.js")).toEqual(["cli/main.js"]);
+  expect(into("cli/commands.js")).toEqual(expect.arrayContaining(["cli/feed.js", "cli/serve.js"]));
+  expect(importsOf("cli/commands.js", read("cli/commands.js")).map(([, , to]) => to).filter((to) => ["cli/feed.js", "cli/serve.js", "cli/main.js"].includes(to))).toEqual([]);
+});
+
 test("mods/loomr-flockbook is gone: its pure helpers are core/herd.js", () => {
   expect(existsSync(join(ROOT, "mods/loomr-flockbook"))).toBe(false);
 });

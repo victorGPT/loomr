@@ -43,14 +43,15 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 | --- | --- |
 | `cli/ledger.js` | The ledger leaf: event schema, log I/O (`flock`, idempotency, blobs), thread fold and status rules. Imports no other `cli/` module |
 | `cli/main.js` | The entry, and the one module that loads both the router and the server: `serve` starts `cli/serve.js`, every other command goes to `cli/feed.js`. Nothing imports it |
-| `cli/feed.js` | CLI router: argv, routing and the `ls`, `show` and `brief` views over the ledger. Only `cli/main.js` and `cli/serve.js` import it |
+| `cli/commands.js` | The domain operations the CLI and the server share, structured in and out with no argv: `executeReply` (validation, rework gate, stale approval, idempotent write, the worker or Lead notice and the watchdog), `executeBrief`, `liveTerminals`. Imports neither adapter |
+| `cli/feed.js` | CLI adapter: argv, routing and the `ls` and `show` views; `reply` and `brief` parse their flags and call `cli/commands.js`. Only `cli/main.js` imports it (`tests/layers.test.js`) |
 | `cli/runtime.js` | `hc` and `rex` adapter: live terminals and send |
 | `cli/launch.js`, `cli/retire.js` | `dispatch --launch` (worktree, worker start, first prompt) and its inverse |
 | `cli/guard.js`, `cli/registry.js` | Hooks for Claude, AGY and Codex: Lead edit guard, `hc send` envelope, stop and brief; the Lead marker registry they read |
 | `cli/store.js` | One small JSON file per key beside the log, with a per-key lock: lead cursors, watchdog arms, the Stop gate's breaker |
 | `cli/terminals.js` | The live terminals as `hc` lists them, the repo each one is filed under, and the live Leads among them |
 | `cli/orch.js`, `cli/orch-bridge.js`, `cli/config.js` | `loomr lead`, the bridge to a live Lead, agent and model choice |
-| `cli/serve.js`, `cli/chat.js`, `cli/notify-queue.js` | `loomr serve` HTTP API and SSE, the web Chat process, queued Lead notices |
+| `cli/serve.js`, `cli/chat.js`, `cli/notify-queue.js` | `loomr serve` HTTP API and SSE (an HTTP adapter over `cli/commands.js`, never over `cli/feed.js`), the web Chat process, queued Lead notices |
 | `core/` | The pure kernel: `view.js` (thread, card and panel rules), `herd.js` (the Herdr sidebar and chat rules), `agylog.js`, `outline.js` (outline tree, history), `slash.js`, `search.js`, `manifold.js`, `contract.js`, `policy.js`, `ratchet.js`. No I/O, no clock |
 | `cli/contract.js`, `core/contract.js`, `.loomr/contract.json` | The per-repo contract is the SSOT for critical paths and the check, deliver and probe commands, read from `main`; `loomr init` writes it. `core/contract.js` holds CRITICAL and the pure parse |
 | `cli/apply.js` | `loomr apply`: an approved multi-step plan posted as autonomous goals, all or none |

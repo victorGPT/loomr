@@ -2,7 +2,7 @@ import { basename, dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { realpathSync, statSync, watch } from "node:fs";
 import { readEvents, feedStamp, foldThreads, withStatus, sortThreads, liveCandidates, fullBody, relTime, staleApproval, DEFAULT_FILE, Exit } from "./ledger.js";
-import { liveTerminals, run } from "./feed.js";
+import { liveTerminals, executeBrief, executeReply, humanCaller } from "./commands.js";
 import { configPath, discoverModels, readWebConfig, saveWebConfig } from "./config.js";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 import { flushNotifyQueue, tickWorkerWatchdog, writeServePid, clearServePid } from "./notify-queue.js";
@@ -188,7 +188,7 @@ export const hostOk = (host) => {
   return Boolean(n) && (n === "localhost" || /^[\d.]+$/.test(n) || n.includes(":") || !n.includes(".") || n.endsWith(".ts.net"));
 };
 export const TERMINAL_RE = /^[a-zA-Z0-9_-]{1,32}$/;
-export const defaultChat = (file, env, exec) => chatHub({ dir: dirname(file) + "/chat", env, brief: async (repo) => (await run(["brief", "--repo", repo], { env, exec })).out });
+export const defaultChat = (file, env, exec) => chatHub({ dir: dirname(file) + "/chat", env, brief: async (repo) => (await executeBrief({ file, repo, env, exec })).text });
 
 const crossOrigin = (req) => { const origin = req.headers.get("origin"); return Boolean(origin && origin !== "null" && new URL(origin).host !== req.headers.get("host")); };
 async function jsonPost(req) {
@@ -706,20 +706,19 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
         if (!t) return bad(404, "unknown or retired thread: " + thread);
         const stale = staleApproval(t, pin.expected_event_id, pin.expected_head) || (dismiss && !t.blocked_kind ? "dismiss: " + thread + " asks nothing now" : null);
         if (stale) return json({ ok: false, stale: true, error: stale }, 409);
-        // One bus with the CLI: the answer goes into the log, and `loomr reply` alone tells whoever can act on it (the live
-        // worker, as one notice naming the event; else the repo's Lead). `sent` names the worker terminal it reached, or null.
-        // The writer is the human in the browser, not the terminal serve was started from.
-        const human = { ...env, FEED_TERMINAL: "", HC_TERMINAL_ID: "", REX_BLOCK: "" }, keyArgs = idem.key ? ["--idempotency-key", idem.key] : [];
+        // One bus with the CLI: the answer goes into the log, and executeReply (cli/commands.js) alone tells whoever can act on it
+        // (the live worker, as one notice naming the event; else the repo's Lead). `sent` names the worker terminal it reached, or
+        // null. The writer is the human in the browser, not the terminal serve was started from.
+        const reply = { file, caller: humanCaller(env), thread: t.thread, role: "human", idempotencyKey: idem.key, env, exec };
         if (dismiss) {
           let dup = false;
-          try { dup = (await run(["reply", t.thread, "--kind", "decision", "--role", "human", ...keyArgs, "-"], { env: { ...human, LOOM_NO_NOTIFY: "1" }, exec, stdin: () => DISMISS_TEXT })).duplicate === true; }
+          try { dup = (await executeReply({ ...reply, kind: "decision", body: DISMISS_TEXT, noNotify: true })).duplicate; }
           catch (e) { return json({ ok: false, step: "dismiss", error: String(e?.message ?? e) }, 500); }
           states.poke();
           return json({ ok: true, thread, dismissed: true, sent: null, ...(dup ? { duplicate: true } : {}) });
         }
-        const pinArgs = [...(pin.expected_event_id ? ["--for-event", pin.expected_event_id] : []), ...(pin.expected_head ? ["--for-head", pin.expected_head] : [])];
         let sent = null, dup = false;
-        try { const r = await run(["reply", t.thread, "--kind", "reply", "--role", "human", ...pinArgs, ...keyArgs, "-"], { env: human, exec, stdin: () => text }); sent = r.delivered ?? null; dup = r.duplicate === true; }
+        try { const r = await executeReply({ ...reply, kind: "reply", body: text, forEvent: pin.expected_event_id ?? null, forHead: pin.expected_head ?? null }); sent = r.delivered; dup = r.duplicate; }
         catch (e) { return json({ ok: false, step: "reply", ...(e?.stale ? { stale: true } : {}), error: String(e?.message ?? e) }, e?.stale ? 409 : 500); }
         states.poke();
         return json({ ok: true, thread, sent, ...(dup ? { duplicate: true } : {}) });
