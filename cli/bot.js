@@ -159,7 +159,7 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
       const row = (t) => ({ card_id: t.thread, repo: t.repo, title: scrub(t.title), ask: askOf(t, eventsOf(t.thread)) });
       const cards = mine.filter((t) => t.blocked_kind && !isObsoleteAsk(t)).sort((a, b) => (a.blocked_at < b.blocked_at ? 1 : a.blocked_at > b.blocked_at ? -1 : 0)).map(row);
       const obsolete = mine.filter((t) => t.blocked_kind && isObsoleteAsk(t)).map((t) => ({ ...row(t), why: "its work was verified after it asked: dismiss it, or leave it" }));
-      const attention = mine.filter((t) => reworkRoundsOf(eventsOf(t.thread), t.thread).tripped).map((t) => ({ card_id: t.thread, repo: t.repo, title: scrub(t.title), why: "rework breaker tripped: needs a human ruling in Loomr" }));
+      const attention = mine.filter((t) => !t.verified && reworkRoundsOf(events, t.thread).tripped).map((t) => ({ card_id: t.thread, repo: t.repo, title: scrub(t.title), why: "rework breaker tripped: needs a human ruling in Loomr" }));
       const pending_workspaces = [...workspacesOf(events, { roster: rosterRepos, now: now() }).values()].filter((w) => w.bot === author && w.state === "S1").map((w) => ({ card_id: w.thread, repo: w.slug, why: "a new workspace you proposed: waits for the human's confirm in the Loomr Inbox" }));
       return { cards, obsolete, attention, pending_workspaces, scope: principal.repos, allowed_next: cards.slice(0, 3).map((c) => ({ verb: "card", args: { card_id: c.card_id } })) };
     },

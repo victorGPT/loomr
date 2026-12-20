@@ -75,6 +75,24 @@ test("R1 (AC3): the Inbox row carries the relay; Confirm writes the human's appr
   expect((await req("POST", "/api/reply", { token: null, headers: { "idempotency-key": "page-key-3" }, body: { thread: CARD.D, text: "Approve (relayed by bot:grok)", ...stale } }))[0]).toBe(409);
 });
 
+test("inbox.attention: a tripped thread a repo-wide verify has since passed is gone; an unverified tripped one stays", async () => {
+  const s = sandbox(), call = engine(s), head = "7".repeat(40), id = "tmxbotfixed01", repo = "app";
+  const lead = { role: "orchestrator", author: "victor", terminal: "t2zq" }, worker = { role: "worker", author: "claude", terminal: "t3ka" };
+  const add = (f) => appendEvent(s.file, null, () => makeEvent({ repo, thread: id, ...f }));
+  await add({ ...lead, kind: "intent", title: "Fix flaky export", body: "Fix flaky export" });
+  await add({ ...lead, kind: "dispatch", body: "go", assignee: { worker: "claude", terminal: "t3ka", runtime: "hc", worktree: "/Users/dev/app-fixed" } });
+  for (const r of [1, 2, 3]) {
+    await add({ ...worker, kind: "evidence", body: "attempt " + r, evidence: { cmd: "c", exit: 0, head, summary: "attempt " + r } });
+    await add({ ...lead, kind: "reply", body: "rework " + r });
+  }
+  await add({ ...worker, kind: "evidence", body: "done", evidence: { cmd: "c", exit: 0, head, summary: "done" } });
+  const ids = async () => (await call("inbox", {})).attention.map((a) => a.card_id);
+  expect((await ids()).sort()).toEqual([CARD.E, id].sort());
+  await add({ role: "system", author: "victor", terminal: null, thread: null, kind: "verify", body: "verify", evidence: { cmd: "c", exit: 0, head, summary: "GREEN" } });
+  expect((await fold(s.file)).get(id).verified).toBe(true);
+  expect(await ids()).toEqual([CARD.E]);
+});
+
 test("R2: out of scope, out of repo, unknown verb: refused with a declared code, and nothing written", async () => {
   const s = sandbox(), call = engine(s), size = readFileSync(s.file, "utf8").length;
   const I = (await fold(s.file)).get(CARD.I);
