@@ -105,19 +105,20 @@ test("spacesOf: no terminal is ever lost or shown twice, whatever the parents (e
   expect(seen.sort()).toEqual([...odd.map((t) => t.address), "late"].sort());
 });
 
-test("spacesOf: a live worker whose Lead is gone joins its repo's live Lead with its own subtree; a session and a live parent stay", () => {
+test("spacesOf: a live Loomr worker whose Lead is gone joins its repo's live Lead with its own subtree; other agents and a live parent stay", () => {
   const terms = [
     { address: "t3b2", agent: "claude-code", repo: "roubao" },
     { address: "w", agent: "claude-code", repo: "roubao", parent: "t38w", thread: "A" },
     { address: "ww", agent: "codex", repo: "roubao", parent: "w" },
+    { address: "plain", agent: "codex", repo: "roubao", parent: "t38w" },
     { address: "solo", agent: "codex", repo: "roubao", parent: null },
     { address: "p", agent: "codex", repo: "roubao" },
     { address: "c", agent: "codex", repo: "roubao", parent: "p" },
-    { address: "far", agent: "codex", repo: "nolead", parent: "t38w" },
+    { address: "far", agent: "codex", repo: "nolead", parent: "t38w", thread: "B" },
   ];
   const all = spacesOf(terms, [{ terminal: "t3b2", repo: "roubao", guarded: true }]), s = orchOnly(all).get("roubao");
   expect(ids(s.orchs[0].workers)).toEqual([["w", 1], ["ww", 2]]);
-  expect(ids(all.get("roubao").sessions)).toEqual([["solo", 0], ["p", 0], ["c", 1]]);
+  expect(ids(all.get("roubao").sessions)).toEqual([["plain", 0], ["solo", 0], ["p", 0], ["c", 1]]);
   expect(ids(all.get("nolead").sessions)).toEqual([["far", 0]]);
 });
 
