@@ -14,7 +14,7 @@ import { isDir } from "./skills.js";
 import { confirmed, foldAutoState, selfArgv } from "./reconciler.js";
 import { knownRepos, isValidWorkspaceSlug, WORKSPACE_SLUG_RE } from "../core/workspace.js";
 
-export const PAUSE_REASON = "the human put this workspace to sleep from the web";
+export const PAUSE_REASON = "the human closed this workspace from the web";
 const dirsOf = (file) => join(dirname(file), "workspace-dirs");
 const statOf = (p) => { try { return lstatSync(p); } catch { return null; } };
 const folder = (p) => typeof p === "string" && isAbsolute(p) && !p.includes("\0") && isDir(p);
@@ -100,7 +100,7 @@ export async function openWorkspace({ file, env, exec, terminals, input }) {
   if (given !== undefined && (typeof given !== "string" || !isAbsolute(given) || given.includes("\0"))) return refuse(400, "dir must be an absolute path");
   const known = await workspaceList({ file, env, exec, terminals });
   let repo = create ? slug : named, dir = given === undefined ? null : resolve(given);
-  if (create && known.some((w) => w.repo === repo)) return refuse(409, "a workspace named " + repo + " exists: wake it instead");
+  if (create && known.some((w) => w.repo === repo)) return refuse(409, "a workspace named " + repo + " exists: open it instead");
   if (dir && !folder(dir)) return refuse(404, "not a folder: " + dir);
   if (dir && !repo) repo = gitRepoName(dir) ?? basename(dir);
   if (!REPO_RE.test(repo ?? "")) return refuse(400, "cannot name a workspace for " + dir + ": pass repo matching " + REPO_RE.source);
@@ -125,7 +125,7 @@ export async function closeWorkspace({ file, env, exec, terminals, input }) {
   if (typeof repo !== "string" || !REPO_RE.test(repo)) return refuse(400, "repo must match " + REPO_RE.source);
   if (!flag(stopWorkers) || !flag(pauseAuto)) return refuse(400, "stopWorkers and pauseAuto are booleans when set");
   const orchs = (await listLiveOrchestrators({ file, env, exec, terminals })).filter((o) => o.guarded && o.repo === repo);
-  if (!orchs.length) return refuse(409, repo + " has no live Lead: it is asleep already");
+  if (!orchs.length) return refuse(409, repo + " has no live Lead: it is closed already");
   const leads = orchs.map((o) => o.terminal), events = await readEvents(file);
   const workers = workersOf({ repo, leads, threads: foldThreads(events), terminals });
   let autoPaused = false;

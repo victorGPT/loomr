@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal } from "solid-js";
 import { chatMode, orchKey } from "./orch.js";
-import { currentRow, foldKey, isShell, orchOnly, pickSpace, placeOf, readOrchMode, spaceOpen, spacesOf, writeOrchMode } from "./rail.js";
+import { currentRow, foldKey, isShell, orchOnly, pickSpace, placeOf, readOrchMode, sideRepos, spaceOpen, spacesOf, writeOrchMode } from "./rail.js";
 
 export const LOCAL = "local:";
 export const without = (s, k) => { if (!s.has(k)) return s; const n = new Set(s); n.delete(k); return n; };
@@ -17,7 +17,7 @@ export function createTree({ feed, chat, orch, orchs, focus, setFocus, valid }) 
   const all = createMemo(() => spacesOf(shells() && !orchMode() ? terms() : terms().filter((t) => !isShell(t)), leads()));
   const spaces = createMemo(() => (orchMode() ? orchOnly(all()) : all()));
   const ready = () => Boolean(feed.all() && orchs());
-  const repos = createMemo(() => [...new Set(orchMode() ? spaces().keys() : [...(feed.all()?.repos ?? []).map((r) => r.repo), ...terms().map((t) => t.repo), ...leads().map((o) => o.repo)].filter(Boolean))].sort());
+  const repos = createMemo(() => sideRepos(spaces(), orchMode() ? "" : feed.repo()));
   const orchRow = () => (!chat.repo ? null : chatMode(orch) === "herdr" ? orch.terminal : LOCAL + chat.repo);
   const current = createMemo(() => currentRow({ focus: focus(), repo: feed.repo(), orchPicked: orchPicked(), orchRow: orchRow() }));
   const isOpen = (r) => spaceOpen(folds()[0](), r, all().get(r));

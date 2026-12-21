@@ -1,5 +1,5 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onSettled } from "solid-js";
-import { ArrowLeft, ChevronRight, Layers, Moon, PanelLeftClose, Pencil, Plus, LoomrMark, LoomrWordmark, RotateCcw, Settings, SquareTerminal } from "./icons.jsx";
+import { ArrowLeft, ChevronRight, Layers, PanelLeftClose, Pencil, Plus, LoomrMark, LoomrWordmark, Settings, SquareTerminal, X } from "./icons.jsx";
 import { plain, clip, isPending, taskStatus, terminalState, leadState, LED_COLOR, age, handleOf, withLive } from "../../core/view.js";
 import { isValidWorkspaceSlug } from "../../core/workspace.js";
 import { Dialog, Input, ScrollArea, Skeleton, TabsList, TabsTrigger, cn } from "./ui.jsx";
@@ -7,7 +7,7 @@ import { Bang, Body, ConfirmPick, DecisionOptions, Dot, createPick } from "./bit
 import { Composer } from "./chat.jsx";
 import { closeWorkspace, openWorkspace, relistOrchs, renameOrch, stampOf } from "./data.js";
 import { chatMode, orchAgent, roleName } from "./orch.js";
-import { agentOf, countNeeds, foldKey, isShell, needKey, needsOf, rowLabel } from "./rail.js";
+import { agentOf, closedWorkspaces, countNeeds, foldKey, isShell, needKey, needsOf, rowLabel } from "./rail.js";
 import { LOCAL } from "./tree.js";
 import { Evidence, VerifiedMark } from "./work.jsx";
 
@@ -69,61 +69,100 @@ function NameField(props) {
   );
 }
 
-const WAKE_POLL_MS = 2_000, WAKE_WAIT_MS = 90_000;
+const OPEN_POLL_MS = 2_000, OPEN_WAIT_MS = 90_000;
 const workers = (n) => n + (n === 1 ? " worker" : " workers");
 const PEEK = "flex h-full w-0 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full text-ink-4 opacity-0 outline-none transition-[opacity,color] duration-150 hover:text-ink focus-visible:w-7 focus-visible:text-ink focus-visible:opacity-100 [@media(hover:none)]:w-9 [@media(hover:none)]:opacity-100";
+const OPEN_HINT = {
+  recent: "Workspaces on this computer with no live Lead. Open starts a fresh Lead; Resume continues the last session.",
+  folder: "Starts a Lead in a folder on this computer. A git checkout keeps its repo name.",
+  new: "Makes a new folder under the workspace root with git and a Loomr contract, then starts its Lead.",
+};
 
-function AddWorkspace(props) {
-  const [mode, setMode] = createSignal("open"), [text, setText] = createSignal(""), [resume, setResume] = createSignal(false);
-  const [error, setError] = createSignal(""), [busy, setBusy] = createSignal(false);
-  createEffect(() => props.open, (open) => { if (open) { setText(""); setError(""); setResume(false); } });
-  const value = () => text().trim(), create = () => mode() === "create";
-  const bad = () => (!value() ? "" : create() ? (isValidWorkspaceSlug(value()) ? "" : "Use 1 to 32 lowercase letters, digits or dashes, starting with a letter or digit") : value().startsWith("/") ? "" : "Give the absolute path, starting with /");
-  const pick = (m) => { setMode(m); setError(""); };
-  const submit = async (e) => {
-    e.preventDefault();
-    if (!value() || bad() || busy()) return;
-    setBusy(true); setError("");
-    try { props.onDone(await openWorkspace(create() ? { create: true, slug: value() } : { dir: value(), ...(resume() ? { resume: true } : {}) })); }
+function OpenWorkspace(props) {
+  const [tab, setTab] = createSignal("recent"), [text, setText] = createSignal(""), [resume, setResume] = createSignal(false);
+  const [error, setError] = createSignal(""), [busy, setBusy] = createSignal(null);
+  createEffect(() => props.open, (open) => { if (open) { setTab(props.recent.length ? "recent" : "folder"); setText(""); setError(""); setResume(false); } });
+  const value = () => text().trim(), fresh = () => tab() === "new";
+  const bad = () => (!value() ? "" : fresh() ? (isValidWorkspaceSlug(value()) ? "" : "Use 1 to 32 lowercase letters, digits or dashes, starting with a letter or digit") : value().startsWith("/") ? "" : "Give the absolute path, starting with /");
+  const pick = (t) => { setTab(t); setText(""); setError(""); };
+  const go = async (key, body) => {
+    if (busy()) return;
+    setBusy(key); setError("");
+    try { props.onDone(await openWorkspace(body)); }
     catch (err) { setError(err.message); }
-    finally { setBusy(false); }
+    finally { setBusy(null); }
+  };
+  const submit = (e) => {
+    e.preventDefault();
+    if (!value() || bad()) return;
+    go("form", fresh() ? { create: true, slug: value() } : { dir: value(), ...(resume() ? { resume: true } : {}) });
   };
   return (
-    <Dialog open={props.open} onClose={() => props.onClose()} title="Add a workspace"
-      description={create() ? "Makes a new folder under the workspace root with git and a Loomr contract, then starts its Lead." : "Starts a Lead in a folder on this computer. A git checkout keeps its repo name."}>
-      <form data-workspace-form={mode()} onSubmit={submit} class="flex min-w-0 flex-col gap-3">
-        <TabsList label="Workspace source" class="w-fit">
-          <TabsTrigger value="open" active={!create()} onSelect={pick}>Open existing folder</TabsTrigger>
-          <TabsTrigger value="create" active={create()} onSelect={pick}>Create new workspace</TabsTrigger>
+    <Dialog open={props.open} onClose={() => props.onClose()} title="Open workspace" description={OPEN_HINT[tab()]}>
+      <div data-open-workspace={tab()} class="flex min-w-0 flex-col gap-3">
+        <TabsList label="Open from" class="w-fit">
+          <TabsTrigger value="recent" active={tab() === "recent"} onSelect={pick}>Recent</TabsTrigger>
+          <TabsTrigger value="folder" active={tab() === "folder"} onSelect={pick}>Folder</TabsTrigger>
+          <TabsTrigger value="new" active={fresh()} onSelect={pick}>New</TabsTrigger>
         </TabsList>
-        <Input data-workspace-input aria-label={create() ? "Workspace name" : "Folder path"} placeholder={create() ? "my-app" : "/Users/you/code/app"} value={text()}
-          onInput={(e) => { setText(e.currentTarget.value); setError(""); }} autofocus spellcheck={false} autocomplete="off" class="font-mono" />
-        <Show when={!create()}>
-          <label class="flex w-fit cursor-pointer items-center gap-2 text-[13px] text-ink-2">
-            <input type="checkbox" data-workspace-resume checked={resume()} onChange={(e) => setResume(e.currentTarget.checked)} class="size-3.5 cursor-pointer accent-current" />
-            Resume the last Lead session
-          </label>
+        <Show when={tab() !== "recent"} fallback={
+          <Show when={props.recent.length} fallback={<p data-recent-empty class="text-[12.5px] leading-relaxed text-ink-3">Every workspace on this computer is open. Pick Folder or New to add one.</p>}>
+            <ul data-recent class="-mx-2 flex max-h-72 min-w-0 flex-col gap-px overflow-y-auto">
+              <For each={props.recent} keyed={(w) => w.repo}>{(w) => (
+                <li data-recent-row={w().repo} class="flex min-w-0 items-center gap-1 rounded-lg py-1 pr-1 pl-2 transition-colors hover:bg-hover">
+                  <span class="flex min-w-0 flex-1 flex-col">
+                    <span class="truncate text-[13px] font-[560] text-ink">{props.label(w().repo)}</span>
+                    <span class="truncate font-mono text-[11.5px] text-ink-3" title={w().dir}>{w().dir}</span>
+                  </span>
+                  <button type="button" data-recent-resume={w().repo} class="ghost h-7 max-lg:h-10" title="Continue the last Lead session" disabled={Boolean(busy())}
+                    onClick={() => go(w().repo, { repo: w().repo, resume: true })}>Resume</button>
+                  <button type="button" data-recent-open={w().repo} class="btn-soft h-7 max-lg:h-10" title="Start a fresh Lead" disabled={Boolean(busy())}
+                    onClick={() => go(w().repo, { repo: w().repo })}>{busy() === w().repo ? "Starting…" : "Open"}</button>
+                </li>
+              )}</For>
+            </ul>
+          </Show>
+        }>
+          <form data-workspace-form={tab()} onSubmit={submit} class="flex min-w-0 flex-col gap-3">
+            <Input data-workspace-input aria-label={fresh() ? "Workspace name" : "Folder path"} placeholder={fresh() ? "my-app" : "/Users/you/code/app"} value={text()}
+              onInput={(e) => { setText(e.currentTarget.value); setError(""); }} autofocus spellcheck={false} autocomplete="off" class="font-mono" />
+            <Show when={!fresh()}>
+              <label class="flex w-fit cursor-pointer items-center gap-2 text-[13px] text-ink-2">
+                <input type="checkbox" data-workspace-resume checked={resume()} onChange={(e) => setResume(e.currentTarget.checked)} class="size-3.5 cursor-pointer accent-current" />
+                Resume the last Lead session
+              </label>
+            </Show>
+            <Show when={bad()}><p data-workspace-error role="alert" class="text-[12.5px] leading-relaxed break-words text-ink-2">{bad()}</p></Show>
+            <div class="flex justify-end gap-2">
+              <button type="button" class="ghost h-8.5" onClick={() => props.onClose()}>Cancel</button>
+              <button type="submit" data-workspace-submit class="btn-soft disabled:pointer-events-none disabled:opacity-50" disabled={!value() || Boolean(bad()) || Boolean(busy())}>{busy() === "form" ? "Starting…" : fresh() ? "Create" : "Open"}</button>
+            </div>
+          </form>
         </Show>
-        <Show when={bad() || error()}><p data-workspace-error role="alert" class="text-[12.5px] leading-relaxed break-words text-ink-2">{bad() || error()}</p></Show>
-        <div class="flex justify-end gap-2">
-          <button type="button" class="ghost h-8.5" onClick={() => props.onClose()}>Cancel</button>
-          <button type="submit" data-workspace-submit class="btn-soft disabled:pointer-events-none disabled:opacity-50" disabled={!value() || Boolean(bad()) || busy()}>{busy() ? "Starting…" : create() ? "Create" : "Open"}</button>
-        </div>
-      </form>
+        <Show when={error()}><p data-workspace-error role="alert" class="text-[12.5px] leading-relaxed break-words text-ink-2">{error()}</p></Show>
+      </div>
     </Dialog>
   );
 }
 
-function SleepAsk(props) {
-  const n = () => props.w?.workers ?? 0;
+const KEEPS = "Code on disk, threads and the Outline stay as they are.";
+function CloseAsk(props) {
+  const n = () => props.w?.workers ?? 0, repo = () => props.w?.repo ?? "";
   return (
-    <Dialog open={Boolean(props.w)} onClose={() => props.onClose()} title={"Sleep " + (props.w?.repo ?? "")}
-      description={workers(n()) + " still running here. The Lead stops either way; code, threads and the Outline stay as they are."}>
-      <div data-sleep-ask={props.w?.repo} class="flex min-w-0 flex-col gap-2">
-        <button type="button" data-sleep-lead class="btn-soft justify-center" onClick={() => props.onPick(false)}>Sleep Lead only (keep {workers(n())})</button>
-        <button type="button" data-sleep-all class="btn-soft justify-center" onClick={() => props.onPick(true)}>Stop Lead &amp; {workers(n())}</button>
-        <button type="button" data-sleep-cancel class="ghost h-8.5 justify-center" onClick={() => props.onClose()}>Cancel</button>
-      </div>
+    <Dialog open={Boolean(props.w)} onClose={() => props.onClose()} title={"Close " + repo() + "?"}
+      description={n() ? workers(n()) + " still running here. The Lead stops either way. " + KEEPS : "Stops its Lead terminal. " + KEEPS}>
+      <Show when={n()} fallback={
+        <div data-close-ask={repo()} class="flex justify-end gap-2">
+          <button type="button" data-close-cancel class="ghost h-8.5" onClick={() => props.onClose()}>Cancel</button>
+          <button type="button" data-close-confirm class="btn-soft" onClick={() => props.onPick(false)}>Close</button>
+        </div>
+      }>
+        <div data-close-ask={repo()} class="flex min-w-0 flex-col gap-2">
+          <button type="button" data-close-lead class="btn-soft justify-center" onClick={() => props.onPick(false)}>Close Lead only (keep {workers(n())})</button>
+          <button type="button" data-close-all class="btn-soft justify-center" onClick={() => props.onPick(true)}>Close &amp; stop {workers(n())}</button>
+          <button type="button" data-close-cancel class="ghost h-8.5 justify-center" onClick={() => props.onClose()}>Cancel</button>
+        </div>
+      </Show>
     </Dialog>
   );
 }
@@ -131,46 +170,39 @@ function SleepAsk(props) {
 export function Sidebar(props) {
   const tree = props.tree;
   const known = createMemo(() => new Map((props.workspaces ?? []).map((w) => [w.repo, w])));
-  const dormant = createMemo(() => (props.workspaces ?? []).filter((w) => !w.active && w.dir));
-  const [adding, setAdding] = createSignal(false), [asking, setAsking] = createSignal(null), [busy, setBusy] = createSignal(null), [waking, setWaking] = createSignal(null);
+  const recent = createMemo(() => closedWorkspaces(props.workspaces ?? []));
+  const [adding, setAdding] = createSignal(false), [asking, setAsking] = createSignal(null), [busy, setBusy] = createSignal(null), [opening, setOpening] = createSignal(null);
   const say = (ok, text) => props.onNotice?.(ok, text);
   const started = (j) => {
     setAdding(false);
-    setWaking({ repo: j.repo, terminal: j.terminal, until: Date.now() + WAKE_WAIT_MS });
-    say(true, (j.created ? "Created " : j.resumed ? "Resuming " : "Waking ") + j.repo + " \u2192 " + j.terminal);
+    setOpening({ repo: j.repo, terminal: j.terminal, until: Date.now() + OPEN_WAIT_MS });
+    say(true, (j.created ? "Created " : j.resumed ? "Resuming " : "Opening ") + j.repo + " \u2192 " + j.terminal);
   };
-  const wake = async (w, resume) => {
-    if (busy()) return;
-    setBusy(w.repo);
-    try { started(await openWorkspace({ repo: w.repo, ...(resume ? { resume: true } : {}) })); }
-    catch (err) { say(false, "Not woken " + w.repo + " \u00b7 " + err.message); }
-    finally { setBusy(null); }
-  };
-  const sleep = async (repo, stopWorkers) => {
+  const close = async (repo, stopWorkers) => {
     setAsking(null);
     if (busy()) return;
     setBusy(repo);
     try {
       const j = await closeWorkspace({ repo, stopWorkers });
+      if (props.repo === repo) tree.scope("");
       const crew = j.stoppedWorkers.length ? " \u00b7 stopped " + workers(j.stoppedWorkers.length) : j.keptWorkers.length ? " \u00b7 " + workers(j.keptWorkers.length) + " still running" : "";
-      say(true, "Asleep \u2192 " + repo + crew + (j.autoPaused ? " \u00b7 auto paused" : ""));
-    } catch (err) { say(false, "Not asleep " + repo + " \u00b7 " + err.message); }
+      say(true, "Closed " + repo + crew + (j.autoPaused ? " \u00b7 auto paused" : ""));
+    } catch (err) { say(false, "Not closed " + repo + " \u00b7 " + err.message); }
     finally { setBusy(null); }
   };
-  const askSleep = (repo) => { const w = known().get(repo); if (w?.workers) setAsking(w); else sleep(repo, false); };
-  createEffect(waking, (w) => {
+  createEffect(opening, (w) => {
     if (!w) return;
-    const id = setInterval(() => { if (Date.now() > w.until) setWaking(null); else relistOrchs(); }, WAKE_POLL_MS);
+    const id = setInterval(() => { if (Date.now() > w.until) setOpening(null); else relistOrchs(); }, OPEN_POLL_MS);
     return () => clearInterval(id);
   });
   createEffect(() => {
-    const w = waking(), mine = w ? (tree.spaces().get(w.repo)?.orchs ?? []).filter((o) => !o.local) : [];
+    const w = opening(), mine = w ? (tree.spaces().get(w.repo)?.orchs ?? []).filter((o) => !o.local) : [];
     const o = mine.find((x) => x.id === w?.terminal) ?? mine[0];
     return o ? w.repo + "\n" + o.id : "";
   }, (hit) => {
     if (!hit) return;
     const [repo, id] = hit.split("\n");
-    setWaking(null);
+    setOpening(null);
     tree.pickOrch(repo, id);
     props.onPicked?.();
   });
@@ -297,9 +329,9 @@ export function Sidebar(props) {
             <Bang n={needs().get(p.r)?.size ?? 0} />
           </button>
           <Show when={known().get(p.r)?.active}>
-            <button type="button" data-sleep-space={p.r} aria-label={"Sleep " + p.r} title="Sleep · stop the Lead, keep the code and threads" disabled={busy() === p.r}
-              onClick={() => askSleep(p.r)} class={cn(PEEK, "group-hover/space:w-7 group-hover/space:opacity-100 disabled:opacity-40")}>
-              <Moon class="size-3.5" />
+            <button type="button" data-close-space={p.r} aria-label={"Close " + p.r} aria-haspopup="dialog" title="Close workspace" disabled={busy() === p.r}
+              onClick={() => setAsking(known().get(p.r))} class={cn(PEEK, "group-hover/space:w-7 group-hover/space:opacity-100 disabled:opacity-40")}>
+              <X class="size-3.5" />
             </button>
           </Show>
         </div>
@@ -329,7 +361,7 @@ export function Sidebar(props) {
           <div class="side-h mt-3">
             <span class="min-w-0 flex-1 truncate">Workspaces</span>
             <Show when={!tree.orchMode()}><Toggle on={tree.shells()} onToggle={tree.toggleShells} class="max-lg:py-2">Show shell{hidden() ? " " + hidden() : ""}</Toggle></Show>
-            <button type="button" data-workspace-add class="icon-btn size-6 max-lg:size-10" aria-label="Add a workspace" aria-haspopup="dialog" title="Open a folder or create a workspace" onClick={() => setAdding(true)}><Plus class="size-3.5" /></button>
+            <button type="button" data-workspace-add class="icon-btn size-6 max-lg:size-10" aria-label="Open workspace" aria-haspopup="dialog" title="Open workspace" onClick={() => setAdding(true)}><Plus class="size-3.5" /></button>
           </div>
           <For each={tree.repos()}>{(r) => <Space r={r} />}</For>
           <Show when={tree.noOrch()}>
@@ -338,23 +370,10 @@ export function Sidebar(props) {
               <button type="button" class="ghost -ml-2" onClick={() => tree.toggleOrchMode()}>Show all workspaces</button>
             </div>
           </Show>
-          <Show when={dormant().length}>
-            <div data-dormant-head class="side-h mt-3"><span class="min-w-0 flex-1 truncate">Dormant</span></div>
-            <For each={dormant()} keyed={(w) => w.repo}>{(w) => (
-              <div data-dormant={w().repo} class="srow srow-split h-8 gap-1 pr-1 pl-3 text-[13px] max-lg:h-11" title={w().dir}>
-                <Moon class="size-3.5 shrink-0 text-ink-4" />
-                <span class="min-w-0 flex-1 truncate pl-1">{tree.label(w().repo)}</span>
-                <Show when={waking()?.repo === w().repo || busy() === w().repo}><span data-waking class="m">Starting…</span></Show>
-                <button type="button" data-wake-resume={w().repo} class="icon-btn size-7 max-lg:size-10" aria-label={"Resume the last Lead session of " + w().repo} title="Resume · continue the last Lead session"
-                  disabled={Boolean(busy())} onClick={() => wake(w(), true)}><RotateCcw class="size-3.5" /></button>
-                <button type="button" data-wake={w().repo} class="ghost h-7 max-lg:h-10" disabled={Boolean(busy())} onClick={() => wake(w(), false)}>Wake</button>
-              </div>
-            )}</For>
-          </Show>
         </div>
       </ScrollArea>
-      <AddWorkspace open={adding()} onClose={() => setAdding(false)} onDone={started} />
-      <SleepAsk w={asking()} onClose={() => setAsking(null)} onPick={(all) => sleep(asking().repo, all)} />
+      <OpenWorkspace open={adding()} recent={recent()} label={tree.label} onClose={() => setAdding(false)} onDone={started} />
+      <CloseAsk w={asking()} onClose={() => setAsking(null)} onPick={(all) => close(asking().repo, all)} />
       <div class="flex h-10 shrink-0 items-center gap-2 px-2 max-lg:h-12">
         <SyncState data={props.scoped} error={props.error} />
         <Show when={props.onSettings}>

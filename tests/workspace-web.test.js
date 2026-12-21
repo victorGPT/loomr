@@ -8,6 +8,7 @@ import { serve } from "../cli/serve.js";
 import { setRole } from "../cli/guard.js";
 import { spawnExec } from "../cli/runtime.js";
 import { PAUSE_REASON } from "../cli/workspace.js";
+import { closedWorkspaces, sideRepos } from "../web/src/rail.js";
 
 const servers = [];
 afterAll(() => { for (const s of servers) s.stop(true); });
@@ -57,7 +58,7 @@ async function setup() {
 }
 const leadArgs = (cmd) => cmd.slice(cmd.indexOf("lead", cmd.indexOf("--") + 1));
 
-test("GET /api/orch/list lists the local workspaces: the live one with its Lead and live workers, a dormant one found by its checkout, none without a folder", async () => {
+test("GET /api/orch/list lists the local workspaces: the live one with its Lead and live workers, a closed one found by its checkout, none without a folder", async () => {
   const { list, alpha, beta } = await setup();
   expect(await list()).toEqual([
     { repo: "alpha", dir: alpha, active: true, leads: ["t1"], workers: 2 },
@@ -65,7 +66,7 @@ test("GET /api/orch/list lists the local workspaces: the live one with its Lead 
   ]);
 });
 
-test("POST /api/workspace/open wakes a dormant workspace by repo: hc runs loomr lead --dir --repo in its checkout, and --resume when asked", async () => {
+test("POST /api/workspace/open reopens a closed workspace by repo: hc runs loomr lead --dir --repo in its checkout, and --resume when asked", async () => {
   const { post, hc, beta, list } = await setup();
   const r = await post("/api/workspace/open", { repo: "beta", resume: true });
   expect(r).toEqual({ status: 200, body: { ok: true, repo: "beta", dir: beta, terminal: "t50", created: false, resumed: true } });
@@ -137,7 +138,7 @@ test("POST /api/workspace/open refuses a bad slug or a path escape and touches n
   expect(hc.of("run")).toEqual([]);
 });
 
-test("POST /api/workspace/close sleeps the Lead only: hc kills t1, live workers keep running, and the open auto goal is paused", async () => {
+test("POST /api/workspace/close {stopWorkers: false} closes the Lead only: hc kills t1, live workers keep running, and the open auto goal is paused", async () => {
   const { post, hc, file, list } = await setup();
   const r = await post("/api/workspace/close", { repo: "alpha" });
   expect(r).toEqual({ status: 200, body: { ok: true, repo: "alpha", stoppedLeads: ["t1"], stoppedWorkers: [], keptWorkers: ["t7", "t9"], autoPaused: true } });
@@ -177,4 +178,34 @@ test("the workspace writes refuse a foreign Origin (403), a non-JSON body (415) 
   }
   expect(hc.of("run").length + hc.of("kill").length).toBe(0);
   expect((await readEvents(file)).length).toBe(before);
+});
+
+test("the sidebar lists only open workspaces: live Leads, live agents and the scoped repo, never a ledger-only or closed one", () => {
+  const spaces = new Map([["beta", {}], ["alpha", {}]]);
+  expect(sideRepos(spaces)).toEqual(["alpha", "beta"]);
+  expect(sideRepos(spaces, "alpha")).toEqual(["alpha", "beta"]);
+  expect(sideRepos(spaces, "gamma")).toEqual(["alpha", "beta", "gamma"]);
+  expect(sideRepos(new Map(), "")).toEqual([]);
+});
+
+test("Open workspace / Recent lists the closed workspaces with a checkout, never an open one or one with no folder", () => {
+  const list = [
+    { repo: "alpha", dir: "/a", active: true, leads: ["t1"], workers: 2 },
+    { repo: "beta", dir: "/b", active: false, leads: [], workers: 0 },
+    { repo: "gamma", dir: null, active: false, leads: [], workers: 0 },
+  ];
+  expect(closedWorkspaces(list).map((w) => w.repo)).toEqual(["beta"]);
+  expect(closedWorkspaces()).toEqual([]);
+});
+
+test("the web sidebar has no Dormant section or Sleep wording; + opens Recent, Folder and New; Close always asks first", async () => {
+  const herd = await Bun.file(new URL("../web/src/herd.jsx", import.meta.url)).text();
+  expect(herd).not.toMatch(/dormant|sleep|wake|asleep/i);
+  for (const tab of ['value="recent"', 'value="folder"', 'value="new"']) expect(herd).toContain(tab);
+  for (const hook of ["data-recent-open", "data-recent-resume", "data-close-space", "data-close-confirm", "data-close-lead", "data-close-all", "data-close-cancel"]) expect(herd).toContain(hook);
+  expect(herd).toContain("Close Lead only (keep {workers(n())})");
+  expect(herd).toContain("Close &amp; stop {workers(n())}");
+  const calls = [...herd.matchAll(/\bclose\((\w+)/g)].map((m) => m[1]);
+  expect(calls).toEqual(["asking"]);
+  expect(herd).toContain("onClick={() => setAsking(known().get(p.r))}");
 });

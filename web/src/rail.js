@@ -54,6 +54,9 @@ export function spacesOf(terms, list = []) {
 
 export const orchOnly = (spaces) => new Map([...spaces].filter(([, s]) => s.orchs.length).map(([repo, s]) => [repo, { ...s, sessions: [], away: [] }]));
 
+export const sideRepos = (spaces, scoped = "") => [...new Set([...spaces.keys(), scoped].filter(Boolean))].sort();
+export const closedWorkspaces = (list = []) => list.filter((w) => !w.active && w.dir);
+
 export const isLive = (s) => Boolean(s && (s.orchs.length || s.sessions.some((x) => !isShell(x.t))));
 export const spaceOpen = (picks, repo, space) => picks.get(repo) ?? isLive(space);
 export function pickSpace(picks, repo, open, space) {
