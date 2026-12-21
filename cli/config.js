@@ -155,11 +155,11 @@ export function resolveAgent(role, { flags = {}, env, config = null }) {
 
 const VENDORS = {
   claude: { re: /^(claude[-_]|(opus|sonnet|haiku)\b)/i, pick: "a Claude model" },
-  agy: { re: /^gemini[-_]/i, pick: "a Gemini model" },
+  agy: { re: /^gemini[-_]/i, also: /^claude[-_]/i, pick: "a Gemini or claude-* model" },
   codex: { re: /^(gpt-|o1|o3|o4|codex)/i, pick: "an OpenAI model" },
 };
 export function modelMismatch(agent, model) {
-  if (!model || !VENDORS[agent]) return null;
+  if (!model || !VENDORS[agent] || VENDORS[agent].also?.test(model)) return null;
   const owner = Object.keys(VENDORS).find((a) => VENDORS[a].re.test(model));
   return owner && owner !== agent ? `model "${model}" belongs to ${owner}, not ${agent} — pass --agent ${owner} or pick ${VENDORS[agent].pick}` : null;
 }

@@ -66,11 +66,12 @@ test("PATH fallback: the first installed CLI in each role's order; with none, th
 });
 
 test("a model of another vendor is refused; its own, an unknown one, and anything on pi pass", () => {
-  const no = { agy: ["claude-opus-5-5-high", "Claude_x", "opus", "gpt-5", "o1", "o3-mini", "o4-mini", "codex-mini"], claude: ["gemini-2.5-pro", "Gemini_x", "gpt-5", "o1-pro", "o3", "o4-mini"], codex: ["claude-opus", "sonnet", "opus[1m]", "gemini-2.5-pro"] };
-  const yes = { agy: ["gemini-2.5-pro", "other"], claude: ["opus", "opus[1m]", "sonnet", "haiku", "claude-opus-5-5"], codex: ["gpt-5", "o3", "codex-mini", "my-proxy"], pi: [...no.agy, ...no.claude, ...no.codex] };
+  const no = { agy: ["opus", "sonnet", "haiku", "gpt-5", "o1", "o3-mini", "o4-mini", "codex-mini"], claude: ["gemini-2.5-pro", "Gemini_x", "gpt-5", "o1-pro", "o3", "o4-mini"], codex: ["claude-opus", "sonnet", "opus[1m]", "gemini-2.5-pro"] };
+  const yes = { agy: ["gemini-2.5-pro", "gemini-helium-high", "claude-opus-5-5-high", "claude-sonnet-5-5-medium", "Claude_x", "other"], claude: ["opus", "opus[1m]", "sonnet", "haiku", "claude-opus-5-5"], codex: ["gpt-5", "o3", "codex-mini", "my-proxy"], pi: [...no.agy, ...no.claude, ...no.codex] };
   for (const [a, models] of Object.entries(no)) for (const m of models) expect([a, m, modelMismatch(a, m)]).toEqual([a, m, expect.stringContaining(`model "${m}" belongs to `)]);
   for (const [a, models] of Object.entries(yes)) for (const m of [...models, null]) expect([a, m, modelMismatch(a, m)]).toEqual([a, m, null]);
-  expect(modelMismatch("agy", "claude-opus-5-5-high")).toBe('model "claude-opus-5-5-high" belongs to claude, not agy — pass --agent claude or pick a Gemini model');
+  expect(modelMismatch("agy", "gpt-5")).toBe('model "gpt-5" belongs to codex, not agy — pass --agent codex or pick a Gemini or claude-* model');
+  expect(modelMismatch("agy", "o3")).toContain("belongs to codex");
 });
 
 test("lead, post --launch and dispatch --launch all refuse a mismatch, and write and start nothing", async () => {
