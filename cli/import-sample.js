@@ -2,7 +2,8 @@ import { Database } from "bun:sqlite";
 import { readFileSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
 import { dirname } from "node:path";
 import { homedir } from "node:os";
-import { makeEvent, readEvents, reduceThreads, DEFAULT_FILE } from "./ledger.js";
+import { makeEvent, readEvents, DEFAULT_FILE } from "./ledger.js";
+import { reduceThreads } from "../core/ledger.js";
 
 export const SAMPLE_SIZE = 25;
 const FENCE = /^```json#([a-z]+)-([a-z-]+)@\d+\n([\s\S]*?)\n```/;

@@ -3,7 +3,8 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, appen
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { dlopen, FFIType } from "bun:ffi";
-import { makeEvent, appendEvent, readEvents, reduceThreads, parseEvents, blobPath, INLINE_BYTES, foldThreads } from "../cli/ledger.js";
+import { makeEvent, appendEvent, readEvents, parseEvents, blobPath, INLINE_BYTES } from "../cli/ledger.js";
+import { reduceThreads, foldThreads } from "../core/ledger.js";
 import { run, unlockedByVerify } from "../cli/feed.js";
 import { briefView, formatBrief, BRIEF_BYTES } from "../cli/commands.js";
 import { pidPath, queuePath, buildDeltaDigest } from "../cli/notify-queue.js";
@@ -1342,7 +1343,7 @@ test("cli/feed.js re-exports nothing of cli/ledger.js or cli/commands.js", async
   expect(readFileSync(join(CLI_DIR, "feed.js"), "utf8")).not.toMatch(/^export\s*(\*|\{[^}]*\}\s*from)/m);
 });
 test("ledger.js terminalRuntime draws runtime.js runtimeOf's auto line, and the fold uses it", async () => {
-  const { terminalRuntime } = await import("../cli/ledger.js");
+  const { terminalRuntime } = await import("../core/ledger.js");
   for (const id of ["block:abc", "block:", "t1", "hc:t1", "blocks", "x:block:1"]) expect([id, terminalRuntime(id)]).toEqual([id, runtimeOf(id)]);
   const at = (terminal) => makeEvent({ thread: "R", repo: "r", author: "a", role: "lead", kind: "dispatch", assignee: { worker: "w", terminal } });
   const runtimes = (terminal) => foldThreads([makeEvent({ thread: "R", repo: "r", author: "a", role: "lead", kind: "intent", title: "t" }), at(terminal)])[0].runtime;

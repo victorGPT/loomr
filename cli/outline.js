@@ -1,6 +1,7 @@
 import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import { readEvents, foldThreads, withStatus, liveCandidates, lockExclusive, DEFAULT_FILE } from "./ledger.js";
+import { readEvents, liveCandidates, lockExclusive, DEFAULT_FILE } from "./ledger.js";
+import { foldThreads, withStatus } from "../core/ledger.js";
 import { REPO_RE } from "./chat.js";
 import { sendToOrch, ORCH_TERMINAL_RE } from "./orch-bridge.js";
 import { hcTerminals, listLiveOrchestrators } from "./terminals.js";

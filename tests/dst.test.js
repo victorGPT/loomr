@@ -1,6 +1,7 @@
 import { test, expect } from "bun:test";
 import * as L from "../cli/ledger.js";
-import * as RC from "../cli/reconciler.js";
+import * as RC from "../core/reconciler.js";
+import * as K from "../core/ledger.js";
 import * as NQ from "../cli/notify-queue.js";
 import * as RT from "../core/ratchet.js";
 
@@ -40,7 +41,7 @@ function appendAll(w, inputs) {
 }
 const append = (w, input) => appendAll(w, [input])[0];
 const VIEW = new WeakMap();
-const view = (w) => { let v = VIEW.get(w.events); if (!v) VIEW.set(w.events, (v = { threads: L.foldThreads(w.events), autoState: RC.foldAutoState(w.events) })); return v; };
+const view = (w) => { let v = VIEW.get(w.events); if (!v) VIEW.set(w.events, (v = { threads: K.foldThreads(w.events), autoState: RC.foldAutoState(w.events) })); return v; };
 const newTerm = (w) => { const id = "w" + (++w.termSeq); w.terms.set(id, { status: "working", turn: 0 }); return id; };
 const arm = (w, thread, terminal, eventId) => w.arms.set(terminal, { thread, terminal, eventId, headAtSend: null, turnAtSend: w.terms.get(terminal)?.turn ?? 0, sentAt: w.now, kicks: 0, kickAttempts: 0, quiet: 0 });
 
@@ -166,7 +167,7 @@ function bounce(c, v) {
 const reject = (c, v) => { const to = BOUNCE_GATES.has(v.gate) && c.attempt.bounces < 1 ? bounce(c, v) : null; return to ? { ok: false, gate: v.gate, bounced: to } : failAttempt(c, v); };
 const threadOf = (c) => view(c.w).threads.find((x) => x.thread === c.t.thread);
 const writeProof = (c, proof) => c.write({ kind: "proof", attempt: c.attempt.id, proof, evidence: { cmd: "loomr kernel", exit: 0, head: proof.head, summary: proof.tier + " tier" }, body: "kernel proof for " + proof.branch });
-const restoreHead = (c, proof) => { if (!L.sameHead(threadOf(c).evidence_head, proof.head)) writeProof(c, proof); };
+const restoreHead = (c, proof) => { if (!K.sameHead(threadOf(c).evidence_head, proof.head)) writeProof(c, proof); };
 function cancelSiblings(c) {
   const out = [];
   for (const a of view(c.w).autoState.threads.get(c.t.thread).attempts.filter((x) => ALIVE.has(x.status) && x.id !== c.attempt.id)) { if (a.terminal) c.w.terms.delete(a.terminal); c.write({ kind: "attempt_cancel", attempt: a.id, body: c.attempt.id + " won" }); out.push(a.id); }
@@ -229,7 +230,7 @@ const STEPS = {
   ship(c, { proof }) {
     const w = c.w;
     if (w.chance(0.03)) { w.fault("git_sync_failed"); return failAttempt(c, { gate: "git", reason: "sync failed" }); }
-    if (c.attempt.evidence && !L.sameHead(c.attempt.evidence.head, proof.head)) return { rejudged: true, ...STEPS.verify_proof(c) };
+    if (c.attempt.evidence && !K.sameHead(c.attempt.evidence.head, proof.head)) return { rejudged: true, ...STEPS.verify_proof(c) };
     if (!w.merged.has(proof.head)) {
       const v = judge(c, proof.branch, { atShip: true });
       if (!v.ok) return v.gate === "rebase" || v.integrated ? reject(c, v) : failAttempt(c, v);
@@ -281,7 +282,7 @@ function approvalOracle(events, thread) {
     if (e.kind === "blocked") { q = { id: e.id, head: e.blocked_head ?? null, approval: e.blocked_kind === "awaiting_approval" }; approved = null; if (q.approval) asked = true; continue; }
     if (!q) continue;
     const retire = e.kind === "withdraw" || e.kind === "supersede", humanAnswer = (e.kind === "reply" || e.kind === "decision") && e.role === "human";
-    if (q.approval) { if (retire || humanAnswer) { if (e.kind === "reply" && humanAnswer && e.approval_of === q.id && (e.approved_head ?? null) === q.head && !L.refusesApproval(e.body)) approved = q.head; q = null; } }
+    if (q.approval) { if (retire || humanAnswer) { if (e.kind === "reply" && humanAnswer && e.approval_of === q.id && (e.approved_head ?? null) === q.head && !K.refusesApproval(e.body)) approved = q.head; q = null; } }
     else if (["reply", "decision", "dispatch", "withdraw", "supersede"].includes(e.kind)) q = null;
   }
   return { asked, approved };
@@ -289,7 +290,7 @@ function approvalOracle(events, thread) {
 function reworkOracle(events, thread) {
   let rounds = 0, submitted = false, repo = null, head = null;
   for (const e of events) {
-    if (e.kind === "verify") { if ((e.thread ?? thread) === thread && e.evidence?.exit === 0 && repo !== null && e.repo === repo && L.sameHead(e.evidence.head, head)) [rounds, submitted] = [0, false]; continue; }
+    if (e.kind === "verify") { if ((e.thread ?? thread) === thread && e.evidence?.exit === 0 && repo !== null && e.repo === repo && K.sameHead(e.evidence.head, head)) [rounds, submitted] = [0, false]; continue; }
     if (e.thread !== thread) continue;
     repo ??= e.repo;
     if (e.rethink || (e.role === "human" && (e.kind === "reply" || e.kind === "decision"))) [rounds, submitted] = [0, false];
@@ -330,7 +331,7 @@ function checkIntegration(w) {
 function checkState(w) {
   checkIntegration(w);
   const v = view(w);
-  if (JSON.stringify(v.threads) !== JSON.stringify(L.foldThreads(w.events.slice()))) viol(w, "fold_threads_not_a_function_of_the_log");
+  if (JSON.stringify(v.threads) !== JSON.stringify(K.foldThreads(w.events.slice()))) viol(w, "fold_threads_not_a_function_of_the_log");
   const a1 = RC.foldAutoState(w.events), a2 = RC.foldAutoState(w.events.slice());
   if (JSON.stringify([...a1.threads]) !== JSON.stringify([...a2.threads]) || JSON.stringify([...a1.repos]) !== JSON.stringify([...a2.repos])) viol(w, "fold_auto_not_a_function_of_the_log");
   const lines = w.events.map((e) => JSON.stringify(e)), noisy = [];

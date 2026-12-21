@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../cli/feed.js";
 import { API_FORMATS, PROVIDER_NAMES } from "../cli/decide.js";
-import { AUTO_DEFAULTS, CLAUDE_MODELS, CODEX_FALLBACK, EFFORT_LEVELS, ROLES, autoSettings, botPrincipals, readBots, discoverModels, effortArgs, effortProblem, entryName, modelMismatch, parseEntry, parseModelList, configSchema, formatSchema, readConfig, readWebConfig, resolveWorkerProfile, saveWebConfig, workerProfiles } from "../cli/config.js";
+import { CLAUDE_MODELS, CODEX_FALLBACK, EFFORT_LEVELS, ROLES, autoSettings, botPrincipals, readBots, discoverModels, effortArgs, effortProblem, entryName, modelMismatch, parseEntry, parseModelList, configSchema, formatSchema, readConfig, readWebConfig, resolveWorkerProfile, saveWebConfig, workerProfiles } from "../cli/config.js";
+import { AUTO_DEFAULTS } from "../core/reconciler.js";
 import { AGENTS as LAUNCH } from "../cli/launch.js";
 import { orchPlan } from "../cli/orch.js";
 

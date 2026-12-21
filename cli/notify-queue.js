@@ -1,7 +1,8 @@
 import { appendFileSync, existsSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { RUNTIMES, makeRuntime, runtimeOf } from "./runtime.js";
-import { readEvents, foldThreads, sameHead } from "./ledger.js";
+import { readEvents } from "./ledger.js";
+import { foldThreads, sameHead } from "../core/ledger.js";
 import { keyPath, readKeyed, readAllKeyed, writeKeyed, updateKeyed } from "./store.js";
 import { markerOf, terminalMarkers } from "./registry.js";
 import { hcTerminals, listLiveOrchestrators } from "./terminals.js";

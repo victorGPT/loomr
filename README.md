@@ -31,7 +31,7 @@ Built on [Herdr](https://herdr.dev) ([herdr-core / hc](https://github.com/herdrd
 
 - **Extreme Purity (Agents write the code; pure code runs the pipeline):** Agents write code and emit facts inside isolated worktrees or OS-sandboxed private clones; pure deterministic code owns the DAG, the reconciler, the verification kernel, the state machine, and the one ledger bus every message rides. A model can hallucinate, compact, or stall without denting the pipeline.
 - **Extreme Universality (4 frontier coding CLIs on equal footing):** Zero vendor lock-in. **Claude Code, Codex, Antigravity (`agy`), and Pi** plug into the exact same pipeline — single-engine `L0` sprints or cross-engine `L1` races with Cancel-on-Win, unified under one quiet cockpit.
-- **Extreme Lightweight (Pure code, zero bloat):** No Docker stack, no database, no Redis, no message broker, no sprawling framework glue. The entire OS-grade control plane is **~9,550 lines of pure JS — a 1,833-line zero-I/O kernel (`core/`) and 7,717 lines of shells (`cli/`)** — plus one append-only JSONL ledger, a native desktop/mobile cockpit, and zero-residue uninstall.
+- **Extreme Lightweight (Pure code, zero bloat):** No Docker stack, no database, no Redis, no message broker, no sprawling framework glue. The entire OS-grade control plane is **~9,860 lines of pure JS — a 2,289-line zero-I/O kernel (`core/`) and 7,573 lines of shells (`cli/`)** — plus one append-only JSONL ledger, a native desktop/mobile cockpit, and zero-residue uninstall.
 
 | Dimension | Sub-Agent Orchestrator | Super Agent | **Loomr (Pure-Code Control Plane)** |
 | --- | --- | --- | --- |
@@ -39,7 +39,7 @@ Built on [Herdr](https://herdr.dev) ([herdr-core / hc](https://github.com/herdrd
 | **Who certifies "Done"** | Agents self-report completion in prose or chat state | The same agent that wrote the code evaluates its own run | **Independent verification kernel (`cli/kernel.js`)** — 5 ordered deterministic gates + `HEAD`-bound cryptographic proof, re-judged on latest `main` before ship |
 | **Engine lock-in** | Coupled to one agent SDK or single-vendor harness | Single vendor CLI and model ecosystem | **Zero lock-in, 4-engine parity** — Claude Code, Codex, Antigravity (`agy`), and Pi on equal footing, with `L0` sprints and `L1` races + Cancel-on-Win |
 | **Crash / compaction resilience** | Context compaction or a dropped manager stalls the run | Session crash or compaction loses in-flight plan trajectory | **Stateless ledger folding** — kill the daemon, reboot, or compact any agent; the reconciler resumes from append-only `feed-v2.jsonl` with zero state loss |
-| **Footprint & human surface** | Heavy framework glue, brokers/DBs, noisy transcripts | Single terminal or chat window per task | **~9,550 LOC pure JS, zero DB/Docker/Redis** — native Herdr desktop mod + mobile/web cockpit, Quiet Lead Chat, and zero-residue uninstall |
+| **Footprint & human surface** | Heavy framework glue, brokers/DBs, noisy transcripts | Single terminal or chat window per task | **~9,860 LOC pure JS, zero DB/Docker/Redis** — native Herdr desktop mod + mobile/web cockpit, Quiet Lead Chat, and zero-residue uninstall |
 
 ---
 
@@ -49,15 +49,15 @@ Counted from this repository at 0.1.0, not estimated. The right column names the
 
 | Number | What it means | Held by |
 | --- | --- | --- |
-| **~9,550 lines of JS** | The whole control plane: a 1,833-line kernel in `core/` with zero I/O, no clock and no randomness, plus 7,717 lines of shells in `cli/`. No database, no Docker, no Redis, no message broker | [`tests/purity.test.js`](tests/purity.test.js) |
+| **~9,860 lines of JS** | The whole control plane: a 2,289-line kernel in `core/` with zero I/O, no clock and no randomness (the thread fold and the autonomous planner included), plus 7,573 lines of shells in `cli/`. No database, no Docker, no Redis, no message broker | [`tests/purity.test.js`](tests/purity.test.js) |
 | **4 engines, 1 pipeline** | Claude Code, Codex, Antigravity (`agy`) and Pi each run as a first-class Lead or worker: `L0` single-engine sprint, `L1` cross-engine race, and the first proven branch cancels the rest | [`cli/reconciler.js`](cli/reconciler.js), [`cli/guard.js`](cli/guard.js) |
 | **1,670+ tests, 136,000+ assertions** | 107 test files, run in full by `./scripts/harness.sh check`, the only acceptance path | [`scripts/harness.sh`](scripts/harness.sh) |
 | **3 × 2,000 seeded rounds** | Deterministic fault simulations of the autonomous loop (2,000 seeds × 60 steps of crashes, killed terminals and torn log lines), of bot webhooks against a flaky peer, and of workspace proposals with crashing ticks. A failure prints its seed and a one-line rerun | [`tests/dst.test.js`](tests/dst.test.js), [`tests/bot-webhook.test.js`](tests/bot-webhook.test.js), [`tests/workspace-phase.test.js`](tests/workspace-phase.test.js) |
 | **~80 ms** | Biome checks all 228 source files (correctness, suspicious and security rules only) before anything builds | [`biome.json`](biome.json) |
 | **0 · 0 · 0** | Import cycles, copy-pasted helpers, and comments without a URL. The last one took 4,803 comments out, and every stripped file transpiles byte-identical to its original | [`tests/acyclic.test.js`](tests/acyclic.test.js), [`tests/layers.test.js`](tests/layers.test.js), [`tests/comments.test.js`](tests/comments.test.js) |
 | **202 + 45 lines** | The merge kernel that signs every proof through five ordered gates, and the 5D health manifold with zero imports | [`cli/kernel.js`](cli/kernel.js), [`core/manifold.js`](core/manifold.js) |
-| **27 critical paths** | Files no autonomous branch may ever merge; each change needs a human sign-off | [`.loomr/contract.json`](.loomr/contract.json) |
-| **0 LLM calls per merge** | A branch behind `main` is merged by `git merge-tree` into a deterministic commit and checked there; only a textual conflict goes back as `rebase`, and a red check gets exactly one rerun on the same tree | [`tests/reconciler.test.js`](tests/reconciler.test.js) |
+| **29 critical paths** | Files no autonomous branch may ever merge; each change needs a human sign-off | [`.loomr/contract.json`](.loomr/contract.json) |
+| **0 LLM calls per merge** | With the optional decision brake off (the default), a merge calls no model: a branch behind `main` is merged by `git merge-tree` into a deterministic commit and checked there; only a textual conflict goes back as `rebase`, and a red check gets exactly one rerun on the same tree | [`tests/reconciler.test.js`](tests/reconciler.test.js) |
 | **5 verbs, 11 error codes** | The external bot contract, served as HTTP, SSE and stateless MCP `2026-07-28`, with signed push webhooks. A bot talks only to the Lead and never approves anything | [`tests/bot-redteam.test.js`](tests/bot-redteam.test.js) |
 | **1 kernel, 2 cockpits** | The web/mobile workbench and the native Herdr desktop mods read the same `core/`. Both unmark a sent outline line in one click; the web also opens and closes workspaces in one click and shows a badge when a new release is out | [`core/`](core) |
 
@@ -137,7 +137,7 @@ When reality folds from an immutable log through pure functions, ambiguity evapo
 Approve a multi-step plan and feel **Completion Gravity**: every autonomous goal falls along a deterministic potential-energy gradient computed straight from the ledger — **`E4` Open → `E3` Candidate → `E2` Proven → `E1` Delivered → `E0` Verified** — until final verification turns green and downstream `--needs` goals unlock.
 
 - **Atomic DAGs:** [`loomr apply`](cli/apply.js) stamps an entire multi-step plan into the ledger in one indivisible append (validating keys, `owns`, and acyclicity before a byte hits disk).
-- **Stateless Level-Triggered Loop ([`cli/reconciler.js`](cli/reconciler.js)):** Ticked every 10 seconds by `loomr serve` (or manually via `loomr auto tick`), every pass folds `feed-v2.jsonl` fresh from disk and takes at most one monotonic step toward `E0`. Kill the daemon or reboot mid-flight — zero state lives in memory, so nothing can be lost.
+- **Stateless Level-Triggered Loop ([`cli/reconciler.js`](cli/reconciler.js) over the pure [`core/reconciler.js`](core/reconciler.js)):** Ticked every 10 seconds by `loomr serve` (or manually via `loomr auto tick`), every pass folds `feed-v2.jsonl` fresh from disk and takes at most one monotonic step toward `E0`. Kill the daemon or reboot mid-flight — zero state lives in memory, so nothing can be lost.
 - **Tiered Execution & Cross-Engine Racing:**
   - **`L0` Fast Path:** One model sprints in a sandboxed private clone and merges automatically once kernel-proven. On a `--dead-end`, crash, or gate rejection, it auto-elevates into **`L1`**.
   - **`L1` Portfolio Race + Cancel-on-Win:** Diverse engines race in parallel clones (`claude:opus` + `agy` by default). Partial provider failures degrade gracefully; the millisecond one branch locks in a kernel `proof`, siblings cancel immediately.

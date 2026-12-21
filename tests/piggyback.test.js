@@ -5,7 +5,8 @@ import { dirname, join } from "node:path";
 import { readEvents } from "../cli/ledger.js";
 import { run } from "../cli/feed.js";
 import { spawnExec } from "../cli/runtime.js";
-import { runReconcileTick, foldAutoState } from "../cli/reconciler.js";
+import { runReconcileTick } from "../cli/reconciler.js";
+import { foldAutoState } from "../core/reconciler.js";
 import { serve } from "../cli/serve.js";
 import { buildDeltaDigest, classifyInterrupt, commitLeadCursor, cursorPath, flushNotifyQueue, formatDigest, leadKey, pidPath, queuePath, readLeadCursor } from "../cli/notify-queue.js";
 

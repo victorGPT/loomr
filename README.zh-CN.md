@@ -31,7 +31,7 @@
 
 - **极致纯粹（Agent 只写代码，纯代码掌控流水线）：** Agent 只在隔离的 worktree 或 OS 沙箱私有 clone 中写代码、交事实；整条流水线的 DAG、无状态调谐器、验证内核、状态机，以及承载每一条消息的唯一账本总线，全部由纯确定性代码强约束。哪怕模型产生幻觉、压缩上下文或中途失速，流水线也毫发无损。
 - **极致通用（四大前沿编程 CLI 平起平坐）：** 零厂商绑定。**Claude Code、Codex、Antigravity（`agy`）与 Pi** 接在同一条流水线上——既能单引擎 `L0` 冲刺，也能跨引擎 `L1` 赛马并胜者即取消，统一收归一座安静的驾驶舱。
-- **极致轻量（纯代码，零冗余膨胀）：** 没有 Docker 全家桶，没有数据库，没有 Redis，没有消息队列，也没有十万行框架胶水。整座操作系统级控制面不过 **~9,550 行纯 JS——1,833 行零 I/O 纯核（`core/`）加 7,717 行外壳（`cli/`）** 加一份只追加 JSONL 账本，自带原生桌面/移动驾驶舱，并支持零残留一键卸载。
+- **极致轻量（纯代码，零冗余膨胀）：** 没有 Docker 全家桶，没有数据库，没有 Redis，没有消息队列，也没有十万行框架胶水。整座操作系统级控制面不过 **~9,860 行纯 JS——2,289 行零 I/O 纯核（`core/`）加 7,573 行外壳（`cli/`）** 加一份只追加 JSONL 账本，自带原生桌面/移动驾驶舱，并支持零残留一键卸载。
 
 | 对比维度 | Sub-Agent 编排器 | Super Agent | **Loomr（纯代码控制面）** |
 | --- | --- | --- | --- |
@@ -39,7 +39,7 @@
 | **谁来认证「Done」** | Agent 在对话或上下文中自行宣告完成 | 写代码的同一个 Agent 在环内自审输出 | **独立验证内核（`cli/kernel.js`）**——五道有序确定性门禁 + 绑定 `HEAD` 的密码学证明，ship 前在最新 `main` 上重判 |
 | **引擎锁定与协同** | 通常绑定单一框架 SDK 或单厂商运行时 | 绑定单一厂商 CLI 与模型生态 | **零绑定、四引擎平权**——Claude Code、Codex、Antigravity（`agy`）、Pi 共享同一条流水线，支持 `L0` 冲刺与 `L1` 赛马 + 胜者即取消 |
 | **崩溃与压缩韧性** | 上下文压缩或主控掉线易导致流程断档 | 会话重置或压缩会丢失进行中的推进轨迹 | **无状态账本折叠**——强杀进程、重启机器或任意 Agent 压缩上下文，调谐器从只追加 `feed-v2.jsonl` 无损续跑，零状态丢失 |
-| **体量与人类交互面** | 依赖框架胶水、数据库/队列与嘈杂的多路日志 | 单任务单终端或单聊天窗口 | **~9,550 行纯 JS，零数据库 / Docker / Redis**——原生 Herdr 桌面 mod + 移动/Web 驾驶舱，安静 Lead 对话，零残留卸载 |
+| **体量与人类交互面** | 依赖框架胶水、数据库/队列与嘈杂的多路日志 | 单任务单终端或单聊天窗口 | **~9,860 行纯 JS，零数据库 / Docker / Redis**——原生 Herdr 桌面 mod + 移动/Web 驾驶舱，安静 Lead 对话，零残留卸载 |
 
 ---
 
@@ -49,15 +49,15 @@
 
 | 数字 | 含义 | 由谁守住 |
 | --- | --- | --- |
-| **~9,550 行 JS** | 整座控制面：`core/` 1,833 行纯核，零 I/O、不读时钟、不掷随机数；`cli/` 7,717 行外壳。没有数据库，没有 Docker，没有 Redis，没有消息队列 | [`tests/purity.test.js`](tests/purity.test.js) |
+| **~9,860 行 JS** | 整座控制面：`core/` 2,289 行纯核，零 I/O、不读时钟、不掷随机数（线程折叠与自主规划器都在其中）；`cli/` 7,573 行外壳。没有数据库，没有 Docker，没有 Redis，没有消息队列 | [`tests/purity.test.js`](tests/purity.test.js) |
 | **4 引擎，1 条流水线** | Claude Code、Codex、Antigravity（`agy`）与 Pi 都能当一等 Lead 或 worker：`L0` 单引擎冲刺，`L1` 跨引擎赛马，第一个拿到证明的分支取消其余 | [`cli/reconciler.js`](cli/reconciler.js)、[`cli/guard.js`](cli/guard.js) |
 | **1,670+ 测试，136,000+ 断言** | 107 个测试文件，由唯一验收路径 `./scripts/harness.sh check` 全量跑完 | [`scripts/harness.sh`](scripts/harness.sh) |
 | **3 × 2,000 轮种子仿真** | 三套确定性故障仿真：自主闭环（2,000 个种子 × 60 步，含崩溃、终端被杀、日志行被撕裂）、Bot webhook 对抗不稳定对端、工作区提案伴随崩溃 tick。一旦失败，打印种子和一行复现命令 | [`tests/dst.test.js`](tests/dst.test.js)、[`tests/bot-webhook.test.js`](tests/bot-webhook.test.js)、[`tests/workspace-phase.test.js`](tests/workspace-phase.test.js) |
 | **~80 ms** | Biome 在构建前查完全部 228 个源文件（只开 correctness、suspicious、security 三类规则） | [`biome.json`](biome.json) |
 | **0 · 0 · 0** | 环依赖、复制粘贴的重复函数、不带 URL 的注释，全部为零。最后一项一次清掉 4,803 条注释，每个文件转译结果与原文件逐字节一致 | [`tests/acyclic.test.js`](tests/acyclic.test.js)、[`tests/layers.test.js`](tests/layers.test.js)、[`tests/comments.test.js`](tests/comments.test.js) |
 | **202 + 45 行** | 签发每一份证明、按序过五道门禁的合并内核；零 import 的 5D 健康流形 | [`cli/kernel.js`](cli/kernel.js)、[`core/manifold.js`](core/manifold.js) |
-| **27 条关键路径** | 任何自主分支都不准合并的文件；每次改动都要人签字 | [`.loomr/contract.json`](.loomr/contract.json) |
-| **每次合并 0 次 LLM 调用** | 落后于 `main` 的分支由 `git merge-tree` 合成确定性提交并在其上跑检查；只有文本冲突才退回 `rebase`，红色检查在同一棵树上恰好重跑一次 | [`tests/reconciler.test.js`](tests/reconciler.test.js) |
+| **29 条关键路径** | 任何自主分支都不准合并的文件；每次改动都要人签字 | [`.loomr/contract.json`](.loomr/contract.json) |
+| **每次合并 0 次 LLM 调用** | 未启用可选决策刹车时（默认关闭），合并不调用任何模型：落后于 `main` 的分支由 `git merge-tree` 合成确定性提交并在其上跑检查；只有文本冲突才退回 `rebase`，红色检查在同一棵树上恰好重跑一次 | [`tests/reconciler.test.js`](tests/reconciler.test.js) |
 | **5 个动词，11 个错误码** | 外部 Bot 契约，以 HTTP、SSE 与无状态 MCP `2026-07-28` 提供，外加签名推送 webhook。Bot 只和 Lead 说话，永远不能批准任何事 | [`tests/bot-redteam.test.js`](tests/bot-redteam.test.js) |
 | **1 个内核，2 座驾驶舱** | Web/移动工作台与原生 Herdr 桌面 mod 读同一份 `core/`。两边都能一键取消已发送大纲行的删除线；Web 还能一键打开、关闭工作区，并在新版本发布时显示更新提示 | [`core/`](core) |
 
@@ -137,7 +137,7 @@ Loomr 沿着一道清澈到发亮的分界线重塑自主软件工程：**外环
 批准一份多步计划，感受**完成重力（Completion Gravity）**：每个自主目标沿着账本直接算出的势能阶梯自然落向终态——**`E4` Open → `E3` Candidate → `E2` Proven → `E1` Delivered → `E0` Verified**——直至最终验收全绿，下游 `--needs` 目标瞬间解锁。
 
 - **原子化 DAG：** [`loomr apply`](cli/apply.js) 一次原子追加将整份多步计划刻入账本（落盘前校验全部字段、`owns` 与无环依赖）。
-- **纯无状态水平触发循环（[`cli/reconciler.js`](cli/reconciler.js)）：** 由 `loomr serve` 每 10 秒驱动一次（或手动 `loomr auto tick`），每一拍都从磁盘重新折叠 `feed-v2.jsonl` 并只做一步逼近 `E0` 的单调跃迁。强杀进程或中途重启都零状态丢失——因为账本就是全部状态。
+- **纯无状态水平触发循环（[`cli/reconciler.js`](cli/reconciler.js)，规划在纯核 [`core/reconciler.js`](core/reconciler.js)）：** 由 `loomr serve` 每 10 秒驱动一次（或手动 `loomr auto tick`），每一拍都从磁盘重新折叠 `feed-v2.jsonl` 并只做一步逼近 `E0` 的单调跃迁。强杀进程或中途重启都零状态丢失——因为账本就是全部状态。
 - **分级执行与跨引擎赛马：**
   - **`L0` 单模型快车道：** 单个 worker 在沙箱私有 clone 中冲刺，过内核证明后自动合入 `main`。一旦遇 `--dead-end`、崩溃或被门禁拦回，下一拍自动跃迁为 **`L1`**。
   - **`L1` 异构多模型赛马 + 胜者即取消：** 多路引擎在各自 clone 里并行竞速（默认 `claude:opus` + `agy`）。单家模型限流或失败优雅降级；第一个分支捧回内核 `proof` 的瞬间，其余兄弟立刻取消。

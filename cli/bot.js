@@ -1,7 +1,8 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { readEvents, foldThreads, appendEvent, makeEvent, newEventId, feedStamp, usage, fail, LEAD_ROLE, DEFAULT_FILE } from "./ledger.js";
+import { readEvents, appendEvent, makeEvent, newEventId, feedStamp, usage, fail, LEAD_ROLE, DEFAULT_FILE } from "./ledger.js";
+import { foldThreads } from "../core/ledger.js";
 import { readBots, saveWebConfig, configPath } from "./config.js";
 import { keyPath, readKeyed, updateKeyed } from "./store.js";
 import { HTTP_URL } from "./decide.js";

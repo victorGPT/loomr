@@ -4,6 +4,7 @@ import { Exit } from "./ledger.js";
 import { API_FORMATS, HTTP_URL, PROVIDERS, PROVIDER_NAMES, decisionSettings } from "./decide.js";
 import { isObj } from "../core/view.js";
 import { BOT_ID_RE, REPO_RE as BOT_REPO_RE } from "../core/bot-contract.js";
+import { AUTO_DEFAULTS } from "../core/reconciler.js";
 
 export const ROLES = {
   lead: { order: ["agy", "claude", "codex", "pi"], agentEnv: ["LOOMR_LEAD_AGENT", "LOOMR_ORCH_AGENT"], modelEnv: ["LOOMR_LEAD_MODEL"] },
@@ -167,7 +168,6 @@ export function checkModel({ agent, model, modelFrom }) {
   if (no) bad(no + (modelFrom && modelFrom !== "--model" ? ` (model set by ${modelFrom})` : ""));
 }
 
-export const AUTO_DEFAULTS = { wip: 2, l0: [{ agent: "claude", model: "opus", effort: null }], l1: [{ agent: "claude", model: "opus", effort: null }, { agent: "agy", model: null, effort: null }] };
 export function parseEntry(x) {
   if (isObj(x)) return { agent: x.agent, model: x.model, effort: x.effort };
   if (typeof x !== "string") return {};

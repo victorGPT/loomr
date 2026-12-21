@@ -1,159 +1,29 @@
 import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { readEvents, appendEvent, appendEvents, makeEvent, externalize, fullBody, foldThreads, sameHead, tryLock, Exit, LEAD_ROLE, DEFAULT_FILE } from "./ledger.js";
+import { readEvents, appendEvent, appendEvents, makeEvent, externalize, fullBody, tryLock, Exit, LEAD_ROLE, DEFAULT_FILE } from "./ledger.js";
+import { foldThreads, sameHead } from "../core/ledger.js";
+import { BREAKER, aliveOf, bare, confirmed, energyOf, foldAutoState, goalState, movable, openGoals, orthogonalGoals, planReconcile, stopReason, unstartedL2 } from "../core/reconciler.js";
 import { oneLine, clip } from "../core/view.js";
-import { DEFAULT_CLOSURES, areClosuresDisjoint } from "./cache.js";
-import { AUTO_DEFAULTS, addBotRepo, decisionOf, entryName, readAutoSettings, readBots, readWorkspaceRoot } from "./config.js";
+import { areClosuresDisjoint } from "./cache.js";
+import { addBotRepo, decisionOf, entryName, readAutoSettings, readBots, readWorkspaceRoot } from "./config.js";
 import { terminalMarkers } from "./registry.js";
 import { betaTrust, foldWorkspaces, isValidWorkspaceSlug, knownRepos, planWorkspaces } from "../core/workspace.js";
 import { SAFE_GIT, SERVE_PORT, confineArgv, detectSandbox, drainOutbox, isPrivateClone, outboxRoot, prepareOutbox } from "./confine.js";
 import { loadContract, runContract } from "./contract.js";
 import { contractCommand } from "../core/contract.js";
 import { verifyCandidate } from "./kernel.js";
-import { RUNTIMES, makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
+import { RUNTIMES, makeRuntime, spawnExec } from "./runtime.js";
 import { readSessionUsage } from "./telemetry.js";
 import { formatUsage, sumUsage } from "../core/telemetry.js";
 import { priorAttemptCheckpoint } from "../core/checkpoint.js";
 
-export const BREAKER = 2;
 const AUTHOR = "loomr-auto", BASE = "main", MAIN = "refs/heads/" + BASE;
 const MERGE_ID = ["NAME=" + AUTHOR, "EMAIL=" + AUTHOR + "@loomr.invalid", "DATE=@0 +0000"].flatMap((v) => ["GIT_AUTHOR_" + v, "GIT_COMMITTER_" + v]);
 const BOUNCE_GATES = new Set(["policy", "owns", "goodhart", "manifold", "check", "rebase"]);
 const TAIL_LINES = 80, TAIL_BYTES = 8000;
-const ALIVE = new Set(["running", "candidate", "proven", "delivered"]);
 const CONTRACTED = new Set(["launch", "verify_proof", "ship", "probe"]);
-const has = (goal, status) => Boolean(goal?.attempts?.some((a) => a.status === status));
-export const confirmed = (thread, goal) => has(goal, "shipped") || (Boolean(thread?.verified) && !has(goal, "delivered") && !goal?.attempts?.some((a) => a.status === "proven" && sameHead(a.proof?.head, thread.verify?.head)));
-export function energyOf(thread, autoEntry, contract) {
-  if (confirmed(thread, autoEntry)) return 0;
-  if (has(autoEntry, "delivered")) return contract && !contract.probe ? 0 : 1;
-  return has(autoEntry, "proven") ? 2 : has(autoEntry, "candidate") ? 3 : 4;
-}
-const aliveOf = (goal) => goal.attempts.filter((a) => ALIVE.has(a.status));
-const bare = (t) => String(t ?? "").replace(/^hc:/, "");
-const unstartedL2 = (goal) => goal?.tier === "L2" && goal.attempts.every((a) => a.retired);
-
-export function foldAutoState(events) {
-  const threads = new Map(), repos = new Map();
-  const repoOf = (r) => { if (!repos.has(r)) repos.set(r, { paused: null, consecFailures: 0 }); return repos.get(r); };
-  let seq = 0;
-  for (const e of events) {
-    seq++;
-    if (e.kind === "auto_pause") repoOf(e.repo).paused = { reason: e.body, ts: e.ts };
-    else if (e.kind === "auto_unpause") Object.assign(repoOf(e.repo), { paused: null, consecFailures: 0 });
-    else if (e.kind === "auto_ship_fail") repoOf(e.repo).consecFailures++;
-    else if (e.kind === "auto_ship_ok") repoOf(e.repo).consecFailures = 0;
-    if (!e.thread) continue;
-    if (e.kind === "intent") {
-      if (e.tier) threads.set(e.thread, { thread: e.thread, repo: e.repo, title: e.title, tier: e.tier, owns: e.owns ?? null, intent: e, created: e.ts, seq, held: null, parked: false, attempts: [] });
-      continue;
-    }
-    const goal = threads.get(e.thread);
-    if (!goal) continue;
-    const named = e.attempt && goal.attempts.find((a) => a.id === e.attempt);
-    if (e.kind === "dispatch") {
-      const t = e.assignee.terminal;
-      for (const a of goal.attempts) if (t && a.terminal === t && ALIVE.has(a.status)) a.status = "cancelled";
-      goal.attempts.push({ id: e.attempt ?? e.id, status: "running", branch: e.branch ?? null, worker: e.assignee.worker, terminal: t, runtime: t ? e.assignee.runtime ?? runtimeOf(t) : null, worktree: e.assignee.worktree ?? null, started: e.ts, evidence: null, proof: null, reason: null, bounces: 0, bounce: null, retired: false, seq });
-      goal.parked = false;
-    } else if (e.kind === "evidence" && Number.isInteger(e.evidence?.exit)) {
-      const a = e.attempt ? named : goal.attempts.findLast((x) => e.terminal && bare(x.terminal) === bare(e.terminal)) ?? goal.attempts.at(-1);
-      if (!a || a.status === "cancelled" || a.status === "shipped") continue;
-      if (a.status === "delivered" && !(a.reason && e.evidence.exit === 0 && !sameHead(e.evidence.head, a.proof.head))) continue;
-      a.evidence = { head: e.evidence.head, cmd: e.evidence.cmd, exit: e.evidence.exit, ts: e.ts };
-      if (e.evidence.exit === 0) { if (a.status !== "proven") Object.assign(a, { status: "candidate", reason: null, retired: false, seq }); }
-      else if (ALIVE.has(a.status)) Object.assign(a, { status: "running", proof: null });
-    } else if (e.kind === "attempt_fail") {
-      const end = { status: e.gate ? "rejected" : "failed", gate: e.gate ?? null, reason: e.body, ...(e.usage ? { usage: e.usage } : {}), ...(e.checkpoint ? { checkpoint: e.checkpoint } : {}) };
-      if (named) Object.assign(named, end); else goal.attempts.push({ id: e.attempt ?? e.id, branch: null, worker: null, terminal: null, runtime: null, worktree: null, evidence: null, proof: null, bounces: 0, bounce: null, retired: false, seq, ...end });
-    } else if (e.kind === "attempt_bounce") {
-      if (named && (named.status === "candidate" || named.status === "proven")) Object.assign(named, { status: "running", proof: null, bounces: named.bounces + 1, bounce: { gate: e.gate, reason: e.body, head: e.evidence?.head ?? null } });
-    } else if (e.kind === "attempt_cancel") { if (named) Object.assign(named, { status: "cancelled", reason: e.body }); }
-    else if (e.kind === "proof") { if (named && !(named.status === "delivered" && sameHead(named.proof.head, e.proof.head))) Object.assign(named, { status: "proven", proof: e.proof, seq, ...(e.usage ? { usage: e.usage } : {}) }); }
-    else if (e.kind === "auto_delivered") { if (named?.status === "proven") Object.assign(named, { status: "delivered", reason: null }); }
-    else if (e.kind === "auto_ship_fail") { if (named?.status === "delivered") named.reason = e.body; }
-    else if (e.kind === "auto_ship_ok") { if (named) Object.assign(named, { status: "shipped", reason: null }); }
-    else if (e.kind === "auto_hold") goal.held = { reason: e.body, ts: e.ts };
-    else if (e.kind === "auto_resume") {
-      Object.assign(goal, { held: null, parked: false });
-      for (const a of goal.attempts) { if (a.status === "proven") Object.assign(a, { status: "candidate", proof: null }); if (!ALIVE.has(a.status)) a.retired = true; }
-    } else if (e.kind === "blocked" && unstartedL2(goal)) goal.parked = true;
-  }
-  return { threads, repos };
-}
-
-const approvalReason = (head, approved) => approved ? "approval stale: branch head " + head.slice(0, 7) + " differs from approved snapshot " + approved.slice(0, 7) : "approval needed: no human approved branch head " + head.slice(0, 7);
-export const resolvePortfolio = (config, tier) => config?.[tier.toLowerCase()] ?? AUTO_DEFAULTS[tier.toLowerCase()] ?? [];
-
-export function stopReason(repo, threads, autoState) {
-  const r = autoState.repos.get(repo), stuck = threads.find((t) => t.repo === repo && !t.retired && t.blocked_kind && !unstartedL2(autoState.threads.get(t.thread)));
-  return r?.paused ? "paused" + (r.paused.reason ? ": " + oneLine(r.paused.reason) : "")
-    : r?.consecFailures >= BREAKER ? "circuit open: " + r.consecFailures + " ships failed in a row"
-    : stuck ? "blocked: " + stuck.thread + " waits for an answer" : null;
-}
-
-function movable({ threads, autoState, repo }) {
-  const byId = new Map(threads.map((t) => [t.thread, t])), stops = new Map(), stop = (r) => { if (!stops.has(r)) stops.set(r, stopReason(r, threads, autoState)); return stops.get(r); };
-  return [...autoState.threads.values()].filter((g) => { const t = byId.get(g.thread); return t && (!repo || g.repo === repo) && !t.retired && !confirmed(t, g) && !g.held && !stop(g.repo); })
-    .sort((a, b) => (a.created < b.created ? -1 : a.created > b.created ? 1 : a.seq - b.seq));
-}
-const provenOf = (goal) => goal.attempts.filter((a) => a.status === "proven").sort((a, b) => a.seq - b.seq)[0];
-
-export function orthogonalBatch(provenItems, closures = DEFAULT_CLOSURES) {
-  const largest = ([first, ...rest]) => {
-    if (!first) return [];
-    const taken = [first, ...largest(rest.filter((x) => areClosuresDisjoint(first.changedFiles, x.changedFiles, closures)))], left = largest(rest);
-    return left.length > taken.length ? left : taken;
-  };
-  const batch = largest(provenItems);
-  return { batch, serial: provenItems.filter((x) => !batch.includes(x)) };
-}
-function orthogonalGoals(goals, repo) {
-  const items = goals.filter((g) => g.repo === repo && g.tier !== "L2" && provenOf(g)).map((g) => ({ thread: g.thread, changedFiles: provenOf(g).proof.changedFiles }));
-  const { batch, serial } = orthogonalBatch(items, repo === "loomr" ? DEFAULT_CLOSURES : {}), ids = (list) => list.map((x) => x.thread);
-  return items.length ? { batch: ids(batch), serial: ids(serial) } : null;
-}
-
-export function planReconcile({ threads, autoState, liveTerminals, wipLimit = 2, repo = null, config }) {
-  const byId = new Map(threads.map((t) => [t.thread, t])), live = liveTerminals === null ? null : liveTerminals instanceof Map ? liveTerminals : new Set(liveTerminals ?? []);
-  const goals = movable({ threads, autoState, repo }), auto = goals.filter((g) => g.tier !== "L2");
-
-  for (const g of auto) {
-    const dead = live && g.attempts.find((a) => a.status === "running" && a.terminal && !live.has(a.terminal));
-    if (dead) return { action: "reap_dead_attempt", thread: g.thread, attempt: dead.id };
-    const round = g.attempts.filter((a) => !a.retired);
-    if (round.length && !aliveOf(g).length) return { action: "hold_exhausted", thread: g.thread };
-  }
-  for (const g of auto) {
-    const out = g.attempts.find((a) => a.status === "delivered");
-    if (out) return { action: "probe", thread: g.thread, attempt: out.id, proof: out.proof };
-  }
-  for (const g of auto) {
-    const won = provenOf(g);
-    if (!won) continue;
-    const t = byId.get(g.thread), approved = t?.approval?.head ?? null;
-    if ((t?.approval_asked || t?.approval) && approved !== won.proof.head) return { action: "stale_approval", thread: g.thread, attempt: won.id, proof: won.proof, reason: approvalReason(won.proof.head, approved) };
-    const split = orthogonalGoals(goals, g.repo);
-    return { action: "ship", thread: g.thread, attempt: won.id, proof: won.proof, ...(split.batch.length + split.serial.length > 1 ? { orthogonal_batch: split } : {}) };
-  }
-  for (const g of auto) {
-    const next = g.attempts.filter((a) => a.status === "candidate").sort((a, b) => a.seq - b.seq)[0];
-    if (next) return { action: "verify_proof", thread: g.thread, attempt: next.id };
-  }
-  const running = (r) => auto.filter((g) => g.repo === r && aliveOf(g).length).length;
-  for (const g of goals) {
-    const t = byId.get(g.thread);
-    const orphan = Object.entries(t.needs_retired ?? {}).find(([id, successor]) => !successor && !confirmed(byId.get(id), autoState.threads.get(id)))?.[0];
-    if (orphan && !g.attempts.some((a) => !a.retired)) return { action: "hold", thread: g.thread, reason: "needs retired thread " + orphan + " with no successor" };
-    if (g.parked || t.blocked_kind || t.shell || g.attempts.some((a) => !a.retired) || running(g.repo) >= wipLimit || !(t.needs ?? []).every((id) => confirmed(byId.get(id), autoState.threads.get(id)))) continue;
-    if (g.tier === "L2") return { action: "park_l2", thread: g.thread };
-    const stuck = g.tier === "L0" && (t.dead_ends?.length > 0 || has(g, "failed") || has(g, "rejected"));
-    if (live) return { action: "launch", thread: g.thread, models: resolvePortfolio(config, stuck ? "L1" : g.tier), ...(stuck ? { phase: "L0->L1" } : {}) };
-  }
-  const why = repo ? stopReason(repo, threads, autoState) : null;
-  return { action: "noop", ...(why ? { reason: why } : live ? {} : { reason: "the runtime did not list its terminals" }) };
-}
+export const closuresCommute = (a, b, repo) => repo === "loomr" && areClosuresDisjoint(a, b);
 
 export const confinement = (env, sandbox = detectSandbox(env)) => (env.LOOMR_NO_SANDBOX === "1" ? "off" : sandbox);
 
@@ -222,7 +92,7 @@ async function tickOnce({ file = DEFAULT_FILE, repo = null, repoDir = null, dryR
   if (!repo) throw new Exit(2, dir + " names no repo");
   const config = readAutoSettings(env);
   const load = async () => { const events = await readEvents(file); return { events, threads: foldThreads(events), autoState: foldAutoState(events) }; };
-  const plan = async () => { const s = await load(); return { ...s, step: planReconcile({ ...s, liveTerminals: await liveOf(s.autoState, env, exec), wipLimit: config.wip, repo, config }) }; };
+  const plan = async () => { const s = await load(); return { ...s, step: planReconcile({ ...s, liveTerminals: await liveOf(s.autoState, env, exec), wipLimit: config.wip, repo, config, disjoint: closuresCommute }) }; };
   if (dryRun) return { ...(await plan()).step, dryRun: true };
 
   mkdirSync(dirname(file), { recursive: true });
@@ -644,20 +514,18 @@ async function retireWinner(c) {
   } catch { return null; }
 }
 
-const openGoals = (threads, autoState) => { const byId = new Map(threads.map((t) => [t.thread, t])); return [...autoState.threads.values()].filter((g) => { const t = byId.get(g.thread); return !t.retired && !confirmed(t, g); }); };
 export async function autoStatus({ file = DEFAULT_FILE, repo = null, env = process.env, exec = spawnExec } = {}) {
   const config = readAutoSettings(env), events = await readEvents(file), threads = foldThreads(events), autoState = foldAutoState(events), liveTerminals = await liveOf(autoState, env, exec);
   const byId = new Map(threads.map((t) => [t.thread, t])), open = new Set(openGoals(threads, autoState)), goals = [...autoState.threads.values()].filter((g) => !byId.get(g.thread).retired);
   const met = (id) => confirmed(byId.get(id), autoState.threads.get(id));
-  const stateOf = (g) => { const t = byId.get(g.thread), alive = aliveOf(g); return !open.has(g) ? "verified" : g.held ? "held" : t.blocked_kind && unstartedL2(g) ? "parked" : t.blocked_kind ? "blocked" : ["delivered", "proven", "candidate", "running"].find((s) => alive.some((a) => a.status === s)) ?? (g.parked ? "parked" : t.needs.every(met) ? "ready" : "waiting"); };
   const repos = repo ? [repo] : [...new Set([...goals.map((g) => g.repo), ...[...autoState.repos].filter(([, r]) => r.paused || r.consecFailures).map(([r]) => r)])].sort();
   return Promise.all(repos.map(async (r) => {
     const own = goals.filter((g) => g.repo === r), dir = own.some((g) => open.has(g)) ? await findCheckout({ repo: r, threads, autoState, env, exec }) : null, contract = dir ? await loadContract(dir, { ref: BASE, exec }) : null, state = autoState.repos.get(r) ?? { paused: null, consecFailures: 0 };
     return {
       repo: r, stopped: stopReason(r, threads, autoState), ...state, contract, usage: sumUsage(own.flatMap((g) => g.attempts.map((a) => a.usage))), wip: own.filter((g) => open.has(g) && g.tier !== "L2" && !g.held && aliveOf(g).length).length, limit: config.wip,
-      next: planReconcile({ threads, autoState, liveTerminals, wipLimit: config.wip, repo: r, config }),
-      orthogonal_batch: orthogonalGoals(movable({ threads, autoState, repo: r }), r),
-      goals: own.map((g) => ({ thread: g.thread, title: g.title, tier: g.tier, owns: g.owns, energy: energyOf(byId.get(g.thread), g, contract?.contract), state: stateOf(g), held: g.held, needs_open: byId.get(g.thread).needs.filter((id) => !met(id)), usage: sumUsage(g.attempts.map((a) => a.usage)), attempts: g.attempts.map(({ seq, checkpoint, ...a }) => a) })),
+      next: planReconcile({ threads, autoState, liveTerminals, wipLimit: config.wip, repo: r, config, disjoint: closuresCommute }),
+      orthogonal_batch: orthogonalGoals(movable({ threads, autoState, repo: r }), r, closuresCommute),
+      goals: own.map((g) => ({ thread: g.thread, title: g.title, tier: g.tier, owns: g.owns, energy: energyOf(byId.get(g.thread), g, contract?.contract), state: goalState(g, byId.get(g.thread), open.has(g), met), held: g.held, needs_open: byId.get(g.thread).needs.filter((id) => !met(id)), usage: sumUsage(g.attempts.map((a) => a.usage)), attempts: g.attempts.map(({ seq, checkpoint, ...a }) => a) })),
     };
   }));
 }

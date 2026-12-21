@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { SPEC, validate, exportMcp, exportOpenApi, exportPreconditions, contractSnapshot, relayBody, parseRelay } from "../core/bot-contract.js";
 import { makeEngine, botHandler, revOf, scrub } from "../cli/bot.js";
-import { foldThreads, readEvents } from "../cli/ledger.js";
+import { readEvents } from "../cli/ledger.js";
+import { foldThreads } from "../core/ledger.js";
 import { sandbox, GROK, CARD, TOKEN, sha256 } from "./bot-fixture.js";
 
 const LOCK = JSON.parse(readFileSync(join(import.meta.dir, "../core/bot-contract.lock.json"), "utf8"));

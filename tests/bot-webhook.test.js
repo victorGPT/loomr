@@ -7,7 +7,8 @@ import { makeEngine, webhookPlan, webhookBotTick, webhookTick, webhookPath, webh
 import { serve } from "../cli/serve.js";
 import { run } from "../cli/feed.js";
 import { readBots } from "../cli/config.js";
-import { makeEvent, appendEvent, foldThreads, readEvents } from "../cli/ledger.js";
+import { makeEvent, appendEvent, readEvents } from "../cli/ledger.js";
+import { foldThreads } from "../core/ledger.js";
 import { setRole } from "../cli/guard.js";
 import { reworkRoundsOf } from "../core/ratchet.js";
 import { sandbox, GROK, CARD, TOKEN } from "./bot-fixture.js";

@@ -4,7 +4,8 @@ import { constants as osConstants, tmpdir } from "node:os";
 import { join } from "node:path";
 import { executeReply } from "./commands.js";
 import { loadContract } from "./contract.js";
-import { Exit, foldThreads, readEvents, usage } from "./ledger.js";
+import { Exit, readEvents, usage } from "./ledger.js";
+import { foldThreads } from "../core/ledger.js";
 
 const HARNESS = "scripts/harness.sh";
 const HEAD_BYTES = 300, TAIL_BYTES = 1200;

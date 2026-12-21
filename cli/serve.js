@@ -1,7 +1,8 @@
 import { basename, dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { realpathSync, statSync, watch } from "node:fs";
-import { readEvents, feedStamp, foldThreads, withStatus, sortThreads, liveCandidates, fullBody, relTime, staleApproval, DEFAULT_FILE, Exit } from "./ledger.js";
+import { readEvents, feedStamp, sortThreads, liveCandidates, fullBody, relTime, staleApproval, DEFAULT_FILE, Exit } from "./ledger.js";
+import { foldThreads, withStatus } from "../core/ledger.js";
 import { liveTerminals, executeBrief, executeReply, humanCaller, noticeOutboxPosts } from "./commands.js";
 import { configPath, discoverModels, readBots, readWebConfig, readWorkspaceRoot, saveWebConfig } from "./config.js";
 import { BotError, botHandler, workspaceVerdict, workspaceRevOf, workspacesOf, webhookTick, WEBHOOK_TICK_MS } from "./bot.js";

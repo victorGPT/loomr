@@ -2,7 +2,8 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { readFileSync, statSync } from "node:fs";
 import { spawnExec } from "./runtime.js";
 import { customNames, guardedTerminals, terminalMarkers } from "./registry.js";
-import { readEvents, foldThreads, repoOfCwd, DEFAULT_FILE } from "./ledger.js";
+import { readEvents, repoOfCwd, DEFAULT_FILE } from "./ledger.js";
+import { foldThreads } from "../core/ledger.js";
 import { REPO_RE } from "./chat.js";
 
 export const SHELLS = new Set(["zsh", "bash", "fish", "sh", "shell", "nu", "pwsh", "tmux"]);

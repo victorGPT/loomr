@@ -2,7 +2,9 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, writeF
 import { dirname, extname, join, resolve } from "node:path";
 import { keyPath, readKeyed, writeKeyed } from "./store.js";
 import { bare, isOrchestrator, markerOf, nameTerminal, readMarker, validSession, writeMarker } from "./registry.js";
-import { readEvents, foldThreads, repoOfCwd } from "./ledger.js";
+import { readEvents, repoOfCwd } from "./ledger.js";
+import { foldThreads } from "../core/ledger.js";
+import { energyOf, foldAutoState, stopReason } from "../core/reconciler.js";
 import { decisionOf } from "./config.js";
 
 export const HOOK_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash";
@@ -235,7 +237,6 @@ async function leadOf({ ids, cwd }, feedFile, env, known) {
 }
 
 async function pipelineOf(feedFile, repo) {
-  const { foldAutoState, energyOf, stopReason } = await import("./reconciler.js");
   const events = await readEvents(feedFile), threads = foldThreads(events), state = foldAutoState(events), byId = new Map(threads.map((t) => [t.thread, t]));
   const energy = (id) => energyOf(byId.get(id), state.threads.get(id)), goals = [...state.threads.values()].filter((g) => g.repo === repo && !byId.get(g.thread).retired);
   if (!goals.length) return null;

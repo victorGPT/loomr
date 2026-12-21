@@ -2,9 +2,10 @@ import { test, expect } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readEvents, fullBody, foldThreads } from "../cli/ledger.js";
+import { readEvents, fullBody } from "../cli/ledger.js";
+import { foldThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
-import { foldAutoState, planReconcile } from "../cli/reconciler.js";
+import { foldAutoState, planReconcile } from "../core/reconciler.js";
 
 function rig() {
   const dir = mkdtempSync(join(tmpdir(), "apply-")), file = join(dir, "state/feed-v2.jsonl"), env = { HOME: dir, FEED_FILE: file, FEED_AUTHOR: "lead", FEED_TERMINAL: "t1", FEED_LIVE: "" };

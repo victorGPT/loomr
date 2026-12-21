@@ -10,7 +10,7 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 - No event closes a thread. Status is derived from the events, the live terminals in `hc` or `rex`, and the repo's verify results.
 - Retirement is an event: `withdraw` or `supersede`. It is final. Post a new thread instead of reviving an old one.
 - `evidence.head` is a content address. It is the git commit for code and the SHA-256 of the file for anything else. A thread is verified only when a passing `verify` in its repo names that head.
-- Autonomous delivery is ledger facts too. On an `intent`: `tier` (L0, L1 or L2; only a thread that has one is ever touched) and `owns` (the paths its branch may change). A `proof` event binds the kernel's verdict to one branch head. `auto_hold` parks a goal until `auto_resume`. `cli/reconciler.js` keeps no state of its own: each tick folds the log and takes one step.
+- Autonomous delivery is ledger facts too. On an `intent`: `tier` (L0, L1 or L2; only a thread that has one is ever touched) and `owns` (the paths its branch may change). A `proof` event binds the kernel's verdict to one branch head. `auto_hold` parks a goal until `auto_resume`. `cli/reconciler.js` keeps no state of its own: each tick folds the log with `core/reconciler.js` and takes the one step it plans.
 - An approval is versioned. A `blocked` event may pin `blocked_head` (an awaiting_approval one pins the evidence head by default), and the human reply that clears an awaiting_approval names it in `approval_of` and `approved_head`. A newer question voids the approval. An answer pinned with `--for-event` / `--for-head` (the web page always pins) is refused once the thread asks something else, and the reconciler does not ship a proof whose head differs from the approved one: it asks again and holds the goal.
 - A reader ignores a key it does not know, so old logs keep working. Never give an old key a new meaning. For that reason the Lead's stored `role` stays `orchestrator`.
 - `FEED_FILE` points every command at another log. Use a copy of the log for trial writes, never the real one.
@@ -43,7 +43,7 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 
 | Path | Holds |
 | --- | --- |
-| `cli/ledger.js` | The ledger leaf: event schema, log I/O (`flock`, idempotency, blobs), thread fold and status rules. Imports no other `cli/` module |
+| `cli/ledger.js` | The ledger leaf: event schema and checks, log I/O (`flock`, idempotency, blobs) and the read cache. Imports no other `cli/` module |
 | `cli/main.js` | The entry, and the one module that loads both the router and the server: `serve` starts `cli/serve.js`, every other command goes to `cli/feed.js`. Nothing imports it |
 | `cli/commands.js` | The domain operations the CLI and the server share, with no argv: `executeReply`, `executeBrief`, `liveTerminals`. Imports neither adapter |
 | `cli/feed.js` | CLI adapter: argv, routing and the `ls` and `show` views; `reply` and `brief` parse their flags and call `cli/commands.js`. Only `cli/main.js` imports it (`tests/layers.test.js`) |
@@ -56,7 +56,7 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 | `cli/serve.js`, `cli/chat.js`, `cli/notify-queue.js` | `loomr serve` HTTP API and SSE (an HTTP adapter over `cli/commands.js`, never over `cli/feed.js`), the web Chat process, queued Lead notices |
 | `core/bot-contract.js`, `core/bot-contract.lock.json`, `cli/bot.js` | The external bot contract: one SPEC yields five verbs, eleven error codes and the MCP and OpenAPI exports, the lock pins its hash, and `cli/bot.js` serves it at `/v1` |
 | `core/bot-spike.js`, `cli/bot.js` (webhook) | A bot's outbound webhook: `serve` pushes the diff of its attention set and the Lead's `--to-bot` messages, signed with a secret kept in a 0600 file |
-| `core/` | The pure kernel: `view.js` (thread, card and panel rules), `herd.js` (the Herdr sidebar and chat rules), `agylog.js`, `outline.js` (outline tree, history), `slash.js`, `search.js`, `manifold.js`, `contract.js`, `policy.js`, `ratchet.js`, `bot-contract.js`, `telemetry.js`, `checkpoint.js`. No I/O, no clock |
+| `core/` | The pure kernel: `ledger.js` (the thread fold and status rules), `reconciler.js` (the autonomous goal fold, energy and the one-step planner), `view.js` (thread, card and panel rules), `herd.js` (the Herdr sidebar and chat rules), `agylog.js`, `outline.js` (outline tree, history), `slash.js`, `search.js`, `manifold.js`, `contract.js`, `policy.js`, `ratchet.js`, `bot-contract.js`, `telemetry.js`, `checkpoint.js`. No I/O, no clock |
 | `cli/contract.js`, `core/contract.js`, `.loomr/contract.json` | The per-repo contract is the SSOT for critical paths and the check, deliver and probe commands, read from `main`; `loomr init` writes it. `core/contract.js` holds CRITICAL and the pure parse |
 | `cli/apply.js` | `loomr apply`: an approved multi-step plan posted as autonomous goals, all or none |
 | `cli/prompts.js` | The web page's named prompts, one library beside the log |
@@ -64,7 +64,7 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 | `cli/policy.js`, `core/policy.js`, `cli/decide.js` | Ship tier (docs, standard, critical) from the changed paths; the optional decision model |
 | `cli/kernel.js` | Autonomous merge verdict, the minimal TCB: critical paths, OWNS, weakened tests, optional decision-model brake. Reads only git and the declared scope |
 | `cli/cache.js` | Content-addressed receipts of passed actions and the closures they read: the harness skips a browser smoke that already passed, the reconciler batches changes that commute |
-| `cli/reconciler.js` | `loomr auto` and the `serve` auto loop: fold the log, plan, take one step per tick; a branch behind `main` is judged on its `git merge-tree` merge with `main` |
+| `cli/reconciler.js` | `loomr auto` and the `serve` auto loop, the effects shell over `core/reconciler.js`: launch, judge, integrate, ship, one step per tick; a branch behind `main` is judged on its `git merge-tree` merge with `main` |
 | `cli/telemetry.js`, `core/telemetry.js` | An attempt's token, cache and wall-clock usage, read fail-open from the Claude Code, Codex or Pi session log of its clone; stored as `usage` on its `proof` or `attempt_fail`, summed by `loomr auto status` |
 | `core/checkpoint.js` | The `<prior-attempt-checkpoint>` (at most 1.5 KB) a failed attempt leaves on its `attempt_fail`: gate, reason, diff stat, touched files, dead ends, output tail; the next round's prompt carries it |
 | `core/version.js`, `cli/update.js` | The version, sourced only from `package.json`: the pure semver compare, and the cached GitHub release check behind `loomr --version`, `loomr update` and the web badge |

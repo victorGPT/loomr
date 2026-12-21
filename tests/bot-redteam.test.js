@@ -4,7 +4,8 @@ import { makeEngine, botHandler, revOf, MCP_PROTOCOL, SUPPORTED_MCP_VERSIONS } f
 import { handler } from "../cli/serve.js";
 import { run } from "../cli/feed.js";
 import { setRole } from "../cli/guard.js";
-import { readEvents, foldThreads, withStatus, makeEvent, appendEvent } from "../cli/ledger.js";
+import { readEvents, makeEvent, appendEvent } from "../cli/ledger.js";
+import { foldThreads, withStatus } from "../core/ledger.js";
 import { sandbox, GROK, CARD, TOKEN, sha256 } from "./bot-fixture.js";
 
 const fold = async (file) => new Map(foldThreads(await readEvents(file)).map((t) => [t.thread, t]));

@@ -5,7 +5,9 @@ import { armWatchdog, liveSnapshot, serveAlive } from "./notify-queue.js";
 import { isOrchestrator } from "./registry.js";
 import { clip, oneLine, isLive, viewedThreads } from "../core/view.js";
 import { formatRatchet, ratchetNotice, REWORK_LIMIT, RETHINK_MIN } from "../core/ratchet.js";
-import { fail, usage, LEAD_ROLE, shownRole, AUTO_TIERS, RETIRE_KINDS, DEFAULT_FILE, Exit, newEventId, readEvents, sha256, preview, fullBody, cachedBody, shortHead, sameHead, expansions, foldThreads, threadStatus, withStatus, parseDuration, pruneCandidates, sortThreads, FILTERS, selectThreads, relTime, fmtElapsed } from "./ledger.js";
+import { fail, usage, LEAD_ROLE, shownRole, AUTO_TIERS, DEFAULT_FILE, Exit, newEventId, readEvents, sha256, preview, fullBody, cachedBody, parseDuration, pruneCandidates, sortThreads, FILTERS, selectThreads, relTime, fmtElapsed } from "./ledger.js";
+import { RETIRE_KINDS, shortHead, sameHead, expansions, foldThreads, threadStatus, withStatus } from "../core/ledger.js";
+import { BREAKER, confirmed, foldAutoState } from "../core/reconciler.js";
 import { decisionOf } from "./config.js";
 import { callerOf, appendAs, liveTerminals, loadLive, executeBrief, executeReply, noticeToLead, headOf, pickRole, reworkGate } from "./commands.js";
 
@@ -613,16 +615,16 @@ export async function run(argv, deps = {}) {
     if (onThread) {
       if (sub === "hold" && !reason) usage("auto hold needs --reason");
       return write((events) => {
-        const t = threadIn(events, id), goal = auto.foldAutoState(events).threads.get(t.thread) ?? usage(t.thread + " is not an autonomous goal: it was posted without --auto or --tier");
-        if (t.retired || auto.confirmed(t, goal)) throw new Exit(1, t.thread + " is finished: " + t.status);
+        const t = threadIn(events, id), goal = foldAutoState(events).threads.get(t.thread) ?? usage(t.thread + " is not an autonomous goal: it was posted without --auto or --tier");
+        if (t.retired || confirmed(t, goal)) throw new Exit(1, t.thread + " is finished: " + t.status);
         if (Boolean(goal.held) === (sub === "hold")) throw new Exit(1, t.thread + (goal.held ? " is already held: " + oneLine(goal.held.reason) : " is not held"));
         return { kind: "auto_" + sub, role, thread: t.thread, repo: t.repo, body: reason };
       });
     }
     if (!v.repo) usage("auto " + sub + " needs --repo");
     return write((events) => {
-      const r = auto.foldAutoState(events).repos.get(v.repo);
-      if (sub === "pause" ? r?.paused : !r?.paused && !(r?.consecFailures >= auto.BREAKER)) throw new Exit(1, v.repo + (sub === "pause" ? " is already paused" : " is not paused"));
+      const r = foldAutoState(events).repos.get(v.repo);
+      if (sub === "pause" ? r?.paused : !r?.paused && !(r?.consecFailures >= BREAKER)) throw new Exit(1, v.repo + (sub === "pause" ? " is already paused" : " is not paused"));
       return { kind: "auto_" + sub, role, thread: null, repo: v.repo, body: reason };
     });
   }

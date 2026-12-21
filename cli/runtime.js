@@ -1,4 +1,5 @@
 import { firstLine } from "../core/view.js";
+import { terminalRuntime } from "../core/ledger.js";
 
 export const REX_APP = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex";
 
@@ -27,7 +28,7 @@ export const RUNTIMES = {
 
 export function runtimeOf(terminal, choice = "auto") {
   if (choice !== "auto" && !RUNTIMES[choice]) throw new Error("runtime must be auto|" + Object.keys(RUNTIMES).join("|"));
-  return choice === "auto" ? (terminal.startsWith("block:") ? "rex" : "hc") : choice;
+  return choice === "auto" ? terminalRuntime(terminal) : choice;
 }
 
 export const SEND_NOTE = {

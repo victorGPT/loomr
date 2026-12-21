@@ -1,7 +1,8 @@
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { homedir } from "node:os";
 import { lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
-import { appendEvents, foldThreads, makeEvent, readEvents } from "./ledger.js";
+import { appendEvents, makeEvent, readEvents } from "./ledger.js";
+import { foldThreads } from "../core/ledger.js";
 import { humanCaller } from "./commands.js";
 import { makeRuntime } from "./runtime.js";
 import { terminalMarkers } from "./registry.js";
@@ -11,7 +12,8 @@ import { initContract } from "./contract.js";
 import { readAllKeyed, writeKeyed } from "./store.js";
 import { REPO_RE } from "./chat.js";
 import { isDir } from "./skills.js";
-import { confirmed, foldAutoState, selfArgv } from "./reconciler.js";
+import { selfArgv } from "./reconciler.js";
+import { confirmed, foldAutoState } from "../core/reconciler.js";
 import { knownRepos, isValidWorkspaceSlug, WORKSPACE_SLUG_RE } from "../core/workspace.js";
 
 export const PAUSE_REASON = "the human closed this workspace from the web";

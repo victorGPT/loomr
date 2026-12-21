@@ -1,7 +1,8 @@
 import { openSync, closeSync, readSync, writeSync, ftruncateSync, readFileSync, statSync, mkdirSync, existsSync, writeFileSync, renameSync } from "node:fs";
-import { pinArtifacts, clip, oneLine, isLive, isReady, isStale, isObj } from "../core/view.js";
+import { isLive, isReady, isStale, isObj } from "../core/view.js";
 import { CHECKPOINT_BYTES, utf8Bytes } from "../core/checkpoint.js";
 import { TOKEN_KEYS } from "../core/telemetry.js";
+import { extendEvents, sameHead, shortHead } from "../core/ledger.js";
 
 export const ROLES = ["orchestrator", "worker", "human", "system", "bot"], LEAD_ROLE = "orchestrator";
 export const storedRole = (r) => (r === "lead" ? LEAD_ROLE : r);
@@ -9,7 +10,6 @@ export const shownRole = (r) => (r === LEAD_ROLE ? "lead" : r);
 export const KINDS = ["intent", "dispatch", "progress", "evidence", "decision", "blocked", "reply", "verify", "withdraw", "supersede", "reparent",
   "attempt_fail", "attempt_bounce", "attempt_cancel", "proof", "auto_hold", "auto_resume", "auto_pause", "auto_unpause", "auto_delivered", "auto_ship_fail", "auto_ship_ok",
   "workspace_hold", "workspace_ready"];
-export const RETIRE_KINDS = ["withdraw", "supersede"];
 export const BLOCKED_KINDS = ["needs_input", "awaiting_approval"];
 export const FIELDS = ["id", "ts", "thread", "parent_thread", "needs", "repo", "author", "role", "terminal", "kind", "blocked_kind", "idempotency_key", "title", "body", "body_ref", "evidence", "assignee", "successor", "options"];
 export const OPTIONAL_FIELDS = ["dead_ends", "tier", "owns", "attempt", "branch", "gate", "proof", "blocked_head", "approval_of", "approved_head", "rethink", "workspace", "to_bot", "usage", "checkpoint"], AUTO_TIERS = ["L0", "L1", "L2"];
@@ -17,14 +17,11 @@ export const INLINE_BYTES = 1024, IDLE_MS = 3600e3;
 export const DEFAULT_FILE = process.env.HOME + "/loomr/.state/feed-v2.jsonl";
 
 const BOT_KINDS = new Set(["reply", "decision", "intent"]), BOT_AUTHOR = /^bot:[a-z0-9][a-z0-9_-]{0,31}$/;
-const ROLE_SET = new Set(ROLES), KIND_SET = new Set(KINDS), RETIRE_SET = new Set(RETIRE_KINDS), BLOCKED_SET = new Set(BLOCKED_KINDS);
-const UNBLOCK_SET = new Set(["reply", "decision", "dispatch", "withdraw", "supersede"]);
-const REFUSAL = /^(?:no|nope|nah|not|never|deny|denied|declined?|reject(?:ed)?|refused?|cancel(?:l?ed)?|abort(?:ed)?|stop|hold|wait|later|don'?t|do\s+not)\b/i;
-export const refusesApproval = (body) => REFUSAL.test(String(body ?? "").replace(/^[\s"'`*_>(\[-]+/, ""));
+const ROLE_SET = new Set(ROLES), KIND_SET = new Set(KINDS), BLOCKED_SET = new Set(BLOCKED_KINDS);
 const FIELD_SET = new Set([...FIELDS, ...OPTIONAL_FIELDS]);
 const REPO_KINDS = new Set(["auto_pause", "auto_unpause"]), SYSTEM_KINDS = new Set(["attempt_fail", "attempt_bounce", "attempt_cancel", "proof", "auto_delivered", "auto_ship_fail", "auto_ship_ok", "workspace_hold", "workspace_ready"]);
 const ISO_FAST = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,6})?Z$/;
-const SHA64 = /^[0-9a-f]{64}$/, LINK = /https?:\/\/[^\s"'<>()[\]{}\uff0c\u3002\u3001\uff1b\uff01\uff1f]+/i;
+const SHA64 = /^[0-9a-f]{64}$/;
 const dirname = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
 
 export class Exit extends Error { constructor(code, message, usage = false) { super(message); this.exit = code; this.usage = usage; } }
@@ -160,7 +157,7 @@ function parseInto(text, seenIds, seenKeys, out) {
 }
 export function parseEvents(text) { const out = []; parseInto(text ?? "", new Set(), new Set(), out); return out; }
 
-const FEED_CACHE = new Map(), DELTA_PARENT = new WeakMap(), FOLD_CACHE = new WeakMap(), SNAP_META = new WeakMap(), EMPTY_SET = new Set();
+const FEED_CACHE = new Map();
 export function feedStamp(path) {
   try { const st = statSync(path, { bigint: true }); return `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`; }
   catch (err) { if (err.code === "ENOENT") return "0"; throw err; }
@@ -179,8 +176,7 @@ function readCachedSync(path) {
     if (got === want && buf.subarray(0, tLen).equals(c.tail)) {
       const added = [];
       parseInto(buf.subarray(tLen).toString("utf8"), c.seenIds, c.seenKeys, added);
-      const events = added.length ? c.events.concat(added) : c.events;
-      if (added.length) DELTA_PARENT.set(events, { prev: c.events, from: c.events.length });
+      const events = added.length ? extendEvents(c.events, added) : c.events;
       c.size = st.size; c.mtimeNs = st.mtimeNs; c.ctimeNs = st.ctimeNs; c.events = events;
       c.tail = Buffer.from(buf.subarray(Math.max(0, buf.length - 64))); c.endsWithNl = !c.tail.length || c.tail[c.tail.length - 1] === 10;
       return c;
@@ -276,202 +272,6 @@ export async function appendEvent(path, idempotencyKey, build, { scope = null, s
   return same && !same(existing) ? { event: existing, duplicate: false, conflict: true } : { event: existing, duplicate: true };
 }
 
-export const shortHead = (h) => (h ?? "").slice(0, 7);
-export const sameHead = (a, b) => Boolean(a && b) && (a.startsWith(b) || b.startsWith(a)) && Math.min(a.length, b.length) >= 7;
-export function expansions(short, known) {
-  const longer = [...new Set(known)].filter((h) => h && h.length > short.length && h.startsWith(short)).sort((a, b) => b.length - a.length);
-  return longer.filter((h, i) => !longer.slice(0, i).some((x) => x.startsWith(h)));
-}
-
-export function artifactOf(e) {
-  const ev = e.evidence;
-  if (!ev || !e.thread) return null;
-  let url = ev.url;
-  if (url === undefined) {
-    const hit = (ev.summary?.includes("http") && ev.summary.match(LINK)) || (ev.cmd?.includes("http") && ev.cmd.match(LINK));
-    url = hit?.[0]?.replace(/[.,;:!?]+$/, "");
-  }
-  return url ? { url, label: clip(oneLine(ev.summary).replace(url, "") || e.body, 80), thread: e.thread, ts: e.ts, explicit: "url" in ev } : null;
-}
-
-export const terminalRuntime = (id) => (id.startsWith("block:") ? "rex" : "hc");
-
-const blankThread = (thread, e) => ({
-  thread, status: "OPEN", repo: e.repo, title: null, parent_thread: null, needs: [], needs_open: [], children: [], tier: null,
-  author: e.author, created: e.ts, updated: e.ts, events: 0, terminal: null, runtime: null, worker: null, worktree: null, dispatcher_terminal: null,
-  blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_at: null, blocked_event_id: null, blocked_head: null, approval: null, approval_asked: false, dispatched_at: null, delivered_at: null, terminal_status: null, evidence_head: null, verified: false, verify: null, retired: null, needs_retired: {}, artifacts: [], dead_ends: [], owns: null, changed_files: [],
-});
-
-const closesQuestion = (t, e) => t.blocked_kind !== "awaiting_approval" || RETIRE_SET.has(e.kind) || ((e.kind === "reply" || e.kind === "decision") && e.role === "human");
-const approves = (t, e) => e.kind === "reply" && e.role === "human" && t.blocked_kind === "awaiting_approval" && Boolean(t.blocked_event_id) && e.approval_of === t.blocked_event_id
-  && (e.approved_head ?? null) === t.blocked_head && !refusesApproval(e.body);
-
-const shortKey = (thread, head) => (thread ?? "") + "\0" + head.slice(0, 7);
-
-function foldOne(state, e) {
-  if (e.kind === "verify") {
-    let b = state.verifies.get(e.repo);
-    if (!b) state.verifies.set(e.repo, (b = { list: [], byShort: new Map() }));
-    const v = { id: e.id, thread: e.thread, ts: e.ts, head: e.evidence.head, exit: e.evidence.exit, cmd: e.evidence.cmd };
-    state.seq.set(v, ++state.n);
-    b.list.push(v); if (v.head.length >= 7) b.byShort.set(shortKey(v.thread, v.head), v);
-    return;
-  }
-  if (!e.thread) return;
-  let t = state.threads.get(e.thread);
-  if (!t) state.threads.set(e.thread, (t = blankThread(e.thread, e)));
-  t.events++; if (e.ts > t.updated) t.updated = e.ts;
-  const k = e.kind;
-  if (k === "intent") { t.title = e.title; t.repo = e.repo; t.parent_thread = e.parent_thread; t.needs = e.needs; t.tier = e.tier ?? null; t.owns = e.owns ?? null; t.author = e.author; t.created = e.ts; }
-  else if (k === "dispatch") { const a = e.assignee; t.worker = a.worker; t.terminal = a.terminal; t.dispatched_at = e.ts; t.runtime = a.terminal ? a.runtime ?? terminalRuntime(a.terminal) : null; if (a.worktree !== undefined) t.worktree = a.worktree; if (e.terminal != null) t.dispatcher_terminal = e.terminal; if (e.attempt) state.seats.set(e.thread + "\0" + e.attempt, { worker: t.worker, terminal: t.terminal, runtime: t.runtime, worktree: a.worktree ?? null }); }
-  else if (k === "proof") { Object.assign(t, state.seats.get(e.thread + "\0" + e.attempt)); if (Array.isArray(e.proof.changedFiles)) t.changed_files = [...new Set([...t.changed_files, ...e.proof.changedFiles])]; }
-  else if (k === "reparent") t.parent_thread = e.parent_thread;
-  else if (RETIRE_SET.has(k)) t.retired = { event: e.id, ts: e.ts, successor: e.successor };
-  if (e.role !== "system") {
-    if (k === "blocked") {
-      Object.assign(t, { blocked_kind: e.blocked_kind, blocked_reason: e.body, blocked_options: e.options, blocked_at: e.ts, blocked_event_id: e.id, blocked_head: e.blocked_head ?? null, approval: null });
-      if (e.blocked_kind === "awaiting_approval") t.approval_asked = true;
-      state.seq.set(t, ++state.n);
-    } else if (UNBLOCK_SET.has(k) && closesQuestion(t, e)) {
-      if (approves(t, e)) t.approval = { event_id: t.blocked_event_id, head: t.blocked_head, reply_id: e.id, ts: e.ts, author: e.author };
-      unblock(t);
-    }
-    if (k === "evidence" && e.role === "worker") t.delivered_at = e.ts;
-    else if (k === "dispatch" || (k === "reply" && e.role === "human")) t.delivered_at = null;
-  }
-  for (const text of e.dead_ends ?? []) if (!t.dead_ends.some((d) => d.text === text)) t.dead_ends = [...t.dead_ends, { id: e.id, ts: e.ts, author: e.author, text }];
-  if (e.evidence) {
-    if (e.evidence.head && e.repo === t.repo) { t.evidence_head = e.evidence.head; state.evidenceSeq.set(e.thread, ++state.n); }
-    const pin = artifactOf(e); if (pin) t.artifacts = pinArtifacts([pin, ...t.artifacts]);
-  }
-}
-
-const unblock = (t) => Object.assign(t, { blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_event_id: null, blocked_head: null });
-
-function finalizeFold(state) {
-  const byId = new Map(), baseSnaps = [], indexById = new Map();
-  for (const raw of state.threads.values()) {
-    const t = { ...raw, children: [], needs_open: [], needs_retired: {}, verify: null, verified: false, shell: false };
-    byId.set(t.thread, t); indexById.set(t.thread, baseSnaps.length); baseSnaps.push(t);
-  }
-  const known = new Map(), knownOf = (repo) => {
-    if (!known.has(repo)) known.set(repo, [...baseSnaps.filter((x) => x.repo === repo).map((x) => x.evidence_head), ...(state.verifies.get(repo)?.list ?? []).map((v) => v.head)].filter(Boolean));
-    return known.get(repo);
-  };
-  const names = (a, b, repo) => a === b || (sameHead(a, b) && expansions(a.length < b.length ? a : b, knownOf(repo)).length === 1);
-  for (const t of baseSnaps) {
-    const own = state.verifies.get(t.repo);
-    if (own) {
-      const mine = (v) => !v.thread || v.thread === t.thread;
-      let hit = null;
-      if (t.evidence_head && t.evidence_head.length >= 7) {
-        const a = own.byShort.get(shortKey(t.thread, t.evidence_head)), b = own.byShort.get(shortKey(null, t.evidence_head));
-        const fast = a && (!b || state.seq.get(a) > state.seq.get(b)) ? a : b;
-        hit = fast && fast.head === t.evidence_head ? fast : own.list.findLast((v) => mine(v) && names(v.head, t.evidence_head, t.repo));
-      }
-      t.verify = hit || own.list[own.list.length - 1] || null;
-      t.verified = Boolean(hit && hit.exit === 0 && state.seq.get(hit) > (state.evidenceSeq.get(t.thread) ?? 0));
-      if (t.verified && t.blocked_kind && t.blocked_kind !== "awaiting_approval" && state.seq.get(t.verify) > state.seq.get(state.threads.get(t.thread))) unblock(t);
-    }
-    if (t.parent_thread) byId.get(t.parent_thread)?.children.push(t.thread);
-  }
-  for (const t of baseSnaps) {
-    let hasKid = false;
-    for (const id of t.children) if (!byId.get(id)?.retired) { hasKid = true; break; }
-    t.shell = hasKid;
-  }
-  const seen = new Set();
-  const rolled = (t) => {
-    if (t.verified || seen.has(t.thread)) return t.verified;
-    seen.add(t.thread);
-    if (!t.retired && !t.blocked_kind && !t.worker && !t.evidence_head && t.shell) {
-      let allOk = true;
-      for (const id of t.children) { const c = byId.get(id); if (c && !c.retired && !rolled(c)) { allOk = false; break; } }
-      t.verified = allOk;
-    }
-    return t.verified;
-  };
-  for (const t of baseSnaps) rolled(t);
-  for (const t of baseSnaps) {
-    t.status = threadStatus(t, EMPTY_SET);
-    if (t.needs.length) {
-      const open = [], ret = {};
-      for (const k of t.needs) { const x = byId.get(k); if (!x?.verified) open.push(k); if (x?.retired) ret[k] = x.retired.successor; }
-      t.needs_open = open; t.needs_retired = ret;
-    }
-  }
-  return { baseSnaps, indexById };
-}
-
-const cloneSnaps = (base) => {
-  const n = base.length, out = new Array(n);
-  for (let i = 0; i < n; i++) out[i] = { ...base[i] };
-  SNAP_META.set(out, { stamped: false });
-  return out;
-};
-const isTrivialDelta = (state, e) => (e.kind === "progress" || e.kind === "reply" || e.kind === "decision") && !e.evidence && !e.dead_ends && state.threads.has(e.thread) && !state.threads.get(e.thread).blocked_kind;
-
-export function foldThreads(events) {
-  const cached = FOLD_CACHE.get(events);
-  if (cached && cached.len === events.length) return cloneSnaps(cached.baseSnaps);
-  const delta = DELTA_PARENT.get(events), prev = delta && FOLD_CACHE.get(delta.prev);
-  let state, baseSnaps, indexById;
-  if (prev && prev.state.applied === delta.from) {
-    state = prev.state;
-    let trivial = true;
-    for (let i = delta.from; i < events.length; i++) if (!isTrivialDelta(state, events[i])) { trivial = false; break; }
-    for (let i = delta.from; i < events.length; i++) foldOne(state, events[i]);
-    state.applied = events.length;
-    if (trivial) {
-      baseSnaps = prev.baseSnaps.slice(); indexById = prev.indexById;
-      for (let i = delta.from; i < events.length; i++) {
-        const idx = indexById.get(events[i].thread), raw = state.threads.get(events[i].thread);
-        baseSnaps[idx] = { ...baseSnaps[idx], events: raw.events, updated: raw.updated, delivered_at: raw.delivered_at };
-      }
-    } else ({ baseSnaps, indexById } = finalizeFold(state));
-  } else {
-    state = { verifies: new Map(), threads: new Map(), seats: new Map(), evidenceSeq: new Map(), applied: events.length, seq: new WeakMap(), n: 0 };
-    for (let i = 0; i < events.length; i++) foldOne(state, events[i]);
-    ({ baseSnaps, indexById } = finalizeFold(state));
-  }
-  FOLD_CACHE.set(events, { len: events.length, state, baseSnaps, indexById });
-  return cloneSnaps(baseSnaps);
-}
-
-export function threadStatus(t, live) {
-  if (t.retired) return t.retired.successor ? "SUPERSEDED:" + t.retired.successor : "WITHDRAWN";
-  if (t.blocked_kind) return "BLOCKED:" + t.blocked_kind;
-  if (t.terminal && live.has(t.terminal)) return "LIVE:" + t.terminal;
-  if (t.verified) return "VERIFIED:" + (t.evidence_head ? shortHead(t.verify.head) : "children");
-  return (t.evidence_head && t.verify) || t.terminal ? "STALE" : "OPEN";
-}
-
-export function withStatus(snapshots, live = []) {
-  const set = live instanceof Set || live instanceof Map ? live : live.length ? new Set(live) : EMPTY_SET;
-  const stamp = (t, s) => { t.status = threadStatus(t, s); t.terminal_status = s instanceof Map && t.terminal ? s.get(t.terminal) ?? null : null; };
-  const meta = SNAP_META.get(snapshots);
-  if (meta) {
-    if (set.size) {
-      for (const t of snapshots) stamp(t, set);
-      meta.stamped = true;
-    } else {
-      if (meta.stamped) for (const t of snapshots) stamp(t, EMPTY_SET);
-      meta.stamped = false;
-    }
-    return snapshots;
-  }
-  let byId = null;
-  for (const t of snapshots) {
-    stamp(t, set);
-    if (!t.needs.length) { t.needs_open = []; t.needs_retired = {}; continue; }
-    if (!byId) { byId = new Map(); for (const x of snapshots) byId.set(x.thread, x); }
-    const open = [], ret = {};
-    for (const k of t.needs) { const x = byId.get(k); if (!x?.verified) open.push(k); if (x?.retired) ret[k] = x.retired.successor; }
-    t.needs_open = open; t.needs_retired = ret;
-  }
-  return snapshots;
-}
-export const reduceThreads = (events, live = []) => withStatus(foldThreads(events), live);
 
 export const parseDuration = (s) => { const m = /^([1-9]\d*)([mhd])$/.exec(s ?? ""); return m ? Number(m[1]) * { m: 60e3, h: 3600e3, d: 86400e3 }[m[2]] : null; };
 export function pruneCandidates(snapshots, { repo = null, olderThan, now = Date.now() }) {

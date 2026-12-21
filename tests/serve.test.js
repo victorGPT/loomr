@@ -2,7 +2,8 @@ import { test, expect, afterAll, setSystemTime } from "bun:test";
 import { chmodSync, mkdtempSync, mkdirSync, existsSync, readFileSync, readdirSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { readEvents, reduceThreads, foldThreads } from "../cli/ledger.js";
+import { readEvents } from "../cli/ledger.js";
+import { reduceThreads, foldThreads } from "../core/ledger.js";
 import { run } from "../cli/main.js";
 import { serve, handler, hostOk, state, terminalsView, configHandoffText, DISMISS_TEXT } from "../cli/serve.js";
 import { setRole } from "../cli/guard.js";
@@ -12,7 +13,8 @@ import { mergeQuoteTextKeepTail } from "../core/herd.js";
 import { SNOOZE_KEY, snoozeStore } from "../web/src/snooze.js";
 import { chatMode, orchLabel, pickOrch, quietText, quietDetail, pendingOf, settled, prunePending, withPending, orchKey, orchNote, orchStale, composing, NO_ECHO, PENDING_TTL_MS } from "../web/src/orch.js";
 import { SEND_NOTE } from "../cli/runtime.js";
-import { AUTO_DEFAULTS, CODEX_FALLBACK, DECISION_PROVIDERS, EFFORT_LEVELS } from "../cli/config.js";
+import { CODEX_FALLBACK, DECISION_PROVIDERS, EFFORT_LEVELS } from "../cli/config.js";
+import { AUTO_DEFAULTS } from "../core/reconciler.js";
 import { API_FORMATS } from "../cli/decide.js";
 
 function fakeHc() {

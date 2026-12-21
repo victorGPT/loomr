@@ -1,4 +1,5 @@
-import { AUTO_TIERS, Exit, LEAD_ROLE, appendEvents, externalize, foldThreads, makeEvent, newEventId, readEvents } from "./ledger.js";
+import { AUTO_TIERS, Exit, LEAD_ROLE, appendEvents, externalize, makeEvent, newEventId, readEvents } from "./ledger.js";
+import { foldThreads } from "../core/ledger.js";
 import { oneLine } from "../core/view.js";
 import { parseOwns } from "./kernel.js";
 

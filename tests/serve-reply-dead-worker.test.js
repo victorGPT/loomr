@@ -2,7 +2,8 @@ import { test, expect, afterAll } from "bun:test";
 import { existsSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { readEvents, reduceThreads } from "../cli/ledger.js";
+import { readEvents } from "../cli/ledger.js";
+import { reduceThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 

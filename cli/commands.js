@@ -3,7 +3,8 @@ import { armWatchdog, classifyInterrupt, deliverToLead, enqueueNotification, hol
 import { terminalMarkers } from "./registry.js";
 import { clip } from "../core/view.js";
 import { evaluateRatchet, reworkRoundsOf, breakerRefusal, WINDOW_DAYS } from "../core/ratchet.js";
-import { fail, usage, LEAD_ROLE, storedRole, shownRole, IDLE_MS, Exit, makeEvent, readEvents, externalize, appendEvent, foldThreads, withStatus, liveCandidates, selectThreads, relTime, repoOfCwd, staleApproval, refusesApproval } from "./ledger.js";
+import { fail, usage, LEAD_ROLE, storedRole, shownRole, IDLE_MS, Exit, makeEvent, readEvents, externalize, appendEvent, liveCandidates, selectThreads, relTime, repoOfCwd, staleApproval } from "./ledger.js";
+import { foldThreads, withStatus, refusesApproval } from "../core/ledger.js";
 
 export const BRIEF_BYTES = 3072;
 export const BRIEF_HINT = "L1: loomr show <T> --since <cursor> · L2: loomr body <event_id>";

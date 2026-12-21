@@ -2,14 +2,18 @@ import { test, expect, describe } from "bun:test";
 import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { makeEvent, readEvents, foldThreads, tryLock } from "../cli/ledger.js";
+import { makeEvent, readEvents, tryLock } from "../cli/ledger.js";
+import { foldThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
 import { spawnExec } from "../cli/runtime.js";
 import { strays } from "./strays.js";
-import { AUTO_DEFAULTS, autoSettings } from "../cli/config.js";
+import { autoSettings } from "../cli/config.js";
+import { AUTO_DEFAULTS } from "../core/reconciler.js";
 import { parseContract } from "../core/contract.js";
 import { SANDBOX_EXEC, claudeSlug, detectSandbox, outboxRoot, readOutboxMeta, writeOutboxDraft } from "../cli/confine.js";
-import { foldAutoState, orthogonalBatch, planReconcile, resolvePortfolio, runReconcileTick, autoStatus, confirmed, energyOf, shipCommand, selfArgv, outputTail } from "../cli/reconciler.js";
+import { runReconcileTick, autoStatus, shipCommand, selfArgv, outputTail, closuresCommute } from "../cli/reconciler.js";
+import { areClosuresDisjoint } from "../cli/cache.js";
+import { foldAutoState, orthogonalBatch, planReconcile, resolvePortfolio, confirmed, energyOf } from "../core/reconciler.js";
 
 const HARNESS = '#!/usr/bin/env bash\necho "$*" >> "$(dirname "$0")/../../ship.log"\nif [ -f "$(dirname "$0")/../../RED" ]; then echo "RED ship · stage: test" >&2; echo "breach: bun test failed" >&2; exit 1; fi\ngit -C "$(dirname "$0")/.." -c user.name=t -c user.email=t@t merge -q --no-edit "$3"\n';
 const CONTRACT = { version: 1, critical: ["cli/guard.js", "install.sh", "scripts/harness.sh"], check: "test -d src", deliver: './scripts/harness.sh ship --merge "$LOOMR_BRANCH"', probe: null };
@@ -907,7 +911,7 @@ const intent = (thread, tier = "L0", o = {}) => ev({ kind: "intent", thread, tit
 const dispatch = (thread, attempt, terminal = thread + attempt) => ev({ kind: "dispatch", thread, attempt, branch: "wt/" + thread + attempt, assignee: { worker: "w", terminal, runtime: "hc" } });
 const evidence = (thread, o = {}) => ev({ kind: "evidence", role: "worker", thread, evidence: { cmd: "t", exit: 0, head: "abcdef1", summary: null }, ...o });
 const proof = (thread, attempt) => ev({ kind: "proof", role: "system", thread, attempt, proof: { branch: "wt/" + thread + attempt, head: "abcdef1" } });
-const plan = (events, o = {}) => planReconcile({ threads: foldThreads(events), autoState: foldAutoState(events), liveTerminals: events.flatMap((e) => e.assignee?.terminal ?? []), repo: "app", ...o });
+const plan = (events, o = {}) => planReconcile({ threads: foldThreads(events), autoState: foldAutoState(events), liveTerminals: events.flatMap((e) => e.assignee?.terminal ?? []), repo: "app", disjoint: closuresCommute, ...o });
 
 test("plan order: reap before ship before verify before launch", () => {
   const events = [intent("new"), intent("cand"), dispatch("cand", "a1"), evidence("cand"), intent("won"), dispatch("won", "a1"), evidence("won"), proof("won", "a1"), intent("run"), dispatch("run", "a1")];
@@ -984,7 +988,7 @@ test("a tick holds a goal whose need was withdrawn and tells the repo's live lea
 
 const item = (id, ...changedFiles) => ({ id, changedFiles }), PANEL = "core/view.js";
 test("orthogonalBatch: disjoint proofs batch, a shared closure forces serial, and the split keeps every item in order", () => {
-  const split = (items, closures) => { const r = orthogonalBatch(items, closures); return [r.batch, r.serial].map((l) => l.map((x) => x.id).join("")); };
+  const split = (items, closures) => { const r = orthogonalBatch(items, (a, b) => areClosuresDisjoint(a, b, closures)); return [r.batch, r.serial].map((l) => l.map((x) => x.id).join("")); };
   const web = item("w", "web/index.html"), mods = item("m", "mods/loomr/main.js"), cli = item("c", "scripts/bench.js", "tests/kernel.test.js"), panel = item("p", PANEL), feed = item("f", "cli/feed.js");
   for (const [items, want] of [
     [[], ["", ""]], [[feed], ["f", ""]], [[web, mods], ["wm", ""]], [[web, cli], ["wc", ""]], [[cli, web, mods], ["cw", "m"]],

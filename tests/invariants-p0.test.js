@@ -2,12 +2,14 @@ import { test, expect } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { makeEvent, readEvents, foldThreads } from "../cli/ledger.js";
+import { makeEvent, readEvents } from "../cli/ledger.js";
+import { foldThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
 import { spawnExec } from "../cli/runtime.js";
 import { detectSandbox, drainOutbox, outboxRoot, prepareOutbox, writeOutboxDraft } from "../cli/confine.js";
 import { checkGoodhart, verifyCandidate } from "../cli/kernel.js";
-import { baseTestRunner, foldAutoState, runReconcileTick } from "../cli/reconciler.js";
+import { baseTestRunner, runReconcileTick } from "../cli/reconciler.js";
+import { foldAutoState } from "../core/reconciler.js";
 
 const HARNESS = '#!/usr/bin/env bash\necho "$*" >> "$(dirname "$0")/../../ship.log"\ngit -C "$(dirname "$0")/.." -c user.name=t -c user.email=t@t merge -q --no-edit "$3"\n';
 const CONTRACT = { version: 1, critical: ["scripts/harness.sh"], check: "test -d src", deliver: './scripts/harness.sh ship --merge "$LOOMR_BRANCH"', probe: null };

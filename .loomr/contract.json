@@ -27,6 +27,8 @@
     "tests/workspace-phase.test.js",
     "core/bot-spike.js",
     "tests/bot-webhook.test.js",
+    "core/ledger.js",
+    "core/reconciler.js",
     ".loomr/contract.json"
   ],
   "check": "./scripts/harness.sh check",
