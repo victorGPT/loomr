@@ -1,5 +1,7 @@
 import { openSync, closeSync, readSync, writeSync, ftruncateSync, readFileSync, statSync, mkdirSync, existsSync, writeFileSync, renameSync } from "node:fs";
 import { pinArtifacts, clip, oneLine, isLive, isReady, isStale, isObj } from "../core/view.js";
+import { CHECKPOINT_BYTES, utf8Bytes } from "../core/checkpoint.js";
+import { TOKEN_KEYS } from "../core/telemetry.js";
 
 export const ROLES = ["orchestrator", "worker", "human", "system", "bot"], LEAD_ROLE = "orchestrator";
 export const storedRole = (r) => (r === "lead" ? LEAD_ROLE : r);
@@ -10,7 +12,7 @@ export const KINDS = ["intent", "dispatch", "progress", "evidence", "decision", 
 export const RETIRE_KINDS = ["withdraw", "supersede"];
 export const BLOCKED_KINDS = ["needs_input", "awaiting_approval"];
 export const FIELDS = ["id", "ts", "thread", "parent_thread", "needs", "repo", "author", "role", "terminal", "kind", "blocked_kind", "idempotency_key", "title", "body", "body_ref", "evidence", "assignee", "successor", "options"];
-export const OPTIONAL_FIELDS = ["dead_ends", "tier", "owns", "attempt", "branch", "gate", "proof", "blocked_head", "approval_of", "approved_head", "rethink", "workspace", "to_bot"], AUTO_TIERS = ["L0", "L1", "L2"];
+export const OPTIONAL_FIELDS = ["dead_ends", "tier", "owns", "attempt", "branch", "gate", "proof", "blocked_head", "approval_of", "approved_head", "rethink", "workspace", "to_bot", "usage", "checkpoint"], AUTO_TIERS = ["L0", "L1", "L2"];
 export const INLINE_BYTES = 1024, IDLE_MS = 3600e3;
 export const DEFAULT_FILE = process.env.HOME + "/loomr/.state/feed-v2.jsonl";
 
@@ -44,6 +46,14 @@ const EV_REQ = new Set(["cmd", "exit", "head", "summary"]), EV_OPT = new Set(["u
 const AS_REQ = new Set(["worker", "terminal"]), AS_OPT = new Set(["runtime", "worktree"]);
 const BR_REQ = new Set(["sha256", "bytes"]), OPT_REQ = new Set(["label", "recommended"]);
 const WS_STEP = new Set(["op", "of", "dir"]), WS_VERDICT = new Set(["verdict", "of"]);
+const USAGE_COUNTS = new Set([...TOKEN_KEYS, "wall_ms"]);
+const isCount = (v) => Number.isInteger(v) && v >= 0;
+function checkUsage(e) {
+  if (e.usage === undefined) return;
+  const msg = "usage is {" + [...USAGE_COUNTS].join(", ") + ": int >= 0, cache_hit_rate: 0..1 | null}, each optional, on attempt_fail and proof events only";
+  if ((e.kind !== "attempt_fail" && e.kind !== "proof") || !isObj(e.usage) || !Object.keys(e.usage).length) fail(msg);
+  for (const [k, v] of Object.entries(e.usage)) if (USAGE_COUNTS.has(k) ? !isCount(v) : k !== "cache_hit_rate" || !(v === null || (typeof v === "number" && v >= 0 && v <= 1))) fail(msg);
+}
 function checkWorkspace(e) {
   const ws = e.workspace;
   if (e.kind === "workspace_hold" || e.kind === "workspace_ready") {
@@ -109,6 +119,8 @@ export function checkEvent(e) {
   if ((e.kind === "proof") !== (e.proof !== undefined) || (e.proof !== undefined && (!isObj(e.proof) || !isText(e.proof.branch) || !isText(e.proof.head) || !isText(e.attempt)))) fail("proof is {branch, head, ...} with an attempt, on proof events and only there");
   if ((e.kind === "supersede") !== isText(e.successor)) fail("successor is set on supersede events and only there");
   checkWorkspace(e);
+  checkUsage(e);
+  if (e.checkpoint !== undefined && (e.kind !== "attempt_fail" || !isText(e.checkpoint) || utf8Bytes(e.checkpoint) > CHECKPOINT_BYTES)) fail("checkpoint is a non-empty string of at most " + CHECKPOINT_BYTES + " bytes, on attempt_fail events only");
   if (e.evidence !== null) {
     checkKeys(e.evidence, EV_REQ, EV_OPT, "evidence keys must be exactly cmd, exit, head, summary, and an optional url");
     if ("url" in e.evidence && !isText(e.evidence.url)) fail("evidence.url is a non-empty string when set");

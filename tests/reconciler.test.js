@@ -8,7 +8,7 @@ import { spawnExec } from "../cli/runtime.js";
 import { strays } from "./strays.js";
 import { AUTO_DEFAULTS, autoSettings } from "../cli/config.js";
 import { parseContract } from "../core/contract.js";
-import { SANDBOX_EXEC, detectSandbox, outboxRoot, readOutboxMeta, writeOutboxDraft } from "../cli/confine.js";
+import { SANDBOX_EXEC, claudeSlug, detectSandbox, outboxRoot, readOutboxMeta, writeOutboxDraft } from "../cli/confine.js";
 import { foldAutoState, orthogonalBatch, planReconcile, resolvePortfolio, runReconcileTick, autoStatus, confirmed, energyOf, shipCommand, selfArgv, outputTail } from "../cli/reconciler.js";
 
 const HARNESS = '#!/usr/bin/env bash\necho "$*" >> "$(dirname "$0")/../../ship.log"\nif [ -f "$(dirname "$0")/../../RED" ]; then echo "RED ship · stage: test" >&2; echo "breach: bun test failed" >&2; exit 1; fi\ngit -C "$(dirname "$0")/.." -c user.name=t -c user.email=t@t merge -q --no-edit "$3"\n';
@@ -857,6 +857,48 @@ test("an L0 goal with a dead end, or a failed attempt before its resume, launche
   expect(await r.tick()).toMatchObject({ action: "reap_dead_attempt", thread: "B", held: expect.any(String) });
   await r.cli(["auto", "resume", "B"]);
   expect(await r.tick()).toMatchObject({ action: "launch", thread: "B", phase: "L0->L1", launched: [{ attempt: "a2" }, { attempt: "a3" }] });
+});
+
+test("a failed attempt leaves a code-derived prior-attempt checkpoint in the ledger, and every launch of the next round carries it in its prompt", async () => {
+  const r = rig();
+  await r.goal("A"); await r.tick();
+  expect(r.hc.runs[0].at(-1)).not.toContain("<prior-attempt-checkpoint");
+  await r.deliver("A", 1, "web/a.js");
+  expect(await r.tick()).toMatchObject({ gate: "owns", bounced: "w1" });
+  await r.deliver("A", 1, "web/b.js");
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: false, gate: "owns", held: expect.any(String) });
+  const fail = (await readEvents(r.file)).find((e) => e.kind === "attempt_fail");
+  expect(fail.checkpoint).toStartWith('<prior-attempt-checkpoint attempt="a1" gate="owns">\nfailed: changed outside OWNS: web/a.js, web/b.js\n');
+  expect(fail.checkpoint).toContain("\ndiff --stat:\nweb/a.js | 1 +\nweb/b.js | 1 +\n2 files changed, 2 insertions(+)\ntouched: web/a.js, web/b.js\n");
+  expect(fail.checkpoint).toEndWith("\n</prior-attempt-checkpoint>");
+  expect(new TextEncoder().encode(fail.checkpoint).length).toBeLessThanOrEqual(1536);
+  expect(fail.usage).toEqual({ wall_ms: expect.any(Number) });
+  expect((await r.auto("A")).attempts[0]).toMatchObject({ status: "rejected", checkpoint: fail.checkpoint, usage: fail.usage });
+  await r.cli(["auto", "resume", "A"]);
+  expect(await r.tick()).toMatchObject({ action: "launch", phase: "L0->L1", launched: [{ attempt: "a2" }, { attempt: "a3" }] });
+  expect(r.hc.runs).toHaveLength(3);
+  for (const run of r.hc.runs.slice(1)) expect(run.at(-1)).toEndWith("skip what it already tried:\n" + fail.checkpoint);
+});
+
+test("an attempt's end carries its session usage, and auto status sums tokens, cache_hit_rate and wall time per goal and per repo", async () => {
+  const r = rig();
+  await r.goal("U", "--tier", "L1"); await r.tick();
+  const [a1] = (await r.auto("U")).attempts, dir = join(r.root, ".claude/projects", claudeSlug(a1.worktree));
+  mkdirSync(dir, { recursive: true });
+  const turn = (id, u) => JSON.stringify({ type: "assistant", message: { id, usage: u } });
+  writeFileSync(join(dir, "s.jsonl"), [turn("m1", { input_tokens: 60, cache_read_input_tokens: 300, cache_creation_input_tokens: 100, output_tokens: 90 }), turn("m1", { input_tokens: 60, cache_read_input_tokens: 300, cache_creation_input_tokens: 100, output_tokens: 90 }), "{torn", turn("m2", { input_tokens: 40, cache_read_input_tokens: 500, cache_creation_input_tokens: 0, output_tokens: 110 })].join("\n"));
+  r.hc.live.delete("w2");
+  expect(await r.tick()).toMatchObject({ action: "reap_dead_attempt", attempt: "a2", alive: ["a1"] });
+  await r.deliver("U", 1);
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", attempt: "a1", ok: true });
+  const events = await readEvents(r.file);
+  expect(events.find((e) => e.kind === "proof").usage).toEqual({ input_tokens: 100, cache_read_tokens: 800, cache_create_tokens: 100, output_tokens: 200, cache_hit_rate: 0.8, wall_ms: expect.any(Number) });
+  expect(events.find((e) => e.kind === "attempt_fail")).toMatchObject({ attempt: "a2", usage: { wall_ms: expect.any(Number) }, checkpoint: '<prior-attempt-checkpoint attempt="a2">\nfailed: terminal w2 ended without passing evidence\n</prior-attempt-checkpoint>' });
+  await r.goal("V");
+  const [row] = await autoStatus({ file: r.file, repo: "app", env: r.env, exec: r.exec }), goal = (t) => row.goals.find((g) => g.thread === t);
+  expect(row.usage).toMatchObject({ attempts: 2, metered: 1, tokens: 1200, input_tokens: 100, cache_read_tokens: 800, cache_create_tokens: 100, output_tokens: 200, cache_hit_rate: 0.8 });
+  expect([goal("U").usage, goal("V").usage, goal("U").attempts.some((a) => "checkpoint" in a)]).toEqual([row.usage, null, false]);
+  expect(await r.cli(["auto", "status"])).toMatch(/^app · running · wip 1\/2 · next ship U a1 · tok 1\.2k cache 80% wall \d+s\n {2}U L1 E2 proven .* Goal U \(tok 1\.2k cache 80% wall \d+s\)\n {2}V L0 E4 ready Goal V\n$/);
 });
 
 let n = 0;

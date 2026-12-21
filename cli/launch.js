@@ -30,12 +30,14 @@ export function relatedThreads(target, threads, limit = 3) {
 }
 export const relatedLines = (related) => related.length ? ["Related threads (loomr show <ID> as needed):", ...related.map((r) => "- [" + r.rel + "] " + r.thread + ": " + r.title)] : [];
 export const deadEndLines = (deadEnds) => deadEnds.length ? ["Dead ends (do NOT retry these failed paths):", ...deadEnds.slice(-5).map((d) => "- " + clip(d.text, 500))] : [];
-export const firstPrompt = (thread, accept, related = [], deadEnds = []) => [
+export const checkpointLines = (checkpoint) => checkpoint ? ["The last attempt at this thread failed. Its checkpoint, derived from its branch and the gate that ended it; skip what it already tried:", checkpoint] : [];
+export const firstPrompt = (thread, accept, related = [], deadEnds = [], checkpoint = null) => [
   WORKER_PROTOCOL,
   "You are the worker for thread " + thread + "." + (accept && accept !== DEFAULT_ACCEPT ? " Note: " + accept : ""),
   "Run loomr show " + thread + " first. Non-blocking environment or tool fault: log it with harness-friction --tool <name> \"<symptom>\" and keep going.",
   ...relatedLines(related),
   ...deadEndLines(deadEnds),
+  ...checkpointLines(checkpoint),
 ].join("\n");
 
 const git = (dir, args) => spawnExec(["git", "-C", dir, ...args]);

@@ -12,6 +12,9 @@ import { loadContract, runContract } from "./contract.js";
 import { contractCommand } from "../core/contract.js";
 import { verifyCandidate } from "./kernel.js";
 import { RUNTIMES, makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
+import { readSessionUsage } from "./telemetry.js";
+import { formatUsage, sumUsage } from "../core/telemetry.js";
+import { priorAttemptCheckpoint } from "../core/checkpoint.js";
 
 export const BREAKER = 2;
 const AUTHOR = "loomr-auto", BASE = "main", MAIN = "refs/heads/" + BASE;
@@ -52,7 +55,7 @@ export function foldAutoState(events) {
     if (e.kind === "dispatch") {
       const t = e.assignee.terminal;
       for (const a of goal.attempts) if (t && a.terminal === t && ALIVE.has(a.status)) a.status = "cancelled";
-      goal.attempts.push({ id: e.attempt ?? e.id, status: "running", branch: e.branch ?? null, worker: e.assignee.worker, terminal: t, runtime: t ? e.assignee.runtime ?? runtimeOf(t) : null, worktree: e.assignee.worktree ?? null, evidence: null, proof: null, reason: null, bounces: 0, bounce: null, retired: false, seq });
+      goal.attempts.push({ id: e.attempt ?? e.id, status: "running", branch: e.branch ?? null, worker: e.assignee.worker, terminal: t, runtime: t ? e.assignee.runtime ?? runtimeOf(t) : null, worktree: e.assignee.worktree ?? null, started: e.ts, evidence: null, proof: null, reason: null, bounces: 0, bounce: null, retired: false, seq });
       goal.parked = false;
     } else if (e.kind === "evidence" && Number.isInteger(e.evidence?.exit)) {
       const a = e.attempt ? named : goal.attempts.findLast((x) => e.terminal && bare(x.terminal) === bare(e.terminal)) ?? goal.attempts.at(-1);
@@ -62,12 +65,12 @@ export function foldAutoState(events) {
       if (e.evidence.exit === 0) { if (a.status !== "proven") Object.assign(a, { status: "candidate", reason: null, retired: false, seq }); }
       else if (ALIVE.has(a.status)) Object.assign(a, { status: "running", proof: null });
     } else if (e.kind === "attempt_fail") {
-      const end = { status: e.gate ? "rejected" : "failed", gate: e.gate ?? null, reason: e.body };
+      const end = { status: e.gate ? "rejected" : "failed", gate: e.gate ?? null, reason: e.body, ...(e.usage ? { usage: e.usage } : {}), ...(e.checkpoint ? { checkpoint: e.checkpoint } : {}) };
       if (named) Object.assign(named, end); else goal.attempts.push({ id: e.attempt ?? e.id, branch: null, worker: null, terminal: null, runtime: null, worktree: null, evidence: null, proof: null, bounces: 0, bounce: null, retired: false, seq, ...end });
     } else if (e.kind === "attempt_bounce") {
       if (named && (named.status === "candidate" || named.status === "proven")) Object.assign(named, { status: "running", proof: null, bounces: named.bounces + 1, bounce: { gate: e.gate, reason: e.body, head: e.evidence?.head ?? null } });
     } else if (e.kind === "attempt_cancel") { if (named) Object.assign(named, { status: "cancelled", reason: e.body }); }
-    else if (e.kind === "proof") { if (named && !(named.status === "delivered" && sameHead(named.proof.head, e.proof.head))) Object.assign(named, { status: "proven", proof: e.proof, seq }); }
+    else if (e.kind === "proof") { if (named && !(named.status === "delivered" && sameHead(named.proof.head, e.proof.head))) Object.assign(named, { status: "proven", proof: e.proof, seq, ...(e.usage ? { usage: e.usage } : {}) }); }
     else if (e.kind === "auto_delivered") { if (named?.status === "proven") Object.assign(named, { status: "delivered", reason: null }); }
     else if (e.kind === "auto_ship_fail") { if (named?.status === "delivered") named.reason = e.body; }
     else if (e.kind === "auto_ship_ok") { if (named) Object.assign(named, { status: "shipped", reason: null }); }
@@ -154,14 +157,14 @@ export function planReconcile({ threads, autoState, liveTerminals, wipLimit = 2,
 
 export const confinement = (env, sandbox = detectSandbox(env)) => (env.LOOMR_NO_SANDBOX === "1" ? "off" : sandbox);
 
-export async function launchAttempt({ file, repoDir, thread, threads, attempt, agent, model, effort = null, env, exec, sandbox = confinement(env) }) {
+export async function launchAttempt({ file, repoDir, thread, threads, attempt, agent, model, effort = null, checkpoint = null, env, exec, sandbox = confinement(env) }) {
   if (!sandbox) throw new Error("no sandbox on this host: a worker runs confined or not at all (LOOMR_NO_SANDBOX=1 opts out)");
   const { AGENTS, slugOf, nameOf, firstPrompt, relatedThreads, ensureClone, dropClone } = await import("./launch.js");
   const name = thread.thread + "-" + attempt, worker = agent + "-" + slugOf(name), clone = await ensureClone(repoDir, name);
   try {
     const outbox = prepareOutbox(outboxRoot(file), slugOf(name), { thread: thread.thread, attempt, author: worker, repo: thread.repo, role: "worker" });
     const accept = "Autonomous attempt " + attempt + ". Commit your work on " + clone.branch + ", in this clone; main moves in the repo it was cloned from, so git pull --rebase origin " + BASE + " brings it in. Change only the paths the intent OWNS, and keep every existing test and assertion: a gate reads the diff and refuses the branch otherwise. When it is done and committed, post evidence with --exit 0 and --head.";
-    const inner = ["env", "FEED_FILE=" + resolve(file), "FEED_THREAD=" + thread.thread, "FEED_ATTEMPT=" + attempt, "LOOMR_OUTBOX=" + outbox, "FEED_AUTHOR=" + worker, ...AGENTS[agent](model, firstPrompt(thread.thread, accept, relatedThreads(thread, threads), thread.dead_ends), clone.dir, effort)];
+    const inner = ["env", "FEED_FILE=" + resolve(file), "FEED_THREAD=" + thread.thread, "FEED_ATTEMPT=" + attempt, "LOOMR_OUTBOX=" + outbox, "FEED_AUTHOR=" + worker, ...AGENTS[agent](model, firstPrompt(thread.thread, accept, relatedThreads(thread, threads), thread.dead_ends, checkpoint), clone.dir, effort)];
     const argv = sandbox === "off" ? inner : confineArgv({ argv: inner, workspace: clone.dir, tmp: mkdtempSync(join(tmpdir(), "loomr-" + slugOf(name) + "-")), outbox, engine: agent, denyPorts: [SERVE_PORT], env, mode: "clone", sandbox }).argv;
     const runtime = Bun.which("hc") ? "hc" : "rex";
     const started = await makeRuntime(runtime, { env, exec }).launch({ cwd: clone.dir, argv, label: thread.thread, name: nameOf(name), parent: env.HC_TERMINAL_ID || null });
@@ -372,9 +375,10 @@ function handoffShip({ file, repo, repoDir, env }) {
 
 const STEPS = {
   async reap_dead_attempt(c) {
+    const body = "terminal " + c.attempt.terminal + " ended without passing evidence", ended = await attemptEnd(c, { reason: body });
     await c.write((events) => {
       if (foldAutoState(events).threads.get(c.t.thread).attempts.find((a) => a.id === c.attempt.id)?.status !== "running") throw new Moved(c.attempt.id + " moved on");
-      return { kind: "attempt_fail", attempt: c.attempt.id, body: "terminal " + c.attempt.terminal + " ended without passing evidence" };
+      return { kind: "attempt_fail", attempt: c.attempt.id, body, ...ended };
     });
     return settle(c);
   },
@@ -408,18 +412,18 @@ const STEPS = {
     const branch = c.attempt.branch ?? (c.attempt.worktree ? "wt/" + slugOf(c.t.thread) : null);
     const v = !branch ? { ok: false, gate: "git", reason: "the attempt names no branch" } : (await syncBranch(c, branch)) ?? (await judge(c, { branch }));
     if (!v.ok) return reject(c, v);
-    await writeProof(c, v.proof);
+    await writeProof(c, v.proof, usageOf(c, c.attempt));
     return { ok: true, proof: v.proof, cancelled: await cancelSiblings(c) };
   },
   async launch(c, { models }) {
-    const launched = [], failed = [], first = c.goal.attempts.length + 1;
+    const launched = [], failed = [], first = c.goal.attempts.length + 1, checkpoint = c.goal.attempts.findLast((a) => a.checkpoint)?.checkpoint ?? null;
     for (const [i, { agent, model, effort = null }] of models.entries()) {
       const id = "a" + (first + i);
       try {
         await c.write(async (events) => {
           const now = foldAutoState(events), t = foldThreads(events).find((x) => x.thread === c.t.thread), g = now.threads.get(c.t.thread);
           if (t.retired || t.blocked_kind || g.held || now.repos.get(c.t.repo)?.paused || g.attempts.length !== c.goal.attempts.length + i) throw new Moved(c.t.thread + " changed while it launched");
-          const { accept = null, branch, ...assignee } = await c.launchFn({ file: c.file, repoDir: c.dir, thread: t, threads: c.threads, attempt: id, agent, model, effort, env: c.env, exec: c.exec, sandbox: c.sandbox });
+          const { accept = null, branch, ...assignee } = await c.launchFn({ file: c.file, repoDir: c.dir, thread: t, threads: c.threads, attempt: id, agent, model, effort, checkpoint, env: c.env, exec: c.exec, sandbox: c.sandbox });
           launched.push({ attempt: id, agent, model, effort, terminal: assignee.terminal, branch });
           return { kind: "dispatch", role: LEAD_ROLE, attempt: id, branch, assignee: { worker: assignee.worker, terminal: assignee.terminal, runtime: assignee.runtime, ...(assignee.worktree ? { worktree: assignee.worktree } : {}) }, body: accept };
         });
@@ -562,8 +566,22 @@ async function reject(c, v) {
   const to = BOUNCE_GATES.has(v.gate) && c.attempt.bounces < 1 ? await bounce(c, v) : null;
   return to ? { ok: false, gate: v.gate, reason: v.reason, ...(v.conflicts ? { conflicts: v.conflicts } : {}), bounced: to } : failAttempt(c, v);
 }
-async function failAttempt(c, { gate, reason }) {
-  await c.write({ kind: "attempt_fail", attempt: c.attempt.id, gate, body: gate + " gate: " + reason });
+const engineOf = (worker) => String(worker ?? "").split("-")[0];
+const usageOf = (c, a) => readSessionUsage({ engine: engineOf(a.worker), cwd: a.worktree, env: c.env, startedAt: a.started });
+async function branchFacts(c, dir) {
+  if (!dir || !existsSync(dir)) return {};
+  const git = async (...args) => { const r = await Promise.resolve().then(() => c.exec(["git", ...SAFE_GIT, "-C", dir, ...args])).catch(() => null); return r?.code === 0 ? String(r.stdout).trim() : null; };
+  const base = (await git("merge-base", "HEAD", "refs/remotes/origin/" + BASE)) ?? (await git("merge-base", "HEAD", MAIN));
+  if (!base) return {};
+  const [diffStat, names, untracked] = await Promise.all([git("diff", "--no-ext-diff", "--no-textconv", "--stat=100", base), git("diff", "--no-ext-diff", "--name-only", base), git("ls-files", "--others", "--exclude-standard")]);
+  return { diffStat: diffStat ?? "", files: [names, untracked].flatMap((s) => (s ? s.split("\n") : [])) };
+}
+async function attemptEnd(c, { gate = null, reason, output = null }) {
+  const facts = await branchFacts(c, c.attempt.worktree).catch(() => ({}));
+  return { usage: usageOf(c, c.attempt), checkpoint: priorAttemptCheckpoint({ attempt: c.attempt.id, gate, reason, deadEnds: c.t.dead_ends ?? [], tail: output ?? "", ...facts }) };
+}
+async function failAttempt(c, { gate, reason, output = null }) {
+  await c.write({ kind: "attempt_fail", attempt: c.attempt.id, gate, body: gate + " gate: " + reason, ...(await attemptEnd(c, { gate, reason, output })) });
   return { ok: false, gate, reason, ...(await settle(c)) };
 }
 async function bounce(c, v) {
@@ -596,7 +614,7 @@ async function red(c, reason) {
 }
 const threadOf = async (c) => (await c.load()).threads.find((x) => x.thread === c.t.thread);
 async function restoreHead(c, proof) { if (!sameHead((await threadOf(c)).evidence_head, proof.head)) await writeProof(c, proof); }
-const writeProof = (c, proof) => c.write({ kind: "proof", attempt: c.attempt.id, proof, evidence: { cmd: "loomr kernel", exit: 0, head: proof.head, summary: proof.tier + " tier, " + proof.changedFiles.length + " files inside OWNS, tests intact, check passed" + (proof.integrated ? " on the merge with " + BASE + " at " + String(proof.main).slice(0, 7) : "") + (proof.flaky_retry ? " on its second run" : "") }, body: "kernel proof for " + proof.branch + " at " + proof.head.slice(0, 7) });
+const writeProof = (c, proof, usage = null) => c.write({ kind: "proof", attempt: c.attempt.id, proof, usage, evidence: { cmd: "loomr kernel", exit: 0, head: proof.head, summary: proof.tier + " tier, " + proof.changedFiles.length + " files inside OWNS, tests intact, check passed" + (proof.integrated ? " on the merge with " + BASE + " at " + String(proof.main).slice(0, 7) : "") + (proof.flaky_retry ? " on its second run" : "") }, body: "kernel proof for " + proof.branch + " at " + proof.head.slice(0, 7) });
 
 async function cancelSiblings(c) {
   const out = [];
@@ -636,10 +654,10 @@ export async function autoStatus({ file = DEFAULT_FILE, repo = null, env = proce
   return Promise.all(repos.map(async (r) => {
     const own = goals.filter((g) => g.repo === r), dir = own.some((g) => open.has(g)) ? await findCheckout({ repo: r, threads, autoState, env, exec }) : null, contract = dir ? await loadContract(dir, { ref: BASE, exec }) : null, state = autoState.repos.get(r) ?? { paused: null, consecFailures: 0 };
     return {
-      repo: r, stopped: stopReason(r, threads, autoState), ...state, contract, wip: own.filter((g) => open.has(g) && g.tier !== "L2" && !g.held && aliveOf(g).length).length, limit: config.wip,
+      repo: r, stopped: stopReason(r, threads, autoState), ...state, contract, usage: sumUsage(own.flatMap((g) => g.attempts.map((a) => a.usage))), wip: own.filter((g) => open.has(g) && g.tier !== "L2" && !g.held && aliveOf(g).length).length, limit: config.wip,
       next: planReconcile({ threads, autoState, liveTerminals, wipLimit: config.wip, repo: r, config }),
       orthogonal_batch: orthogonalGoals(movable({ threads, autoState, repo: r }), r),
-      goals: own.map((g) => ({ thread: g.thread, title: g.title, tier: g.tier, owns: g.owns, energy: energyOf(byId.get(g.thread), g, contract?.contract), state: stateOf(g), held: g.held, needs_open: byId.get(g.thread).needs.filter((id) => !met(id)), attempts: g.attempts.map(({ seq, ...a }) => a) })),
+      goals: own.map((g) => ({ thread: g.thread, title: g.title, tier: g.tier, owns: g.owns, energy: energyOf(byId.get(g.thread), g, contract?.contract), state: stateOf(g), held: g.held, needs_open: byId.get(g.thread).needs.filter((id) => !met(id)), usage: sumUsage(g.attempts.map((a) => a.usage)), attempts: g.attempts.map(({ seq, checkpoint, ...a }) => a) })),
     };
   }));
 }
@@ -661,7 +679,7 @@ export function formatTick(r) {
 export function formatAutoStatus(rows) {
   if (!rows.length) return "no autonomous goals: loomr post --auto posts one\n";
   return rows.map((r) => [
-    r.repo + " · " + (r.stopped ?? "running") + " · wip " + r.wip + "/" + r.limit + " · next " + [r.next.action, r.next.thread, r.next.attempt].filter(Boolean).join(" ") + (r.contract?.ok === false ? " · " + r.contract.error : ""),
-    ...r.goals.map((g) => "  " + [g.thread, g.tier, "E" + g.energy, g.state, g.needs_open.length && "needs:" + g.needs_open.join(","), ...g.attempts.filter((a) => !a.retired).map((a) => a.id + ":" + a.status + (a.terminal ? "@" + a.terminal : "")), clip(g.title, 40), g.held && "held: " + clip(g.held.reason, 80)].filter(Boolean).join(" ")),
+    r.repo + " · " + (r.stopped ?? "running") + " · wip " + r.wip + "/" + r.limit + " · next " + [r.next.action, r.next.thread, r.next.attempt].filter(Boolean).join(" ") + (r.contract?.ok === false ? " · " + r.contract.error : "") + (formatUsage(r.usage) ? " · " + formatUsage(r.usage) : ""),
+    ...r.goals.map((g) => "  " + [g.thread, g.tier, "E" + g.energy, g.state, g.needs_open.length && "needs:" + g.needs_open.join(","), ...g.attempts.filter((a) => !a.retired).map((a) => a.id + ":" + a.status + (a.terminal ? "@" + a.terminal : "")), clip(g.title, 40), formatUsage(g.usage) && "(" + formatUsage(g.usage) + ")", g.held && "held: " + clip(g.held.reason, 80)].filter(Boolean).join(" ")),
   ].join("\n")).join("\n") + "\n";
 }

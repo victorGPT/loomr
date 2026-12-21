@@ -56,7 +56,7 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 | `cli/serve.js`, `cli/chat.js`, `cli/notify-queue.js` | `loomr serve` HTTP API and SSE (an HTTP adapter over `cli/commands.js`, never over `cli/feed.js`), the web Chat process, queued Lead notices |
 | `core/bot-contract.js`, `core/bot-contract.lock.json`, `cli/bot.js` | The external bot contract: one SPEC yields five verbs, eleven error codes and the MCP and OpenAPI exports, the lock pins its hash, and `cli/bot.js` serves it at `/v1` |
 | `core/bot-spike.js`, `cli/bot.js` (webhook) | A bot's outbound webhook: `serve` pushes the diff of its attention set and the Lead's `--to-bot` messages, signed with a secret kept in a 0600 file |
-| `core/` | The pure kernel: `view.js` (thread, card and panel rules), `herd.js` (the Herdr sidebar and chat rules), `agylog.js`, `outline.js` (outline tree, history), `slash.js`, `search.js`, `manifold.js`, `contract.js`, `policy.js`, `ratchet.js`, `bot-contract.js`. No I/O, no clock |
+| `core/` | The pure kernel: `view.js` (thread, card and panel rules), `herd.js` (the Herdr sidebar and chat rules), `agylog.js`, `outline.js` (outline tree, history), `slash.js`, `search.js`, `manifold.js`, `contract.js`, `policy.js`, `ratchet.js`, `bot-contract.js`, `telemetry.js`, `checkpoint.js`. No I/O, no clock |
 | `cli/contract.js`, `core/contract.js`, `.loomr/contract.json` | The per-repo contract is the SSOT for critical paths and the check, deliver and probe commands, read from `main`; `loomr init` writes it. `core/contract.js` holds CRITICAL and the pure parse |
 | `cli/apply.js` | `loomr apply`: an approved multi-step plan posted as autonomous goals, all or none |
 | `cli/prompts.js` | The web page's named prompts, one library beside the log |
@@ -65,6 +65,8 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 | `cli/kernel.js` | Autonomous merge verdict, the minimal TCB: critical paths, OWNS, weakened tests, optional decision-model brake. Reads only git and the declared scope |
 | `cli/cache.js` | Content-addressed receipts of passed actions and the closures they read: the harness skips a browser smoke that already passed, the reconciler batches changes that commute |
 | `cli/reconciler.js` | `loomr auto` and the `serve` auto loop: fold the log, plan, take one step per tick; a branch behind `main` is judged on its `git merge-tree` merge with `main` |
+| `cli/telemetry.js`, `core/telemetry.js` | An attempt's token, cache and wall-clock usage, read fail-open from the Claude Code, Codex or Pi session log of its clone; stored as `usage` on its `proof` or `attempt_fail`, summed by `loomr auto status` |
+| `core/checkpoint.js` | The `<prior-attempt-checkpoint>` (at most 1.5 KB) a failed attempt leaves on its `attempt_fail`: gate, reason, diff stat, touched files, dead ends, output tail; the next round's prompt carries it |
 | `core/version.js`, `cli/update.js` | The version, sourced only from `package.json`: the pure semver compare, and the cached GitHub release check behind `loomr --version`, `loomr update` and the web badge |
 | `cli/ratchet.js`, `core/ratchet.js` | 2-strike detector behind `ratchet` and `verify` (its rules pure in `core/`), and its red-before-green worker brief |
 | `web/` | The served page. `bun run build` writes `web/dist/index.html`; `bun run smoke` drives it in a browser |
