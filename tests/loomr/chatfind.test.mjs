@@ -8,7 +8,7 @@ import { ChatView } from "../../mods/loomr/chat.js";
 import { forgetCommands } from "../../mods/loomr/sidecar.js";
 import { KEY_FIND, KEY_SCREEN, KEY_WIN_H } from "../../mods/loomr/state.js";
 import { textY } from "../../mods/loomr/estimate.js";
-import { placement, findColumn, KEY_FIND_ON, PANEL_W } from "../../mods/loomr/resources.js";
+import { placement, findColumn, KEY_FIND_ON } from "../../mods/loomr/resources.js";
 
 const jlEnd = (cmd, end, ...lines) => ({ code: 0, stdout: [{ type: "header", protocol: 1, sidecar: "0.1.0", command: cmd }, ...lines, { type: "end", ok: true, ...end }]
   .map((l) => JSON.stringify(l)).join("\n") + "\n", stderr: "" });

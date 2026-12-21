@@ -3,7 +3,7 @@ import { chmodSync, existsSync, readFileSync, readdirSync, statSync, symlinkSync
 import { createHash, createHmac } from "node:crypto";
 import { join } from "node:path";
 import * as K from "../core/bot-spike.js";
-import { makeEngine, webhookPlan, webhookBotTick, webhookTick, webhookPath, webhookStateDir, webhookStore, readWebhook, revOf } from "../cli/bot.js";
+import { makeEngine, webhookPlan, webhookBotTick, webhookTick, webhookPath, webhookStore, readWebhook, revOf } from "../cli/bot.js";
 import { serve } from "../cli/serve.js";
 import { run } from "../cli/feed.js";
 import { readBots } from "../cli/config.js";

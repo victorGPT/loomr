@@ -3,5 +3,5 @@ mods/*/kit/
 mods/*/core/
 mods/*/gpui-kit.d.ts
 mods/*/jsconfig.json
-web/node_modules/
+node_modules/
 bin/

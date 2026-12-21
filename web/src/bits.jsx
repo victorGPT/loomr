@@ -8,7 +8,6 @@ import { composing } from "./orch.js";
 import { addCopyButtons } from "./copy.jsx";
 
 const TERM_RE = /^[a-zA-Z0-9_-]{1,32}$/;
-const displayLen = (s) => [...String(s ?? "")].reduce((n, ch) => n + (ch.charCodeAt(0) > 0x2ff ? 2 : 1), 0);
 
 const MD_CACHE = lru({ entries: 64, bytes: 256 * 1024, weigh: (src, html) => 2 * (src.length + html.length) });
 const toHtml = (src) => {

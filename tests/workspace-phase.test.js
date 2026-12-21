@@ -3,7 +3,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
-import { WORKSPACE_SLUG_RE, isValidWorkspaceSlug, foldWorkspaces, askOf, betaTrust, shouldAutoWake, mayHibernate, planWorkspaces, admitNewWorkspace, knownRepos,
+import { WORKSPACE_SLUG_RE, isValidWorkspaceSlug, foldWorkspaces, askOf, betaTrust, shouldAutoWake, mayHibernate, planWorkspaces, admitNewWorkspace,
   MAX_PENDING_NEW_REPOS, EXPIRE_MS, BLAST, HIBERNATE_IDLE_MS, PHASE } from "../core/workspace.js";
 import { makeEngine, workspaceVerdict, workspaceRevOf, workspacesOf } from "../cli/bot.js";
 import { tickWorkspaces } from "../cli/reconciler.js";

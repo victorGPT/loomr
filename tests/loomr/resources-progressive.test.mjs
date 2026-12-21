@@ -161,7 +161,7 @@ test("a part that reads nothing more stops the ask (the helper could not keep it
 });
 
 test("a read error during a load keeps its place: the next ask goes on from the part's cursor", async () => {
-  const asked = helper([
+  helper([
     [[], part("p1.a", 300)],
     jl(header("resources"), { type: "error", code: "read", message: "x" }, { type: "end", ok: false, ms: 1 }),
   ]);

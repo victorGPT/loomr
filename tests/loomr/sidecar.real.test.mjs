@@ -18,7 +18,7 @@ const skip = !bin || process.platform === "win32" ? "set FLOCKBOOK_MODFEED to a 
 const screen = "Bash command\n  rm -rf build\nDo you want to proceed?\n❯ 1. Yes\n  2. No";
 const terminals = [{ address: "t1", argv: ["claude"], pid: 4242, created_ms: 1, cwd: "/tmp/proj", state: "live",
   status: { state: "blocked", kind: "permission" }, foreground: null }];
-let dir, sock, server, keys = [], sent = [], env = {};
+let dir, sock, server, keys = [], sent = [];
 
 before(async () => {
   if (skip) return;

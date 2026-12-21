@@ -6,6 +6,7 @@ import { dirname, join } from "node:path";
 const test = bunTest.concurrent;
 const GIT = Bun.spawnSync(["git", "--exec-path"]).stdout.toString().trim();
 const REPO = join(import.meta.dir, ".."), HARNESS = join(REPO, "scripts/harness.sh");
+const BIOME = join(REPO, "node_modules/@biomejs", readdirSync(join(REPO, "node_modules/@biomejs")).find((n) => n.startsWith("cli-")) ?? "cli-missing", "biome");
 const made = [];
 afterAll(async () => {
   for (const b of made) {
@@ -42,7 +43,8 @@ const SHIMS = {
     'echo "bun $*" >> "$BOX/calls"\n' +
     'case "$1" in */cli/policy.js) [ "$FAULT" != policy ] || { echo "fatal: bad revision"; exit 1; }; shift; exec "$REAL_BUN" "$POLICY" "$@" ;; */cli/cache.js) shift; exec "$REAL_BUN" "$CACHE" "$@" ;; esac\n' +
     'case "$1 $2" in\n' +
-    '"install --frozen-lockfile") mkdir -p node_modules/.bin; : > node_modules/.bin/vite ;;\n' +
+    '"install --frozen-lockfile") mkdir -p node_modules/.bin; : > node_modules/.bin/vite\n' +
+    '  [ ! -f biome.json ] || [ "$FAULT" = nobiome ] || ln -sf "$BOX/biome" node_modules/.bin/biome ;;\n' +
     '"run build")\n' +
     '  [ -e node_modules/.bin/vite ] || { echo "vite: command not found"; exit 127; }\n' +
     '  mkdir -p "$4"; { printf "page "; cat src.txt; } > "$4/index.html"\n' +
@@ -90,9 +92,11 @@ function sandbox() {
   };
   mkdirSync(env.HOME);
   for (const [name, text] of Object.entries(SHIMS)) write(join(root, "shims", name), text, 0o755);
+  write(join(root, "biome"), '#!/bin/sh\necho "biome $*" >> "$BOX/calls"\nexec "$BIOME" "$@"\n', 0o755);
   write(join(root, "gh-user"), "owner\n"); write(join(root, "gh-known"), "owner\npublisher\n");
   write(join(root, "served.html"), "an old page\n"); write(join(root, "calls"), ""); write(join(root, "live-calls"), "");
   write(join(repo, ".gitignore"), "node_modules/\n");
+  write(join(repo, "package.json"), "{}\n"); write(join(repo, "bun.lock"), "{}\n"); write(join(repo, "biome.json"), readFileSync(join(REPO, "biome.json"), "utf8"));
   write(join(repo, "install.sh"), '#!/bin/sh\necho "install.sh" >> "$BOX/calls"\n[ "$FAULT" != install ]\n', 0o755);
   write(join(repo, "web/package.json"), "{}\n"); write(join(repo, "web/bun.lock"), "{}\n"); write(join(repo, "web/smoke.js"), "\n");
   write(join(repo, "web/src.txt"), "one\n"); write(join(repo, "web/dist/index.html"), "page one\n"); write(join(repo, "tests/public-surface.test.js"), "\n");
@@ -127,7 +131,7 @@ function sandbox() {
       writeFileSync(join(root, "calls"), "");
       b.server ??= await serve(root);
       const p = Bun.spawn([HARNESS, ...args], { cwd: root, stdout: "pipe", stderr: "pipe", env: {
-        ...env, REAL_BUN: process.execPath, POLICY: join(REPO, "cli/policy.js"), CACHE: join(REPO, "cli/cache.js"), LOOMR_CACHE_DIR: join(root, "cache"), LOOMR_ROOT: repo, LOOMR_LIVE_URL: b.server.url, LOOMR_LIVE_WAIT: "1", LOOMR_LOG_BASE: root, LOOMR_PUSH_URL: origin, LOOMR_PUSH_USER: "publisher", ...extra,
+        ...env, REAL_BUN: process.execPath, BIOME, POLICY: join(REPO, "cli/policy.js"), CACHE: join(REPO, "cli/cache.js"), LOOMR_CACHE_DIR: join(root, "cache"), LOOMR_ROOT: repo, LOOMR_LIVE_URL: b.server.url, LOOMR_LIVE_WAIT: "1", LOOMR_LOG_BASE: root, LOOMR_PUSH_URL: origin, LOOMR_PUSH_USER: "publisher", ...extra,
       } });
       const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
       return { code, out, err };
@@ -166,7 +170,9 @@ test("check: all green in <= 1 KB, installs missing deps, writes nothing tracked
   const b = sandbox(), before = b.state();
   const r = await b.run(["check"], { FEED_FILE: "/real/feed.jsonl", HC_TERMINAL_ID: "t1" });
   expectGreen(r, "check"); expectClean(b);
-  expect(bunCalls(b)).toEqual(["bun install --frozen-lockfile", "bun run build", "bun run build", "bun test --timeout 30000 --parallel=8", "bun --version", "bun cache key", "bun cache get", "bun web/smoke.js", "bun cache put"]);
+  expect(b.calls().slice(0, 4).map((c) => c.split(" --outDir")[0])).toEqual(["bun install --frozen-lockfile", "bun install --frozen-lockfile", "biome lint --error-on-warnings --colors=off", "bun run build"]);
+  expect(r.out).toMatch(/^lint +Checked \d+ files? in [0-9.]+\S*s$/m);
+  expect(bunCalls(b)).toEqual(["bun install --frozen-lockfile", "bun install --frozen-lockfile", "bun run build", "bun run build", "bun test --timeout 30000 --parallel=8", "bun --version", "bun cache key", "bun cache get", "bun web/smoke.js", "bun cache put"]);
   expect(readFileSync(join(b.root, "test-env"), "utf8")).not.toMatch(/^(FEED_|HC_|LOOMR_)/m);
   expect(b.state()).toEqual(before);
   expect(r.out).toMatch(new RegExp("^tree +" + before.head + " clean$", "m"));
@@ -262,6 +268,30 @@ test("fault 1: two builds that differ stop at build, before any suite", async ()
   const b = sandbox(), r = await b.run(["check"], { FAULT: "build" });
   expectRed(b, r, "build", /not deterministic: index\.html sha1 [0-9a-f]{40} then [0-9a-f]{40}/);
   expect(ran(b, "bun test")).toBe(false);
+}, 60000);
+
+test("fault 7: lint stops a real defect before the build and any suite, ignores style, and needs its pinned binary", async () => {
+  const b = sandbox();
+  for (const [src, rule] of [
+    ["const unused = 1;\nexport const one = 1;\n", /lint\/correctness\/noUnusedVariables/],
+    ['import { join } from "node:path";\nexport const one = 1;\n', /lint\/correctness\/noUnusedImports/],
+    ["export const o = { a: 1, a: 2 };\n", /lint\/suspicious\/noDuplicateObjectKeys/],
+    ["export const bad = (x) => x === NaN;\n", /lint\/correctness\/useIsNan/],
+    ["export const loose = (x) => x == null;\nexport const f = (a) => { switch (a) { case 1: return 1; case 1: return 2; } };\n", /lint\/suspicious\/noDuplicateCase/],
+  ]) {
+    write(join(b.repo, "cli/app.js"), src);
+    const r = await b.run(["check"]);
+    expectRed(b, r, "lint", rule);
+    expect(r.err).toContain("breach: biome lint failed (exit 1)");
+    expect(r.err).toContain("cli/app.js");
+    expect(ran(b, "bun run build")).toBe(false);
+  }
+  write(join(b.repo, "cli/app.js"), 'export var shout = "a" + String(1);\nexport let quiet = function () { return arguments.length; };\nexport const img = "<img>";\n');
+  expectGreen(await b.run(["check"]), "check");
+  b.git(b.repo, "checkout", "-q", ".");
+  rmSync(join(b.repo, "node_modules/.bin/biome"));
+  expectRed(b, await b.run(["check"], { FAULT: "nobiome" }), "lint", /biome lint failed \(exit 127\)/);
+  expect(ran(b, "bun run build")).toBe(false);
 }, 60000);
 
 test("a committed web/dist that the sources no longer build stops at build", async () => {
@@ -414,7 +444,7 @@ test("policy standard: docs mixed with code, or HEAD's own code commit without -
 
 for (const path of ["cli/guard.js", "install.sh", "scripts/harness.sh"]) {
   test("policy critical: a branch touching " + path + " is refused before the merge without --ack-critical, and ships with it", async () => {
-    const b = sandbox(), wt = b.branchWith("risky", { [path]: '#!/bin/sh\necho "install.sh" >> "$BOX/calls"\n', "README.md": "# why\n" });
+    const b = sandbox(), wt = b.branchWith("risky", { [path]: path.endsWith(".js") ? "export const risky = 1;\n" : '#!/bin/sh\necho "install.sh" >> "$BOX/calls"\n', "README.md": "# why\n" });
     const tip = b.git(wt, "rev-parse", "HEAD"), before = b.state();
     const r = await b.run(["ship", "--merge", "risky", "--retire"]);
     expectRed(b, r, "policy", new RegExp("critical change: " + path.replace(".", "\\.") + " is in the critical set\\. ship refuses it without --ack-critical"), 2);
@@ -517,6 +547,22 @@ test("no rot: every path the script requires exists, and the repo still honours 
   expect(script).toContain('bun "$ROOT/cli/policy.js"');
   expect(script).toContain('bun "$ROOT/cli/cache.js"');
   for (const p of ["cli/policy.js", "cli/cache.js"]) expect([p, existsSync(join(REPO, p))]).toEqual([p, true]);
+});
+
+test("no rot: the lint gate runs the pinned biome on only the defect groups, and no source silences it inline", () => {
+  const pkg = JSON.parse(real("package.json")), cfg = JSON.parse(real("biome.json")), script = real("scripts/harness.sh");
+  expect(pkg.devDependencies["@biomejs/biome"]).toMatch(/^\d+\.\d+\.\d+$/);
+  expect(pkg.scripts.lint).toBe("biome lint --error-on-warnings");
+  expect(real("bun.lock")).toContain('"@biomejs/biome@' + pkg.devDependencies["@biomejs/biome"] + '"');
+  expect(existsSync(BIOME)).toBe(true);
+  expect(script).toContain('"$ROOT/node_modules/.bin/biome" lint --error-on-warnings');
+  expect(script.indexOf("\n  lint\n")).toBeLessThan(script.indexOf('STAGE=build'));
+  expect([cfg.formatter.enabled, cfg.assist.enabled, cfg.linter.rules.preset]).toEqual([false, false, "none"]);
+  expect(Object.keys(cfg.linter.rules).sort()).toEqual(["correctness", "preset", "security", "suspicious"]);
+  for (const g of ["correctness", "suspicious", "security"]) expect(cfg.linter.rules[g].preset).toBe("recommended");
+  for (const d of ["core", "cli", "web/src", "mods/loomr", "mods/spec01-panel", "tests"]) expect(cfg.files.includes.some((p) => p.startsWith(d + "/"))).toBe(true);
+  const inline = Bun.spawnSync(["git", "-C", REPO, "grep", "-n", "biome" + "-ignore", "--", "core", "cli", "web/src", "mods", "tests"]);
+  expect(inline.stdout.toString()).toBe("");
 });
 
 test("no rot: it parses under macOS /bin/bash 3.2 and its help names every flag it takes", () => {

@@ -62,7 +62,9 @@ export function darwinProfile({ workspace, tmp, outbox = null, engine = null, de
   allow.push('(literal "/dev/null")', '(literal "/dev/ptmx")', '(regex #"^/dev/tty")');
   if (mode === "worktree") {
     if (!isText(branch) || !BRANCH.test(branch)) throw new Error("worktree mode needs a plain branch name, got " + JSON.stringify(branch));
-    const GD = at("GITDIR", gitDir), CD = at("COMMON", commonDir), cat = (k, rel) => '(string-append (param "' + k + '") "' + rel + '")';
+    const GD = at("GITDIR", gitDir);
+    at("COMMON", commonDir);
+    const cat = (k, rel) => '(string-append (param "' + k + '") "' + rel + '")';
     at("COMMON_RE", regexQuote(commonDir));
     const parts = branch.split("/"), ns = parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join("/"));
     allow.push("(subpath " + GD + ")", "(subpath " + cat("COMMON", "/objects") + ")", "(literal " + cat("COMMON", "/packed-refs.lock") + ")",

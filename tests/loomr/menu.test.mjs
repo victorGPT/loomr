@@ -1,10 +1,10 @@
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, log, reset } from "./stub/herdr.mjs";
-import { textOf, byId } from "./stub/ui.mjs";
+import { byId } from "./stub/ui.mjs";
 import { fakeCx } from "./fake-cx.mjs";
 import { agent, space } from "./fixtures.mjs";
-import { tabItems, spaceItems, openMenu, act, MenuView } from "../../mods/loomr/menu.js";
+import { tabItems, spaceItems, act, MenuView } from "../../mods/loomr/menu.js";
 import { SideView } from "../../mods/loomr/side.js";
 import { screenFor, KEY_SCREEN } from "../../mods/loomr/state.js";
 

@@ -5,7 +5,7 @@ import { handler } from "../cli/serve.js";
 import { run } from "../cli/feed.js";
 import { setRole } from "../cli/guard.js";
 import { readEvents, foldThreads, withStatus, makeEvent, appendEvent } from "../cli/ledger.js";
-import { sandbox, dump, GROK, CARD, TOKEN, OTHER_TOKEN, sha256 } from "./bot-fixture.js";
+import { sandbox, GROK, CARD, TOKEN, sha256 } from "./bot-fixture.js";
 
 const fold = async (file) => new Map(foldThreads(await readEvents(file)).map((t) => [t.thread, t]));
 const botEvents = async (file) => (await readEvents(file)).filter((e) => e.role === "bot");

@@ -523,7 +523,7 @@ test("Send now strikes the item only from the server's answer; a failed send lea
   reset(); Object.assign(INK, SKINS["linear-light"]);
   let fail = true;
   const state = fakeServe({ promote: (body, st, reply) => (fail ? reply(409, { ok: false, error: "no live lead for repo loomr" }) : null) });
-  const { tab, cx, h, click } = await openTab(host([snap("tmxx1", "OPEN", { repo: "loomr" }), snap("tmxx2", "OPEN", { repo: "web" })]));
+  const { tab, h, click } = await openTab(host([snap("tmxx1", "OPEN", { repo: "loomr" }), snap("tmxx2", "OPEN", { repo: "web" })]));
   tab.hover = "b";
   await click("osendkey-b");
   expect(tab.send).toEqual({ id: "b", repo: "loomr", withParents: true, busy: null, error: null });

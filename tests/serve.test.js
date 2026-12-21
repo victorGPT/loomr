@@ -1,5 +1,5 @@
 import { test, expect, afterAll, setSystemTime } from "bun:test";
-import { chmodSync, mkdtempSync, mkdirSync, existsSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, existsSync, readFileSync, readdirSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { readEvents, reduceThreads, foldThreads } from "../cli/ledger.js";
@@ -123,7 +123,7 @@ test("GET /api/body returns the full text behind a >1KB preview", async () => {
 const lastNotice = async (file) => { const e = (await readEvents(file)).at(-1); return `<loomr> ${e.thread} ${e.role} ${e.kind} (${e.body}) · loomr body ${e.id}`; };
 
 test("POST /api/reply records the human reply first, then the one bus gives the live worker one notice naming it, and unblocks", async () => {
-  const { base, file, hc, post } = await setup();
+  const { file, hc, post } = await setup();
   hc.calls.length = 0;
   const r = await post({ thread: "B1", text: "-h" });
   expect(r.status).toBe(200);

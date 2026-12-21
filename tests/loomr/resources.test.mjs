@@ -12,7 +12,6 @@ import { ChatView } from "../../mods/loomr/chat.js";
 import { KEY_SCREEN, KEY_SIDEBAR, KEY_WIN_H } from "../../mods/loomr/state.js";
 import { calls } from "./stub/ui.mjs";
 import { readFileSync } from "node:fs";
-import { columnWidth } from "../../mods/loomr/estimate.js";
 
 const jl = (...lines) => ({ code: 0, stdout: lines.map((l) => JSON.stringify(l)).join("\n") + "\n", stderr: "" });
 const header = (cmd) => ({ type: "header", protocol: 1, sidecar: "0.1.0", cmd });

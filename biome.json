@@ -1,0 +1,53 @@
+{
+  "$schema": "./node_modules/@biomejs/biome/configuration_schema.json",
+  "root": true,
+  "vcs": {
+    "enabled": false
+  },
+  "files": {
+    "includes": [
+      "core/**/*.js",
+      "cli/**/*.js",
+      "web/src/**/*.js",
+      "web/src/**/*.jsx",
+      "mods/loomr/**/*.js",
+      "mods/spec01-panel/**/*.js",
+      "tests/**/*.js",
+      "tests/**/*.mjs",
+      "!**/node_modules",
+      "!**/dist",
+      "!mods/*/kit",
+      "!mods/*/core",
+      "!**/.state"
+    ]
+  },
+  "formatter": {
+    "enabled": false
+  },
+  "assist": {
+    "enabled": false
+  },
+  "linter": {
+    "enabled": true,
+    "rules": {
+      "preset": "none",
+      "correctness": {
+        "preset": "recommended",
+        "noUnusedVariables": "error",
+        "noUnusedImports": "error",
+        "noUnusedFunctionParameters": "off",
+        "noEmptyCharacterClassInRegex": "off"
+      },
+      "suspicious": {
+        "preset": "recommended",
+        "noAssignInExpressions": "off",
+        "useIterableCallbackReturn": "off",
+        "noTemplateCurlyInString": "off",
+        "noControlCharactersInRegex": "off"
+      },
+      "security": {
+        "preset": "recommended"
+      }
+    }
+  }
+}

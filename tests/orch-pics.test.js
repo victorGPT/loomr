@@ -2,7 +2,7 @@ import { test, expect, afterAll } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, symlinkSync, utimesSync, realpathSync, existsSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
-import { saveUpload, sendToOrch, pasteFile, pasteDir, picturesDir, sniffImage, foldOrch, parseModfeed, attachPics, PicRegistry, pastePaths, UPLOAD_MAX, SEND_FILES_MAX } from "../cli/orch-bridge.js";
+import { saveUpload, sendToOrch, pasteFile, pasteDir, sniffImage, foldOrch, parseModfeed, attachPics, PicRegistry, pastePaths, UPLOAD_MAX, SEND_FILES_MAX } from "../cli/orch-bridge.js";
 import { serve } from "../cli/serve.js";
 import { withFiles, quoted } from "../core/herd.js";
 

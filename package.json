@@ -6,6 +6,10 @@
     "build": "mkdir -p bin && cd bin && bun build --compile --minify --bytecode ../cli/main.js --outfile feed && rm -f .*.bun-build",
     "test": "bun test",
     "bench": "bun scripts/bench.js",
-    "e2e": "bun scripts/e2e.js"
+    "e2e": "bun scripts/e2e.js",
+    "lint": "biome lint --error-on-warnings"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "2.6.11"
   }
 }

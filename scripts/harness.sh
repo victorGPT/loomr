@@ -27,7 +27,7 @@ EOF
 
 # --- diagnosis -------------------------------------------------------------------------------------------------------
 NEXT='next: fix the breach; if the contract drifted, stop the line and fix scripts/harness.sh and tests/harness.test.js in one commit, then rerun. Do not bypass it.'
-KEY='\(fail\)|^FAIL |^fatal:|^refuse|^ *\[plugin [^]]*\] /|error:|Error:|CONFLICT|not found|rejected|denied|Expected|Received'
+KEY='\(fail\)|^FAIL | lint/[a-zA-Z]+/|^fatal:|^refuse|^ *\[plugin [^]]*\] /|error:|Error:|CONFLICT|not found|rejected|denied|Expected|Received'
 PASSED='^[0-9]+:(\(pass\)|PASS )'
 
 utf8() { iconv -c -f UTF-8 -t UTF-8 2>/dev/null; true; }
@@ -108,7 +108,7 @@ sealed() {
   for v in $(compgen -e | grep -E '^(FEED_|HC_|LOOM_|LOOMR_)'); do drop+=(-u "$v"); done
   (cd "$ROOT" && env ${drop[@]+"${drop[@]}"} "$@")
 }
-install_deps() { cd "$ROOT/web" && bun install --frozen-lockfile; }
+install_in() { cd "$1" && bun install --frozen-lockfile; }
 build_to() { cd "$ROOT/web" && bun run build --outDir "$1" --emptyOutDir; }
 
 # What a verdict is about: the commit, the uncommitted paths and their content.
@@ -118,7 +118,7 @@ contract() {
   local p
   STAGE=contract
   need bun shasum git
-  for p in install.sh web/package.json web/bun.lock web/smoke.js web/dist/index.html tests/public-surface.test.js; do
+  for p in install.sh package.json bun.lock biome.json web/package.json web/bun.lock web/smoke.js web/dist/index.html tests/public-surface.test.js; do
     [ -f "$ROOT/$p" ] || fail "missing required path: $ROOT/$p" "" 2
   done
   tree_state > "$WORK/before" 2> "$LOGS/contract.log" || fail "not a git checkout with a commit: $ROOT" "$LOGS/contract.log" 2
@@ -167,13 +167,23 @@ file_smoke() { # only after unchanged: a pass on a tree that moved under it is n
   cache put "$CACHE_DIR" web-smoke "$SMOKE_KEY" "$SMOKE_PASS" || note "smoke receipt not filed: see smoke.log"
 }
 
-# The full check: deps, two builds against the committed page, every suite, the browser smoke, an unchanged checkout.
+# The static gate: biome.json enables only the correctness, suspicious and security rules, so a finding is a defect to fix.
+lint() {
+  STAGE=lint
+  run "biome lint failed" sealed "$ROOT/node_modules/.bin/biome" lint --error-on-warnings --colors=off
+  note "$(grep -Eo 'Checked [0-9]+ files? in [0-9.]+[a-zµ]*s' "$LOG" | tail -1)"
+}
+
+# The full check: deps, the lint gate, two builds against the committed page, every suite, the browser smoke, an unchanged checkout.
 check() {
   local a b dist="$ROOT/web/dist/index.html"
   contract
 
   STAGE=deps
-  run "bun install --frozen-lockfile failed in web" install_deps
+  run "bun install --frozen-lockfile failed at the root" install_in "$ROOT"
+  run "bun install --frozen-lockfile failed in web" install_in "$ROOT/web"
+
+  lint
 
   STAGE=build
   run "first bun run build failed" build_to "$WORK/a"

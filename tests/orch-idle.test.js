@@ -1,7 +1,7 @@
 import { test, expect, afterAll } from "bun:test";
 import { mkdtempSync, existsSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, dirname, basename } from "node:path";
+import { join, dirname } from "node:path";
 import { run } from "../cli/feed.js";
 import { nudgeIdle, nudgeText, serve, DAY_MS } from "../cli/serve.js";
 import { setRole } from "../cli/guard.js";

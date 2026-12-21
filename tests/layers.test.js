@@ -162,7 +162,7 @@ test("the copy scan finds same-named, same-bodied top-level symbols and nothing 
     "cli/a.js": "const isObj = (v) => v !== null && typeof v === \"object\" && !Array.isArray(v);\nexport function sum(xs) { return xs.reduce((a, b) => a + b, 0); }\nconst short = 1;",
     "cli/b.js": "export const isObj = (v) =>   v !== null && typeof v === \"object\"\n  && !Array.isArray(v); // the same, spaced out\nfunction sum(xs) { return xs.reduce((a, b) => a + b, 1); }\nconst short = 1;",
     "web/src/c.jsx": "const isObj = (v) => v !== null && typeof v === \"object\" && !Array.isArray(v);\nexport const View = () => <div class=\"a\">{\"}\"}</div>;",
-    "mods/m/d.js": "export const View = () => { const s = \`${1}}\`; return s + \"long enough to be counted\"; };",
+    "mods/m/d.js": "export const View = () => { const s = `${1}}`; return s + \"long enough to be counted\"; };",
   };
   expect(verbatimCopies(Object.keys(fake), (f) => fake[f])).toEqual(["isObj @ cli/a.js cli/b.js web/src/c.jsx"]);
 });

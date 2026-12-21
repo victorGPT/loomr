@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal } from "solid-js";
 import { chatMode, orchKey } from "./orch.js";
-import { currentRow, foldKey, isShell, orchOnly, pickSpace, placeOf, readOrchMode, sideRepos, spaceOpen, spacesOf, writeOrchMode } from "./rail.js";
+import { currentRow, isShell, orchOnly, pickSpace, placeOf, readOrchMode, sideRepos, spaceOpen, spacesOf, writeOrchMode } from "./rail.js";
 
 export const LOCAL = "local:";
 export const without = (s, k) => { if (!s.has(k)) return s; const n = new Set(s); n.delete(k); return n; };

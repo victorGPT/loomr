@@ -6,7 +6,7 @@ import { api } from "./data.js";
 const PROVIDER_LABEL = { off: "Off", "gemini-decision-2": "Google \u00b7 gemini-decision-2", jev: "Jev", "jev-omni": "Jev-Omni", custom: "Custom" };
 const PROFILE_COLUMNS = [["Profile", "w-[18%]"], ["Engine", "w-[14%]"], ["Model", "w-[22%]"], ["Effort", "w-[14%]"], ["When", "w-[32%]"]];
 const launchName = ({ agent, model, effort }) => agent + (model || effort ? ":" + (model ?? "") : "") + (effort ? ":" + effort : "");
-const at = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : d.toTimeString().slice(0, 5); };
+const at = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "" : d.toTimeString().slice(0, 5); };
 const plural = (n, one) => n + " " + one + (n === 1 ? "" : "s");
 const pruned = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null && v !== undefined && v !== ""));
 const rawOf = (v) => JSON.stringify({
