@@ -42,7 +42,7 @@ const out = process.argv[2] ?? join(tmpdir(), "loomr-web-deliv-shots");
 mkdirSync(out, { recursive: true });
 
 // Every scene runs at once, in a process with a feed, servers and a browser of its own. LOOMR_SMOKE_SCENE=<name> runs one alone.
-const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "deckDismiss", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts", "settings", "keys"];
+const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "deckDismiss", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts", "workspaces", "settings", "keys"];
 const only = process.env.LOOMR_SMOKE_SCENE;
 const report = (checks) => {
   const failed = checks.filter(([, ok]) => !ok).length;
@@ -4001,6 +4001,116 @@ scenes.prompts = async () => {
 // Settings: a read-only live document of the one config file (HOME/.config/loomr/config.json beside the servers). The sheet holds
 // no field: a change written to the file or through /api/config shows on Refresh or on reopen, and Edit with Lead hands the
 // change to the Lead, who writes it with loomr config apply. The page itself never writes the file.
+scenes.workspaces = async () => {
+  const wsDir = join(dir, "workspaces"), fileWs = join(wsDir, "feed-v2.jsonl"), root = join(wsDir, "root"), cfg = join(wsDir, "config.json");
+  const alphaDir = join(wsDir, "alpha"), betaDir = join(root, "beta");
+  const gitInit = (d) => { mkdirSync(d, { recursive: true }); if (Bun.spawnSync(["git", "init", "--quiet", "--", d]).exitCode !== 0) throw new Error("git init " + d); };
+  gitInit(alphaDir); gitInit(betaDir);
+  writeFileSync(cfg, JSON.stringify({ workspace_root: root }) + "\n");
+  const HC_WS = { terminals: [
+    { address: "t1", agent: "antigravity", cwd: alphaDir, state: "live", status: "idle", turn: 3, where: "alpha / 1" },
+    { address: "t9", name: "claude-web-ui", agent: "claude-code", parent: "t1", cwd: alphaDir + "-web-ui", state: "live", status: "working", turn: 5, where: "alpha / 2" },
+  ] };
+  const readWs = hcExec(HC_WS), hcCalls = [];
+  let next = 60;
+  const execWs = async (cmd) => {
+    if (cmd[0] === "git") { const p = Bun.spawnSync(cmd); return { code: p.exitCode, stdout: p.stdout.toString(), stderr: p.stderr.toString() }; }
+    if (cmd[0] !== "hc" || !["run", "kill", "rm"].includes(cmd[1])) return readWs(cmd);
+    hcCalls.push(cmd[1] + " " + (cmd[1] === "run" ? cmd[cmd.indexOf("--repo") + 1] : cmd[2]));
+    if (cmd[1] === "kill") { const t = HC_WS.terminals.find((x) => x.address === cmd[2]); if (t) t.state = "exited"; }
+    if (cmd[1] !== "run") return { code: 0, stdout: "", stderr: "" };
+    const address = "t" + next++, repo = cmd[cmd.indexOf("--repo") + 1], cwd = cmd[cmd.indexOf("--dir") + 1];
+    HC_WS.terminals.push({ address, agent: "antigravity", cwd, state: "live", status: "idle", turn: 0, where: repo + " / 1" });
+    setRole(fileWs, "S-" + address, true, { terminal: address, agent: "antigravity", repo, cwd });
+    return { code: 0, stdout: JSON.stringify({ address }), stderr: "" };
+  };
+  const wsEnv = { FEED_FILE: fileWs, LOOMR_CONFIG: cfg };
+  await feed(["post", "--repo", "alpha", "--thread", "WS-AUTO", "--title", "alpha keeps an auto goal", "--tier", "L0", "--owns", "web"], "", wsEnv, execWs);
+  await feed(["post", "--repo", "alpha", "--thread", "WS-UI", "--title", "alpha web ui"], "", wsEnv, execWs);
+  await feed(["dispatch", "WS-UI", "--worker", "w-ui", "--terminal", "t9", "--accept", "builds"], "", wsEnv, execWs);
+  await feed(["post", "--repo", "beta", "--thread", "WS-BETA", "--title", "beta sleeps"], "", wsEnv, execWs);
+  setRole(fileWs, "S-ws", true, { terminal: "t1", agent: "antigravity", repo: "alpha", cwd: alphaDir });
+  const serverWs = serve({ port: 0, env: { ...serveEnv, ...wsEnv }, exec: execWs, chat, autoTickMs: 0 });
+  try {
+    const page = await open({ url: "http://127.0.0.1:" + serverWs.port, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+    const rail = page.locator(RAIL), dormant = () => rail.locator("[data-dormant]").evaluateAll((els) => els.map((e) => e.dataset.dormant).join(" "));
+    const picked = (t) => rail.locator('[data-orch-row="' + t + '"] .srow-main[aria-current="true"]').waitFor({ timeout: 8000 });
+    const shot = (name) => page.screenshot({ path: join(out, name) });
+    await rail.locator('[data-orch-row="t1"]').waitFor();
+    await step("the rail lists a dormant workspace from its checkout; Wake starts its Lead with loomr lead --dir --repo and selects it once online", async () => {
+      await rail.locator('[data-dormant="beta"]').waitFor();
+      same(await dormant(), "beta", "dormant at rest");
+      await assertNoOverflow(page);
+      await assertInkOnly(page, "dormant section");
+      await rail.locator('[data-wake="beta"]').click();
+      await picked("t60");
+      same([hcCalls, await dormant()], [["run beta"], ""], "after Wake");
+      await page.locator('[role="status"]').getByText("Waking beta \u2192 t60").waitFor();
+      await shot("workspaces-woken.png");
+    });
+    await step("+ opens Add a workspace: Open existing folder with Resume, Create new workspace refuses a bad name, then makes <root>/<slug> with git and a contract and selects its Lead", async () => {
+      await settle(page);
+      await rail.locator("[data-workspace-add]").click();
+      const dlg = page.getByRole("dialog", { name: "Add a workspace" }), input = dlg.locator("[data-workspace-input]"), submit = dlg.locator("[data-workspace-submit]");
+      await dlg.waitFor();
+      same(await dlg.getByRole("tab").allInnerTexts(), ["Open existing folder", "Create new workspace"], "the two modes");
+      await dlg.locator("[data-workspace-resume]").waitFor();
+      await input.fill("relative/path");
+      await dlg.locator("[data-workspace-error]").getByText("Give the absolute path, starting with /").waitFor();
+      await assertNoOverflow(page);
+      await assertInkOnly(page, "add dialog");
+      await shot("workspaces-add-open.png");
+      await dlg.getByRole("tab", { name: "Create new workspace" }).click();
+      same(await dlg.locator("[data-workspace-resume]").count(), 0, "no Resume when creating");
+      await input.fill("Bad Name");
+      await dlg.locator("[data-workspace-error]").waitFor();
+      same(await submit.isDisabled(), true, "a bad slug can not be sent");
+      await input.fill("fresh-app");
+      same(await submit.isDisabled(), false, "a good slug can be sent");
+      await shot("workspaces-add-create.png");
+      await submit.click();
+      await dlg.waitFor({ state: "detached" });
+      await picked("t61");
+      same([existsSync(join(root, "fresh-app", ".git")), existsSync(join(root, "fresh-app", ".loomr", "contract.json")), hcCalls.at(-1)], [true, true, "run fresh-app"], "created on disk");
+    });
+    await step("Sleep on a workspace with a live worker asks first: Sleep Lead only (keep 1 worker) / Stop Lead & 1 worker / Cancel; keeping it kills only the Lead and pauses auto", async () => {
+      await settle(page);
+      const row = rail.locator('[data-space-row="alpha"]');
+      await row.hover();
+      await row.locator('[data-sleep-space="alpha"]').click();
+      const dlg = page.getByRole("dialog", { name: "Sleep alpha" });
+      await dlg.waitFor();
+      same(await dlg.locator("button[data-sleep-lead], button[data-sleep-all], button[data-sleep-cancel]").allInnerTexts(), ["Sleep Lead only (keep 1 worker)", "Stop Lead & 1 worker", "Cancel"], "the two options");
+      await assertNoOverflow(page);
+      await assertInkOnly(page, "sleep dialog");
+      await page.waitForTimeout(250);
+      await shot("workspaces-sleep-ask.png");
+      const before = hcCalls.length;
+      await dlg.locator("[data-sleep-cancel]").click();
+      await dlg.waitFor({ state: "detached" });
+      same(hcCalls.length, before, "Cancel stops nothing");
+      await row.hover();
+      await row.locator('[data-sleep-space="alpha"]').click();
+      await dlg.locator("[data-sleep-lead]").click();
+      await page.locator('[role="status"]').getByText("Asleep \u2192 alpha \u00b7 1 worker still running \u00b7 auto paused").waitFor();
+      await rail.locator('[data-dormant="alpha"]').waitFor();
+      same([hcCalls.slice(before), HC_WS.terminals.find((t) => t.address === "t9").state], [["kill t1", "rm t1"], "live"], "only the Lead stopped");
+      same((await readEvents(fileWs)).filter((e) => e.kind === "auto_pause").map((e) => e.repo), ["alpha"], "auto paused");
+    });
+    await step("Sleep on a workspace without workers is one click: no dialog, its Lead stops and it joins Dormant", async () => {
+      await settle(page);
+      const row = rail.locator('[data-space-row="beta"]'), before = hcCalls.length;
+      await row.hover();
+      await row.locator('[data-sleep-space="beta"]').click();
+      await rail.locator('[data-dormant="beta"]').waitFor();
+      same([await page.getByRole("dialog").count(), hcCalls.slice(before)], [0, ["kill t60", "rm t60"]], "one-click sleep");
+      same(await dormant(), "alpha beta", "dormant after both slept");
+      await shot("workspaces-dormant.png");
+    });
+    await page.context().close();
+  } finally { serverWs.stop(true); }
+};
+
 scenes.settings = async () => {
   const cfgDir = join(HOME, ".config/loomr"), cfgPath = join(cfgDir, "config.json"), cfg = () => JSON.parse(readFileSync(cfgPath, "utf8"));
   const START = { decision: { provider: "off" }, lead: { agent: "agy" }, worker: { agent: "claude", model: "opus" } };

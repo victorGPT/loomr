@@ -14,6 +14,7 @@ import { guardedTerminals } from "./registry.js";
 import { readOrchFeed, sendToOrch, interruptOrch, sendKeysOrch, sendCode, liveTerminal, renameOrch, readOrchCard, answerOrch, approveOrch, modfeedBin, ORCH_TERMINAL_RE, FEED_LIMIT, PicRegistry, attachPics, helperCommands, readPicture, saveUpload, pasteFile, typeOfPath, IMAGE_TYPES, UPLOAD_MAX } from "./orch-bridge.js";
 import { terminalRepos, listLiveOrchestrators } from "./terminals.js";
 import { isDir, scanSkills } from "./skills.js";
+import { closeWorkspace, openWorkspace, workspaceList } from "./workspace.js";
 import { readPrompts, writePrompts } from "./prompts.js";
 import { runReconcileTick, autoStatus } from "./reconciler.js";
 import { outlineView, saveOutline, promoteOutlineNode, flushOutlineQueue, OUTLINE_FLUSH_MS } from "./outline.js";
@@ -509,8 +510,9 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
         return r.ok ? json({ ok: true, id }) : json({ ok: false, id, ...(r.kind ? { kind: r.kind } : {}), error: r.note }, sendCode(r.kind));
       }
       if (req.method === "GET" && path === "/api/orch/list") {
-        const repo = url.searchParams.get("repo") || null, hc = await getHc();
-        return json({ ok: true, repo, orchestrators: await listLiveOrchestrators({ file, env, exec: runExec, repo, terminals: hc.list }) }, 200, { "cache-control": "no-store" });
+        const repo = url.searchParams.get("repo") || null, hc = await getHc(), orchestrators = await listLiveOrchestrators({ file, env, exec: runExec, repo, terminals: hc.list });
+        const workspaces = repo ? null : await workspaceList({ file, env, exec: runExec, terminals: hc.list, leads: orchestrators });
+        return json({ ok: true, repo, orchestrators, ...(workspaces ? { workspaces } : {}) }, 200, { "cache-control": "no-store" });
       }
       if (req.method === "GET" && path === "/api/orch/feed") {
         const terminal = url.searchParams.get("terminal") ?? "", limit = Number.parseInt(url.searchParams.get("limit") ?? "", 10) || FEED_LIMIT;
@@ -559,6 +561,14 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
         if (!card || input.all === true) dropFeed(r.terminal);
         const { code, ...out } = r;
         return json(out, 200, headers);
+      }
+      if (path === "/api/workspace/open" || path === "/api/workspace/close") {
+        const { input, error } = await jsonPost(req); if (error) return error;
+        const go = path === "/api/workspace/open" ? openWorkspace : closeWorkspace;
+        const { code, ...r } = await go({ file, env, exec: runExec, terminals: (await getHc()).list, input });
+        hcBox = null;
+        states.poke();
+        return json(r, r.ok ? 200 : code ?? 500, { "cache-control": "no-store" });
       }
       if (path === "/api/orch/rename") {
         const { input, error } = await jsonPost(req); if (error) return error;

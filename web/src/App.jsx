@@ -37,7 +37,7 @@ export default function App() {
   const setSide = (on) => { writeSide(localStorage, on); setSideState(on); };
   const sideOpen = () => wide() && (side() ?? tri());
   const [focus, setFocus] = createSignal(null);
-  const tree = createTree({ feed, chat, orch, orchs: createOrchs(), focus, setFocus, valid: (r) => REPO_RE.test(r) });
+  const orchs = createOrchs(), tree = createTree({ feed, chat, orch, orchs, focus, setFocus, valid: (r) => REPO_RE.test(r) });
   const [tab, setTabState] = createSignal([...TABS, "outline"].find((t) => location.hash === "#" + t || localStorage.getItem("loomr.tab") === t) ?? "pending");
   const setTab = (t) => { localStorage.setItem("loomr.tab", t); setTabState(t); };
   const [q, setQ] = createSignal(""), [peek, setPeek] = createSignal(null), [bodies, setBodies] = createSignal({});
@@ -247,7 +247,7 @@ export default function App() {
   const settingsBtn = () => (
     <button type="button" data-settings-open class="icon-btn max-lg:size-10" onClick={() => setSettings(true)} aria-label="Settings" title="Settings \u00b7 Lead, Workers and Autonomous fleet"><Settings /></button>
   );
-  const sidebar = (extra) => <Sidebar data={feed.all()} scoped={d()} error={feed.error()} repo={feed.repo()} chat={chat} orch={orch} tree={tree} onSettings={() => setSettings(true)} {...extra} />;
+  const sidebar = (extra) => <Sidebar data={feed.all()} scoped={d()} error={feed.error()} repo={feed.repo()} chat={chat} orch={orch} tree={tree} workspaces={orchs.workspaces()} onNotice={notify} onSettings={() => setSettings(true)} {...extra} />;
   const outlineBtn = () => (
     <button type="button" data-outline-open class="icon-btn max-lg:size-10" onClick={() => jumpOutline()} aria-label="Outline" title={"Outline \u00b7 " + OUTLINE_KEYS}>
       <span class="relative flex"><ListTree /><Show when={outline.queued()}><span class="dot hollow absolute -top-0.5 -right-1" /></Show></span>

@@ -340,23 +340,41 @@ export async function renameOrch(terminal, name) {
   setRenames((o) => ({ ...o, [terminal]: mine }));
   try {
     await api("/api/orch/rename", { terminal, name });
-    await Promise.all([...relist].map((load) => load()));
+    await relistOrchs();
   } finally {
     setRenames((o) => { if (o[terminal] !== mine) return o; const { [terminal]: _, ...rest } = o; return rest; });
   }
 }
 
+export const relistOrchs = () => Promise.all([...relist].map((load) => load())).catch(() => {});
+export async function openWorkspace(body) {
+  const j = await api("/api/workspace/open", body);
+  await relistOrchs();
+  return j;
+}
+export async function closeWorkspace(body) {
+  const j = await api("/api/workspace/close", body);
+  await relistOrchs();
+  return j;
+}
 export function createOrchs() {
-  const [list, setList] = createSignal(null);
+  const [list, setList] = createSignal(null), [spaces, setSpaces] = createSignal([]);
   onSettled(() => {
     let turn = 0;
-    const load = () => { const my = ++turn; return api("/api/orch/list").then((j) => { if (my === turn) setList(Array.isArray(j.orchestrators) ? j.orchestrators : []); }, () => {}); };
+    const load = () => {
+      const my = ++turn;
+      return api("/api/orch/list").then((j) => {
+        if (my !== turn) return;
+        setList(Array.isArray(j.orchestrators) ? j.orchestrators : []);
+        setSpaces(Array.isArray(j.workspaces) ? j.workspaces : []);
+      }, () => {});
+    };
     load();
     relist.add(load);
     const stop = every(ORCH_LIST_MS, load);
     return () => { relist.delete(load); stop(); };
   });
-  return createMemo(() => named(list()));
+  return Object.assign(createMemo(() => named(list())), { workspaces: spaces });
 }
 
 const CARD_BLANK = { card: null, kept: null, draft: null, busy: false, read: false, note: "", error: "", sent: {} };
@@ -466,7 +484,7 @@ export function createOrch(repo, terms) {
     const lost = waiting.filter((p) => !settled(p, rows));
     for (const p of lost) await again(p);
     etag = null; pull(t, true); setTimeout(() => pull(t, true), 900);
-    Promise.all([...relist].map((load) => load())).catch(() => {});
+    relistOrchs();
     return lost.length > 0;
   };
 
