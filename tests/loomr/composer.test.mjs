@@ -17,7 +17,6 @@ const statusLine = { type: "status", agent: "claude", source: "statusline", tags
   { kind: "context", text: "ctx 84%", percent: 84, warn: true }, { kind: "cost", text: "$0.42 est.", warn: false }] };
 
 const THEME = new Proxy({}, { get: (_t, k) => `#${k}` });
-// The newest receipt of t1 and what its line under the bubble says.
 const lastReceipt = (c) => c.receiptsOf("t1").at(-1);
 const receiptLine = (c) => { const r = lastReceipt(c); return r ? textOf(byId(c.receiptsView("t1", THEME, 800), `receipt-state-${r.id}`)) : ""; };
 
@@ -97,11 +96,8 @@ test("a blank box sends nothing; a failed send keeps its receipt with the reason
     assert.equal(byId(c.render(fake.agents[0], THEME), "send-note"), null, "the reason is on the receipt");
   };
   await failed("hello", "failed", "The agent's terminal is gone.", /terminal is gone/);
-  // Another agent in the pane: not sent either.
   await failed("again", "changed", "another agent is in this pane now; nothing was sent", /Another agent is in this pane now/);
-  // An agent Flockbook cannot tell apart: the sidecar's reason as it is.
   await failed("third", "no-identity", "Flockbook cannot tell this agent from another program in this terminal, so it sends nothing. Use the terminal.", /cannot tell this agent/);
-  // Text already in the agent's own box: no Retry, which could only fail again (box-recover.test.mjs).
   await failed("/status", "box_not_empty", "The agent's box has text in it. Clear it in the terminal first. Nothing was sent.", /already has text in it/, /Clear and resend Open terminal ×$/);
   assert.equal(c.receiptsOf("t1").length, 4, "no failed message vanishes");
   fake.sendResult = undefined; fake.sendMessage = undefined;
@@ -111,7 +107,6 @@ test("multiline send: one sidecar send, the mod never presses Enter; sent / unco
   const cx = fakeCx(); const c = new Composer(cx);
   const b = c.box(fake.agents[0]);
   const msg = "line one\nline two\nline three";
-  // Anything but the one send: an Enter or keys from the mod would go to the agent as a second submit.
   const extra = () => log.exec.filter(([, args]) => args[0] !== "send" && args[0] !== "status" && args[0] !== "version" && args[0] !== "commands");
   const keysCalls = () => log.exec.filter(([cmd, args]) => cmd === "hc" || args.includes("keys") || args.includes("enter"));
   for (const [result, message, shown] of [
@@ -129,10 +124,8 @@ test("multiline send: one sidecar send, the mod never presses Enter; sent / unco
     assert.equal(b.input.value(), "", `${result}: the text went out; the box stays empty (a retry would type it twice)`);
     assert.ok(receiptLine(c).includes(shown), `${result}: receipt ${receiptLine(c)}`);
     assert.equal(byId(c.render(fake.agents[0], THEME), "send-note"), null);
-    // Waiting longer brings no late Enter either.
     await cx.settle(); assert.equal(sent.length, 1); assert.deepEqual(keysCalls(), []);
   }
-  // unsubmitted is a warning, unconfirmed is not.
   fake.sendResult = "unsubmitted"; fake.sendMessage = null;
   b.input.set_value("x\ny\n"); b.input._h.submit({}, cx); await cx.settle();
   assert.equal(lastReceipt(c).state, "unsubmitted");
@@ -187,8 +180,6 @@ test("the + file dialog (osascript) shows on macOS only; drop still attaches on 
   } finally { fake.window.platform = was; }
 });
 
-// ⌘V in the box: the box's own paste runs before any key handler, so the mod binds the chord under its own
-// key context and asks the sidecar first: files, else plain text (the box types it), else an image.
 const PASTE_DIR = "/home/test/.config/herdr-app/flockbook/paste";
 function pasteRig(answer) {
   const asked = [];
@@ -203,7 +194,6 @@ function pasteRig(answer) {
     cx.read_from_clipboard = () => clip;
     const el = byId(v.render(cx), "composer");
     el._h.on_action(null, cx); await cx.settle();
-    // An element stub answers every property, `then` too, so it goes back wrapped (or `await` never ends).
     return { el: byId(v.render(cx), "composer") };
   };
   return { asked, cx, v, typed, press };
@@ -215,7 +205,6 @@ test("paste: the mod binds ⌘V (Ctrl+V on Linux) for its own box only, once", a
   cx.bind_keys = (b) => { bound.push(...b); return b.length; };
   const v = new ChatView(cx); await cx.settle(); new ChatView(cx);
   assert.deepEqual(bound.filter((b) => b.action === "flockbook_paste"), [{ keystroke: "secondary-v", action: "flockbook_paste", context: "FlockbookComposer > Input" }]);
-  // The "/" list's keys, once, under the context its wrapper has only while the list shows.
   assert.deepEqual(bound.filter((x) => x.action.startsWith("flockbook_slash")).map((x) => [x.keystroke, x.context]),
     [["up", "FlockbookSlash > Input"], ["down", "FlockbookSlash > Input"], ["tab", "FlockbookSlash > Input"], ["escape", "FlockbookSlash > Input"]]);
   const el = byId(v.render(cx), "composer");
@@ -271,8 +260,6 @@ test("paste: when the box's own paste finds no text (no binding), the image is s
 });
 
 test("Shift+Enter leaves the new line to the box and sends nothing; Enter sends", async () => {
-  // The box puts the new line in itself (at the cursor, over a selection) and then reports a submit with
-  // shift. The handler must not add a second one.
   const cx = fakeCx(); const c = new Composer(cx);
   const b = c.box(fake.agents[0]);
   b.input.set_value("first line");
@@ -285,9 +272,6 @@ test("Shift+Enter leaves the new line to the box and sends nothing; Enter sends"
   assert.equal(sent[0][sent[0].indexOf("--text") + 1], "first line\nsecond line");
 });
 
-// Enter in the box puts a new line at the cursor (over a selection) before it reports the submit. In the
-// middle of the text that line went out, and came back on a failed send. `type` is what the box does: set the
-// value, then report the change (or not: the order is the box's).
 function enterRig() {
   const cx = fakeCx(); const c = new Composer(cx);
   const b = c.box(fake.agents[0]);
@@ -333,7 +317,6 @@ test("Shift+Enter's new lines stay; Enter at the end adds none", async () => {
   type("ab\ncd"); type("ab\ncd\n");
   b.input._h.submit({}, cx); await cx.settle();
   assert.equal(text(), "ab\ncd");
-  // A typed new line in the middle, then Enter at the end.
   type("x"); type("x\n\ny"); type("x\n\ny\n", false);
   b.input._h.submit({}, cx); await cx.settle();
   assert.equal(text(), "x\n\ny");
@@ -359,7 +342,6 @@ test("after /clear the send says the agent started a new conversation, and the c
   assert.match(note, /The agent started a new conversation; the chat now shows it/);
   assert.doesNotMatch(note, /Another agent/);
   assert.deepEqual(moved, ["t1"]);
-  // Another agent: the old note, and the chat is not told of a new conversation.
   fake.sendMessage = "another agent is in this pane now; nothing was sent";
   b.input.set_value("third"); await c.submit(cx);
   assert.deepEqual(moved, ["t1"]);
@@ -380,7 +362,6 @@ test("the chat gives the composer what its feed showed", async () => {
   assert.deepEqual(v.composer.seen("t9"), { agent: "codex", path: "/l/x.jsonl" });
 });
 
-// "/" commands (Claude Code only): the list above the box while the text is "/" and a name, no space.
 const CMDS = [
   { name: "clear", description: "Start a new conversation", source: "builtin" },
   { name: "compact", description: "Summarise the conversation", source: "builtin" },
@@ -413,7 +394,6 @@ test("slashQuery: the /part right before the cursor, at the start or after white
   assert.equal(slashQuery("/de"), "de");
   assert.equal(slashQuery("/kit:he"), "kit:he");
   for (const t of ["", "de", "/de ", "/deploy now", "/a\nb", "a/de", "see a/b/c"]) assert.equal(slashQuery(t, t.length), null, JSON.stringify(t));
-  // With text after it, and no cursor given: the word the text starts with.
   for (const t of ["/i", "/i rest of message", " /i\nrest", "/i\nrest"]) assert.equal(slashQuery(t), "i", JSON.stringify(t));
   for (const t of ["", "hi /i", "hi"]) assert.equal(slashQuery(t), null, JSON.stringify(t));
   assert.deepEqual(slashToken(" /i\nrest", 3), { start: 1, end: 3, query: "i" });
@@ -438,7 +418,6 @@ test("typing / in a Claude Code chat shows its commands above the box, filtered 
   await r.type("/co now");
   assert.equal(r.rows(), null, "a space closes it");
   assert.deepEqual(r.asked.map((a) => a.slice(0, 3)), [["commands", "--terminal", "t1"]], "the list is asked once");
-  // The keys go to the list only while it shows: its key context is on then, and off without it.
   assert.equal(byId(r.view(), "slash-keys")._a.key_context, undefined);
   await r.type("/d");
   assert.equal(byId(r.view(), "slash-keys")._a.key_context, "FlockbookSlash");
@@ -476,7 +455,6 @@ test("Enter completes a part of a name; on a full name it sends that name", asyn
   assert.equal(sent[0][sent[0].indexOf("--text") + 1], "/clear");
 });
 
-// "|" in a text: the cursor.
 const put = async (r, marked) => {
   const at = marked.indexOf("|"), v = marked.replace("|", "");
   r.b.input.set_value(v); r.b.input.set_selected_range({ start: at, end: at });
@@ -502,7 +480,6 @@ test("a /part typed into a written message lists the commands; completing replac
     assert.equal(r.rows(), null, "completed: the list is gone, also with the cursor still at the name's end");
     assert.equal(sent.length, 0);
   }
-  // A click on a row does the same.
   const r = slashRig();
   await put(r, "/co| existing text");
   byId(r.view(), "slash-1")._h.on_click({}, r.cx);
@@ -512,7 +489,6 @@ test("a /part typed into a written message lists the commands; completing replac
 test("the list follows the cursor: none once prose follows a command; Esc closes it and Enter then sends; Enter completes in place", async () => {
   const r = slashRig();
   for (const t of ["/deploy now|", "/deploy |existing text", "/dep existing| text", "a/dep|", "|/dep text"]) { await put(r, t); assert.equal(r.rows(), null, t); }
-  // Enter: its new line lands at the cursor, and the box reports it before the submit.
   const enter = async () => {
     const v = r.b.input.value(), { start, end } = r.b.input.selected_range();
     r.b.input.set_value(`${v.slice(0, start)}\n${v.slice(end)}`); r.b.input.set_selected_range({ start: start + 1, end: start + 1 });
@@ -563,7 +539,6 @@ test("a list for any agent the helper lists commands for; none when its list is 
   assert.equal(e.asked.length, 1, "and is not asked again at once");
 });
 
-// More matches than rows: a window of 8 follows the pick; the wheel moves it.
 const MANY = Array.from({ length: 20 }, (_v, i) => ({ name: `cmd${String(i).padStart(2, "0")}`, description: `Command ${i}`, source: "user" }));
 const shown = (r) => r.rows().filter((x) => x.startsWith("/")).map((x) => x.split(/\s/)[0]);
 
@@ -668,7 +643,6 @@ test("after \"/model \" the list offers the model names; Tab or Enter completes 
   assert.equal(r.rows(), null, "a command without values: no list after its space");
 });
 
-// The helper's /model lists: { value, label } values (plain strings still work).
 const LABELED = [
   { name: "model", description: "Set the AI model", source: "builtin", hint: "<model>", screen: true,
     args: [{ value: "claude-opus-5-5", label: "Opus 5.5" }, { value: "claude-sonnet-5-5", label: "Sonnet 5.5" }, { value: "sonnet", label: "The latest Sonnet" }] },

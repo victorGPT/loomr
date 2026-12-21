@@ -1,5 +1,3 @@
-// A Lead's name and number in the Herdr sidebar, as the web rail has them: the marker's name, else the one in Herdr, else LEAD and
-// its engine; "#1" / "#2" when two of one workspace read the same; a rename in the row, saved through `loomr lead rename`.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, log, reset } from "./stub/herdr.mjs";
@@ -16,7 +14,6 @@ const tb = (id, index, extra = {}) => ({ id, index, name: String(index), named: 
 const term = (address, extra = {}) => ({ address, parent: null, agent: "antigravity", cwd: "/w/app", state: "live", ...extra });
 const marks = (ids, names = {}) => { fake.shared["loomr.guarded"] = { at: Date.now(), ids, names }; };
 const GUARD = /orchestrators/;
-// One workspace with three agy agents on their own tabs; t1 and t2 are guarded.
 beforeEach(() => {
   reset();
   fake.spaces = [space("app", { name: "app", tabs: [tb("a1", 1, { active: true }), tb("a2", 2), tb("a3", 3)] })];
@@ -28,7 +25,6 @@ const view = () => { const cx = fakeCx(), v = new SideView(cx); return { v, cx, 
 const rowText = (el, n) => textOf(byId(el, "side-tab-a" + n));
 const click = (el, id, e = {}) => byId(el, id)._h.on_click(e, { ...fakeCx(), stop_propagation() {} });
 const tick = () => new Promise((r) => setTimeout(r, 5));
-// The CLI and the markers on disk: a rename answers `cli`, a marker read gives `disk`.
 const answers = (cli, disk = "") => { fake.exec = (cmd) => (cmd === "loomr" ? cli : { code: 0, stdout: disk, stderr: "" }); };
 const renames = () => log.exec.filter(([cmd]) => cmd === "loomr").map(([, args]) => args);
 
@@ -51,13 +47,11 @@ test("a title never takes the folder the terminal was opened in over the one its
   const lead = { orchestrator: true, cwd: "/Users/victor/loomr" };
   assert.equal(agentTitle(a, stale, lead), "LEAD");
   assert.equal(tabTitle(tab, a, stale, lead), "LEAD");
-  // The marker beats the running program's folder, which beats hc's own.
   assert.equal(agentTitle(a, { ...stale, foreground: { cwd: "/w/other" } }, lead), "LEAD");
   assert.equal(agentTitle(a, { ...stale, foreground: { cwd: "/Users/victor/loomr" } }, { orchestrator: true }), "LEAD");
   assert.equal(agentTitle(a, { ...stale, foreground: { cwd: "/w/loomr-fix" } }), "loomr-fix");
   assert.equal(agentTitle(a, { ...stale, foreground: {} }), "roubao");
   assert.equal(agentTitle(a, stale, { cwd: "/w/left-over" }), "roubao", "a marker folder is a Lead's only");
-  // Names somebody gave, and a folder that says more than the space's name, read as before.
   assert.equal(agentTitle(a, { ...stale, name: "desk" }, lead), "desk");
   assert.equal(agentTitle({ ...a, pane_name: "审稿" }, stale, lead), "审稿");
   assert.equal(tabTitle({ ...tab, name: "发版", named: true }, a, stale, lead), "发版");
@@ -72,7 +66,6 @@ test("the sidebar reads a Lead's folder from its marker, and a rename keeps it",
   assert.deepEqual(fake.shared["loomr.guarded"].cwds, { t1: "/w/app" });
   assert.equal(rowText(el(), 1), "LEAD agy");
   assert.equal(agentLabel(fake.agents[2]), "roubao", "a plain session has no marker");
-  // The read after a rename has not answered yet.
   fake.exec = (cmd) => (cmd === "loomr" ? { code: 0, stdout: "", stderr: "" } : new Promise(() => {}));
   renameLead("t1", ""); await tick();
   assert.equal(renames().length, 1);

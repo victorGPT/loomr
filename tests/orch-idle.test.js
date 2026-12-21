@@ -12,7 +12,6 @@ import { AGY_SETTINGS, ORCH_AGENTS, ORCH_ROLE, guardKey, orchPlan } from "../cli
 const HOUR = 3600e3, BASE = Date.parse("2026-12-01T12:00:00Z");
 const tmp = () => mkdtempSync(join(tmpdir(), "orch-idle-"));
 
-// hc mock: `ls` lists the given terminals; every call is recorded.
 function fakeHc(terminals = []) {
   const calls = [];
   const exec = async (cmd) => {
@@ -79,7 +78,6 @@ test("lead --agent claude --print-cmd: Edit,Write,NotebookEdit denied, role + L0
   expect(plan.args).not.toContain("--allowedTools");
   expect(plan.args.some((a) => /^Bash\(|allowed-tools/i.test(a))).toBe(false);
   expect(plan.args).not.toContain("--model");
-  // outside a terminal claude gets its own --session-id as the guard key; nothing is written for --print-cmd
   expect(plan.args[plan.args.indexOf("--session-id") + 1]).toBe(plan.guard.session);
   expect(existsSync(dirname(file) + "/orchestrators")).toBe(false);
 });
@@ -97,7 +95,6 @@ test("lead --agent pi --print-cmd: edit and write off, role + L0 brief in the sy
   const bare = JSON.parse((await lead(["--agent", "pi", "--print-cmd"])).r.out);
   expect(bare).toMatchObject({ agent: "pi", cmd: "pi", repo: "alpha", guard: { terminal: null } });
   expect(bare.guard.session).toMatch(/^[0-9a-f-]{36}$/);
-  // no positional message: Pi opens its prompt and waits for the user
   expect(bare.args).toEqual(["--exclude-tools", "edit,write", "--session-id", bare.guard.session, "--append-system-prompt", expect.stringContaining("Loomr lead for repo alpha")]);
   expect(bare.args.at(-1)).toContain("L0 brief · alpha");
   const { r } = await lead(["--agent", "pi", "--model", "sonnet", "--print-cmd"], { HC_TERMINAL_ID: "t42" });
@@ -168,7 +165,6 @@ test("lead without --print-cmd turns the guard on for the terminal before the ag
   expect(seen.marker).toMatchObject({ terminal: "t42", agent: "agy", repo: "alpha", cwd: res.repoDir });
   expect(existsSync(markerOf(res.file, "t42"))).toBe(false);
 
-  // a marker that was there before survives the session
   const file2 = join(tmp(), "feed-v2.jsonl");
   setRole(file2, "t43", true, { terminal: "t43" });
   const dir = tmp();
@@ -184,7 +180,6 @@ test("lead --name: the name sits on the marker while the session runs and leaves
   expect([existsSync(markerOf(res.file, "t42")), names(res.file)]).toEqual([false, {}]);
   await lead([], { HC_TERMINAL_ID: "t42" }, spy);
   expect("name" in seen[1]).toBe(false);
-  // an unguarded terminal named in the web: the guard is armed for the session only, and the name carries into it
   const file = join(tmp(), "feed-v2.jsonl");
   nameTerminal(file, "t42", "Nova");
   await run(["lead", "--dir", tmp()], { env: { FEED_FILE: file, FEED_LIVE: "", HC_TERMINAL_ID: "t42" }, exec: fakeHc().exec, ...spy });
@@ -198,7 +193,6 @@ test("lead --name: the name sits on the marker while the session runs and leaves
   await expect(lead(["--name", "x".repeat(33), "--print-cmd"])).rejects.toMatchObject({ exit: 2 });
 });
 
-// loomr lead in repo alpha from terminal t42, with `markers` (session → marker) already on disk.
 async function second(markers, { args = [], env = {}, terminals } = {}) {
   const dir = tmp(), file = join(dir, "feed-v2.jsonl"), repoDir = join(tmp(), "alpha"), spawned = [], hc = fakeHc(terminals);
   await Bun.write(join(repoDir, ".keep"), "");
@@ -215,10 +209,8 @@ test("lead refuses a second live lead of the same repo: exit 1, names its termin
   expect(res).toBeInstanceOf(Error);
   expect([res.exit, res.message]).toEqual([1, "alpha already has a live lead: t237 (agy); reuse it, or pass --force to start another"]);
   expect([spawned, untouched]).toEqual([0, true]);
-  // every live one is named, one marker per terminal; a `guard on` marker has no repo or agent, only its cwd
   const many = await second({ t237: T237, "S-1": { terminal: "t237", cwd: "/u/alpha" }, "S-2": { terminal: "t5", cwd: "/u/alpha" } });
   expect(many.res.message).toContain("live lead: t237 (agy), t5; reuse it");
-  // without FEED_LIVE the runtime answers
   const asked = await second({ t237: T237 }, { terminals: [{ address: "t237", state: "live" }] });
   expect([asked.res.exit, asked.spawned]).toEqual([1, 0]);
 });
@@ -232,13 +224,11 @@ test("lead starts beside a dead marker, this terminal's own, another repo's and 
   await starts({ t237: T237 }, { args: ["--repo", "beta"] });
   await starts({ "S-1": { ...T237, terminal: null } });
   await starts({ t237: T237 }, { args: ["--force"] });
-  const printed = await second({ t237: T237 }, { args: ["--print-cmd"] }); // prints only, so nothing to refuse
+  const printed = await second({ t237: T237 }, { args: ["--print-cmd"] });
   expect([printed.res.code, printed.spawned, printed.untouched]).toEqual([0, 0, true]);
-  expect((await starts({}, { terminals: [] })).hc.calls).toEqual([]); // no other marker: no runtime is asked
+  expect((await starts({}, { terminals: [] })).hc.calls).toEqual([]);
 });
 
-// Feed: OLD1 idle 25h (nudge); LIVE1 on live t9; BLK1 blocked; VER1 verified; NEW1 1h old; WD1 withdrawn;
-// O2 old O whose child K2 is LIVE; P3 old parent whose child C3 is old too (only P3, top-level, counts).
 async function idleFeed() {
   const file = join(tmp(), "feed-v2.jsonl"), hc = fakeHc();
   const at = (h) => (args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "o" }, now: BASE - h * HOUR, exec: hc.exec });
@@ -273,7 +263,6 @@ test("nudgeIdle: one silent chat line per top-level thread idle > 24h with no li
   expect([...nudgedMap.keys()].sort()).toEqual(["OLD1", "P3"]);
   expect(await nudgeIdle({ file, env, chat, now: BASE + 23 * HOUR, nudgedMap })).toBe(0);
   expect(chat.sent).toHaveLength(2);
-  // a day later OLD1 and P3 are due again, and NEW1 has now been quiet for 25h too
   expect(await nudgeIdle({ file, env, chat, now: BASE + DAY_MS + 1, nudgedMap })).toBe(3);
   expect(chat.sent.slice(2).map(([, t]) => t.split(" ")[2]).sort()).toEqual(["NEW1", "OLD1", "P3"]);
 });
@@ -283,7 +272,6 @@ test("nudgeIdle skips LIVE, BLOCKED, VERIFIED, withdrawn, < 24h and an O with a 
   await nudgeIdle({ file, env: { FEED_LIVE: "t9" }, chat, now: BASE });
   const nudged = chat.sent.map(([, t]) => t.split(" ")[2]);
   for (const skip of ["LIVE1", "BLK1", "VER1", "WD1", "NEW1", "O2", "K2", "C3"]) expect(nudged).not.toContain(skip);
-  // once K2's terminal is gone the O itself is stalled and gets nudged
   const chat2 = chatFake(["alpha"]);
   expect(await nudgeIdle({ file, env: { FEED_LIVE: "" }, chat: chat2, now: BASE })).toBe(3);
   expect(chat2.sent.map(([, t]) => t.split(" ")[2]).sort()).toEqual(["LIVE1", "O2", "OLD1"]);

@@ -11,7 +11,6 @@ const gitErr = (r) => firstLine(r.stderr || r.stdout) || "git exited " + r.code;
 const refuse = (note) => ({ ok: false, remove: false, note });
 const SHA = /^[0-9a-f]{40}([0-9a-f]{24})?$/;
 
-// A linked worktree, or a private clone (cli/launch.js ensureClone). Never the main checkout.
 export async function worktreeGuard(exec, worktree, force = false, env = process.env) {
   if (!existsSync(worktree)) return { ok: true, remove: false, note: null };
   if (isPrivateClone(worktree)) return cloneGuard(exec, worktree, force, env);
@@ -27,7 +26,6 @@ export async function worktreeGuard(exec, worktree, force = false, env = process
   const branch = (await git(worktree, ["symbolic-ref", "-q", "HEAD"])).stdout.trim().replace(/^refs\/heads\//, "");
   const dirty = (await git(worktree, ["status", "--porcelain"])).stdout.trim();
   if (dirty && !force) return refuse("dirty: " + dirty.split("\n").length + " uncommitted path(s); --force removes them");
-  // Each --exclude holds for the next glob only. A remote's HEAD is an alias, so it backs nothing up by itself.
   const unmerged = await git(worktree, ["rev-list", "--count", "HEAD", "--not", ...(branch ? ["--exclude=" + branch] : []), "--branches", "--exclude=*/HEAD", "--remotes"]);
   if (unmerged.code !== 0) return refuse("cannot count unmerged commits: " + gitErr(unmerged));
   const n = Number(unmerged.stdout.trim());
@@ -35,8 +33,6 @@ export async function worktreeGuard(exec, worktree, force = false, env = process
   return { ok: true, remove: true, main, worktree, note: null };
 }
 
-// git inside a worker's clone. Its .git is the worker's: a hook, filter or fsmonitor it planted would run as the caller, so
-// the command runs in the sandbox, writing nothing outside the clone. null: no sandbox here, and LOOMR_NO_SANDBOX=1 not set.
 function cloneGit(exec, env, dir) {
   if (env.LOOMR_NO_SANDBOX === "1") return (args) => exec(["git", ...SAFE_GIT, "-C", dir, ...args]);
   const sandbox = detectSandbox(env);
@@ -48,10 +44,7 @@ function cloneGit(exec, env, dir) {
   };
 }
 
-// A private clone goes only when ensureClone made it (loomr.clone), its origin is the main checkout it sits beside
-// (<main>-<slug>), it is clean, and main holds its HEAD on a branch other than the clone's own, or a remote.
 async function cloneGuard(exec, dir, force, env) {
-  // Read as a file: --file follows no include, and reading runs nothing.
   const get = async (key) => { const r = await exec(["git", "config", "--file", join(dir, ".git", "config"), "--get", key]); return r.code === 0 ? String(r.stdout).trim() : null; };
   if ((await get("loomr.clone")) !== "true") return refuse("refusing to remove " + dir + ": a main checkout, not a loomr clone");
   const origin = await get("remote.origin.url"), main = origin && isAbsolute(origin) ? real(origin) : null, path = real(dir);
@@ -67,7 +60,6 @@ async function cloneGuard(exec, dir, force, env) {
   const status = await git(["status", "--porcelain"]), dirty = String(status.stdout ?? "").trim();
   if (status.code !== 0) return refuse("git status failed in " + dir + ": " + gitErr(status));
   if (dirty && !force) return refuse("dirty: " + dirty.split("\n").length + " uncommitted path(s); --force removes them");
-  // Counted in main, which has the clone's commits only once it fetched them: what it cannot find is not backed up.
   const unmerged = await exec(["git", ...SAFE_GIT, "-C", main, "rev-list", "--count", sha, "--not", ...(branch ? ["--exclude=" + branch] : []), "--branches", "--exclude=*/HEAD", "--remotes"]);
   if (unmerged.code !== 0) return refuse("cannot count unmerged commits: " + gitErr(unmerged));
   const n = Number(unmerged.stdout.trim());

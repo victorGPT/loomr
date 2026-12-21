@@ -1,8 +1,3 @@
-// The picture viewer (C2): a click on a thumbnail opens the picture fitted to the app window, on a dark scrim. ← and →
-// go to the other pictures of the same row (they stop at the first and the last, no wrap), Esc or a click beside the
-// picture closes it. The helper makes the picture at the viewer's size (`picture --view`, docs/protocol.md); the
-// file goes through the one path rule (pictures.js imageSource). Right-click "Open picture" still opens the original
-// in the default app.
 import { div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { props, shared, setShared, openOverlay, closeOverlay, appHome } from "herdr";
@@ -11,27 +6,19 @@ import { icon, appZoom } from "./state.js";
 import { drawable, fitSize, imageSource } from "./pictures.js";
 import * as sidecar from "./sidecar.js";
 
-export const KEY_VIEWER = "flockbook.viewer";   // the open viewer's overlay id
-// The viewer's file: the picture fitted in VIEW_SIDE × VIEW_SIDE (the helper's --view).
+export const KEY_VIEWER = "flockbook.viewer";
 export const VIEW_SIDE = 2048;
-// Room around the picture: for the arrows at the sides, the close button above and the counter below.
 export const SIDE = 64, TOP = 56, BOTTOM = 56;
 const BTN = 36;
-// A size from on_size_change in layout px.
 export const layoutSize = (sz, zoom = 1) => ({ w: Math.round((sz?.width ?? 0) / zoom), h: Math.round((sz?.height ?? 0) / zoom) });
 
-// The next place from `i` of `n` going `d` (-1, +1): it stops at the ends.
 export const step = (i, n, d) => Math.max(0, Math.min(n - 1, i + d));
-// "2 / 5"; nothing for one picture.
 export const counterText = (i, n) => (n > 1 ? `${i + 1} / ${n}` : null);
-// What a key does in the viewer: "prev", "next", "close" or null.
 export function keyAction(key) {
   const k = String(key ?? "").toLowerCase();
   return k === "left" || k === "arrowleft" ? "prev" : k === "right" || k === "arrowright" ? "next" : k === "escape" || k === "esc" ? "close" : null;
 }
 
-// Where the picture goes in a w × h window: its viewer size (VIEW_SIDE at most, never larger than it is) fitted in the
-// room between the controls, centered. { x, y, w, h } in px, or null with no room or no size.
 export function viewFit(pic, w, h) {
   const own = fitSize(pic, VIEW_SIDE, VIEW_SIDE);
   const room = { w: w - 2 * SIDE, h: h - TOP - BOTTOM };
@@ -40,33 +27,26 @@ export function viewFit(pic, w, h) {
   return { x: Math.round((w - s.w) / 2), y: Math.round(TOP + (room.h - s.h) / 2), w: s.w, h: s.h };
 }
 
-// The viewer's pictures and where it is; each picture's file as the helper made it. `ask(pic)` resolves the
-// helper's `picture` line or null; `home()` the app's home.
 export class ViewerState {
   constructor(pics, i, ask, home = () => appHome()) {
     this.pics = drawable(pics);
     this.i = step(Number(i) || 0, this.pics.length, 0);
     this.ask = ask; this.home = home;
-    this.files = new Map();   // place → { state: "busy" | "ok" | "fail", src, why }
+    this.files = new Map();
   }
   get n() { return this.pics.length; }
   get pic() { return this.pics[this.i] ?? null; }
-  // Moves; true when it did (not at an end).
   go(d) { const j = step(this.i, this.n, d); if (j === this.i) return false; this.i = j; return true; }
   atStart() { return this.i <= 0; }
   atEnd() { return this.i >= this.n - 1; }
-  // What the shown picture is: { src }, { failed: true, why }, or {} while it loads.
   shown() {
     const f = this.files.get(this.i);
     return f?.state === "ok" ? { src: f.src } : f?.state === "fail" ? { failed: true, why: f.why } : {};
   }
-  // The next place to ask for: the shown one, then the ones beside it; null when they are all asked.
   wanted() {
     for (const j of [this.i, this.i + 1, this.i - 1]) if (j >= 0 && j < this.n && !this.files.has(j)) return j;
     return null;
   }
-  // Asks for the shown picture, then the ones beside it (so ← and → show at once), one at a time: a quick run of
-  // → does not start a helper call for each picture passed. `done()` after each.
   async load(done) {
     if (this.busy) return;
     this.busy = true;
@@ -85,7 +65,6 @@ export class ViewerState {
   }
 }
 
-// Opens the viewer on picture `i` of `pics` (a row's `pics`) of the log at `log`. One viewer: an open one closes.
 export function openViewer(log, pics, i) {
   if (!log || !drawable(pics).length) return null;
   const old = shared(KEY_VIEWER);
@@ -105,7 +84,6 @@ export class ViewerView {
     this.v = new ViewerState(p.pics, p.i, (pic) => sidecar.picture(this.log, pic, "view"));
     this.h = cx?.focus_handle?.() ?? null;
     this.load(cx);
-    // A window does not take the keyboard when it opens: focus it after the first frame, so ← → Esc reach it.
     cx?.timer?.after?.(16, () => this.h?.focus?.());
   }
 
@@ -131,7 +109,7 @@ export class ViewerView {
   render(cx) {
     const t = theme();
     const { w, h } = this.size;
-    const keep = (_e, cx) => cx?.stop_propagation?.();   // a press here does not drag the window
+    const keep = (_e, cx) => cx?.stop_propagation?.();
     const pic = this.v.pic, fit = pic && w > 0 ? viewFit(pic, w, h) : null, s = this.v.shown();
     const pill = (id, child) => div().id(id).h(28).px(12).flex().items_center().rounded(14).bg(t.chrome).border(1).border_color(t.border)
       .text_size(12.5).text_color(t.foreground).child(child);
@@ -160,7 +138,6 @@ export class ViewerView {
     const root = div().id("viewer").size_full().relative()
       .on_size_change((sz, cx) => { const n = layoutSize(sz, appZoom()); if (n.w !== this.size.w || n.h !== this.size.h) { this.size = n; cx?.notify?.(); } })
       .on_mouse_down("left", (_e, cx) => { cx?.stop_propagation?.(); this.h?.focus?.(); })
-      // A click beside the picture (on the scrim) closes.
       .on_click((_e, cx) => { cx?.stop_propagation?.(); this.closeSelf(); })
       .on_key_down((e, cx) => { if (this.key(e, cx)) cx?.stop_propagation?.(); })
       .children(kids);

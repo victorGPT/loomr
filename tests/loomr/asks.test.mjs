@@ -1,6 +1,3 @@
-// A send to an agent that asks something (a question or a permission, herdr status "blocked"): hc refuses the text and the
-// helper says only "herdr-core did not take the text". The receipt says what to do instead (BOX_ASKS) with the way to the
-// terminal, and Retry sends nothing while the agent still asks: it would only be refused again.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, reset } from "./stub/herdr.mjs";
@@ -16,7 +13,6 @@ const jl = (...lines) => ({ code: 0, stdout: lines.map((l) => JSON.stringify(l))
 const ADDR = "hc:t1";
 const REFUSED = "herdr-core did not take the text";
 
-// hc's rule: a blocked agent takes no text. `sends`: the helper's sends that went out.
 let sends;
 const asking = (yes) => { fake.agents = [agent(ADDR, yes ? "blocked" : "idle")]; };
 beforeEach(() => {

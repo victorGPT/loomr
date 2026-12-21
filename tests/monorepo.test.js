@@ -1,6 +1,3 @@
-// One repo, one install: the native Herdr mod lives in mods/loomr with Flockbook's MIT notice, and install.sh /
-// uninstall.sh default to it, never to a second checkout (~/loomr-flockbook). The sandboxed install itself is in
-// tests/uninstall.test.js (no LOOMR_MOD_SRC, no ~/loomr-flockbook, mods/loomr linked from the copied checkout).
 import { test, expect } from "bun:test";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";

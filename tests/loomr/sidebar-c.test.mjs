@@ -1,4 +1,3 @@
-// Sidebar scheme C: cross-directory child workers under their parent Lead, the one outline fold chevron at the left of every row with workers, and their quiet count at its right.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, log, reset } from "./stub/herdr.mjs";
@@ -30,7 +29,6 @@ const treeBits = (row) => {
   return out;
 };
 const rowIds = (el) => byId(el, "side-tabs").kids.map((k) => k._a.id);
-// A fold button's icon, and what its row says at its right end.
 const chev = (el, id) => byId(el, `${id}-fold`)?.kids[0]._a.path.match(/([^/]+)\.svg$/)[1] ?? null;
 const count = (el, id) => { const last = byId(el, id).kids.at(-1); return last._a.id === `${id}-count` ? textOf(last) : null; };
 
@@ -38,29 +36,25 @@ beforeEach(() => reset());
 
 test("linkedKids: live descendants at any depth, parent before child, nothing listed twice, unrelated and exited left out", () => {
   const terms = [
-    { address: "g1", parent: "w1", state: "live" },          // grandchild listed before its parent: still found
+    { address: "g1", parent: "w1", state: "live" },
     { address: "w1", parent: "hc:orch", state: "live" },
-    { address: "w2", parent: "orch" },                        // no state: live
+    { address: "w2", parent: "orch" },
     { address: "dead", parent: "orch", state: "exited" },
-    { address: "dg", parent: "dead", state: "live" },         // under an exited parent: unreachable
-    { address: "x", parent: "other", state: "live" },         // another tree
-    { address: "same", parent: "orch", state: "live" },       // already listed
+    { address: "dg", parent: "dead", state: "live" },
+    { address: "x", parent: "other", state: "live" },
+    { address: "same", parent: "orch", state: "live" },
     { address: "orch", state: "live" },
-    { address: "c1", parent: "c2", state: "live" }, { address: "c2", parent: "c1", state: "live" },  // a cycle off the tree
+    { address: "c1", parent: "c2", state: "live" }, { address: "c2", parent: "c1", state: "live" },
   ];
   const out = linkedKids(["orch", "same"], terms);
   assert.deepEqual(out.map((k) => [k.key, k.parent]), [["w1", "orch"], ["w2", "orch"], ["g1", "w1"]]);
   assert.equal(out[0].term, terms[1]);
   assert.deepEqual(linkedKids([], terms), []);
   assert.deepEqual(linkedKids(["orch"], undefined), []);
-  // Fed to treeRows, they hang under their parents at the right depth.
   const rows = treeRows([{ key: "orch", orch: true }, { key: "solo" }, ...out]);
   assert.deepEqual(rows.map((r) => `${r.key}:${r.depth}`), ["orch:0", "w1:1", "g1:2", "w2:1", "solo:0"]);
 });
 
-// nawaban (active): Lead t-orch and a same-space worker. loomr-xxx (a sibling worktree's space): worker t-x1 of t-orch,
-// and its grandchild t-x2 in a third space; t-sh, a terminal with no agent under t-x1. roubao: its own Lead and
-// worker, unrelated. A settled tab of nawaban hides t-old though its parent is t-orch.
 function world() {
   fake.spaces = [
     space("naw", { name: "nawaban", tabs: [tb("naw/1", 1, { active: true }), tb("naw/2", 2), tb("naw/3", 3, { settled: true })] }),
@@ -105,23 +99,19 @@ test("sideRows: workers in sibling-worktree spaces hang under their Lead, multi-
   assert.deepEqual(rowIds(el), ids);
   assert.deepEqual(ids.map((id) => byId(el, id)._a.pl), [SIDE_MARK_PL, SIDE_KID_PL, SIDE_KID_PL, SIDE_KID_PL, SIDE_KID_PL]);
   assert.deepEqual(ids.map((id) => byId(el, id)._a.h), [30, 26, 26, 26, 26]);
-  // One-line rows are full pills: the radius is half the height, and the text keeps 12 px to the cap.
   const pill = (n) => [n._a.rounded * 2 === n._a.h, (n._a.pl ?? n._a.px) >= 8, (n._a.pr ?? n._a.px) >= 12];
   const side = new SideView(fakeCx()).render(fakeCx());
   for (const id of ["side-new", "side-loomr", "side-settings", ...fake.spaces.map((s) => `space-${s.id}`)]) assert.deepEqual(pill(byId(side, id)), [true, true, true], id);
   for (const id of ids) assert.deepEqual(pill(byId(el, id)), [true, true, true], id);
-  // Names, never raw addresses: the HC name, else the worktree folder.
   assert.match(textOf(byId(el, "side-agent-t-x1")), /loomr-xxx-worker/);
   assert.match(textOf(byId(el, "side-agent-t-x2")), /loomr-flockbook-yyy/);
   assert.match(textOf(byId(el, "side-agent-t-sh")), /build-watch/);
   for (const id of ids.slice(2)) assert.doesNotMatch(textOf(byId(el, id)), /\bt-(x1|x2|sh)\b/);
-  // Status marks: the agent's own status (spinner while working, check when done), a ring for a plain terminal.
   const mark = (id) => byId(el, `${id}-tree`).kids.at(-1).kids[0];
   assert.equal(mark("side-agent-t-x1").tag, "svg"); assert.match(mark("side-agent-t-x1")._a.path, /spinner/);
   assert.match(mark("side-agent-t-x2")._a.path, /check/);
   assert.equal(mark("side-agent-t-sh").tag, "div");
   assert.equal(byId(el, "side-agent-t-x1")._a.bg, undefined, "an ext row is never the selected one");
-  // Stock tree lines: t-x1 is naw/1's last child, so its kids' first slot is empty ("").
   assert.deepEqual(ids.map((id) => slots(el, id)), [[], ["├"], ["╰"], ["", "├"], ["", "╰"]]);
   for (const id of ["side-tab-naw/1"]) assert.deepEqual(treeBits(byId(el, id)), [], "a parent row draws no line");
   assert.deepEqual(treeBits(byId(el, "side-agent-t-x1")).filter((b) => /-(line|rail|bend)-/.test(b)), ["side-agent-t-x1-line-0", "side-agent-t-x1-bend-0"], "a parent kid: only its own ╰, no stub down");
@@ -151,7 +141,6 @@ test("clicks on cross-directory rows: an agent opens in its own space and tab; a
   assert.equal(o.key, "flockbook-terminal");
   assert.equal(o.layout.children[1].content.terminal, "t-sh");
   assert.equal(o.layout.children[0].content.props.name, "build-watch");
-  // Right-click: open that terminal only.
   byId(render(), "side-agent-t-x1")._h.on_mouse_down_right({}, { stop_propagation() {} });
   assert.deepEqual(log.overlays.at(-1).props.items, [{ label: "Open terminal", act: "terminal", args: { address: "hc:t-x1" } }]);
 });
@@ -172,7 +161,6 @@ test("descendantCounts, foldTree and foldIcon: totals per row, collapse hides th
   const shut = foldTree(rows, new Set(["o"]));
   assert.deepEqual([shut[0].count, shut[0].collapsed], [5, true], "the count stays the whole subtree's");
   assert.deepEqual([foldIcon(true), foldIcon(false)], ["chevron-down", "chevron-right"]);
-  // Tree lines on the shown rows: a collapsed parent's kids and squad gap go; a parent row never draws a line.
   const L = sideLayout(foldTree(rows, new Set(["o"])));
   assert.deepEqual(L.map((r) => r.lines), [[], [], ["└"]]);
   assert.deepEqual(L.map((r) => r.gap), [0, 0, 0]);
@@ -192,13 +180,11 @@ test("sidebar fold toggle: an outline chevron at the left of rows with workers, 
     assert.deepEqual(["absolute" in slot._a, slot._a.left, slot._a.top], [true, SIDE_PL, (row._a.h - SIDE_FOLD) / 2], "in the fold column, at any depth");
     assert.ok(SIDE_PL + SIDE_FOLD <= row._a.pl, "left of everything else in the row");
   }
-  // The very button a workspace row has: same icon, size and colour.
   const look = (id) => { const { id: _i, tooltip: _t, ...a } = byId(el, id)._a; return [a, byId(el, id).kids[0]._a.size, chev(el, id.replace(/-fold$/, ""))]; };
   assert.deepEqual(look("side-tab-naw/1-fold"), look("space-naw-fold"));
   assert.doesNotMatch(textOf(el), /[▸▾▴]/, "no solid triangle anywhere in the sidebar");
   assert.equal(byId(el, "side-tab-naw/2-fold"), null, "a row with nothing under it has no toggle");
   assert.equal(byId(el, "side-agent-t-sh-fold"), null);
-  // Collapse the ext worker's subtree.
   let stopped = 0;
   const cx = fakeCx(); cx.stop_propagation = () => { stopped++; };
   byId(el, "side-agent-t-x1-fold")._h.on_click({}, cx);
@@ -210,16 +196,13 @@ test("sidebar fold toggle: an outline chevron at the left of rows with workers, 
   assert.deepEqual(rowIds(el), ["side-tab-naw/1", "side-tab-naw/2", "side-agent-t-x1"]);
   assert.deepEqual([chev(el, "side-agent-t-x1"), count(el, "side-agent-t-x1")], ["chevron-right", "2"]);
   assert.deepEqual([chev(el, "side-tab-naw/1"), count(el, "side-tab-naw/1")], ["chevron-down", "4"]);
-  // The toggle's mouse-down stops there too (the row's own press does not fire).
   assert.ok(byId(el, "side-agent-t-x1-fold")._h.on_mouse_down);
-  // Collapse the Lead: only its row is left; its kids' lines are gone.
   byId(el, "side-tab-naw/1-fold")._h.on_click({}, cx);
   el = render();
   assert.deepEqual(rowIds(el), ["side-tab-naw/1"]);
   assert.deepEqual([chev(el, "side-tab-naw/1"), count(el, "side-tab-naw/1")], ["chevron-right", "4"]);
   assert.equal(byId(el, "side-tab-naw/2-line-0"), null);
   assert.deepEqual(treeBits(byId(el, "side-tab-naw/1")), []);
-  // Expand both again: the tree is back with its lines.
   toggleFold("t-orch"); toggleFold("t-x1");
   el = render();
   assert.deepEqual(rowIds(el).length, 5);
@@ -254,7 +237,6 @@ test("lineSlot: ├ and │ rails run the whole row and on across the row gap; �
   assert.equal(lineSlot("└", h).rail, null, "the last child ends in its ╰, no line runs on");
   assert.equal(lineSlot("│", h).bend, null);
   assert.deepEqual(lineSlot("", h), { rail: null, bend: null });
-  // Consecutive ├ rows: each rail spans its row from the gap above, so the line is unbroken from row to row.
   const rows = sideLayout([0, 1, 1, 1].map((depth) => ({ depth })));
   let y = rows[0].h, bottom = y;
   for (const r of rows.slice(1)) {
@@ -271,12 +253,11 @@ test("sidebar with a Lead squad and a lone tab: the squad, then the session righ
   fake.spaces[0].tabs.push(tb("naw/9", 9));
   fake.agents.push(agent("hc:t-solo", "idle", { space: "naw", tab: "naw/9", program: CC, app: "claude-code" }));
   fake.terminals.push({ address: "t-solo", agent: "claude-code", state: "live" });
-  fake.shared[KEY_FOLDED] = ["sessions:naw"];   // left by a version that had the header: it hides nothing now
+  fake.shared[KEY_FOLDED] = ["sessions:naw"];
   let el = render();
   assert.deepEqual(rowIds(el), ["side-tab-naw/1", "side-tab-naw/2", "side-agent-t-x1", "side-agent-t-x2", "side-agent-t-sh", "side-tab-naw/9"]);
   assert.doesNotMatch(textOf(el), /Sessions/);
   assert.equal(textOf(byId(el, "side-tab-naw/9")), "claude · t-solo");
-  // No workers: no chevron, no count, and its mark in line with the Lead's.
   assert.equal(byId(el, "side-tab-naw/9-fold"), null);
   assert.equal(byId(el, "side-tab-naw/9-count"), null);
   assert.equal(byId(el, "side-tab-naw/9")._a.pl, byId(el, "side-tab-naw/1")._a.pl);

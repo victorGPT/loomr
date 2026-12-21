@@ -7,8 +7,6 @@ import { strays } from "./strays.js";
 const ROOT = join(import.meta.dir, ".."), SCOPE = join(import.meta.dir, "tmpdir.js");
 const LEAK = (name) => `import { expect, test } from "bun:test"; import { mkdtempSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; import { join } from "node:path";
 test("${name}", () => { expect(tmpdir()).toMatch(/loomr-test-\\d+-/); const d = mkdtempSync(join(tmpdir(), "${name}-")); writeFileSync(join(d, "f"), "x"); if (process.env.KILL) process.kill(process.pid, "SIGKILL"); });`;
-// A test that starts processes in its temp dir and never stops them, as the reconciler suite's ship handoff did: a detached
-// group whose leader sits in the dir and whose other member does not, and a plain child. Their pids go to $OUT.
 const SPAWN = `import { test } from "bun:test"; import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs"; import { tmpdir } from "node:os"; import { join } from "node:path";
 test("spawn", () => {
   const d = mkdtempSync(join(tmpdir(), "reconcile-")), side = join(d, "side");
@@ -18,7 +16,6 @@ test("spawn", () => {
   writeFileSync(process.env.OUT, JSON.stringify([group.pid, Number(readFileSync(side, "utf8")), child.pid]));
   if (process.env.KILL) process.kill(process.pid, "SIGKILL");
 });`;
-// A bun test run of test files that make temp dirs and never remove them, under an outer TMPDIR of its own.
 const fixture = (names, body = LEAK) => {
   const dir = mkdtempSync(join(tmpdir(), "scope-")), base = join(dir, "tmp"), files = names.map((n) => `${n}.test.js`);
   mkdirSync(base);
@@ -50,7 +47,6 @@ test("a run killed by SIGKILL cannot clean up; the next run removes its dir by t
   f.done();
 });
 
-// A process signalled dead can stay a zombie until its parent, or launchd, collects it.
 const gone = (pid) => { try { process.kill(pid, 0); return false; } catch (e) { return e.code === "ESRCH"; } };
 const allGone = (pids) => { for (let i = 0; i < 200 && !pids.every(gone); i++) Bun.sleepSync(10); return pids.filter((p) => !gone(p)); };
 

@@ -1,8 +1,3 @@
-// The Settings sheet: a read-only live document of the one config file (GET /api/config, ~/.config/loomr/config.json), never a
-// form. The file is the single source and the Lead is its author: Edit with Lead (onLead) hands the live Lead a CONFIG request
-// through POST /api/config/handoff, and the Lead reads every option with loomr config --schema and writes with loomr config
-// apply, which validates. The sheet holds no field: its only controls are Edit with Lead, Refresh (GET /api/config and
-// /api/models?refresh=1), Close, the phone's theme toggle (a local browser choice, not config) and the raw JSON's disclosure.
 import { For, Show, createSignal, onSettled } from "solid-js";
 import { RotateCw, X } from "./icons.jsx";
 import { Modal, ScrollArea, cn } from "./ui.jsx";
@@ -13,7 +8,6 @@ const PROFILE_COLUMNS = [["Profile", "w-[18%]"], ["Engine", "w-[14%]"], ["Model"
 const launchName = ({ agent, model, effort }) => agent + (model || effort ? ":" + (model ?? "") : "") + (effort ? ":" + effort : "");
 const at = (iso) => { const d = new Date(iso); return isNaN(d) ? "" : d.toTimeString().slice(0, 5); };
 const plural = (n, one) => n + " " + one + (n === 1 ? "" : "s");
-// What loomr config apply takes, as the server reads it now: unset keys left out, fleet entries in the file's own agent:model:effort form.
 const pruned = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null && v !== undefined && v !== ""));
 const rawOf = (v) => JSON.stringify({
   lead: pruned(v.lead), worker: pruned(v.worker), workers: v.workers.map(pruned),
@@ -21,7 +15,6 @@ const rawOf = (v) => JSON.stringify({
   decision: pruned({ ...v.decision, status: null }),
 }, null, 2);
 
-// The decision model as this server's environment has it: on, off, or what it still needs.
 const decisionStatus = (s) => {
   if (s.active) return { tone: "green", text: "Active \u00b7 " + s.model };
   if (!s.provider || s.provider === "off") return { tone: "off", text: s.from === "LOOMR_DECISION_PROVIDER" ? "Off by LOOMR_DECISION_PROVIDER" : "Off" };
@@ -29,9 +22,7 @@ const decisionStatus = (s) => {
   return { tone: "red", text: s.reason };
 };
 
-// An inline-code chip, the document's one way to show a value the file holds.
 const Code = (p) => <code data-settings-value class="rounded-md bg-fill px-1.5 py-px font-mono text-[11.5px] leading-[1.7] text-ink [overflow-wrap:anywhere]">{p.children}</code>;
-// A value the file leaves unset: what it comes to, quietly.
 const Unset = (p) => <span data-settings-unset class="text-ink-3">{p.children}</span>;
 const Value = (p) => <Show when={p.value} fallback={<Unset>{p.unset}</Unset>}><Code>{p.value}</Code></Show>;
 const Chips = (p) => (
@@ -46,7 +37,6 @@ const Alert = (p) => (
     </p>
   </Show>
 );
-// A "## Heading" of the document: the marks are ink-4 and hidden from the accessible name.
 const Section = (p) => (
   <section data-settings-section={p.name} aria-labelledby={"settings-h-" + p.name} class="flex min-w-0 flex-col gap-2 border-t pt-5 first:border-t-0 first:pt-0">
     <div class="flex min-w-0 flex-wrap items-baseline justify-between gap-x-3 gap-y-1">
@@ -59,7 +49,6 @@ const Section = (p) => (
     {p.children}
   </section>
 );
-// A key and its value; the label column narrows on a phone and the value wraps anywhere.
 const Fields = (p) => <dl class="flex min-w-0 flex-col">{p.children}</dl>;
 const Field = (p) => (
   <div data-settings-field={p.name} class="grid min-w-0 grid-cols-[8.5rem_minmax(0,1fr)] items-baseline gap-x-3 border-b border-dashed py-1.5 last:border-b-0 max-sm:grid-cols-[6.25rem_minmax(0,1fr)]">
@@ -76,7 +65,6 @@ const Role = (p) => (
     </Fields>
   </Section>
 );
-// A Markdown table on a desk; on a phone each row stacks into labelled lines, so nothing scrolls sideways.
 const Profiles = (p) => (
   <table data-settings-profiles class="w-full min-w-0 table-fixed border-collapse text-left text-[12.5px] max-sm:block">
     <colgroup class="max-sm:hidden"><For each={PROFILE_COLUMNS}>{([, w]) => <col class={w} />}</For></colgroup>
@@ -106,7 +94,6 @@ function Doc(props) {
   const [catalog, setCatalog] = createSignal(null), [catalogError, setCatalogError] = createSignal(""), [refreshing, setRefreshing] = createSignal(false);
   const readConfig = () => api("/api/config").then((v) => { setView(v); setLoadError(""); }, (err) => setLoadError(err.message));
   const readModels = (refresh) => api("/api/models" + (refresh ? "?refresh=1" : "")).then((c) => { setCatalog(c); setCatalogError(""); }, (err) => setCatalogError(err.message));
-  // Refresh reads the file again and asks the agent CLIs again: the Lead may have just written it.
   const refresh = async () => {
     if (refreshing()) return;
     setRefreshing(true);
@@ -217,6 +204,4 @@ function Doc(props) {
   );
 }
 
-// Esc, the scrim and \u00d7 close it. theme: the theme toggle, on a phone only (its top bar gives the toggle's place to Settings).
-// onLead(): Edit with Lead.
 export const SettingsSheet = (props) => <Show when={props.open}><Doc onClose={props.onClose} onLead={props.onLead} theme={props.theme} /></Show>;

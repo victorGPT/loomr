@@ -8,8 +8,6 @@ const FAKE = join(import.meta.dir, "fake-agent.js");
 const hubs = [];
 afterAll(async () => { for (const h of hubs) await h.close(); });
 
-// A hub whose agent is the fake claude: argv is recorded, then run as "bun fake-agent.js <args>".
-// The fake answers by the turn's whole text ("crash", "slow", "two"), so by default the brief is empty and adds no <context>.
 const BRIEF = async (repo) => "L0 brief · " + repo;
 function setup(dir = mkdtempSync(join(tmpdir(), "chat-")), brief = async () => "") {
   const log = join(dir, "stdin.log");

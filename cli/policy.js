@@ -1,18 +1,8 @@
-// Policy as code: how much gate a change needs before it ships, from the paths it touches (the blast radius).
-//   docs      every path is prose or the preview image: a fast gate is enough
-//   standard  anything else: the full check
-//   critical  a path in the hard set (core/contract.js CRITICAL): the full check and a human ack
-// The tiers and the question are core/policy.js's; this file asks the model and runs git.
-// The tier is a floor set by the paths alone. An optional decision model (cli/decide.js) may only raise a standard
-// change to critical; it never sees docs or critical changes, and every failure of it leaves the floor as it is.
-// CLI: bun cli/policy.js --base <ref> --head <ref> [--json], run in the repo. It diffs what head changed since it forked
-// from base (base itself when it is not a commit, such as the empty tree).
 import { ESCALATE_QUESTION, classifyFiles, criticalFiles, formatPolicy, parsePolicyArgs } from "../core/policy.js";
 import { clip, decide, decisionSettings, DEFAULT_TIMEOUT_MS } from "./decide.js";
 
 const MAX_INPUT = 16000;
 
-// The configured decision model; off (and so fail-open) when the config cannot be read.
 export async function defaultDecideFn(env) {
   let settings;
   try {
@@ -22,8 +12,6 @@ export async function defaultDecideFn(env) {
   return (req) => decide(req, { env, settings });
 }
 
-// {tier, files, reasons, escalatedBy, decision}. escalatedBy is "decision" only when the model raised standard to critical.
-// decision: null when no model was asked, else {ok, choice?, confidence?, reason?}. Never throws on a model failure.
 export async function evaluatePolicy({ files = [], diffStat = "", env = {}, decideFn, timeoutMs = DEFAULT_TIMEOUT_MS + 1000 } = {}) {
   const tier = classifyFiles(files), out = { tier, files, reasons: [], escalatedBy: null, decision: null };
   if (tier === "critical") { out.reasons = criticalFiles(files).map((f) => f + " is in the critical set"); return out; }
@@ -56,8 +44,6 @@ function git(args, cwd) {
   return { ok: r.exitCode === 0, out: r.stdout.toString(), err: r.stderr.toString().trim() };
 }
 
-// What head changed since it forked from base. Renames count as a delete and an add, so moving a critical file away
-// still names it.
 export function diffOf(base, head, cwd = process.cwd()) {
   const mb = git(["merge-base", base, head], cwd), from = mb.ok ? mb.out.trim() : base;
   const names = git(["diff", "--name-only", "--no-renames", "-z", from, head], cwd);

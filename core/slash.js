@@ -1,10 +1,5 @@
-// The "/" autocomplete of the chat composer, pure: find the token at the caret, rank skills and the human's own prompts against
-// it, write the pick back. Also the slug rules and limits the prompt form follows, the same as cli/prompts.js checks.
-
 export const PROMPT_ID_RE = /^[a-z0-9][a-z0-9_-]{0,47}$/, PROMPT_LABEL_MAX = 60, PROMPT_TEXT_MAX = 8000;
 
-// The slug a label suggests, clear of the `taken` ids: "Could be simpler?" is could-be-simpler. A label with no Latin letter or
-// digit in it is "prompt", then prompt-2.
 export function promptSlug(label, taken = []) {
   const used = new Set(taken), cut = (n) => words.slice(0, n).replace(/-+$/, "");
   const words = label.normalize("NFKD").replace(/\p{M}+/gu, "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "prompt";
@@ -13,12 +8,9 @@ export function promptSlug(label, taken = []) {
   return id;
 }
 
-// A prompt as a "/" row, beside the skills' { name, description, source }.
 export const promptItem = (p) => ({ name: p.id, label: p.label, description: p.text, source: "prompt" });
 const isPrompt = (item) => item.source === "prompt";
 
-// The "/query" the caret is in: "/" at the start of the text or after whitespace, no whitespace (and no second "/", so a path
-// is not one) up to the caret. { start, end, query }, end being where the whole word ends; null when there is none.
 export function slashToken(text, cursor) {
   const before = /(?:^|\s)\/([^\s/]*)$/.exec(text.slice(0, cursor));
   if (!before || cursor > text.length) return null;
@@ -26,7 +18,6 @@ export function slashToken(text, cursor) {
   return rest.includes("/") ? null : { start: cursor - query.length - 1, end: cursor + rest.length, query };
 }
 
-// query as prefixes of the name's words, in order, words skipped at will: "iyow" is in-your-own-words, "db" diagnosing-bugs.
 function initials(words, query) {
   const from = (w, q) => {
     if (q === query.length) return true;
@@ -37,7 +28,6 @@ function initials(words, query) {
   return from(0, 0);
 }
 
-// Letters of query in order anywhere in the name, the first one starting a word.
 function subsequence(name, query) {
   for (let at = 0; at < name.length; at++) {
     if (name[at] !== query[0] || (at > 0 && !/[-_:. ]/.test(name[at - 1]))) continue;
@@ -48,7 +38,6 @@ function subsequence(name, query) {
   return false;
 }
 
-// Name prefix, then word initials, then a scattered subsequence, then a substring of the name.
 function nameScore(name, query) {
   const n = name.toLowerCase();
   if (n.startsWith(query)) return 5;
@@ -56,14 +45,11 @@ function nameScore(name, query) {
   if (n.includes(query)) return 2;
   return subsequence(n, query) ? 3 : 0;
 }
-// The better of slug and label (only a prompt has one), then a substring of the description (a prompt's text).
 const score = ({ name, label, description }, query) =>
   Math.max(nameScore(name, query), label ? nameScore(label, query) : 0) || (String(description ?? "").toLowerCase().includes(query) ? 1 : 0);
 
 const byName = (a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
 
-// Skills and prompts (promptItem) in one ranking; of two equal matches the human's own prompt comes first. An empty query lists
-// the prompts in library order, then the skills by name, the prompts taking at most half the room the skills could fill.
 export function fuzzyMatchSkills(items, query, limit = 8) {
   const q = query.toLowerCase(), unique = [...new Map(items.map((s) => [(isPrompt(s) ? "prompt/" : "/") + s.name, s])).values()];
   if (!q) {
@@ -75,19 +61,16 @@ export function fuzzyMatchSkills(items, query, limit = 8) {
     .slice(0, limit).map((m) => m.s);
 }
 
-// The token becomes "/name " and the caret lands after that space (the one already there, if any).
 export function applySlashCompletion(text, token, name) {
   const head = text.slice(0, token.start) + "/" + name, tail = text.slice(token.end);
   return { text: head + (tail.startsWith(" ") ? tail : " " + tail), cursor: head.length + 1 };
 }
 
-// The token becomes the prompt's whole text, the caret at its end.
 export function expandPrompt(text, token, prompt) {
   const head = text.slice(0, token.start) + prompt;
   return { text: head + text.slice(token.end), cursor: head.length };
 }
 
-// A prompt put after a draft: on a line of its own when either has lines, else one space apart; a blank draft gives way to it.
 export function appendPrompt(draft, prompt) {
   if (!draft.trim()) return prompt;
   return draft + (/\s$/.test(draft) ? "" : /\n/.test(draft + prompt) ? "\n" : " ") + prompt;

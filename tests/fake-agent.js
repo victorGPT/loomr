@@ -1,6 +1,3 @@
-// Fake claude for chat tests: speaks claude's stream-json, echoes each user turn, logs every stdin line to FAKE_LOG.
-// With --include-partial-messages it streams the echo one character per text_delta first. "crash" exits 3 with a stderr line;
-// "slow" pauses 300ms after its first delta; "two" answers in two assistant messages.
 import { appendFileSync } from "node:fs";
 const argv = process.argv.slice(2);
 const at = argv.indexOf("--resume");

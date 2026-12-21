@@ -8,11 +8,6 @@ import { serve } from "../cli/serve.js";
 import { spawnExec } from "../cli/runtime.js";
 import { armWatchdog, evaluateWatchdog, flushNotifyQueue, kickText, queuePath, readArms, tickWorkerWatchdog, watchdogPath, workerNotice, KICK_TRIES, WATCHDOG_GRACE_MS } from "../cli/notify-queue.js";
 
-// Plan D: the ledger is the one bus from a Lead or a human to a worker, and a 1-shot watchdog catches a worker that stops
-// on a delivery with nothing to show.
-
-// hc fake: `terms` maps a live terminal to its status, or to { status, turn }; `heads` maps a worktree to its git HEAD.
-// failSend: terminals whose send fails; lsFails: hc ls answers an error. Every call is recorded.
 function fakeHc(terms = {}) {
   const box = { terms, calls: [], heads: {}, failSend: new Set(), lsFails: false };
   box.exec = async (cmd) => {
@@ -38,7 +33,6 @@ const markLead = (file, terminal, repo = "app") => {
   writeFileSync(join(dirname(file), "orchestrators", terminal), JSON.stringify({ terminal, repo, agent: "claude", ts: new Date().toISOString() }) + "\n");
 };
 
-// Thread T of repo app: Lead t1 posted it and dispatched it to worker w1, whose worktree is /wt/T.
 async function setup(terms = { t1: "idle", w1: { status: "working", turn: 3 } }) {
   const file = tempFile(), hc = fakeHc(terms);
   const as = (terminal, extra = {}) => (args, input = "") => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "x", FEED_TERMINAL: terminal ?? "", ...extra }, exec: hc.exec, stdin: () => input });
@@ -53,9 +47,6 @@ const idOf = (out) => out.split(" ")[1];
 const servers = [];
 afterEach(() => { for (const s of servers.splice(0)) s.stop(true); });
 const quietChat = { watch: () => {}, close: async () => {} };
-
-// ---------------------------------------------------------------------------------------------------------------------
-// 1. One bus: every non-worker reply or decision reaches the live worker once, as one notice naming the event.
 
 test("workerNotice: <loomr> <T> <role> <kind> (<summary>) · loomr body <id>, the lead shown as lead, one line, clipped", () => {
   expect(workerNotice({ thread: "T", role: "orchestrator", kind: "reply", summary: "use B", eventId: "e1" })).toBe("<loomr> T lead reply (use B) · loomr body e1");
@@ -92,7 +83,7 @@ test("explicit --role and --kind always win over inference; the worker's own ter
   await expect(s.worker(["reply", "T", "no kind"])).rejects.toThrow(/reply needs --kind/);
   await s.worker(["reply", "T", "--kind", "reply", "answering the lead"]);
   expect(await lastEvent(s.file)).toMatchObject({ role: "worker", kind: "reply" });
-  expect(s.hc.sends()).toEqual([]); // progress and a worker's reply go to no worker
+  expect(s.hc.sends()).toEqual([]);
 });
 
 test("lead decision (explicit role), human reply (CLI) and human reply (Web) each deliver exactly once; no Lead copy, no receipt file", async () => {
@@ -120,13 +111,12 @@ test("a duplicate (same idempotency key) and LOOM_NO_NOTIFY=1 deliver nothing; a
   expect((await s.lead(["reply", "T", "--idempotency-key", "k1", "once"])).out).toStartWith("dup ");
   await s.as("t1", { LOOM_NO_NOTIFY: "1" })(["reply", "T", "muted"]);
   expect(s.hc.sends().length).toBe(1);
-  // A thread the Lead dispatched to itself: its own reply is not typed back into it.
   await s.as("t1", { LOOM_NO_NOTIFY: "1" })(["post", "--repo", "app", "--title", "Q", "--thread", "Q"]);
   await s.as("t1", { LOOM_NO_NOTIFY: "1" })(["dispatch", "Q", "--worker", "lead", "--terminal", "t1", "--runtime", "hc", "--accept", "go"]);
   s.hc.reset();
   await s.as("t1")(["reply", "Q", "--kind", "decision", "--role", "lead", "self"]);
   expect(s.hc.sends()).toEqual([]);
-  expect(readArms(s.file).map((a) => a.terminal)).toEqual(["w1"]); // and nothing armed on the Lead
+  expect(readArms(s.file).map((a) => a.terminal)).toEqual(["w1"]);
 });
 
 test("a failed transport never fails the reply: exit 0, the event is written, the output says so", async () => {
@@ -138,9 +128,6 @@ test("a failed transport never fails the reply: exit 0, the event is written, th
   expect(await lastEvent(s.file)).toMatchObject({ kind: "decision", body: "use C" });
   expect(readArms(s.file)).toEqual([]);
 });
-
-// ---------------------------------------------------------------------------------------------------------------------
-// 2. A human's answer always reaches someone who can act: a dead or errored worker hands it to the Lead at once.
 
 for (const [state, terms, why] of [
   ["offline", { t1: "idle" }, "worker w1 is offline"],
@@ -174,43 +161,31 @@ test("a human reply to a dead worker while the Lead works is queued (interrupt c
   expect(s.hc.sends()).toEqual([["t1", "<loomr> T human answered (go) · worker w1 is offline · loomr show T"]]);
 });
 
-// ---------------------------------------------------------------------------------------------------------------------
-// 3. The 1-shot watchdog.
-
 const arm0 = (over = {}) => ({ thread: "T", repo: "app", terminal: "w1", eventId: "e1", headAtSend: "aaa", turnAtSend: 3, sentAt: 1_000_000, kicks: 0, ...over });
 const at = (ms) => 1_000_000 + ms;
 
 test("evaluateWatchdog: the whole table", () => {
   const ev = (term, o = {}) => evaluateWatchdog(arm0(o.arm), { term, now: at(o.after ?? 4_000), hasNewEvent: o.news ?? false, headNow: o.head ?? null, graceMs: o.grace });
-  // Race window: still on the turn it was sent on, inside graceMs.
   expect(ev({ status: "done", turn: 3 })).toBe("WAIT");
   expect(ev({ status: "idle", turn: 3 })).toBe("WAIT");
   expect(ev({ status: "done", turn: 2 }, { after: 14_999 })).toBe("WAIT");
-  // Working, or in a dialog: never a stall.
   expect(ev({ status: "working", turn: 9 }, { after: 3_600_000 })).toBe("WAIT");
   expect(ev({ status: "blocked", turn: 9 }, { after: 3_600_000, arm: { kicks: 1 } })).toBe("WAIT");
-  // Signs of life win over everything.
   expect(ev({ status: "done", turn: 4 }, { news: true })).toBe("HEALTHY_DISARM");
   expect(ev({ status: "done", turn: 4 }, { head: "bbb" })).toBe("HEALTHY_DISARM");
   expect(ev(null, { news: true })).toBe("HEALTHY_DISARM");
   expect(ev({ status: "working" }, { head: "bbb" })).toBe("HEALTHY_DISARM");
-  // Same head, or no head known on either side, is no sign.
   expect(ev({ status: "done", turn: 4 }, { head: "aaa" })).toBe("KICK_ONCE");
   expect(ev({ status: "done", turn: 4 }, { head: "bbb", arm: { headAtSend: null } })).toBe("KICK_ONCE");
-  // The 4 s stall: a new turn ended quiet.
   expect(ev({ status: "done", turn: 4 })).toBe("KICK_ONCE");
   expect(ev({ status: "idle", turn: 4 })).toBe("KICK_ONCE");
-  // No new turn but past graceMs (the delivery never started a turn).
   expect(ev({ status: "done", turn: 3 }, { after: WATCHDOG_GRACE_MS })).toBe("KICK_ONCE");
   expect(ev({ status: "done", turn: 3 }, { after: 2_000, grace: 1_000 })).toBe("KICK_ONCE");
-  // After the one kick: a second quiet stop escalates; inside the kick's own grace it still waits.
   expect(ev({ status: "done", turn: 5 }, { arm: { kicks: 1, turnAtSend: 4 } })).toBe("ESCALATE");
   expect(ev({ status: "done", turn: 4 }, { arm: { kicks: 1, turnAtSend: 4 } })).toBe("WAIT");
-  // Gone, offline or errored: escalate at once, kicked or not.
   expect(ev(null)).toBe("ESCALATE");
   expect(ev({ status: "offline" })).toBe("ESCALATE");
   expect(ev({ status: "error", turn: 3 }, { after: 1 })).toBe("ESCALATE");
-  // A record with no turn counts as turn 0.
   expect(ev({ status: "done" }, { arm: { turnAtSend: null } })).toBe("WAIT");
 });
 
@@ -224,16 +199,14 @@ test("a delivery arms the watchdog with its event, the worker's turn and its wor
   const r2 = await s.human(["reply", "T", "--kind", "reply", "--role", "human", "second"]);
   expect(readArms(s.file).map((a) => a.eventId)).toEqual([idOf(r2.out)]);
   for (const d of [dirname(s.file), watchdogPath(s.file)]) expect(readdirSync(d).filter((f) => /\.(tmp|claim)$/.test(f))).toEqual([]);
-  expect(readdirSync(watchdogPath(s.file))).toEqual(["w1.json"]); // one file per worker terminal
+  expect(readdirSync(watchdogPath(s.file))).toEqual(["w1.json"]);
   expect(t.assignee.terminal).toBe("w1");
 });
 
-// A thread T dispatched to w1 in worktree /wt/T, armed by a lead reply at turn 3; the clock is the arm's sentAt + ms.
 async function armed(terms = { t1: "idle", w1: { status: "working", turn: 3 } }) {
   const file = tempFile(), hc = fakeHc(terms);
   const as = (terminal, extra = {}) => (args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "x", FEED_TERMINAL: terminal ?? "", ...extra }, exec: hc.exec, stdin: () => "" });
   await as("t1", { LOOM_NO_NOTIFY: "1" })(["post", "--repo", "app", "--title", "T", "--thread", "T"]);
-  // A dispatch with a worktree, as `dispatch --launch` writes it.
   const { appendEvent, makeEvent } = await import("../cli/ledger.js");
   await appendEvent(file, null, () => makeEvent({ author: "x", terminal: "t1", kind: "dispatch", role: "orchestrator", thread: "T", repo: "app", body: "go", assignee: { worker: "w", terminal: "w1", runtime: "hc", worktree: "/wt/T" } }));
   hc.heads["/wt/T"] = "aaa111";
@@ -272,13 +245,12 @@ test("tick HEALTHY_DISARM: a worker event after the arm, or a new commit, remove
   await w.as("w1", { LOOM_NO_NOTIFY: "1" })(["reply", "T", "--kind", "progress", "on it"]);
   expect((await w.tick(4_000)).disarmed).toEqual(["T"]);
   expect(readArms(w.file)).toEqual([]);
-  expect(readdirSync(watchdogPath(w.file))).toEqual([]); // nothing left behind: no arm, no temp or claimed file
+  expect(readdirSync(watchdogPath(w.file))).toEqual([]);
   const c = await armed();
   c.hc.terms.w1 = { status: "done", turn: 4 };
   c.hc.heads["/wt/T"] = "bbb222";
   expect((await c.tick(4_000)).disarmed).toEqual(["T"]);
   expect(c.hc.sends()).toEqual([]);
-  // A Lead's own later event is no sign of the worker's life.
   const l = await armed();
   l.hc.terms.w1 = { status: "done", turn: 4 };
   await l.as("t1", { LOOM_NO_NOTIFY: "1" })(["reply", "T", "--kind", "progress", "lead note"]);
@@ -293,17 +265,14 @@ test("tick KICK_ONCE -> ESCALATE: the 4 s silent stall is kicked exactly once; t
   expect(w.hc.sends()).toEqual([["w1", kickText({ thread: "T", eventId: w.eventId })]]);
   expect(kickText({ thread: "T", eventId: w.eventId })).toBe(`<loomr> T watchdog: you stopped with no progress/evidence after ${w.eventId}. Run loomr show T --full and proceed or raise blocked.`);
   expect(readArms(w.file)).toEqual([{ ...w.arm, kicks: 1, turnAtSend: 4, sentAt: w.arm.sentAt + 4_000 }]);
-  // Same tick again, nothing new: inside the kick's grace it waits; it is never kicked a second time.
   w.hc.reset();
   expect((await w.tick(6_000)).waiting).toEqual(["T"]);
-  // It took the kick's turn and stopped quiet again: escalate, once, and the arm is gone.
   w.hc.terms.w1 = { status: "done", turn: 5 };
   expect((await w.tick(9_000)).escalated).toEqual(["T"]);
   expect(w.hc.sends()).toEqual([]);
   expect(readArms(w.file)).toEqual([]);
   expect(queued(w.file)).toEqual([expect.objectContaining({ to: "t1", thread: "T", repo: "app", role: "lead", kind: "hold", text: `watchdog: worker w1 stopped again after a kick, with no progress/evidence after ${w.eventId}` })]);
   expect((await w.tick(60_000)).escalated).toEqual([]);
-  // The flush interrupts the Lead with it (high entropy).
   expect(await flushNotifyQueue({ file: w.file, exec: w.hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(w.hc.sends()).toEqual([["t1", `<loomr> T watchdog: worker w1 stopped again after a kick, with no progress/evidence after ${w.eventId} · loomr show T`]]);
 });
@@ -323,12 +292,12 @@ test("N-f: a worker no kick reaches escalates to the Lead after KICK_TRIES faile
   expect(KICK_TRIES).toBe(2);
   expect(evaluateWatchdog(arm0({ kickAttempts: 1 }), { term: { status: "done", turn: 4 }, now: at(4_000) })).toBe("KICK_ONCE");
   expect(evaluateWatchdog(arm0({ kickAttempts: 2 }), { term: { status: "done", turn: 4 }, now: at(4_000) })).toBe("ESCALATE");
-  expect(evaluateWatchdog(arm0({ kickAttempts: 2 }), { term: { status: "working", turn: 4 }, now: at(4_000) })).toBe("WAIT"); // busy again: no stall
+  expect(evaluateWatchdog(arm0({ kickAttempts: 2 }), { term: { status: "working", turn: 4 }, now: at(4_000) })).toBe("WAIT");
   const w = await armed();
   w.hc.terms.w1 = { status: "done", turn: 4 };
   w.hc.failSend.add("w1");
   const ticks = [];
-  for (let i = 0; i < 200; i++) ticks.push(await w.tick(4_000 + i * 20_000)); // the audit's 200 ticks, 67 minutes
+  for (let i = 0; i < 200; i++) ticks.push(await w.tick(4_000 + i * 20_000));
   const kicks = w.hc.sends().filter(([to]) => to === "w1"), escalated = ticks.flatMap((r) => r.escalated);
   expect([kicks.length, escalated]).toEqual([KICK_TRIES, ["T"]]);
   expect(readArms(w.file)).toEqual([]);
@@ -425,7 +394,6 @@ test("serve ticks the watchdog before each notify flush: a stalled worker is kic
   for (let i = 0; i < 100 && !w.hc.sends().length; i++) await Bun.sleep(10);
   expect(w.hc.sends()).toEqual([["w1", kickText({ thread: "T", eventId: w.eventId })]]);
   expect(readArms(w.file)[0].kicks).toBe(1);
-  // notifyFlushMs 0 turns the watchdog off with the flush.
   const order = [];
   const quiet = serve({ port: 0, env: { FEED_FILE: tempFile() }, exec: fakeHc().exec, chat: quietChat, nudgeEveryMs: 0, notifyFlushMs: 0, outlineFlushMs: 0, autoTickMs: 0, watchdog: async () => order.push("w") });
   servers.push(quiet);

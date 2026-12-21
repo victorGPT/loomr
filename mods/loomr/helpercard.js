@@ -1,6 +1,3 @@
-// Terminals on another machine (`m/t7`, Rust sidecar only): the chat runs the Flockbook helper on
-// that machine. Putting a program on another machine, or taking it off, needs a press: a card says
-// which machine, where, how big and its checksum. Nothing here runs on a timer.
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { shared, setShared } from "herdr";
@@ -13,12 +10,11 @@ export const mb = (bytes) => `${(bytes / 1e6).toFixed(1)} MB`;
 
 export class HelperUI {
   constructor() {
-    this.state = new Map();   // machine → { step: "busy" | "failed" | "cancelled", message }
-    this.removing = null;     // { machine, step: "busy" | "failed" | "done", message }
-    this.asked = null;        // the KEY_REMOVE value last drawn
+    this.state = new Map();
+    this.removing = null;
+    this.asked = null;
   }
 
-  // KEY_REMOVE is set by the tab menu (another copy of this mod). True when the view must redraw.
   changed() {
     const m = shared(KEY_REMOVE) ?? null;
     if (m === this.asked) return false;
@@ -38,7 +34,6 @@ export class HelperUI {
 
   box(t) { return v_flex().w_full().max_w(620).p(16).gap(10).rounded(14).bg(t.raised); }
 
-  // The words (and the install card) for a remote error. `refresh(cx)` polls the chat again.
   problem(t, err, at, refresh) {
     const machine = err.install?.machine ?? at ?? "that machine";
     const small = (text) => div().max_w(560).text_size(11.5).text_color(t.dim).child(text || "");
@@ -89,7 +84,6 @@ export class HelperUI {
     });
   }
 
-  // The remove card, when the tab menu asked for it; else null.
   removeCard(t, refresh) {
     const m = this.asked;
     const r = this.removing;

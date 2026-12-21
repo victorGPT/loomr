@@ -42,9 +42,6 @@ const ROWS = [
 const HC_STOPPED = { terminal: "t11", effect: "stopped", status: "idle" };
 const jsonl = (xs) => xs.map((x) => JSON.stringify(x)).join("\n") + "\n";
 
-// hc + modfeed mock; every call recorded. modfeed knows only t10 and t11.
-// send: what hc send answers ({ code, stdout, stderr }), else success (or sendFails' plain failure).
-// interrupt: what hc interrupt answers, else a stop that took.
 function fakeExec({ terms = TERMS, modfeed = jsonl(ROWS), sendFails = false, send = null, modfeedThrows = false, interrupt = null, keys = null } = {}) {
   const box = { calls: [], sends: [], interrupts: [] };
   box.exec = async (cmd) => {
@@ -67,7 +64,6 @@ function fakeExec({ terms = TERMS, modfeed = jsonl(ROWS), sendFails = false, sen
 async function feedFile() {
   const file = join(mkdtempSync(join(tmpdir(), "orch-bridge-")), "feed-v2.jsonl");
   const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t10", FEED_LIVE: "" };
-  // t17 is a dispatched worker launched without a parent: not a lead
   await run(["post", "--repo", "beta", "--title", "W", "--thread", "W1"], { env, exec: fakeExec().exec });
   await run(["dispatch", "W1", "--worker", "w", "--terminal", "t17", "--accept", "go"], { env, exec: fakeExec().exec });
   setRole(file, "S-guard", true, { terminal: "t10", agent: "claude", repo: "alpha" });
@@ -80,10 +76,9 @@ test("listLiveOrchestrators: guarded first, then working; drops child workers, s
   expect(all.map((o) => o.terminal)).toEqual(["t10", "t11", "t14", "t16"]);
   expect(all[0]).toEqual({ terminal: "t10", repo: "alpha", workspace: "alpha", cwd: "/w/alpha", agent: "claude-code", name: null, status: "idle", guarded: true, turn: 900 });
   expect(all.slice(1).every((o) => !o.guarded)).toBe(true);
-  expect(all.find((o) => o.terminal === "t16").repo).toBe("gamma"); // no "where": repo from cwd
+  expect(all.find((o) => o.terminal === "t16").repo).toBe("gamma");
   expect((await listLiveOrchestrators({ file, exec, env: {}, repo: "alpha" })).map((o) => o.terminal)).toEqual(["t10", "t11"]);
   expect((await listLiveOrchestrators({ file, exec, env: {}, repo: "beta" })).map((o) => [o.terminal, o.agent])).toEqual([["t14", "pi"]]);
-  // without guard markers the working one leads; hc missing → []
   const unguarded = join(mkdtempSync(join(tmpdir(), "orch-bridge-")), "feed-v2.jsonl");
   expect((await listLiveOrchestrators({ file: unguarded, exec, env: {}, repo: "alpha" })).map((o) => o.terminal)).toEqual(["t11", "t10"]);
   expect(await listLiveOrchestrators({ file: unguarded, env: {}, exec: async () => { throw new Error("no hc"); } })).toEqual([]);
@@ -98,20 +93,18 @@ test("parseModfeed + foldOrch: keeps user/assistant/footer, folds <loomr>/<hc> n
   expect(shown[1]).toMatchObject({ k: "quiet", count: 4, notes: 2, tools: 4, label: "Handled quietly: 2 worker notes · 4 tool calls" });
   expect(shown[4]).toMatchObject({ count: 1, notes: 1, tools: 0, label: "Handled quietly: 1 worker note" });
   expect(shown[3].text).toBe("16:28 · Worked 1m 22s · 4 tools");
-  // a later splice rewinds rows; an error line surfaces
   expect(parseModfeed(jsonl([{ type: "row", id: "a", k: "user", text: "x" }, { type: "row", id: "b", k: "user", text: "y" }, { type: "splice", at: 1 }, { type: "row", id: "c", k: "assistant", text: "z" }])).rows.map((r) => r.id)).toEqual(["a", "c"]);
   expect(parseModfeed(jsonl([{ type: "error", code: "no-terminal", message: "no terminal" }])).error).toBe("no terminal");
 });
 
 test("readOrchFeed: runs modfeed with --terminal/--home, returns newest limit rows + status; degrades without throwing", async () => {
-  const box = fakeExec(), env = { HOME: "/dev/null", FLOCKBOOK_MODFEED: MODFEED }; // no folder there: no --cache
+  const box = fakeExec(), env = { HOME: "/dev/null", FLOCKBOOK_MODFEED: MODFEED };
   const r = await readOrchFeed({ terminal: "t11", limit: 3, env, exec: box.exec });
   expect(box.calls.find((c) => c[0] === MODFEED)).toEqual([MODFEED, "feed", "--terminal", "t11", "--home", "/dev/null/.config/herdr-app"]);
   expect(r).toMatchObject({ ok: true, terminal: "t11", status: "working", total: 8 });
   expect(r.rows.map((x) => x.id)).toEqual(["u2", "a3", "f-a3"]);
   expect(modfeedBin({ HOME: "/h" })).toBe("/h/.config/herdr-app/flockbook/bin/flockbook-modfeed");
   expect(herdrHome({ HOME: "/h", HERDR_HOME: "/x" })).toBe("/x");
-  // unknown terminal, missing binary, hung binary, bad id: ok:false, rows:[]
   expect(await readOrchFeed({ terminal: "t99", env, exec: box.exec })).toMatchObject({ ok: false, error: "no terminal t99 in herdr-core", rows: [] });
   expect(await readOrchFeed({ terminal: "t10", env, exec: fakeExec({ modfeedThrows: true }).exec })).toMatchObject({ ok: false, rows: [] });
   const hung = await readOrchFeed({ terminal: "t10", env, timeoutMs: 30, exec: async (c) => (c[0] === "hc" ? { code: 0, stdout: "{}", stderr: "" } : new Promise(() => {})) });
@@ -147,18 +140,17 @@ test("serve: /api/orch/feed is stat-gated — kept past the TTL while the log an
     await step(0, 1);
     await step(ORCH_FEED_TTL_MS + 100, 1);
     await step(ORCH_FEED_TTL_MS + 100, 1);
-    appendFileSync(log, "2\n"); // size
+    appendFileSync(log, "2\n");
     age();
     await step(0, 2);
-    utimesSync(log, new Date(0), new Date(0)); // mtime only
+    utimesSync(log, new Date(0), new Date(0));
     await step(0, 3);
     t10.turn++;
-    await step(ORCH_FEED_TTL_MS + 100, 4); // hc's answer is itself kept for a moment
+    await step(ORCH_FEED_TTL_MS + 100, 4);
     t10.status = "working";
     await step(ORCH_FEED_TTL_MS + 100, 5);
     await step(ORCH_FEED_TTL_MS + 100, 5);
     await step(ORCH_FEED_MAX_AGE_MS, 6);
-    // a log written as modfeed runs may not be all in its answer: that read lasts only the TTL
     appendFileSync(log, "3\n");
     utimesSync(log, new Date(now + 60_000), new Date(now + 60_000));
     await step(0, 7);
@@ -173,7 +165,7 @@ test("sendToOrch: rejects bad ids and empty text, requires a live hc terminal, t
     expect(await sendToOrch({ terminal, text: "hi", exec: box.exec })).toMatchObject({ ok: false, code: 400 });
   }
   expect(await sendToOrch({ terminal: "t10", text: "   ", exec: box.exec })).toMatchObject({ ok: false, code: 400 });
-  expect(await sendToOrch({ terminal: "t15", text: "hi", exec: box.exec })).toMatchObject({ ok: false, code: 404 }); // exited
+  expect(await sendToOrch({ terminal: "t15", text: "hi", exec: box.exec })).toMatchObject({ ok: false, code: 404 });
   expect(await sendToOrch({ terminal: "t77", text: "hi", exec: box.exec })).toMatchObject({ ok: false, code: 404 });
   expect(box.sends).toEqual([]);
   expect(await sendToOrch({ terminal: "t10", text: " 你好 $(whoami) ", exec: box.exec })).toEqual({ ok: true, terminal: "t10" });
@@ -181,26 +173,20 @@ test("sendToOrch: rejects bad ids and empty text, requires a live hc terminal, t
   expect(await sendToOrch({ terminal: "t10", text: "x", exec: fakeExec({ sendFails: true }).exec })).toMatchObject({ ok: false, code: 502, error: "hc: send failed" });
 });
 
-// hc's own answers (non-TTY JSON): a refusal is {error: {kind, message}} with a non-zero exit (9: blocked), a send is
-// {started, status, turn}.
 const HC_BLOCKED = { code: 9, stdout: JSON.stringify({ error: { kind: "blocked", message: "t10 is blocked (question): answer it first or pass --force" } }), stderr: "" };
 const HC_SENT = (started, status) => ({ code: 0, stdout: JSON.stringify({ started, status, turn: 4 }), stderr: "" });
 
 test("runtime send reads hc's JSON: error.kind and started: false become a kind and a sentence, never raw JSON", async () => {
   expect(sendOutcome("t10", HC_BLOCKED, { codes: { 9: "blocked" } })).toEqual({ ok: false, kind: "blocked", note: SEND_NOTE.blocked("t10") });
-  expect(sendOutcome("t10", { code: 9, stdout: "", stderr: "" }, { codes: { 9: "blocked" } })).toMatchObject({ ok: false, kind: "blocked" }); // the exit code alone
+  expect(sendOutcome("t10", { code: 9, stdout: "", stderr: "" }, { codes: { 9: "blocked" } })).toMatchObject({ ok: false, kind: "blocked" });
   const box = { code: 4, stdout: JSON.stringify({ error: { kind: "box_not_empty", message: "x" } }), stderr: "" };
   expect(sendOutcome("t10", box)).toEqual({ ok: false, kind: "box_not_empty", note: SEND_NOTE.box_not_empty("t10") });
   expect(sendOutcome("t10", { code: 3, stdout: JSON.stringify({ error: { kind: "not_found", message: 'no terminal "t10"' } }), stderr: "" })).toMatchObject({ kind: "not_found", note: SEND_NOTE.not_found("t10") });
-  // A kind with no sentence of ours: hc's own message, not its JSON.
   expect(sendOutcome("t10", { code: 5, stdout: JSON.stringify({ error: { kind: "odd", message: "something odd" } }), stderr: "" })).toEqual({ ok: false, kind: "odd", note: "something odd" });
-  // started: false on an idle or done agent: the text may sit in its box.
   for (const status of ["idle", "done"]) expect(sendOutcome("t10", HC_SENT(false, status))).toEqual({ ok: false, kind: "not_started", note: SEND_NOTE.not_started("t10") });
-  // Queued behind a working turn, started, or a program with no status (a shell): sent.
   for (const [started, status] of [[false, "working"], [true, "working"], [null, null]]) expect(sendOutcome("t10", HC_SENT(started, status))).toEqual({ ok: true, note: null });
   expect(sendOutcome("t10", { code: 0, stdout: "", stderr: "" })).toEqual({ ok: true, note: null });
   for (const r of [HC_BLOCKED, HC_SENT(false, "idle")]) expect(JSON.stringify(sendOutcome("t10", r))).not.toContain("{\\\"");
-  // Through the hc adapter: exit 9's kind comes from its own table.
   expect(await makeRuntime("hc", { env: {}, exec: async () => ({ code: 9, stdout: "", stderr: "blocked" }) }).send("t10", "hi")).toMatchObject({ ok: false, kind: "blocked" });
   expect(await makeRuntime("hc", { env: {}, exec: async () => HC_SENT(false, "idle") }).send("t10", "hi")).toMatchObject({ ok: false, kind: "not_started" });
   expect([sendCode("blocked"), sendCode("box_not_empty"), sendCode("not_started"), sendCode("not_found"), sendCode(undefined), sendCode("odd")]).toEqual([409, 409, 409, 404, 502, 502]);
@@ -240,7 +226,7 @@ test("serve: GET /api/orch/list, GET /api/orch/feed (TTL cache + ETag 304), POST
   const [r2, r3] = await Promise.all([fetch(base + "/api/orch/feed?terminal=t10&limit=4", { headers: { "if-none-match": etag } }), fetch(base + "/api/orch/feed?terminal=t10&limit=4")]);
   expect(r2.status).toBe(304);
   expect((await r3.json()).total).toBe(8);
-  expect(modfeedRuns()).toBe(1); // within the TTL the second and third polls reuse the first run
+  expect(modfeedRuns()).toBe(1);
 
   expect((await fetch(base + "/api/orch/feed?terminal=bad%20id")).status).toBe(400);
   const miss = await fetch(base + "/api/orch/feed?terminal=t99");
@@ -255,9 +241,8 @@ test("serve: GET /api/orch/list, GET /api/orch/feed (TTL cache + ETag 304), POST
   expect(box.sends).toEqual([]);
   const ok = await send({ terminal: "t10", text: "手机上发的" });
   expect(ok.status).toBe(200);
-  expect(await ok.json()).toEqual({ ok: true, terminal: "t10", synced: [] }); // nothing completed since the Lead's cursor started
+  expect(await ok.json()).toEqual({ ok: true, terminal: "t10", synced: [] });
   expect(box.sends).toEqual([["t10", "手机上发的"]]);
-  // a send drops the cached feed: the next poll re-reads modfeed
   await fetch(base + "/api/orch/feed?terminal=t10&limit=4");
   expect(modfeedRuns()).toBe(2);
 });
@@ -268,7 +253,7 @@ test("listLiveOrchestrators: custom_name is the marker's name, else the one a pe
   setRole(file, "S", true, { terminal: "hc:t6", name: "Nova" });
   const list = await listLiveOrchestrators({ file, exec, env: {} });
   expect(Object.fromEntries(list.filter((o) => "custom_name" in o).map((o) => [o.terminal, o.custom_name]))).toEqual({ t1: "Atlas", t6: "Nova" });
-  expect(list.find((o) => o.terminal === "t6").name).toBe("Desk"); // Herdr's own name is reported as it was
+  expect(list.find((o) => o.terminal === "t6").name).toBe("Desk");
 });
 
 test("serve: POST /api/orch/rename names, renames and clears a Lead on its marker; an unguarded one gets a name without a guard", async () => {
@@ -282,10 +267,10 @@ test("serve: POST /api/orch/rename names, renames and clears a Lead on its marke
 
   expect(await rename("t10", "  Atlas \n  desk ")).toEqual([200, { ok: true, terminal: "t10", name: "Atlas desk" }]);
   expect(marker("S-guard")).toEqual({ terminal: "t10", agent: "claude", repo: "alpha", name: "Atlas desk" });
-  expect(existsSync(markerOf(file, "t10"))).toBe(false); // one store: the marker it already had
+  expect(existsSync(markerOf(file, "t10"))).toBe(false);
   expect(await rename("t11", "北极星")).toEqual([200, { ok: true, terminal: "t11", name: "北极星" }]);
   expect(await names()).toEqual({ t10: "Atlas desk", t11: "北极星" });
-  expect([isOrchestrator(file, "t11"), [...guardedTerminals(file)]]).toEqual([false, ["t10"]]); // a name never arms the guard
+  expect([isOrchestrator(file, "t11"), [...guardedTerminals(file)]]).toEqual([false, ["t10"]]);
 
   expect(await rename("t10", " ")).toEqual([200, { ok: true, terminal: "t10", name: null }]);
   expect(await rename("t11", "")).toEqual([200, { ok: true, terminal: "t11", name: null }]);
@@ -295,18 +280,18 @@ test("serve: POST /api/orch/rename names, renames and clears a Lead on its marke
 
   expect((await rename("t10", "星".repeat(32)))[0]).toBe(200);
   for (const [terminal, name] of [["t10", "x".repeat(33)], ["t10", 7], ["t10", undefined], ["t10;id", "x"], ["../t10", "x"], [undefined, "x"]]) expect([terminal, name, (await rename(terminal, name))[0]]).toEqual([terminal, name, 400]);
-  for (const dead of ["t77", "t13", "t12"]) expect((await rename(dead, "x"))[0]).toBe(404); // unknown, a shell, a child worker
+  for (const dead of ["t77", "t13", "t12"]) expect((await rename(dead, "x"))[0]).toBe(404);
   expect((await post({ terminal: "t10", name: "x" }, { origin: "https://evil.example" })).status).toBe(403);
   expect((await post({ terminal: "t10", name: "x" }, { "content-type": "text/plain" })).status).toBe(415);
   expect((await fetch(base + "/api/orch/rename")).status).toBe(405);
-  expect(await names()).toEqual({ t10: "星".repeat(32) }); // a refused rename changes nothing
+  expect(await names()).toEqual({ t10: "星".repeat(32) });
 });
 
 test("serve: modfeed is single-flight per process — overlapping polls (any limit) and polls after a timeout join the running modfeed", async () => {
   const file = await feedFile(), base = fakeExec();
   let spawns = 0, finish = null;
   const exec = (cmd) => {
-    if (cmd[0] !== MODFEED || cmd[1] === "version") return base.exec(cmd); // version: a helper without `picture`
+    if (cmd[0] !== MODFEED || cmd[1] === "version") return base.exec(cmd);
     spawns++;
     return new Promise((res) => { finish = () => res({ code: 0, stdout: jsonl(ROWS), stderr: "" }); });
   };
@@ -315,7 +300,7 @@ test("serve: modfeed is single-flight per process — overlapping polls (any lim
   const first = await Promise.all([get(4), get(4), get(80), get(4)]);
   expect(spawns).toBe(1);
   for (const r of first) expect(r).toMatchObject({ ok: false, rows: [], error: "flockbook-modfeed timed out after 300ms" });
-  await Bun.sleep(ORCH_FEED_TTL_MS + 50); // the failed view's TTL is over; the modfeed process is still running
+  await Bun.sleep(ORCH_FEED_TTL_MS + 50);
   const late = get(4);
   await Bun.sleep(20);
   finish();
@@ -326,14 +311,12 @@ test("serve: modfeed is single-flight per process — overlapping polls (any lim
   await Bun.sleep(20);
   finish();
   expect((await next).ok).toBe(true);
-  expect(spawns).toBe(2); // once it exited, the next poll starts a fresh one
+  expect(spawns).toBe(2);
 });
 
-// ── Cards: card / answer / approve ──────────────────────────────────────────────────────────────────────────────────
 const QCARD = { type: "card", kind: "question", request: "toolu_q", unread: 0, question: { toolUseId: "toolu_q", agent: "claude", state: "pending", delivery: "picker", questions: [
   { id: "a", header: "Color", text: "Pick a color?", multi: false, options: [{ label: "Red", recommended: true }, { label: "Blue" }] }] } };
 const ACARD = { type: "card", kind: "approval", request: "toolu_1", title: "Bash command", command: "rm -rf build", tool: "Bash" };
-// fakeExec plus the helper's card commands: `card` answers box.card (null: nothing waits), answer/approve answer box.done.
 function cardExec(opts = {}) {
   const box = fakeExec(opts), feed = box.exec;
   Object.assign(box, { card: QCARD, done: { type: "done", result: "sent" }, acts: [], cards: [] });
@@ -395,7 +378,7 @@ test("readOrchCard / answerOrch / approveOrch: the helper's card, answer and app
   for (const r of [await readOrchCard({ terminal: "t77", env, exec: box.exec }), await answerOrch({ terminal: "t15", request: "toolu_q", answers: [{ picks: [0] }], env, exec: box.exec }), await approveOrch({ terminal: "t77", request: "toolu_1", allow: true, env, exec: box.exec })]) {
     expect(r).toMatchObject({ ok: false, code: 404 });
   }
-  expect(box.acts.length + box.cards.length).toBe(n); // nothing ran for a refused one
+  expect(box.acts.length + box.cards.length).toBe(n);
   box.helperError = "no terminal t10 in herdr-core";
   expect(await readOrchCard({ terminal: "t10", env, exec: box.exec })).toMatchObject({ ok: false, code: 502, error: "no terminal t10 in herdr-core" });
   box.helperError = null; box.silent = true;
@@ -423,11 +406,9 @@ test("serve: GET/POST /api/orch/card, POST /api/orch/answer and /api/orch/approv
 
   await readFeed();
   expect(feedRuns()).toBe(1);
-  // a plain read and a draft re-check send no keys: the cached feed stays
   expect((await post("/api/orch/card", { terminal: "t10", answers: [{ picks: [] }], question: QCARD.question })).status).toBe(200);
   await readFeed();
   expect(feedRuns()).toBe(1);
-  // card --all walks the picker: keys went out, the feed is read again
   expect(await (await post("/api/orch/card", { terminal: "t10", all: true })).json()).toMatchObject({ ok: true, card: { request: "toolu_q" } });
   expect(box.cards.at(-1)).toContain("--all");
   await readFeed();
@@ -442,7 +423,7 @@ test("serve: GET/POST /api/orch/card, POST /api/orch/answer and /api/orch/approv
   expect([p.status, await p.json()]).toEqual([200, { ok: true, terminal: "t10", sent: false, result: "changed", message: "It changed on screen." }]);
   expect(box.acts.map((c) => c.slice(1, 7))).toEqual([["answer", "--terminal", "t10", "--request", "toolu_q", "--answers"], ["approve", "--terminal", "t10", "--request", "toolu_1", "--allow"]]);
   await readFeed();
-  expect(feedRuns()).toBe(4); // changed: something may have moved on screen, read again too
+  expect(feedRuns()).toBe(4);
 
   const acts = box.acts.length;
   for (const [path, body] of [["/api/orch/answer", { terminal: "t10", request: "toolu_q", answers: [] }], ["/api/orch/answer", { terminal: "t10;id", request: "toolu_q", answers: [{ picks: [0] }] }],
@@ -461,8 +442,7 @@ test("serve: GET/POST /api/orch/card, POST /api/orch/answer and /api/orch/approv
     expect((await fetch(base + path, { method: "PUT" })).status).toBe(405);
   }
   for (const path of ["/api/orch/answer", "/api/orch/approve"]) expect((await fetch(base + path)).status).toBe(405);
-  expect(box.acts.length).toBe(acts); // no refused request reached the helper
-  // the same origin is fine; a helper failure is a 502 with its message
+  expect(box.acts.length).toBe(acts);
   expect((await post("/api/orch/approve", { terminal: "t10", request: "toolu_1", allow: false }, { origin: base })).status).toBe(200);
   box.helperError = "no terminal t10 in herdr-core";
   const f = await post("/api/orch/answer", { terminal: "t10", request: "toolu_q", answers: [{ picks: [0] }] });
@@ -518,9 +498,8 @@ test("serve: POST /api/orch/interrupt stops a live Lead and drops its cached fee
   expect(await ok.json()).toEqual({ ok: true, terminal: "t11", result: HC_STOPPED });
   expect(box.interrupts).toEqual([["--json", "--timeout", "5", "t11"]]);
   await fetch(base + "/api/orch/feed?terminal=t11&limit=4");
-  expect(modfeedRuns()).toBe(2); // the stop dropped the cached feed
+  expect(modfeedRuns()).toBe(2);
 
-  // Stop & Send: the stop goes out before the message, the answer is a plain send's.
   box.calls.length = 0;
   const both = await post("/api/orch/send", { terminal: "t11", text: "stop, do this instead", interrupt: true });
   expect(both.status).toBe(200);
@@ -528,7 +507,6 @@ test("serve: POST /api/orch/interrupt stops a live Lead and drops its cached fee
   const order = box.calls.filter((c) => c[0] === "hc" && (c[1] === "interrupt" || c[1] === "send")).map((c) => c[1]);
   expect(order).toEqual(["interrupt", "send"]);
   expect(box.sends).toEqual([["t11", "stop, do this instead"]]);
-  // interrupt only when it is exactly true; a bad message is refused before anything is stopped
   expect((await post("/api/orch/send", { terminal: "t11", text: "plain", interrupt: "yes" })).status).toBe(200);
   expect((await post("/api/orch/send", { terminal: "t11", text: "  ", interrupt: true })).status).toBe(400);
   expect((await post("/api/orch/send", { terminal: "t77", text: "x", interrupt: true })).status).toBe(404);

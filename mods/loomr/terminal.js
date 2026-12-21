@@ -1,4 +1,3 @@
-// The terminal window over an agent's terminal: opening, closing and revealing it. Its title bar is termbar.js.
 import { agents, shared, setShared, openOverlay, closeOverlay } from "herdr";
 import { theme } from "./paper.js";
 import { KEY_TERM } from "./state.js";
@@ -19,7 +18,6 @@ export function openTerminal(a) {
   });
   setShared(KEY_TERM, id);
 }
-// Shows `address`'s terminal window, also when one is open already (openTerminal alone would only close that one).
 export function revealTerminal(address) {
   if (shared(KEY_TERM)) openTerminal(null);
   openTerminal(agents().find((a) => a.address === address) ?? { address });

@@ -21,7 +21,6 @@ const fixes = (file, days) => days.map((d, i) => ({ ref: "c" + file.length + "x"
 test("single thread: a dead end or two lead rejections trigger, each named in the reasons; several evidence heads alone do not", () => {
   const dead = verdict({ thread: { ...T, dead_ends: [{ id: "e1", text: "tried A; failed because B" }] } });
   expect([dead.trigger, dead.reasons, dead.deadEnds]).toEqual([true, ["1 dead end"], ["tried A; failed because B"]]);
-  // several ACs or PR rounds, each with its own head: normal iteration, no pitfall
   const heads = verdict({ events: [evidence("aaaaaaa1"), evidence("bbbbbbb2"), evidence("ccccccc3"), evidence("aaaaaaa")] });
   expect([heads.trigger, heads.reasons]).toEqual([false, []]);
   const rejected = verdict({ events: [evidence("aaaaaaa1"), decision(), evidence("aaaaaaa1"), decision()] });
@@ -40,7 +39,7 @@ test("the rework breaker having tripped once triggers, even after a human ruling
   const tripped = [...rounds(3), ev("reply", "human", { body: "go on" }), evidence("aaaaaaa1")];
   expect([reworkTrippedEver(tripped, "T"), reworkTrippedEver(rounds(2), "T"), reworkTrippedEver(tripped, "U")]).toEqual([true, false, false]);
   expect(verdict({ events: tripped })).toMatchObject({ trigger: true, reasons: ["rework breaker tripped (>=3 rounds)"] });
-  expect(verdict({ events: [...rounds(2), ev("reply", "human", { body: "go on" }), ...rounds(2)] }).trigger).toBe(false); // the reset keeps the peak at 2
+  expect(verdict({ events: [...rounds(2), ev("reply", "human", { body: "go on" }), ...rounds(2)] }).trigger).toBe(false);
 });
 
 test("hot files: on a fix thread, three fixes to one of its production files within 14 days trigger; ignored paths and older fixes never do", () => {
@@ -51,7 +50,6 @@ test("hot files: on a fix thread, three fixes to one of its production files wit
   }
   expect(verdict({ thread: FIX, changedFiles: ["cli/feed.js"], fileHistory: fixes("cli/feed.js", [1, 2, 15]) }).trigger).toBe(false);
   expect(verdict({ thread: FIX, changedFiles: ["cli/feed.js"], fileHistory: fixes("cli/feed.js", [1, 2]), windowDays: 14 }).trigger).toBe(false);
-  // A repo-wide hotspot the thread never touched is not its pitfall.
   expect(verdict({ thread: FIX, changedFiles: [], fileHistory: fixes("cli/feed.js", [1, 2, 3]) }).trigger).toBe(false);
 });
 
@@ -78,11 +76,10 @@ test("the brief is a minimal worker prompt: executable check only, red-before-gr
   expect(brief).toStartWith("Ratchet T (fix(cli): a thing): ");
   for (const s of ["Why: 1 dead end; cli/feed.js fixed 3 times in 14d.", "- tried A; failed because B", "Hot files (fixed again and again): cli/feed.js",
     "executable regression test or lint check ONLY", "Never add prose warnings to AGENTS.md", "red-before-green", "passes on the current HEAD",
-    "standard gate", HARD_SET.join(", "), "--ack-critical"]) expect(brief).toContain(s); // the gate's real critical set, the one list in cli/contract.js
-  expect(HARD_SET.join(", ")).toBe("cli/guard.js, cli/registry.js, cli/policy.js, core/policy.js, cli/kernel.js, cli/contract.js, core/contract.js, core/manifold.js, cli/cache.js, cli/confine.js, scripts/harness.sh, install.sh, tests/acyclic.test.js, tests/purity.test.js, tests/layers.test.js, tests/cache.test.js, tests/dst.test.js, core/bot-contract.js, core/bot-contract.lock.json, tests/bot-contract.test.js, tests/bot-redteam.test.js, core/workspace.js, tests/workspace-phase.test.js, core/bot-spike.js, tests/bot-webhook.test.js, .loomr/contract.json");
+    "standard gate", HARD_SET.join(", "), "--ack-critical"]) expect(brief).toContain(s);
+  expect(HARD_SET.join(", ")).toBe("cli/guard.js, cli/registry.js, cli/policy.js, core/policy.js, cli/kernel.js, cli/contract.js, core/contract.js, core/manifold.js, cli/cache.js, cli/confine.js, scripts/harness.sh, install.sh, tests/acyclic.test.js, tests/purity.test.js, tests/layers.test.js, tests/cache.test.js, tests/dst.test.js, tests/comments.test.js, core/bot-contract.js, core/bot-contract.lock.json, tests/bot-contract.test.js, tests/bot-redteam.test.js, core/workspace.js, tests/workspace-phase.test.js, core/bot-spike.js, tests/bot-webhook.test.js, .loomr/contract.json");
 });
 
-// --- end to end through the CLI ----------------------------------------------------------------------------------------
 function desk() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "ratchet-"))), file = join(root, "feed-v2.jsonl"), repo = join(root, "app");
   const git = (args, env = {}) => { const r = Bun.spawnSync(["git", "-C", repo, ...args], { env: { ...process.env, ...env } }); if (r.exitCode) throw new Error(r.stderr.toString()); return r.stdout.toString().trim(); };
@@ -112,7 +109,7 @@ test("loomr ratchet <T> --json reads fix history from --repo-dir and the thread'
   await d.thread("T", "fix(cli): app again");
   await d.deliver("T", head);
   const two = JSON.parse(await d.out(["ratchet", "T", "--repo-dir", d.repo, "--json"]));
-  expect([two.thread, two.trigger, two.changedFiles]).toEqual(["T", false, ["cli/app.js"]]); // the 30-day-old fix is out of the window
+  expect([two.thread, two.trigger, two.changedFiles]).toEqual(["T", false, ["cli/app.js"]]);
   d.commit("cli/app.js", "fix(cli): four", 1);
   const hot = JSON.parse(await d.out(["ratchet", "T", "--repo-dir", d.repo, "--json"]));
   expect([hot.trigger, hot.hotFiles, hot.reasons]).toEqual([true, ["cli/app.js"], ["cli/app.js fixed 3 times in 14d"]]);
@@ -156,7 +153,7 @@ test("git paths are read unquoted: a non-ASCII .md path never counts as producti
   await d.deliver("T", head);
   const both = JSON.parse(await d.out(["ratchet", "T", "--repo-dir", d.repo, "--files", md + "," + code, "--json"]));
   expect([both.trigger, both.hotFiles]).toEqual([true, [code]]);
-  const own = JSON.parse(await d.out(["ratchet", "T", "--repo-dir", d.repo, "--json"])); // the evidence head's own diff, read by git
+  const own = JSON.parse(await d.out(["ratchet", "T", "--repo-dir", d.repo, "--json"]));
   expect([own.changedFiles, own.hotFiles]).toEqual([[code], [code]]);
   const mdOnly = JSON.parse(await d.out(["ratchet", "T", "--repo-dir", d.repo, "--files", md, "--json"]));
   expect([mdOnly.trigger, mdOnly.hotFiles]).toEqual([false, []]);
@@ -171,5 +168,5 @@ test("loomr verify run inside the verified repo reads its fix history for the cr
   await d.deliver("T", head);
   const args = ["verify", "--repo", "app", "--head", head, "--cmd", "bun test", "--exit", "0"];
   expect((await d.out(args, d.repo)).trim().split("\n").at(-1)).toBe("ratchet: 2-strike triggered (cli/app.js fixed 3 times in 14d) — run: loomr ratchet T");
-  expect(await d.out(args, tmpdir())).not.toContain("ratchet"); // elsewhere: no history, no strike
+  expect(await d.out(args, tmpdir())).not.toContain("ratchet");
 });

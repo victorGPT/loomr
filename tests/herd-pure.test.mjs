@@ -38,7 +38,6 @@ test("only blank assistant placeholders go; their neighbours' noise is one fold"
   assert.equal(visibleRows(rows, { pure: true })[1].count, 2);
 });
 
-// The machine as hc ls --json had it (2026-12-09): nawaban has three top-level agy terminals, t237 started the two workers.
 const TERMS = [
   { address: "t237", agent: "antigravity", cwd: "/Users/victor/nawaban", state: "live" },
   { address: "t22r", agent: "antigravity", cwd: "/Users/victor/nawaban", name: "nawaban-100x-agy", state: "live" },
@@ -56,7 +55,6 @@ const term = (a) => TERMS.find((k) => "hc:" + k.address === a.address);
 
 test("orchestrator: top level and (started a live worker or loomr guard on); a space's lone top-level agent is not one by itself", () => {
   assert.deepEqual([...orchestrators(AGENTS, TERMS)].sort(), ["t1fh", "t237"]);
-  // A guard marker makes a top-level agent one; never a worker. A finished worker does not count.
   assert.ok(orchestrators(AGENTS, TERMS, new Set(["t22r"])).has("t22r"));
   assert.ok(!orchestrators(AGENTS, TERMS, new Set(["t2kq"])).has("t2kq"));
   const dead = TERMS.map((k) => (k.parent === "t1fh" ? { ...k, state: "exited" } : k));
@@ -70,7 +68,6 @@ test("Lead mode: on by default for an orchestrator, off in settings turns it off
   assert.equal(pureFor(orch.has("t237"), true), true);
   assert.equal(pureFor(orch.has("t237"), false), false);
   assert.equal(pureFor(orch.has("t2kq"), true), false);
-  // A worker's window is mostly <hc> notes: not pure, so not empty. Same array back, nothing copied.
   const rows = freeze([note("n1"), tools("t1"), say("w1")]);
   assert.equal(visibleRows(rows, { pure: pureFor(orch.has("t2kq")) }), rows);
 });
@@ -79,14 +76,12 @@ test("names: the terminal's own name beats the program's; an unnamed Lead is LEA
   const orch = orchestrators(AGENTS, TERMS);
   const title = (a) => agentTitle(a, term(a), { orchestrator: orch.has(a.address.slice(3)) });
   assert.deepEqual(AGENTS.map(title), ["LEAD", "nawaban-100x-agy", "Antigravity", "loomr-flockbook-orch-id", "LEAD", "roubao-site-v2", "Claude Code"]);
-  // A folder that says more than the space's name is the name; a pane name someone set beats it.
   assert.equal(agentTitle(agent("hc:x", "nawaban", CC), { cwd: "/w/nawaban-hotfix" }, { orchestrator: true }), "nawaban-hotfix");
   assert.equal(agentTitle(agent("hc:x", "nawaban", CC, "1", { pane_name: "审稿" }), { cwd: "/w/nawaban-hotfix" }), "审稿");
   assert.deepEqual(["5", "tb3", "Antigravity", "Claude Code", "claude", "agy", " ", null].map((s) => realName(s)), Array(8).fill(null));
   assert.equal(realName("nawaban", ["nawaban"]), null);
   assert.equal(realName("roubao-site-v2"), "roubao-site-v2");
   assert.deepEqual([engineOf(null, TERMS[0]), engineOf(null, TERMS[3]), engineOf({ app: "codex" }, null)], ["agy", "claude", "codex"]);
-  // A tab someone named keeps its name; a numbered one takes its agent's; an empty one its number.
   const t5 = { id: "nawaban/5", name: "5", named: false }, mine = { id: "x", name: "发版", named: true };
   assert.equal(tabTitle(t5, AGENTS[0], TERMS[0], { orchestrator: true }), "LEAD");
   assert.equal(tabTitle(mine, AGENTS[0], TERMS[0], { orchestrator: true }), "发版");
@@ -100,7 +95,7 @@ test("one fold opens in place; pure off gives the rows back; the feed's rows are
   const closed = visibleRows(rows, { pure: true });
   const open = visibleRows(rows, { pure: true, expandedFolds: new Set([FOLD + "n1"]) });
   assert.deepEqual(ids(open), ["q1", FOLD + "n1", "n1", "t1", "a1", FOLD + "n2", "a2"]);
-  assert.equal(open[2], rows[1]);   // the rows themselves, not copies: heights cached per row still hit
+  assert.equal(open[2], rows[1]);
   assert.equal(shownIndexOf(closed, "t1"), 1);
   assert.equal(shownIndexOf(open, "t1"), 3);
   assert.equal(shownIndexOf(closed, "nope"), -1);
@@ -108,8 +103,6 @@ test("one fold opens in place; pure off gives the rows back; the feed's rows are
   assert.equal(JSON.stringify(rows), before);
 });
 
-// Property: for any rows, pure keeps every non-noise, non-blank row in order; the folds hold exactly the noise, in
-// order; all folds open gives every non-blank row back in order; pure off is the identity.
 test("property: random feeds (2000 runs)", () => {
   let seed = 7;
   const rnd = (n) => ((seed = (seed * 1103515245 + 12345) % 2 ** 31) % n);
@@ -136,7 +129,6 @@ test("layouts/loomr.json: left/middle on the standalone loomr mod · no top bar 
   assert.deepEqual(layout.children.map((n) => n.id), ["sidebar", "work", "panel"]);
   assert.deepEqual(layout.theme, { light: "flockbook-light", dark: "flockbook" });
   for (const [id, view] of [["side", "side"], ["chat", "chat"]]) assert.deepEqual(byId[id].content, { mod: "loomr", props: { view } });
-  // mods/loomr has no needs or overview view: a block naming one would only render "unknown view".
   assert.equal(byId.needs, undefined);
   assert.equal(byId.overview, undefined);
   assert.equal(byId.top, undefined);
@@ -145,7 +137,6 @@ test("layouts/loomr.json: left/middle on the standalone loomr mod · no top bar 
   assert.deepEqual(byId.panel.content, { mod: "spec01-panel", props: { skin: "linear-light" } });
 });
 
-// herdr.dev/layouts: one folder, one layout, and the mods it needs. A second layout or a theme file here would be listed too.
 test("layouts/ holds loomr.json alone, and the repo ships no theme of its own", () => {
   assert.deepEqual(readdirSync(join(root, "layouts")), ["loomr.json"]);
   assert.throws(() => readdirSync(join(root, "themes")), { code: "ENOENT" });

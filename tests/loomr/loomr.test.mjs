@@ -1,4 +1,3 @@
-// Native loomr integration & unit tests (runs under both `bun test` and `npm test`).
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -149,27 +148,22 @@ test("orchestrator detection, pureFor, naming and engine subtitle", () => {
 
 test("treeRows: parent → child depth-first, Lead subtrees first, same-tab home fallback, multi-level depth, cycles cut", () => {
   const flat = (rows) => rows.map((r) => `${r.key}:${r.depth}`);
-  // Top-level order: lead subtrees first, the rest keep list order; kids right under their parent.
   assert.deepEqual(flat(treeRows([
     { key: "solo" }, { key: "w1", parent: "orch" }, { key: "orch", orch: true }, { key: "g1", parent: "w1" }, { key: "w2", parent: "orch" },
     { key: "solo-kid", parent: "solo" }, { key: "orch2", orch: true },
   ])), ["orch:0", "w1:1", "g1:2", "w2:1", "orch2:0", "solo:0", "solo-kid:1"]);
-  // A same-tab agent with no listed parent hangs under its tab lead (home); a listed parent wins over home.
   assert.deepEqual(flat(treeRows([{ key: "a" }, { key: "b" }, { key: "x", parent: "gone", home: "a" }, { key: "y", parent: "b", home: "a" }])),
     ["a:0", "x:1", "b:0", "y:1"]);
-  // A parent cycle never loops and never drops a row.
   assert.deepEqual(flat(treeRows([{ key: "p", parent: "q" }, { key: "q", parent: "p" }, { key: "r" }])), ["r:0", "p:0", "q:1"]);
   assert.deepEqual(treeRows([]), []);
 });
 
-// What a sidebar row draws of the tree: its line slots ("╰" a bend, "│" a straight line, "" an empty slot).
 const slots = (el, id) => (byId(el, `${id}-tree`)?.kids ?? []).filter((k) => /-line-\d+$/.test(k._a.id ?? ""))
   .map((k) => {
     const has = (re) => (k.kids ?? []).some((c) => re.test(c._a?.id ?? ""));
     const rail = has(/-rail-\d+$/), bend = has(/-bend-\d+$/);
     return bend ? (rail ? "├" : "╰") : rail ? "│" : "";
   });
-// Every tree-line element anywhere in a row: an id of a line, rail, elbow, branch or tree, or a left/bottom border.
 const treeBits = (row) => {
   const out = [];
   const walk = (e) => {
@@ -182,17 +176,13 @@ const treeBits = (row) => {
 };
 
 test("sideLayout: row sizes, stock tree-line prefixes (├ └ │ and empty), top rows draw none, squad gap", () => {
-  // Lead ├ a ├ b │ └ b1 └ c   then a lone top tab, then a top tab with one child (last rows: no gap after).
   const L = sideLayout([0, 1, 1, 2, 1, 0, 0, 1].map((depth) => ({ depth })));
   assert.deepEqual(L.map((r) => [r.h, r.font, r.pl]), [[30, 13, 26], [26, 12, 36], [26, 12, 36], [26, 12, 36], [26, 12, 36], [30, 13, 26], [30, 13, 26], [26, 12, 36]]);
   assert.deepEqual([SIDE_ROW.top.h, SIDE_ROW.kid.h], [30, 26]);
   assert.equal(SIDE_KID_PL, 36, "the first line slot sits on the axis of a top row's status mark (x 37)");
   assert.deepEqual(L.map((r) => r.lines), [[], ["├"], ["├"], ["│", "└"], ["└"], [], [], ["└"]]);
-  // A level that has ended leaves an empty slot, as stock's tree() does.
   assert.deepEqual(sideLayout([0, 1, 2, 2, 0].map((depth) => ({ depth }))).map((r) => r.lines), [[], ["└"], ["", "├"], ["", "└"], []]);
-  // Every kid row has one slot per depth; a top row (parent or not) has none.
   L.forEach((r, i) => assert.equal(r.lines.length, [0, 1, 1, 2, 1, 0, 0, 1][i]));
-  // A slot: 9 wide, 4 px before the next, 1.5 px lines, ╰ radius 6; lines reach up across the 1 px gap between rows.
   assert.deepEqual(SIDE_LINE, { w: 9, mr: 4, stroke: 1.5, r: 6, bridge: 1 });
   assert.equal(SIDE_KID_ICON, 14);
   assert.deepEqual(L.map((r) => r.gap), [0, 0, 0, 0, SIDE_GROUP_GAP, 0, 0, 0]);
@@ -217,7 +207,6 @@ test("matchCommands & mergeSkills: prefix-first + case-insensitive substring fuz
   assert.deepEqual(matchCommands(merged, "EGO").map((c) => c.name), ["ego-browser"]);
   assert.deepEqual(matchCommands(merged, "099").map((c) => c.name), ["skill-099"]);
 
-  // End-to-end Composer.loadCommands merges sidecar commands with `loomr skills --cwd <dir> --json`.
   const jl = (...lines) => ({ code: 0, stdout: lines.map((l) => JSON.stringify(l)).join("\n") + "\n", stderr: "" });
   const header = (command) => ({ type: "header", protocol: 1, sidecar: "0.1.0", command });
   const end = { type: "end", ok: true };
@@ -263,16 +252,13 @@ test("right-panel quote bridge: mergeQuoteText and applyComposerQuote switch to 
   c.input.focus = () => { focused = true; };
   const at = Date.now();
   fake.shared[KEY_QUOTE] = { text: "关于「解耦」(@t2qn)：", at };
-  // First tick on worker switches to lead tab.
   assert.equal(applyComposerQuote(c, cx), false);
   assert.deepEqual(log.run[0], ["tab.select", { id: "tb-orch" }]);
-  // Simulate tab switch complete; next tick fills quote and focuses.
   fake.spaces[0].tabs[0].active = true; fake.spaces[0].tabs[1].active = false;
   assert.equal(applyComposerQuote(c, cx), true);
   assert.equal(c.address, "hc:t-orch");
   assert.equal(c.input.value(), "关于「解耦」(@t2qn)：");
   assert.equal(focused, true);
-  // Same timestamp is not applied twice.
   assert.equal(applyComposerQuote(c, cx), false);
 });
 
@@ -291,7 +277,6 @@ test("native UI: lead chat folds & expands in place, worker never folds, sidebar
   ];
   fake.shared[R.KEY_ON] = true;
 
-  // Sidebar pins lead first, shows Lead badge + agy subtitle, indents worker with ↳, and keeps Resources button.
   const sideEl = new SideView(fakeCx()).render(fakeCx());
   const tabsBox = byId(sideEl, "side-tabs");
   const tabIds = tabsBox.kids.map((k) => k._a.id);
@@ -315,7 +300,6 @@ test("native UI: lead chat folds & expands in place, worker never folds, sidebar
   assert.equal(byId(sideEl, "side-orch-tb-orch")._a.rounded, 8, "the Lead badge is a pill");
   assert.ok(byId(sideEl, "resources"), "Resources button preserved in sidebar header");
 
-  // Chat folds lead noise by default and expands in place on click; collapsed sidebar shows floating button.
   const jl = (...lines) => ({ code: 0, stdout: lines.map((l) => JSON.stringify(l)).join("\n") + "\n", stderr: "" });
   const header = { type: "header", protocol: 1, sidecar: "0.1.0", command: "feed" };
   const end = { type: "end", ok: true };
@@ -336,7 +320,6 @@ test("native UI: lead chat folds & expands in place, worker never folds, sidebar
   chat.click(FOLD + "n1", cx);
   assert.deepEqual(chat.shownRows().map((r) => r.id), ["u1", FOLD + "n1", "n1", "tl1", "a1"]);
 
-  // Settings shows its title and puts Quiet Lead chat first under CHAT.
   assert.equal(SECTIONS[0].parts[0][1][0], "orchestrator_mode");
   const setEl = new SettingsView(fakeCx()).render(fakeCx());
   assert.match(textOf(setEl), /^Loomr Settings .*Quiet Lead chat/);
@@ -371,7 +354,6 @@ test("sidebar tree: HC parent nesting incl. same-tab workers, ↳ indent per dep
   assert.deepEqual(order.map((id) => byId(el, id)._a.h), [30, 26, 26, 26, 30], "workers step down to 26px");
   assert.deepEqual(order.map((id) => byId(el, id)._a.text_size), [13, 12, 12, 12, 13]);
   assert.deepEqual(order.map((id) => slots(el, id)), [[], ["├"], ["╰"], ["", "╰"], []]);
-  // ├: a rail down the whole row and across the gap into the next (no floating ╰ with a gap under it), plus its bend.
   const rail = byId(el, "side-agent-t-kid-rail-0");
   assert.deepEqual([rail._a.top, rail._a.bottom, rail._a.border_l, "absolute" in rail._a], [-1, 0, 1.5, true]);
   assert.deepEqual(treeBits(byId(el, "side-tab-tb-orch")), [], "the Lead parent row draws no line");
@@ -387,27 +369,22 @@ test("sidebar tree: HC parent nesting incl. same-tab workers, ↳ indent per dep
   assert.equal(byId(el, "side-tab-tb-orch")._a.bg, "#selected", "lead row is on while its own agent is shown");
   assert.equal(byId(el, "side-agent-t-kid")._a.bg, undefined);
 
-  // A same-tab worker row focuses that agent's chat in place.
   byId(el, "side-agent-t-kid")._h.on_click({}, fakeCx());
   assert.deepEqual(log.run, [["agent.focus", { terminal: "hc:t-kid" }], ["layout.select", { stack: "screen", child: "chat" }]]);
   assert.equal(fake.shared[KEY_AGENT], "hc:t-kid");
   el = render();
   assert.equal(byId(el, "side-agent-t-kid")._a.bg, "#selected");
   assert.equal(byId(el, "side-tab-tb-orch")._a.bg, undefined);
-  // Its lead row selects the tab and focuses the lead back.
   log.run = [];
   byId(el, "side-tab-tb-orch")._h.on_click({}, fakeCx());
   assert.deepEqual(log.run, [["tab.select", { id: "tb-orch" }], ["agent.focus", { terminal: "hc:t-orch" }], ["layout.select", { stack: "screen", child: "tab" }]]);
-  // A tab row with no same-tab workers just selects its tab.
   log.run = [];
   byId(el, "side-tab-tb-g")._h.on_click({}, fakeCx());
   assert.deepEqual(log.run, [["tab.select", { id: "tb-g" }], ["layout.select", { stack: "screen", child: "chat" }]]);
-  // From another tab, a same-tab worker row selects its tab first.
   fake.spaces[0].tabs.forEach((x) => { x.active = x.id === "tb-a"; });
   log.run = [];
   byId(render(), "side-agent-t-kid")._h.on_click({}, fakeCx());
   assert.deepEqual(log.run, [["tab.select", { id: "tb-orch" }], ["agent.focus", { terminal: "hc:t-kid" }], ["layout.select", { stack: "screen", child: "chat" }]]);
-  // Its right-click menu only opens that agent's terminal (closing the tab would close its parent too).
   byId(render(), "side-agent-t-kid")._h.on_mouse_down_right({}, { stop_propagation() {} });
   assert.deepEqual(log.overlays.at(-1).props.items, [{ label: "Open terminal", act: "terminal", args: { address: "hc:t-kid" } }]);
 });
@@ -418,7 +395,6 @@ test("zero CJK UI copy left in mods/loomr", () => {
 });
 
 test("red lines & packaging: MIT LICENSE intact, mod named loomr, dead modules gone, resources.js kept, zero legacy mod refs, herdr-app check passes", () => {
-  // The mod builds on Flockbook (MIT, Minchen Lee): its LICENSE travels with the mod; the repo's own LICENSE stays.
   const license = readFileSync(join(modDir, "LICENSE"), "utf8");
   assert.match(license, /MIT License/);
   assert.match(license, /Copyright \(c\) 2026 Minchen Lee/);
@@ -440,7 +416,6 @@ test("red lines & packaging: MIT LICENSE intact, mod named loomr, dead modules g
     assert.doesNotMatch(src, /mods\/(flockbook|loomr-flockbook)\b/, `${f} still references legacy mods/ path`);
   }
 
-  // Herdr loads the mod as install.sh lays it out: the kernel copied in as ./core.
   const staged = stageMod(repoRoot, "loomr", mkdtempSync(join(tmpdir(), "loomr-mod-")));
   try {
     const check = spawnSync("herdr-app", ["check", staged], { encoding: "utf8" });

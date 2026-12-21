@@ -1,5 +1,3 @@
-// loomr submit: a worker's close-out in one step. --pre -> git commit -> check -> evidence. A red check takes back the
-// commit submit made (the changes stay staged) and writes nothing; only a green check reaches the feed.
 import { spawn, spawnSync } from "node:child_process";
 import { accessSync, closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, rmSync } from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
@@ -9,7 +7,6 @@ import { loadContract } from "./contract.js";
 import { Exit, foldThreads, readEvents, usage } from "./ledger.js";
 
 const HARNESS = "scripts/harness.sh";
-// A red diagnosis stays within 2 KB, whatever the command printed: its first and last bytes.
 const HEAD_BYTES = 300, TAIL_BYTES = 1200;
 
 function gitIn(dir, env) {
@@ -27,8 +24,6 @@ function excerpt(fd) {
   return at(0, HEAD_BYTES) + "\n... " + (size - HEAD_BYTES - TAIL_BYTES) + " bytes cut ...\n" + at(size - TAIL_BYTES, TAIL_BYTES).trim();
 }
 
-// Runs a shell command with stdout and stderr in one log file, so a process it leaves behind cannot hold submit open.
-// -> {code} and, when it failed, {said, log}; a green run's log is removed.
 async function shell(command, cwd, env) {
   const dir = mkdtempSync(join(tmpdir(), "loomr-submit-")), log = join(dir, "output.log"), fd = openSync(log, "w+");
   try {
@@ -52,7 +47,6 @@ async function detectCheck(root, env) {
   return loaded.ok && loaded.contract.check ? loaded.contract.check : usage("submit needs --cmd <check>: no executable " + HARNESS + " and no check in .loomr/contract.json on main" + (loaded.ok ? "" : " (" + loaded.error + ")"));
 }
 
-// -> {thread, head, event, committed, cmd, notes}. Throws Exit: 2 for a bad call, the command's own code for a red one.
 export async function executeSubmit({ file, caller, thread = null, message = null, summary = null, pre = null, cmd = null, url = null, body = null, cwd = process.cwd(), env, exec, now = undefined }) {
   thread ??= caller.thread;
   if (!thread) usage("submit needs <thread>, or FEED_THREAD");
@@ -64,7 +58,6 @@ export async function executeSubmit({ file, caller, thread = null, message = nul
   const root = top.out, git = gitIn(root, env);
   const must = (...args) => { const r = git(...args); if (r.code !== 0) throw new Exit(1, "submit: git " + args[0] + " failed: " + r.err.slice(-1500)); return r.out; };
   const headNow = () => { const r = git("rev-parse", "--verify", "--quiet", "HEAD"); return r.code === 0 ? r.out : null; };
-  // Taking a commit back would drop the state of an unfinished merge or rebase.
   const gitDir = must("rev-parse", "--absolute-git-dir");
   for (const state of ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"]) {
     try { accessSync(join(gitDir, state)); } catch { continue; }
@@ -86,7 +79,6 @@ export async function executeSubmit({ file, caller, thread = null, message = nul
     must("commit", "-q", "-m", message);
   }
   const head = headNow();
-  // Only the commit made here is taken back, and only while it is still HEAD.
   const undo = () => {
     if (!committed) return "no commit of submit's to undo";
     if (headNow() !== head) return "HEAD moved during the check, commit " + head.slice(0, 7) + " left as is";
@@ -96,7 +88,6 @@ export async function executeSubmit({ file, caller, thread = null, message = nul
   };
   const r = await shell(check, root, env);
   if (r.code !== 0) throw red(r.code, "check", undo() + ", no evidence", r);
-  // Evidence names HEAD, so the check must have left HEAD and the tracked files as it found them.
   if (headNow() !== head || must("status", "--porcelain", "--untracked-files=no") !== "") throw red(1, "check", "it passed but changed HEAD or tracked files; " + undo() + ", no evidence");
 
   const reply = await executeReply({ file, caller, thread, kind: "evidence", body: body?.trim() ? body : summary, env, exec, ...(now === undefined ? {} : { now }),

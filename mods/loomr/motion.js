@@ -1,12 +1,9 @@
-// Fades an element in (and lifts it a little) each time its key changes: one frame at opacity 0
-// without a transition, so it starts hidden, then the target 1 with a native transition.
 import { div } from "gpui-kit";
 import { FADE, SPRING } from "./state.js";
 
 export class Appear {
   constructor() { this.ready = new Map(); this.pending = new Set(); }
 
-  // `id`: the wrapper's stable identity; `key`: what it shows (a new key fades in again).
   wrap(child, id, key, cx, lift = 0) {
     const ready = this.ready.get(id) === key;
     if (!ready && !this.pending.has(id)) {

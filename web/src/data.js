@@ -7,25 +7,16 @@ import { cardWanted, doneNote } from "./leadcard.js";
 import { fromServer, queuedCount } from "./outline-model.js";
 import { adoptMarks, blank, createHistory, newId, promoteError, record, redo, toSave, undo } from "../../core/outline.js";
 
-// The feed is pushed (/api/state/stream); it is polled every POLL_MS only while no stream is live. A live one is still
-// checked every SAFETY_MS: a phone that changed networks can hold a dead stream that never reports an error. CLOCK_MS: how
-// often the ages on screen move.
 const POLL_MS = 3000, SAFETY_MS = 30_000, CLOCK_MS = 60_000;
 
-// keepalive: the request outlives the page (a save as the tab closes). headers: more request headers for a POST.
 export async function api(path, body, { keepalive = false, headers = {} } = {}) {
   const r = await fetch(path, body === undefined ? undefined : { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body), keepalive });
   const j = await r.json().catch(() => ({ ok: false, error: "HTTP " + r.status }));
-  // step: which step failed; kind: why a send was refused (runtime.js SEND_NOTE); sent: the terminal the text reached even so.
   if (!r.ok || j.ok === false) throw Object.assign(new Error(j.error || "HTTP " + r.status), { step: j.step, kind: j.kind ?? null, sent: j.sent ?? null, stale: j.stale === true });
   return j;
 }
 
-// A key for one user action that writes the log: random, 26 base-32 characters. crypto.getRandomValues, unlike
-// randomUUID, also works on a plain-http tailnet page.
 export const writeKey = (fill = (a) => crypto.getRandomValues(a)) => Array.from(fill(new Uint8Array(26)), (b) => "0123456789abcdefghjkmnpqrstvwxyz"[b & 31]).join("");
-// A write to the log (POST /api/reply): one idempotency key per user action, in the Idempotency-Key header, sent again by every retry. A request that got no
-// answer (a phone's network dropped it) is retried; serve logs an action once however often its key arrives.
 export const WRITE_TRIES = 3, WRITE_BACKOFF_MS = 600;
 export async function write(path, body, { key = writeKey(), tries = WRITE_TRIES, backoffMs = WRITE_BACKOFF_MS } = {}) {
   for (let n = 1; ; n++) {
@@ -37,12 +28,8 @@ export async function write(path, body, { key = writeKey(), tries = WRITE_TRIES,
   }
 }
 
-// The version of the question a card shows, sent with its answer or its Dismiss: serve refuses either (409 stale) once the
-// thread asks something else, so a stale tab never settles a newer question.
 export const questionPin = (t) => ({ ...(t.blocked_event_id ? { expected_event_id: t.blocked_event_id } : {}), ...(t.blocked_head ? { expected_head: t.blocked_head } : {}) });
 
-// One picture into the paste folder (POST /api/orch/upload, raw body). XHR for upload progress: onProgress(0..1).
-// Resolves {path, name, url}; rejects with the server's error. `signal` aborts it.
 export function uploadImage(file, { onProgress, signal } = {}) {
   return new Promise((resolve, reject) => {
     const x = new XMLHttpRequest();
@@ -61,7 +48,6 @@ export function uploadImage(file, { onProgress, signal } = {}) {
   });
 }
 
-// The "/" completions of a repo, kept in memory for a minute; a failed read is asked again.
 const SKILLS_KEEP_MS = 60_000, skillLists = new Map();
 export function loadSkills(repo) {
   let box = skillLists.get(repo);
@@ -73,19 +59,15 @@ export function loadSkills(repo) {
   return box.list;
 }
 
-// The prompt library (/api/prompts), one for the whole page: kept across a Chat that comes and goes, read again every
-// PROMPTS_POLL_MS and when the page shows, so a prompt written on the desk reaches the phone. list is null until the first read.
 const PROMPTS_POLL_MS = 30_000;
 const [library, setLibrary] = createSignal({ list: null, error: "" });
 let promptsTurn = 0, promptsQueue = Promise.resolve();
-// Equal contents keep the old list, so a poll redraws nothing.
 const landPrompts = (list) => { promptsTurn++; setLibrary((o) => ({ list: JSON.stringify(o.list) === JSON.stringify(list) ? o.list : list, error: "" })); };
 const readPrompts = async () => {
-  const my = ++promptsTurn; // a read that began before a save landed would bring the old list back
+  const my = ++promptsTurn;
   try { const { prompts } = await api("/api/prompts"); if (my === promptsTurn) landPrompts(prompts); }
   catch (err) { if (my === promptsTurn) setLibrary((o) => ({ ...o, error: err.message })); }
 };
-// One change at a time, each made on the list as the server has it now: a stale tab never saves over another's prompts.
 const changePrompts = (edit) => {
   const run = promptsQueue.then(async () => {
     const { prompts } = await api("/api/prompts");
@@ -99,7 +81,6 @@ export function createPrompts() {
   return { get list() { return library().list ?? []; }, get loaded() { return library().list !== null; }, get error() { return library().error; }, change: changePrompts };
 }
 
-// A polling loop that runs while the page is visible (and once at once on becoming visible); returns its stop.
 const every = (ms, run) => {
   const t = setInterval(() => { if (!document.hidden) run(false); }, ms), vis = () => { if (!document.hidden) run(true); };
   document.addEventListener("visibilitychange", vis);
@@ -116,7 +97,6 @@ export function createMedia(query) {
   return on;
 }
 
-// Light-first (Flockbook paper): the system scheme never forces dark; only the header toggle does.
 export function createTheme() {
   const [mode, setMode] = createSignal(localStorage.getItem("loomr.theme") || "light");
   const dark = createMemo(() => mode() === "dark");
@@ -129,7 +109,6 @@ export function createTheme() {
 
 export function createSnooze() {
   const store = snoozeStore(localStorage), [map, setMap] = createSignal(store.prune());
-  // The next expiry rebounds its card to Inbox by itself.
   createEffect(map, (m) => {
     const at = nextSnoozeExpiry(m, Date.now());
     if (at == null) return;
@@ -144,18 +123,15 @@ export function createSnooze() {
   return { map, snooze: (thread, ms) => setMap(store.snooze(thread, ms)), unsnooze: (thread) => setMap(store.unsnooze(thread)) };
 }
 
-// Loads the page again past every cache. One reload however often it is asked for, and a server that does not answer cannot hold it.
 const RELOAD_WAIT_MS = 5000;
 let reloading = null;
 const hardReload = () => (reloading ??= fetch("/", { cache: "reload", signal: AbortSignal.timeout(RELOAD_WAIT_MS) }).catch(() => {}).finally(() => location.reload()));
 
-// One JSON lane behind an ETag: `land` gets a body only when it is a new one, and an older answer never lands on a newer.
-// `onBuild` gets the server's build from every answer, a 304 too.
 function createLane(path, land, onBuild) {
   const [error, setError] = createSignal(null);
   let etag = null, turn = 0, landed = 0;
   const load = async () => {
-    const my = ++turn; // a push and a reload may overlap
+    const my = ++turn;
     const late = () => my < landed || !(landed = my);
     try {
       const r = await fetch(path, { headers: etag ? { "if-none-match": etag } : {} });
@@ -168,7 +144,6 @@ function createLane(path, land, onBuild) {
       land(body); setError(null);
     } catch (err) { if (!late()) setError(err.message); }
   };
-  // One read at a time for the pushes: those that arrive meanwhile are one more read after it.
   let want = null, pulling = false;
   const pushed = async (tag) => {
     want = { tag };
@@ -184,37 +159,28 @@ function createLane(path, land, onBuild) {
   return { error, load, pushed };
 }
 
-// The feed, in two lanes. `rows`: /api/state, every thread at rest and the newest verified ones, which only a feed write moves.
-// `lane`: /api/terminals, hc's terminals and which of them are alive. `all` lays the second over the first, so a terminal that
-// turns idle costs its own few KB and leaves every other row the object it was. `now` is the server's clock, a minute at a time.
 export function createFeed() {
   const [repo, setRepoState] = createSignal(localStorage.getItem("loomr.repo") || "");
   const [rows, setRows] = createSignal(null), [lane, setLane] = createSignal(null), [now, setNow] = createSignal(Date.now());
   const setRepo = (r) => { localStorage.setItem("loomr.repo", r); setRepoState(r); };
   const sized = (d) => ({ ...d, total: d.threads.filter((t) => !isSettled(t)).length + d.verified_total });
   const all = createMemo(() => { const r = rows(), l = lane(); return r && l && sized({ ...r, ...l, threads: withLive(r.threads, l.live) }); });
-  // The scope only narrows the threads: the rail and a WorkerView always read `all`.
   const data = createMemo(() => {
     const d = all(), r = repo();
     return d && r ? sized({ ...d, repo: r, threads: d.threads.filter((t) => t.repo === r), verified_total: d.repos.find((x) => x.repo === r)?.verified ?? 0 }) : d;
   });
   let skew = 0, asked = 0;
   const tick = () => setNow(Date.now() + skew);
-  // The build this page came with is the first one the server names; any other after it means the page is out of date, for good.
   const [staleBuild, setStaleBuild] = createSignal(false);
   let bootBuild = null;
   const onBuild = (build) => { if (build && build !== (bootBuild ??= build)) setStaleBuild(true); };
   const state = createLane("/api/state", (body) => { skew = (Date.parse(body.now) || Date.now()) - Date.now(); setRows(body); tick(); }, onBuild);
   const terms = createLane("/api/terminals", setLane, onBuild);
   const load = () => { asked = Date.now(); return Promise.all([state.load(), terms.load()]); };
-  // A scope nothing carries any more falls back to All.
   createEffect(all, (d) => {
     const scope = untrack(repo);
     if (d && scope && !d.repos.some((x) => x.repo === scope) && !d.terminals.some((t) => t.repo === scope)) setRepo("");
   });
-  // The stream, only while the page is visible: a hidden tab would hold one of the browser's 6 connections to this host.
-  // It is live from its first message, not from its opening: a proxy that buffers it must not stop the polling.
-  // The browser reconnects by itself, and the next tick reopens a stream it gave up on.
   let es = null, live = false;
   const close = () => { es?.close(); es = null; live = false; };
   const connect = () => {
@@ -247,15 +213,12 @@ export function createFeed() {
   return { all, data, rows, lane, now, repo, setRepo, error: () => state.error() ?? terms.error(), reload: load, staleBuild, hardReload };
 }
 
-// The events of the threads somebody is reading (an open history, a WorkerView), read when asked for and kept for the last
-// HISTORY_THREADS of them. `stamp` (stampOf) is the version its row shows: a kept thread is read again only when that moved.
 const HISTORY_THREADS = 16;
 export const stampOf = (t) => t.updated + "|" + t.event_count;
 export function createThreadEvents(onDrop) {
   const [box, setBox] = createSignal(new Map()), kept = lru({ entries: HISTORY_THREADS, onDrop }), asking = new Map();
   const put = (id, entry) => { kept.set(id, entry); setBox(new Map(kept.all())); };
   return {
-    // { thread, events, error } or undefined while nothing has come yet
     get: (id) => box().get(id),
     async load(id, stamp) {
       const have = kept.get(id);
@@ -275,9 +238,6 @@ export function createThreadEvents(onDrop) {
   };
 }
 
-// The rows /api/state leaves out, read on demand (GET /api/threads). `ask()`: null for none, else { repo, want } with `q` (a
-// search over every event) or `group`. The first `want` rows are held, a page added as it grows; a feed write reads them again,
-// for it may have moved any of them. While a new search is on its way the last one's rows stand.
 const PAGE_ROWS = 100, TYPING_MS = 120;
 export function createThreadPages(feed, ask) {
   const [page, setPage] = createSignal(null), [error, setError] = createSignal(null), [busy, setBusy] = createSignal(false);
@@ -308,7 +268,6 @@ export function createThreadPages(feed, ask) {
     const t = setTimeout(read, query.q && !same ? TYPING_MS : 0);
     return () => clearTimeout(t);
   });
-  // { rows, total } of what is asked for now, with the terminals laid over; null until it came.
   const found = createMemo(() => {
     const p = page(), s = spec(), l = feed.lane();
     return p && s && p.kind === kindOf(JSON.parse(s)) ? { rows: l ? withLive(p.rows, l.live) : p.rows, total: p.total } : null;
@@ -316,7 +275,6 @@ export function createThreadPages(feed, ask) {
   return { found, busy, error };
 }
 
-// The rows of threads named somewhere on the page (an Outline's #refs) that /api/state leaves out.
 export function createThreadRows(feed, ids) {
   const [rows, setRows] = createSignal([]), list = createMemo(() => ids().join(","));
   let turn = 0;
@@ -326,12 +284,11 @@ export function createThreadRows(feed, ids) {
     const all = s.split(","), parts = [];
     for (let i = 0; i < all.length; i += PAGE_ROWS) parts.push(all.slice(i, i + PAGE_ROWS));
     Promise.all(parts.map((p) => api("/api/threads?ids=" + encodeURIComponent(p.join(",")))))
-      .then((js) => { if (my === turn) setRows(js.flatMap((j) => j.threads)); }, () => {}); // the next feed write asks again
+      .then((js) => { if (my === turn) setRows(js.flatMap((j) => j.threads)); }, () => {});
   });
   return createMemo(() => { const l = feed.lane(); return l ? withLive(rows(), l.live) : rows(); });
 }
 
-// The local /api/chat/* Lead session (the fallback when no Herdr lead is live): SSE stream + history.
 export function createChat() {
   const first = localStorage.getItem("loomr.chat.repo") || "";
   const [s, setS] = createSignal({ repo: first, agent: "claude", msgs: [], draft: "", waiting: false, note: "", link: "idle" });
@@ -375,12 +332,9 @@ export function createChat() {
   };
 }
 
-// Custom names on their way to the server, {terminal: {name}}: laid over every list below at once, so the rail and the Chat
-// rename together; each leaves once the lists are read again (the server's word) or the save fails.
 const [renames, setRenames] = createSignal({});
 const named = (list) => list && list.map((o) => (renames()[o.terminal] ? { ...o, custom_name: renames()[o.terminal].name } : o));
 const relist = new Set();
-// Names a live Lead, "" back to its default; rejects with the server's error, the old name shown again.
 export async function renameOrch(terminal, name) {
   const mine = { name };
   setRenames((o) => ({ ...o, [terminal]: mine }));
@@ -392,12 +346,10 @@ export async function renameOrch(terminal, name) {
   }
 }
 
-// Every live top-level Herdr agent, whatever its repo: the rail's directory needs them all, not only the Chat project's.
-// null until the first answer, so "not known yet" never reads as "none".
 export function createOrchs() {
   const [list, setList] = createSignal(null);
   onSettled(() => {
-    let turn = 0; // only the newest read lands: one that began before a rename would bring the old name back
+    let turn = 0;
     const load = () => { const my = ++turn; return api("/api/orch/list").then((j) => { if (my === turn) setList(Array.isArray(j.orchestrators) ? j.orchestrators : []); }, () => {}); };
     load();
     relist.add(load);
@@ -407,10 +359,6 @@ export function createOrchs() {
   return createMemo(() => named(list()));
 }
 
-// The Chat tab's live Herdr agent for a repo: /api/orch/list picks it (a real Lead first; `terms`, every live terminal or null
-// while unknown, tells which have workers), /api/orch/feed is polled
-// every ORCH_POLL_MS with an ETag while the page is visible, /api/orch/send types into it. No live one: list stays [].
-// A send is optimistic: its bubble shows at once, settles into the echoed feed row, and on a failed send stays with Retry.
 const CARD_BLANK = { card: null, kept: null, draft: null, busy: false, read: false, note: "", error: "", sent: {} };
 const ORCH_BLANK = { loaded: false, list: [], terminal: null, rows: [], status: null, error: null, fed: false, pending: [], note: "" };
 export function createOrch(repo, terms) {
@@ -444,7 +392,6 @@ export function createOrch(repo, terms) {
     return () => { dead = true; relist.delete(load); stop(); };
   });
 
-  // Every poll, a changed feed or not (304), weighs the pending sends: echoed ones go, ones past PENDING_TTL_MS turn failed.
   const expire = (rows) => setS((o) => { const next = prunePending(o.pending, rows ?? o.rows, Date.now()); return next === o.pending ? o : { ...o, pending: next }; });
   const pull = async (t, force = false) => {
     if (!t || (!force && document.hidden)) return;
@@ -467,12 +414,10 @@ export function createOrch(repo, terms) {
   });
 
   const mark = (id, p) => patch((o) => ({ pending: o.pending.map((x) => (x.id === id ? { ...x, ...p } : x)) }));
-  // Send requests still on their way, by pending id: a Stop waits for them before it decides what to resend.
   const inflight = new Map();
   const post = async (p) => {
     try {
       const { synced } = await api("/api/orch/send", { terminal: p.terminal, text: p.raw, ...(p.files?.length ? { files: p.files.map((f) => f.path) } : {}) });
-      // The echo's clock starts once hc took the text, not when the send began.
       if (terminal() === p.terminal) mark(p.id, { at: Date.now(), ...(synced?.length ? { synced } : {}) });
       etag = null; pull(p.terminal, true); setTimeout(() => pull(p.terminal, true), 900);
     } catch (err) { if (terminal() === p.terminal) mark(p.id, { failed: true, error: err.message }); }
@@ -482,7 +427,6 @@ export function createOrch(repo, terms) {
     inflight.set(p.id, sent);
     return sent;
   };
-  // files: uploaded pictures ({path, url}); with them the text may be empty. Resolves true at once (optimistic).
   const send = async (text, files = []) => {
     const t = terminal();
     if (!t) return false;
@@ -508,9 +452,6 @@ export function createOrch(repo, terms) {
   };
   const live = createMemo(() => list().find((o) => o.terminal === terminal()) ?? null);
   const status = () => view().status ?? live()?.status ?? null;
-  // Stop: hc interrupt on the Lead; rejects with the server's error. The stop may drop input the agent had queued, so each
-  // send still waiting for its echo as Stop was clicked goes once more, unless a fresh read of the feed shows it. Resolves
-  // whether any did. The feed and the live lists are read again after.
   const interrupt = async () => {
     const t = terminal();
     if (!t) return false;
@@ -520,7 +461,7 @@ export function createOrch(repo, terms) {
     let rows = [];
     if (waiting.length) {
       try { rows = (await (await fetch("/api/orch/feed?terminal=" + encodeURIComponent(t) + "&limit=" + ORCH_FEED_LIMIT)).json()).rows ?? []; }
-      catch { /* unread feed: nothing is confirmed, so they go again */ }
+      catch { }
     }
     const lost = waiting.filter((p) => !settled(p, rows));
     for (const p of lost) await again(p);
@@ -529,10 +470,6 @@ export function createOrch(repo, terms) {
     return lost.length > 0;
   };
 
-  // The lead's card (an approval or a question), read only while it is wanted: the lead shows blocked, or its log ends with a
-  // pending perm/question row; an idle lead costs no card poll. `kept`: a full question (Show all, or a screen- picker) the
-  // helper re-checks `blocked` against, with the draft answers, without keys. `sent`: requests answered here, read-only
-  // until the agent moves on. Keys go out only on a click: Show all, Send answer, Allow, Deny.
   const [cs, setCs] = createSignal({ t: null, ...CARD_BLANK });
   const card = createMemo(() => (cs().t === terminal() ? cs() : { t: terminal(), ...CARD_BLANK }));
   const setCard = (t, p) => setCs((o) => { const base = o.t === t ? o : { t, ...CARD_BLANK }; return { ...base, ...(typeof p === "function" ? p(base) : p) }; });
@@ -552,7 +489,6 @@ export function createOrch(repo, terms) {
       if (my !== cardTurn || untrack(terminal) !== t) return;
       setCard(t, (o) => {
         let next = j.card ?? null;
-        // The picker shows one question at a time: the full set read with Show all stays while the request does.
         if (next && o.kept && next.request === o.kept.request && next.unread > 0) next = o.kept;
         const kept = next && next.kind === "question" && !next.unread && ((o.kept && o.kept.request === next.request) || String(next.request).startsWith("screen-")) ? next : null;
         const fresh = next?.request !== o.card?.request;
@@ -567,7 +503,6 @@ export function createOrch(repo, terms) {
     readCard(t, true);
     return every(ORCH_POLL_MS, (force) => readCard(t, force));
   });
-  // One action on the card at a time; reads that began before it are dropped, and the card and the feed are read again after.
   const act = async (run, label) => {
     const t = terminal(), c0 = untrack(card);
     if (!t || c0.busy || !c0.card) return null;
@@ -585,7 +520,6 @@ export function createOrch(repo, terms) {
   };
   const answerCard = (answers) => act((c, t) => api("/api/orch/answer", { terminal: t, request: c.request, answers }), "The answer");
   const approveCard = (allow) => act((c, t) => api("/api/orch/approve", { terminal: t, request: c.request, allow }), allow ? "Allow" : "Deny");
-  // "Show all N questions": walks the picker's tabs (keys go out, on this click only) and keeps the full question.
   const showAll = async () => {
     const t = terminal(), c0 = untrack(card);
     if (!t || c0.busy || !(c0.card?.unread > 0)) return;
@@ -599,7 +533,6 @@ export function createOrch(repo, terms) {
     } catch (err) { note = "Could not read the other questions · " + err.message; }
     setCard(t, { busy: false, note });
   };
-  // The answers typed so far: the next read asks the helper whether the terminal could take them (`blocked`).
   const setDraft = (request, answers) => {
     const t = terminal(), c0 = untrack(card);
     if (!t || JSON.stringify(c0.draft ?? null) === JSON.stringify(answers ? { request, answers } : null)) return;
@@ -621,7 +554,6 @@ const KEYS_SETTLE_MS = 250;
 export function createTerminal(id) {
   const [s, setS] = createSignal({ text: "", error: null, loading: false });
   const [k, setK] = createSignal({ busy: false, error: null });
-  // turn: only the newest read lands; sending: the terminal whose key send is in flight.
   let turn = 0, sending = null;
   const read = async () => {
     const t = untrack(id);
@@ -660,23 +592,14 @@ export function copyText(text) {
   return ok ? Promise.resolve() : Promise.reject(new Error("execCommand copy refused"));
 }
 
-// The outlines (/api/outline*), one tree per workspace. createOutline(repo) follows repo() (the active workspace, "" for
-// none) and shows that repo's outline; every repo it has shown keeps its own store (tree, undo history, hoist, pending save),
-// so a switch away flushes the old repo's edits at once and a switch back finds them where they were.
-// tree(): the nodes on screen (null until the first read, or with no repo), never empty once read (one blank node to write
-// in). An edit lands at once and saves OUTLINE_SAVE_MS later (at once when the page hides); what a save, a handoff or a
-// refresh brings back only lends this tab the server's marks (queued, promoted, a sent node's text) while it holds unsaved
-// edits, so a background pull is never undone and a keystroke is never lost to a stale read.
 const OUTLINE_SAVE_MS = 350, OUTLINE_RETRY_MS = 3000;
 function outlineStore(repo) {
-  // seq: edits; saves: saves started. A read that raced either (or began while one was pending) is stale.
   const live = { nodes: null };
   let hist = createHistory(), dirty = false, seq = 0, saves = 0, timer = null, inflight = null;
   const [tree, setTree] = createSignal(null), [state, setState] = createSignal("saved"), [error, setError] = createSignal(null), [hoist, setHoist] = createSignal(null);
   const commit = () => setTree(live.nodes);
   const busy = () => dirty || Boolean(inflight);
   const mark = () => seq + ":" + saves;
-  // Never empty on screen: a blank node to write in (kept as long as the outline stays blank, so its focus holds).
   const seed = (nodes, mine) => (nodes.length ? nodes : mine?.length && mine.every((n) => !n.text && !n.promoted) ? mine : [blank(newId(Math.random, Date.now()), 0)]);
   const adopt = (server) => { const merged = adoptMarks(live.nodes ?? [], fromServer(server)); if (merged !== live.nodes) { live.nodes = merged; commit(); } };
 
@@ -691,7 +614,6 @@ function outlineStore(repo) {
     commit();
     if (readFailed) { readFailed = false; setError(null); }
   };
-  // One read at a time; asks that come meanwhile are one more read after it.
   const refresh = () => {
     if (loading) { again = true; return loading; }
     loading = load().catch((err) => { readFailed = true; setError("Outline read failed · " + err.message); }).finally(() => { loading = null; if (again) { again = false; refresh(); } });
@@ -699,7 +621,6 @@ function outlineStore(repo) {
   };
 
   const schedule = () => { dirty = true; clearTimeout(timer); timer = setTimeout(save, OUTLINE_SAVE_MS); setState("pending"); };
-  // One save at a time; resolves false when it failed (it retries by itself).
   const save = async ({ keepalive = false } = {}) => {
     clearTimeout(timer);
     while (inflight) await inflight;
@@ -718,7 +639,6 @@ function outlineStore(repo) {
   };
   const put = (nodes) => { live.nodes = seed(nodes, null); seq++; commit(); schedule(); };
 
-  // An edit from outline-model.js ({nodes, focus} or null): one undo step (typing in one node coalesces by key).
   const apply = (r, { key = null, before = null } = {}) => {
     if (!r || live.nodes === null || r.nodes === live.nodes) return false;
     hist = record(hist, { nodes: live.nodes, focus: before }, { key, at: Date.now() });
@@ -733,9 +653,6 @@ function outlineStore(repo) {
     return u.focus ?? { id: null };
   };
 
-  // Hands a node of this outline to a Lead (to: its repo, this workspace's by default): mode now (send at once), queue (the
-  // idle pull sends it), cancel_queue. The outline is saved first, so the server has the node; the marks shown are the ones
-  // the server answers with (it alone sets them).
   const promote = async (id, { repo: to = repo, includeAncestors = true, mode = "now" } = {}) => {
     if (!(live.nodes ?? []).some((n) => n.id === id)) return { ok: false, error: "That item is gone" };
     try {
@@ -759,8 +676,6 @@ export function createOutline(repo) {
   const stores = new Map();
   const storeOf = (r) => { if (!stores.has(r)) stores.set(r, outlineStore(r)); return stores.get(r); };
   const [cur, setCur] = createSignal(null);
-  // A switch flushes what the repo being left still holds (its save outlives the switch and retries on its own) and reads
-  // the one being opened.
   createEffect(() => repo() || "", (r) => {
     const was = untrack(cur), next = r ? storeOf(r) : null;
     if (next === was) return;
@@ -768,7 +683,6 @@ export function createOutline(repo) {
     setCur(next);
     next?.refresh();
   });
-  // The page going away saves every store at once, on requests that outlive it.
   onSettled(() => {
     const away = () => { for (const s of stores.values()) if (s.pending()) s.save({ keepalive: true }); };
     const hide = () => { if (document.hidden) away(); };

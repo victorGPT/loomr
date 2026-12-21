@@ -1,4 +1,3 @@
-// Zero-dependency BM25 for feed threads (CJK unigrams + bigrams, exact id/SHA boosts, 30-day decay).
 const TOKEN = /\p{Script=Han}+|(?:(?!\p{Script=Han})[\p{L}\p{N}])+/gu;
 const HAN = /\p{Script=Han}/u;
 const HEX = /^[0-9a-f]{7,}$/;

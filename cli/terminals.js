@@ -1,4 +1,3 @@
-// Live terminals as hc sees them: the list, the repo each one is filed under, and the live Leads among them.
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { readFileSync, statSync } from "node:fs";
 import { spawnExec } from "./runtime.js";
@@ -9,15 +8,12 @@ import { REPO_RE } from "./chat.js";
 export const SHELLS = new Set(["zsh", "bash", "fish", "sh", "shell", "nu", "pwsh", "tmux"]);
 export const bare = (a) => String(a ?? "").replace(/^hc:/, "");
 
-// hc ls --json → its terminal list; a missing or failing hc reads as no terminals.
 export async function hcTerminals(exec = spawnExec) {
   const r = await exec(["hc", "ls", "--json"]).catch(() => null);
   if (r?.code !== 0) return [];
   try { const l = JSON.parse(r.stdout).terminals; return Array.isArray(l) ? l : []; } catch { return []; }
 }
 
-// A lead's custom name: the one on its marker, else the name Herdr has for the terminal when a person gave it one
-// (not its address, a number, or just the agent's own name). null for none.
 const GENERIC = new Set([...SHELLS, "antigravity", "agy", "claude code", "claude-code", "claude", "codex", "pi", "agent", "terminal"]);
 function customName(t, names) {
   const id = bare(t.address), own = String(t.name ?? "").trim(), low = own.toLowerCase();
@@ -25,15 +21,10 @@ function customName(t, names) {
   return names.get(id) ?? (plain ? null : own);
 }
 
-// A terminal's repo is a stable identity: the key its threads, Leads, Chat and /api/orch are filed under. Herdr's workspace
-// name (the first segment of `where`) is only a label a person renames at will (spaces, CJK, anything): it is
-// kept apart as `workspace`, and names the repo only when nothing else can, made to fit REPO_RE, else no repo at all.
 export const workspaceOf = (t) => String(t?.where ?? "").split(" / ")[0].trim() || null;
 const fit = (r) => (typeof r === "string" && REPO_RE.test(r) ? r : null);
 const slug = (s) => fit(String(s ?? "").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^[^A-Za-z0-9]+/, "").slice(0, 64).replace(/-+$/, ""));
 
-// The name of the git checkout a folder is in: a linked worktree's main checkout, else the checkout itself; null outside one.
-// It only reads `.git` on the way up.
 export function gitRepoName(dir) {
   if (typeof dir !== "string" || !isAbsolute(dir)) return null;
   for (let d = dir; ; d = dirname(d)) {
@@ -50,11 +41,6 @@ export function gitRepoName(dir) {
   }
 }
 
-// One resolver for every reader of hc's terminals (serve's /api/state, the Lead list): t → { repo, thread, workspace }.
-// `threads`: the folded snapshots; the newest unretired one bound to a terminal owns it. `terminals`: hc's list, for parents.
-// The repo, the first that fits REPO_RE: the owning thread's; a Lead's marker (its `repo`, else its `cwd`), as hc's `cwd` is
-// where the terminal opened and goes stale once the Lead moves; hc's `cwd` when it is in a repo a thread uses (its deepest
-// such segment) or in a git checkout; the parent terminal's repo; hc's `cwd` folder name; the workspace name last.
 export function terminalRepos({ file = null, threads = [], terminals = [] } = {}) {
   const known = new Set(threads.map((t) => t.repo).filter(Boolean)), owner = new Map(), marks = new Map(), byId = new Map(), memo = new Map();
   for (const t of threads) {
@@ -83,9 +69,6 @@ export function terminalRepos({ file = null, threads = [], terminals = [] } = {}
   return (t) => ({ repo: repoOf(t, new Set()), thread: owner.get(bare(t.address))?.thread ?? null, workspace: workspaceOf(t) });
 }
 
-// Live Herdr leads: live, top-level (no parent), a real agent (not a shell), not a dispatched worker's terminal.
-// A guarded terminal (.state/orchestrators/* marker) always counts and sorts first; then working before idle, then busiest.
-// `name` is Herdr's own; `custom_name` is there only for a named one.
 export async function listLiveOrchestrators({ file = DEFAULT_FILE, env = process.env, exec = spawnExec, repo = null, terminals = null } = {}) {
   try {
     const list = terminals ?? (await hcTerminals(exec));

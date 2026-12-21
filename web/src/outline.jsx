@@ -1,8 +1,3 @@
-// Outline: the active workspace's outline, an outbox to its Lead (one outline per repo; the header names the one open). A tree
-// of short lines written, folded, hoisted and reordered from the keyboard; any line can be handed to the workspace's Lead, or
-// another repo's (now, or queued for when that repo is idle). A line that went out is
-// struck through by the server, never by hand: a read-only tombstone that still folds open to show what was sent, and can be
-// deleted to tidy up. The outline operations are pure (outline-model.js); the store and its sync live in data.js.
 import { For, Show, createEffect, createMemo, createSignal, flush, onSettled } from "solid-js";
 import { ArrowDown, ArrowLeft, ArrowUp, Check, ChevronRight, Clock, CornerDownLeft, Dock, Expand, FolderGit2, IndentDecrease, IndentIncrease, ListTree, MoreHorizontal, RotateCcw, Send, Target, X } from "./icons.jsx";
 import { LED_COLOR, clip, taskStatus } from "../../core/view.js";
@@ -14,12 +9,10 @@ const MAC = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator
 export const OUTLINE_KEYS = MAC ? "\u2318\u21e7D" : "Ctrl\u21e7D";
 const SAVE_LABEL = { pending: "Editing", saving: "Saving\u2026", saved: "Saved", error: "Not saved" };
 const ime = (e) => e.isComposing || e.keyCode === 229;
-const keep = (e) => e.preventDefault(); // a button that acts on the line being written never takes its focus
-// A touch keyboard: it may report Return only as text input, and iOS holds Shift on it while auto-capitalising.
+const keep = (e) => e.preventDefault();
 const softKeys = () => matchMedia("(pointer: coarse)").matches;
 const lineBreaks = (t) => t.split("\n").length;
 
-// Where the caret sits in a textarea, by wrapped line: a hidden twin with the same box measures the text before it.
 let twin = null;
 function caretLines(el) {
   const cs = getComputedStyle(el), lh = parseFloat(cs.lineHeight) || 24;
@@ -36,7 +29,6 @@ function caretLines(el) {
   return { first: top < lh / 2, last: top + lh * 1.5 > total };
 }
 
-// A thread named in a line (#tmx...): its live status from the feed, a click away from the thread itself.
 function ThreadChip(props) {
   const st = () => taskStatus(props.t);
   return (
@@ -54,7 +46,6 @@ function Row(props) {
   const ctx = props.ctx, n = () => props.row.node, id = () => props.row.node.id, sent = () => Boolean(props.row.node.promoted);
   let ta, menuEl, composing = false;
   const [menu, setMenu] = createSignal(false);
-  // The text from elsewhere (undo, another tab's save, a handoff) lands in the textarea, never in the middle of an IME composition.
   createEffect(() => props.row.node.text, (t) => { if (ta && ta.value !== t && !composing) ta.value = t; });
   createEffect(menu, (open) => {
     if (!open) return;
@@ -131,8 +122,6 @@ const Rows = (props) => {
   return <For each={rows()} keyed={(r) => r.node.id}>{(r) => <Row row={r()} ctx={props.ctx} hint={props.hint && rows().length === 1 && !r().node.text} />}</For>;
 };
 
-// Two crisp ways to hand a line to a Lead: now, or once the repo is idle. A popover beside the line on a desk, a bottom
-// sheet on a phone.
 function SendPanel(props) {
   const node = () => props.nodes.find((n) => n.id === props.at.id), nested = () => (node()?.depth ?? 0) > 0;
   const [repo, setRepo] = createSignal(props.defaultRepo || props.repos[0]?.value || "");
@@ -186,15 +175,10 @@ function SendPanel(props) {
   );
 }
 
-// props: store (the active workspace's outline, store.repo() its repo), threads, repos ([{value, label}]: where Send may point;
-// the outline's own repo is always one, and the default), label(repo), mode ("rail": docked in the right rail, "center": expanded in
-// the middle column, "phone": a view of its own), onExpand(on) (desk), onClose() (phone Back), onOpenThread(t),
-// onOpenLead(repo, terminal), lead (the expand-sidebar button, center), autofocus, handle({focus}).
 export function Outline(props) {
   const s = props.store, phone = () => props.mode === "phone";
   let root;
   const [editing, setEditing] = createSignal(null), [sendAt, setSendAt] = createSignal(null);
-  // Another workspace's outline: a Send panel or a line being written belonged to the one left behind.
   createEffect(() => s.repo(), () => { setSendAt(null); setEditing(null); });
   const sendRepos = () => (s.repo() && !props.repos.some((r) => r.value === s.repo()) ? [{ value: s.repo(), label: props.label(s.repo()) }, ...props.repos] : props.repos);
   const byId = createMemo(() => new Map((props.threads ?? []).map((t) => [t.thread, t])));
@@ -205,7 +189,6 @@ export function Outline(props) {
     const i = indexOf(nodes, h);
     return i < 0 ? null : { node: nodes[i], path: ancestors(nodes, i).map((k) => nodes[k]) };
   });
-  // A hoisted line that is gone (deleted, undone, another tab's save) lets go of the hoist.
   createEffect(() => Boolean(s.hoist()) && !hoisted() && s.tree() !== null, (gone) => { if (gone) s.setHoist(null); });
   const rootId = () => hoisted()?.node.id ?? null;
   const floor = () => floorOf(s.nodes(), rootId());
@@ -223,11 +206,9 @@ export function Outline(props) {
   const run = (r, el, key = null) => {
     const caret = el ? el.selectionStart : null, id = el?.dataset.nodeInput ?? null;
     if (!s.apply(r, { key, before: id ? { id, caret } : null })) return false;
-    // A key or a toolbar tap moves the caret with the edit; a click on a chevron or a menu leaves the focus be.
     if (el && r.focus) focusNode(r.focus.id, r.focus.caret ?? caret);
     return true;
   };
-  // The lines the arrows walk: every visible row in order, or, hoisted, the title and its rows.
   const walk = () => {
     const h = hoisted();
     return [...(h ? [h.node.id] : []), ...visibleRows(s.nodes(), h ? h.node.id : null).map((r) => r.node.id)];
@@ -249,7 +230,6 @@ export function Outline(props) {
     s.setHoist(null);
     if (h && !phone()) focusNode(h.node.id, "end");
   };
-  // Inside a hoist, the way up from the hoisted line or any line under it is the hoisted line's own parent (or out).
   const hoistUp = (id) => {
     const nodes = s.nodes(), h = hoisted();
     if (h) { const k = indexOf(nodes, h.node.id), up = k < 0 ? undefined : ancestors(nodes, k).at(-1); if (up !== undefined) hoistTo(nodes[up].id); else unhoist(); return; }
@@ -261,7 +241,6 @@ export function Outline(props) {
     if (f?.id) focusNode(f.id, f.caret ?? "end");
   };
 
-  // Return: split at the caret (a selection goes first); on the hoisted title, start its first child.
   const enter = (el) => {
     const id = el.dataset.nodeInput, nodes = s.nodes();
     if (hoisted()?.node.id === id) { run(addChild(nodes, id, newId(Math.random, Date.now())), el); return; }
@@ -277,14 +256,11 @@ export function Outline(props) {
     openThread: (t) => props.onOpenThread(t),
     openLead: (repo, terminal) => props.onOpenLead(repo, terminal),
     focused: (id) => setEditing(id),
-    // Leaving a line saves at once (the debounce is for keystrokes).
     blurred: (id) => { s.save(); setTimeout(() => { if (editing() === id && !inputOf(id)?.matches(":focus")) setEditing(null); }, 0); },
-    // Typing in one line is one undo step while it runs; the caret it ends on is where an undo puts it back.
-    // A soft keyboard or its IME may put the Return into the text itself: take the break back out and split there.
     input(id, el, e) {
       const at = el.selectionStart, v = el.value;
       if (softKeys() && v[at - 1] === "\n" && !/Paste|Drop|history/.test(e.inputType ?? "") && lineBreaks(v) === lineBreaks(s.nodes()[indexOf(s.nodes(), id)]?.text ?? "") + 1) {
-        if (e.isComposing) return; // the composition's end brings it again
+        if (e.isComposing) return;
         el.value = v.slice(0, at - 1) + v.slice(at);
         el.setSelectionRange(at - 1, at - 1);
         enter(el);
@@ -339,7 +315,6 @@ export function Outline(props) {
     },
   };
 
-  // The hoisted line as a title (read-only once sent): Enter starts its first child.
   const titleKey = (e, id) => {
     if (ime(e)) return;
     const el = e.currentTarget, mod = e.metaKey || e.ctrlKey;
@@ -354,7 +329,6 @@ export function Outline(props) {
     if (r.same || s.apply(r)) focusNode(r.focus.id, 0);
   };
 
-  // The line being written, for the phone's toolbar.
   const tool = (fn) => () => { const id = editing(); if (id) fn(id, inputOf(id)); };
   const TOOLS = [
     ["Outdent", IndentDecrease, (id, el) => run(outdent(s.nodes(), id, { floor: floor() }), el)],
@@ -364,10 +338,9 @@ export function Outline(props) {
     ["Move down", ArrowDown, (id, el) => run(move(s.nodes(), id, 1), el)],
     ["Send to Lead", Send, (id) => ctx.openSend(id, inputOf(id))],
     ["Undo", RotateCcw, (id, el) => undoIn(false, el)],
-    ["Focus", Target, (id) => hoistTo(id)], // last: the one that scrolls off a very narrow screen
+    ["Focus", Target, (id) => hoistTo(id)],
   ];
 
-  // The soft keyboard resizes the layout viewport: keep the line being written in view.
   createEffect(() => phone() && Boolean(editing()), (on) => {
     if (!on) return;
     const track = () => requestAnimationFrame(() => { if (root.contains(document.activeElement)) document.activeElement.closest("[data-node],[data-hoist-title]")?.scrollIntoView({ block: "nearest" }); });
@@ -376,7 +349,6 @@ export function Outline(props) {
     return () => window.removeEventListener("resize", track);
   });
 
-  // The keyboard's way in: the end of the last line (or of the hoisted line's last child).
   const focusEnd = () => {
     const h = hoisted(), last = visibleRows(s.nodes(), h ? h.node.id : null).at(-1);
     focusNode(last ? last.node.id : h?.node.id, "end");
@@ -386,7 +358,6 @@ export function Outline(props) {
     props.handle?.({ focus: focusEnd });
     if (props.autofocus && !phone()) requestAnimationFrame(focusEnd);
   });
-  // Opened before the first read landed: focus once it does (once: later edits never pull the keys back here).
   let landed = false;
   createEffect(() => s.tree() !== null, (ready) => {
     if (!ready || landed) return;

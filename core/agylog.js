@@ -1,9 +1,3 @@
-// The log of an AGY agent the Flockbook helper could not place: its `feed` answers { agent: "agy", path: null } when the
-// process holds several conversations open (its subagents' too). The conversation is named by the presence lock the process
-// holds, else by its open database, its command line (`--conversation`) or its open folders (findAgyLog); the helper then
-// reads that log once its cache says so. It looks again by itself after 30 s, and on every `send`, and loses it again.
-// Shared by sidecar.js (Herdr) and cli/orch-bridge.js (web), which bring `exec`, the cache file and the clock. Imports only herd.js.
-// A terminal is named bare, as `hc` and the helper's cache name it: Herdr's address "hc:t2zq" is "t2zq" here.
 import { bare } from "./herd.js";
 const UUID = "[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}";
 const ONLY_UUID = new RegExp(`^${UUID}$`, "i");
@@ -13,10 +7,8 @@ const OPEN_DB = new RegExp(`^n.*/\\.gemini/antigravity-cli/conversations/(${UUID
 
 export const agyLogPath = (home, id) => `${home}/.gemini/antigravity-cli/brain/${id}/.system_generated/logs/transcript_full.jsonl`;
 
-// Whether the lines of a `feed` answer say: an AGY agent, its log not found.
 export const agyLost = (lines) => lines.some((l) => l?.type === "log" && l.agent === "agy" && l.path == null);
 
-// The conversation a command line names (`--conversation=<uuid>` or `--conversation <uuid>`), else null.
 export function conversationOf(argv) {
   const list = Array.isArray(argv) ? argv.map(String) : [];
   for (let i = 0; i < list.length; i++) {
@@ -28,14 +20,9 @@ export function conversationOf(argv) {
 
 const idsOf = (lsof, re) => [...new Set(String(lsof ?? "").split("\n").map((line) => re.exec(line.trim())?.[1].toLowerCase()).filter(Boolean))];
 
-// The conversations whose presence lock is open in `lsof -Fn` output, each once. AGY holds the lock of the conversation it
-// shows, idle too (the database is closed then), and after `/new` the new one's, which the command line does not name.
 export const presentConversations = (lsof) => idsOf(lsof, LOCK);
-// The conversations whose `brain` folder is open, each once: subagents' too.
 export const openBrains = (lsof) => idsOf(lsof, BRAIN);
 
-// The conversations whose database is open in `lsof -Fn` output, each once. `brain/<uuid>` folders are not looked at:
-// subagents leave theirs open. A -wal or -shm file counts only when no .db is listed.
 export function openConversations(lsof) {
   const db = new Set(), side = new Set();
   for (const line of String(lsof ?? "").split("\n")) {
@@ -45,9 +32,6 @@ export function openConversations(lsof) {
   return [...(db.size ? db : side)];
 }
 
-// The cache file's text with this terminal's log set. The helper trusts an entry only while `checked` (seconds) is recent
-// and `process` ("<agent pid>@<terminal created_ms>") and `pids` are the terminal's, so an entry of another process is
-// made anew from `hc get`; every other entry stays as it is.
 export function patchCache(text, terminal, info, path, now) {
   const id = bare(terminal);
   let cache = null;
@@ -60,19 +44,12 @@ export function patchCache(text, terminal, info, path, now) {
   return JSON.stringify({ ...cache, entries: { ...cache.entries, [id]: { ...entry, path, checked: now / 1000 } }, feeds: cache.feeds ?? {} });
 }
 
-// Where a program may be when PATH does not name it: an app started from Finder may have only /usr/bin:/bin.
 const PLACES = { hc: (home) => [`${home}/.local/bin/hc`, "/opt/homebrew/bin/hc", "/usr/local/bin/hc"], lsof: () => ["/usr/sbin/lsof", "/usr/bin/lsof"] };
 
-// The log of the conversation an AGY terminal shows, as { info, path } (`info`: its `hc get`), or null. Never a throw.
-// The first of these that has a log: the presence lock, the open database, the command line, and last the open `brain`
-// folders, of which only a person's conversation starts with a USER_EXPLICIT step (a subagent's starts with a SYSTEM one).
-// Of several, the log written last. A terminal on another machine (`m/t7`) has its log there: null.
-// `exec(argv)` resolves { code, stdout }.
 export async function findAgyLog({ terminal, home, exec }) {
   try {
     const id = bare(terminal);
     if (id.includes("/")) return null;
-    // `ok`: whether an answer is one; else the program is tried where it may also be.
     const out = async ([cmd, ...args], ok = () => true) => {
       for (const bin of [cmd, ...(PLACES[cmd]?.(home) ?? [])]) {
         try { const r = await exec([bin, ...args]), text = String(r?.stdout ?? ""); if (r?.code !== 127 && ok(text)) return text; } catch {}
@@ -80,9 +57,7 @@ export async function findAgyLog({ terminal, home, exec }) {
       return "";
     };
     const pidOf = (text) => { const i = JSON.parse(text); return i.foreground?.pid ?? i.pid; };
-    // The logs there are, newest first: `ls` leaves out a missing one.
     const logs = async (ids) => (ids.length ? (await out(["ls", "-1t", ...ids.map((id) => agyLogPath(home, id))])).split("\n").filter((l) => l.startsWith("/")) : []);
-    // Of these logs, a person's. /dev/null: `head` names the files only when there are several.
     const persons = async (paths) => {
       if (!paths.length) return [];
       const parts = (await out(["head", "-c", "400", ...paths, "/dev/null"])).split(/^==> (.*) <==$/m);
@@ -101,13 +76,9 @@ export async function findAgyLog({ terminal, home, exec }) {
   } catch { return null; }
 }
 
-// Finds the log and writes it into the helper's cache. True: run the helper again (once), it reads that log now. False,
-// never a throw: nothing found, or the cache could not be written.
-// `read()` the cache's text or null; `write(text, was)` replaces it in one step; `clock()` the time in epoch ms.
 export async function recoverAgyLog({ terminal, home, exec, read, write, clock }) {
   const found = await findAgyLog({ terminal, home, exec });
   if (!found) return false;
-  // The helper writes this file too: when it did between our read and our write, once more from its text.
   for (let n = 0; n < 2; n++) {
     try { const was = await read(); await write(patchCache(was, terminal, found.info, found.path, clock()), was); return true; } catch {}
   }

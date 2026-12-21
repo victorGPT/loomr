@@ -1,6 +1,3 @@
-// A mod as install.sh lays it out, in a temp folder: the mod's own files, the pure kernel copied in as ./core (Herdr loads
-// nothing from outside a mod's folder), and for spec01-panel its kit as ./kit. What an install left beside the mod in this
-// checkout (core/, kit/) is not copied: the source is.
 import { cpSync, mkdirSync, readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 

@@ -18,6 +18,7 @@
     "tests/layers.test.js",
     "tests/cache.test.js",
     "tests/dst.test.js",
+    "tests/comments.test.js",
     "core/bot-contract.js",
     "core/bot-contract.lock.json",
     "tests/bot-contract.test.js",

@@ -1,5 +1,3 @@
-// The optional decision model (cli/decide.js): off by default, one request when on, and every failure falls back to what
-// loomr did without it. fetch is always a mock: nothing here reaches the network.
 import { test, expect } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,7 +16,6 @@ const ANSWERS = {
   tier: { type: "choice", choice: "heavy", probabilities: { light: 0.2, heavy: 0.8 }, confidence: 0.8 },
   risk: { type: "score", score: 1.25, probabilities: { 0: 0.1, 1: 0.55, 2: 0.35 }, legend: { 0: "low", 1: "mid", 2: "high" }, confidence: 0.55 },
 };
-// A fetch that records each call and answers with reply(call): {status, body} or a thrown error.
 function mockFetch(reply = () => ({ status: 200, body: { answers: ANSWERS, usage: { total_tokens: 9 } } })) {
   const calls = [];
   const fetch = async (url, init) => {
@@ -69,9 +66,8 @@ test("off by default: no provider, an unknown one, \"off\" or a missing key mean
     expect(await routeModel({ title: "t" }, { env, settings: { ...settings, light_model: "a", heavy_model: "b" }, fetch: m.fetch })).toBeNull();
   }
   expect(m.calls.length).toBe(0);
-  // env names the provider over the file; the file's tiers stay
   expect(decisionSettings(ON, { decision: { provider: "x", light_model: "sonnet", heavy_model: "opus" } }, "/f.json")).toEqual({ active: true, provider: "gemini-decision-2", from: "LOOMR_DECISION_PROVIDER", keyEnv: "GEMINI_API_KEY", keySet: true, model: "gemini-decision-2", base_url: "https://generativelanguage.googleapis.com", api_format: "decisions", light_model: "sonnet", heavy_model: "opus", reason: null });
-  expect(JSON.stringify(decisionSettings(ON, {}))).not.toContain("k-test"); // the key stays in env
+  expect(JSON.stringify(decisionSettings(ON, {}))).not.toContain("k-test");
 });
 
 test("fail-open: timeout, a fetch that ignores its abort, a network error, HTTP 500, bad JSON and malformed answers all fall back and never throw", async () => {
@@ -93,14 +89,13 @@ test("fail-open: timeout, a fetch that ignores its abort, a network error, HTTP 
   await go(() => ({ status: 200, body: "<html>not json" }));
   await go(() => ({ status: 200, body: { nope: 1 } }));
   await go(() => ({ status: 200, body: { answers: { ...ANSWERS, tier: { ...ANSWERS.tier, choice: "medium" } } } }));
-  await go(() => ({ status: 200, body: { answers: { ...ANSWERS, broken: { type: "noul", confidence: 2 } } } }), 2000, true); // the router asks only tier
+  await go(() => ({ status: 200, body: { answers: { ...ANSWERS, broken: { type: "noul", confidence: 2 } } } }), 2000, true);
   await go(() => ({ status: 200, body: { answers: { broken: ANSWERS.broken } } }));
   expect(reasons).toEqual([
     "timed out after 30ms", "timed out after 30ms", "network error: connect ECONNREFUSED", "HTTP 500: internal error", 'HTTP 429: {"error":{"code":429}}',
     "response is not JSON", "malformed response: no answers object", "malformed response: tier chose an option that was not offered",
     "malformed response: broken has no confidence in 0..1", "malformed response: tier is missing or not a choice",
   ]);
-  // a caller's bad questions or input fall back too, with no request
   const m = mockFetch();
   expect((await decide({ input: "x", questions: { "bad id": QS.broken } }, { env: ON, fetch: m.fetch })).reason).toContain("must be 1-64");
   expect((await decide({ input: " ", questions: QS }, { env: ON, fetch: m.fetch })).reason).toBe("input must be a non-empty string");
@@ -115,7 +110,6 @@ test("routeModel asks one light|heavy choice about the title and body, and maps 
     expect(m.calls[0].body.questions).toEqual({ tier: ROUTE_QUESTION });
     expect(m.calls[0].body.input).toBe("Title: Fix typo\n\nBody:\nin README");
   }
-  // one tier unset: no routing, no request
   const m = mockFetch();
   expect(await routeModel({ title: "t" }, { env: ON, settings: { ...settings, heavy_model: null }, fetch: m.fetch })).toBeNull();
   expect(m.calls.length).toBe(0);
@@ -149,8 +143,6 @@ test("decide argv: --choice and --score shape the --q before them; mistakes are 
   expect(err("--input")).toBe("--input needs a value");
 });
 
-// --- providers, endpoints and formats --------------------------------------------------------------------------------
-// settings for one provider: env plus an optional config file decision section, the same path loomr takes.
 const on = (env, decision) => decisionSettings(env, decision ? { decision } : {}, "/cfg.json");
 const ask = async (env, decision, reply) => {
   const m = mockFetch(reply), settings = on(env, decision);
@@ -189,7 +181,6 @@ test("jev-omni: self-hosted needs a base URL, not a key; the URL picks the path 
   expect([keyed.calls[0].url, keyed.calls[0].headers.Authorization]).toEqual(["http://localhost:8000/v1/decisions", "Bearer ok"]);
   const exact = await ask({}, { provider: "jev-omni", base_url: "http://localhost:8000/api/systemone", model: "jev-omni-8b" });
   expect([exact.calls[0].url, exact.settings.api_format, exact.calls[0].body.model]).toEqual(["http://localhost:8000/api/systemone", "systemone", "jev-omni-8b"]);
-  // an OpenAI-compatible server (vLLM, llama.cpp): the chat format, by the URL alone
   const chat = await ask({}, { provider: "jev-omni", base_url: "http://localhost:8000/v1/chat/completions" }, () => ({ status: 200, body: { choices: [{ message: { content: JSON.stringify({ answers: ANSWERS }) } }] } }));
   expect([chat.settings.api_format, chat.calls[0].url, chat.calls[0].body.model, chat.r.ok]).toEqual(["openai-chat", "http://localhost:8000/v1/chat/completions", "jev-omni", true]);
 });
@@ -218,7 +209,6 @@ test("custom openai-chat: one chat completion asking for the {answers} JSON, par
   expect(JSON.parse(c.body.messages[1].content)).toEqual({ input: "diff text", questions: QS });
   for (const shape of ['"answers"', '"noul"', '"choice"', '"score"', '"probabilities"', '"confidence"']) expect(c.body.messages[0].content).toContain(shape);
   expect(a.r).toMatchObject({ ok: true, provider: "custom", model: "qwen-x", answers: { broken: { value: true }, tier: { value: "heavy" }, risk: { value: 1.25 } } });
-  // a fenced reply is still JSON
   expect((await ask({}, file, reply("```json\n" + JSON.stringify({ answers: ANSWERS }) + "\n```"))).r.ok).toBe(true);
   const reasons = [];
   for (const r of [reply("I think yes"), reply(JSON.stringify({ answers: { ...ANSWERS, tier: { ...ANSWERS.tier, choice: "medium" } } })), reply(JSON.stringify({ answers: { ...ANSWERS, risk: { ...ANSWERS.risk, score: 7 } } })), reply(JSON.stringify({ verdict: "yes" })), () => ({ status: 200, body: { choices: [] } }), () => ({ status: 401, body: { error: "bad key" } })]) {
@@ -246,7 +236,6 @@ test("custom and jev-omni: a missing or bad base URL, model or api_format turns 
     const r = await ask(env, file);
     expect([r.settings.active, r.r, r.calls.length]).toEqual([false, { ok: false, fallback: true, reason }, 0]);
   }
-  // the file's endpoint keys go with the provider it names: env picking another one does not inherit them
   expect(on({ LOOMR_DECISION_PROVIDER: "jev-omni" }, { provider: "custom", base_url: "http://h", model: "m" }).reason).toBe("jev-omni needs a base URL: set decision.base_url or JEV_OMNI_BASE_URL");
   expect(on({ LOOMR_DECISION_PROVIDER: "custom" }, { base_url: "http://h", model: "m" })).toMatchObject({ active: true, base_url: "http://h", from: "LOOMR_DECISION_PROVIDER" });
 });
@@ -265,7 +254,6 @@ test("no secret leaves env: settings report keySet, never the key, for every pro
   }
   const inline = await ask({}, { provider: "custom", base_url: "http://h", model: "m", api_key: SECRET });
   expect(inline.calls[0].headers.Authorization).toBe("Bearer " + SECRET);
-  // the environment's key wins over the file's
   expect((await ask({ LOOMR_DECISION_API_KEY: "env-k" }, { provider: "custom", base_url: "http://h", model: "m", api_key: SECRET })).calls[0].headers.Authorization).toBe("Bearer env-k");
 });
 
@@ -289,7 +277,6 @@ test("fail-open is the same for every provider: HTTP errors, bad JSON, a timeout
   }
 });
 
-// --- tier classifier -------------------------------------------------------------------------------------------------
 test("classifyTier asks one L0|L1|L2 choice about the title, OWNS and body, and returns the tier; null when off or on any failure", async () => {
   expect(Object.keys(TIER_QUESTION.criteria)).toEqual(["L0", "L1", "L2"]);
   expect(checkQuestions({ tier: TIER_QUESTION })).toBeNull();
@@ -311,7 +298,6 @@ test("classifyTier asks one L0|L1|L2 choice about the title, OWNS and body, and 
   expect(idle.calls.length).toBe(0);
 });
 
-// --- the CLI ---------------------------------------------------------------------------------------------------------
 const loomr = async (args, { env = {}, fetch = mockFetch().fetch, input = "" } = {}) => {
   try { return await run(args, { env, fetch, stdin: () => input, exec: async () => ({ code: 0, stdout: "{}", stderr: "" }) }); }
   catch (e) { return { code: e.exit ?? 2, out: "", err: e.message }; }
@@ -323,7 +309,6 @@ test("loomr decide with no decision model: a clear fallback, exit 0, and no requ
   expect(json).toEqual({ code: 0, out: JSON.stringify({ ok: false, fallback: true, reason: "no decision model: set decision.provider or LOOMR_DECISION_PROVIDER" }) + "\n" });
   const plain = await loomr(["decide", "--input", "ctx", "--q", "Docs only?"], { env: { LOOMR_DECISION_PROVIDER: "gemini-decision-2" }, fetch: m.fetch });
   expect(plain).toEqual({ code: 0, out: "fallback: GEMINI_API_KEY is not set · no decision model answered, decide yourself\n" });
-  // an unreadable config file turns the decision model off, it does not stop decide
   const home = mkdtempSync(join(tmpdir(), "dcfg-"));
   writeFileSync(join(home, "c.json"), "{not json");
   const broken = await loomr(["decide", "--input", "ctx", "--q", "x", "--json"], { env: { ...ON, LOOMR_CONFIG: join(home, "c.json") }, fetch: m.fetch });
@@ -344,7 +329,6 @@ test("loomr decide with a decision model: --q/--choice/--score or --questions-js
   const j = await loomr(["decide", "--input", "diff text", "--questions-json", "-", "--json"], { env: ON, input: JSON.stringify(QS), fetch: m.fetch });
   expect(JSON.parse(j.out)).toMatchObject({ ok: true, fallback: false, provider: "gemini-decision-2", answers: { tier: { value: "heavy" } } });
   expect(m.calls[0].body.questions).toEqual(QS);
-  // provider down: same fallback shape, exit 0
   const down = await loomr(["decide", "--input", "x", "--q", "y", "--json"], { env: ON, fetch: mockFetch(() => ({ status: 503, body: "" })).fetch });
   expect([down.code, JSON.parse(down.out)]).toEqual([0, { ok: false, fallback: true, reason: "HTTP 503" }]);
 });
@@ -364,9 +348,6 @@ test("loomr decide: caller mistakes are usage errors (exit 2), checked before an
   expect((await loomr(["decide", "--help"])).out).toContain("loomr decide --input <text>|- (--q <question> [--choice <a,b,...>|--score <low,...,high>] ... | --questions-json <json>|-) [--json]");
 });
 
-// --- config and --launch routing -------------------------------------------------------------------------------------
-// PATH holds stub claude and codex CLIs; exec records hc run argv. worker(...) posts and launches, then reads back the
-// model the worker was started with.
 function rig({ config, env = {}, reply } = {}) {
   const home = realpathSync(mkdtempSync(join(tmpdir(), "decide-"))), bin = join(home, "bin"), repo = join(home, "app"), feed = join(home, "feed.jsonl");
   const path = join(home, ".config/loomr/config.json"), runs = [];
@@ -393,12 +374,10 @@ test("--launch without --model routes by the decision model: the thread's title 
   expect(got.out).toContain("model opus: gemini-decision-2 routed it heavy (confidence 0.90)\nlaunched hc tl1 in ");
   expect(r.calls.length).toBe(1);
   expect(r.calls[0].body.input).toBe("Title: Rework the scheduler\n\nBody:\ncross-module");
-  // dispatch --launch of an existing thread routes by its intent and the acceptance text
   const light = rig({ config: TIERS, env: { GEMINI_API_KEY: "k" }, reply: tierReply("light") });
   await light.loomr("post", "--repo", "app", "--title", "Fix a typo", "--thread", "TYPO", "--body", "README only");
   await light.loomr("dispatch", "TYPO", "--launch", "--runtime", "hc", "--repo-dir", light.repo, "--accept", "spell check passes");
   expect([light.modelOf(), light.calls[0].body.input]).toEqual(["haiku", "Title: Fix a typo\n\nBody:\nREADME only\n\nspell check passes"]);
-  // a claude worker with no worker.model launches on the routed tier alone
   const bare = rig({ config: { decision: TIERS.decision }, env: { GEMINI_API_KEY: "k" }, reply: tierReply("light") });
   expect((await bare.worker()).model).toBe("haiku");
 });
@@ -406,7 +385,7 @@ test("--launch without --model routes by the decision model: the thread's title 
 test("--launch: an explicit --model, the decision model off, or one tier unset means no request and the usual model", async () => {
   const explicit = rig({ config: TIERS, env: { GEMINI_API_KEY: "k" }, reply: tierReply("heavy") });
   expect((await explicit.worker("--model", "sonnet")).model).toBe("sonnet");
-  expect((await explicit.worker("--model", "", "--agent", "codex")).model).toBeNull(); // explicit empty: the agent's own default, not a tier
+  expect((await explicit.worker("--model", "", "--agent", "codex")).model).toBeNull();
   await explicit.loomr("post", "--repo", "app", "--title", "Cmd", "--launch", "--runtime", "hc", "--repo-dir", explicit.repo, "--cmd", "true");
   expect(explicit.calls.length).toBe(0);
   for (const [config, env] of [[TIERS, {}], [{ ...TIERS, decision: { ...TIERS.decision, provider: undefined } }, { GEMINI_API_KEY: "k" }], [{ ...TIERS, decision: { ...TIERS.decision, heavy_model: undefined } }, { GEMINI_API_KEY: "k" }], [TIERS, { GEMINI_API_KEY: "k", LOOMR_DECISION_PROVIDER: "off" }]]) {
@@ -424,7 +403,6 @@ test("--launch: when the decision model fails, times out or picks another vendor
   }
   const vendor = rig({ config: { ...TIERS, decision: { ...TIERS.decision, heavy_model: "gpt-5" } }, env: { GEMINI_API_KEY: "k" }, reply: tierReply("heavy") });
   expect((await vendor.worker()).model).toBe("sonnet");
-  // no worker.model and a failed decision: the same refusal as before, and no thread written
   const none = rig({ config: { decision: TIERS.decision }, env: { GEMINI_API_KEY: "k" }, reply: () => ({ status: 500, body: "" }) });
   await expect(none.worker()).rejects.toThrow("--launch with claude needs --model");
   expect(none.runs.length).toBe(0);

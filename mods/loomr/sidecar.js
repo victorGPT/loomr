@@ -1,4 +1,3 @@
-// Calls the sidecar (docs/protocol.md): one command per exec, JSON Lines back.
 import { exec, hc, home, appHome, window, readTextFile, writeTextFile } from "herdr";
 import { agyLost, findAgyLog, recoverAgyLog } from "./core/agylog.js";
 import { bare } from "./core/herd.js";
@@ -7,7 +6,6 @@ export const PROTOCOL = 1;
 export const sidecarPath = () => `${appHome()}/flockbook/bin/flockbook-modfeed`;
 export const cachePath = () => `${appHome()}/flockbook/cache.json`;
 
-// Splits an answer into its header, end, error and the lines between. Unknown types stay in `lines`.
 export function parseAnswer(stdout) {
   const out = { header: null, end: null, error: null, lines: [] };
   for (const raw of String(stdout || "").split("\n")) {
@@ -21,9 +19,6 @@ export function parseAnswer(stdout) {
   return out;
 }
 
-// Runs one command. Always resolves: a broken or missing sidecar comes back as `error`.
-// Every call names this app's home (--home), so the helper follows the same flockbook/config.json. It goes
-// last, and the helper reads the last --home, so a text that says "--home" is not taken for it.
 export async function call(cmd, args = []) {
   const argv = [cmd, ...args, "--home", appHome()];
   let r;
@@ -41,8 +36,6 @@ export async function call(cmd, args = []) {
   return a;
 }
 
-// The commands this sidecar has (its `version` line), asked once. A failed ask is asked again next time.
-// Older helpers have fewer: the mod hides what a missing command would do.
 let known = null;
 export function hasCommand(name) {
   if (!known) {
@@ -53,16 +46,12 @@ export function hasCommand(name) {
   }
   return known.then((set) => Boolean(set?.has(name)));
 }
-// For tests: forget the answer.
 export const forgetCommands = () => { known = null; };
 
-// An AGY agent whose log the helper does not find (agylog.js): the log is looked up here and put in the helper's cache.
 const local = (terminal) => ({ terminal, home: home(), exec: ([cmd, ...args]) => (cmd === "hc" ? hc(args) : exec(cmd, args, { timeout: 5000 })) });
 const recover = (terminal) => recoverAgyLog({ ...local(terminal), read: () => readTextFile(cachePath()), write: (text, was) => writeTextFile(cachePath(), text, was), clock: Date.now });
-// What the helper keeps about a terminal (its cache names it bare), else null; and whether that is: an AGY agent, its log not found.
 async function entryOf(terminal) { try { return JSON.parse(await readTextFile(cachePath())).entries?.[bare(terminal)] ?? null; } catch { return null; } }
 async function unplaced(terminal) { const e = await entryOf(terminal); return e?.kind === "agy" && !e.path; }
-// A read that came back as if there were no log (`lost`), for such an agent: once more with its log in the cache.
 async function read(terminal, ask, lost) {
   const first = await ask();
   if (!lost(first) || !(await unplaced(terminal)) || !(await recover(terminal))) return first;
@@ -70,12 +59,8 @@ async function read(terminal, ask, lost) {
   return again.error || lost(again) ? first : again;
 }
 const moved = (a) => a.error?.code === "moved";
-const placed = new Map();   // bare terminal → { path, process }: the AGY log last read, and the process it was read for
+const placed = new Map();
 
-// The commands, with the cache file the sidecar keeps.
-// `pictures`: rows with pictures say where they are (`pics`); only for a terminal on this machine, when the helper has `picture`.
-// An AGY agent whose log the helper did not find: the log is looked up here, then the helper is asked once more. Still not
-// found, `held` says that the process is the one whose log was read before: what the chat shows of it still holds.
 export async function feed(terminal, cursor, pictures = false) {
   const ask = () => call("feed", ["--terminal", terminal, "--cache", cachePath(), ...(cursor ? ["--cursor", cursor] : []), ...(pictures ? ["--pictures"] : [])]);
   const first = await ask();
@@ -85,30 +70,23 @@ export async function feed(terminal, cursor, pictures = false) {
   const id = bare(terminal), log = a.lines.find((l) => l.type === "log"), was = placed.get(id);
   if (agyLost(a.lines)) {
     if (!was?.process) return a;
-    const now = await entryOf(terminal);   // none: the helper is writing it
+    const now = await entryOf(terminal);
     return !now || now.process === was.process ? { ...a, held: true } : a;
   }
   if (log?.agent !== "agy") placed.delete(id);
   else if (log.path !== was?.path || !was.process) placed.set(id, { path: log.path, process: (await entryOf(terminal))?.process ?? null });
   return a;
 }
-// --cache: the log is found as `feed` found it (the cache's entry), so the same log answers; these reads do not change the cache.
 export const older = (terminal, before, path, pictures = false) => read(terminal, () => call("feed", ["--terminal", terminal, "--before", String(before), "--path", path, "--cache", cachePath(), ...(pictures ? ["--pictures"] : [])]), moved);
-// The jump window's rows after a place (docs/protocol.md `newer`), up to `until` (the tail's start).
 export const newer = (terminal, after, until, path, pictures = false) => read(terminal, () => call("feed", ["--terminal", terminal, "--after", String(after),
   ...(until != null ? ["--until", String(until)] : []), "--path", path, "--cache", cachePath(), ...(pictures ? ["--pictures"] : [])]), moved);
-// One part of a search in the conversation, newest first (docs/protocol.md `hit`). `before`/`path`: the part
-// before that place (the last `end`), null for the first one.
 export const search = (terminal, q, before = null, path = null) => read(terminal, () => call("search", ["--terminal", terminal, "--q", String(q),
   ...(before != null ? ["--before", String(before)] : []), ...(path ? ["--path", path] : []), "--cache", cachePath()]), (a) => !a.error && (a.end?.path ?? null) === null);
-// One row picture as a file (docs/protocol.md, picture): a thumbnail that fits `box` ({ w, h } px), the viewer's
-// size (`box` "view"), or the picture as it is (`box` null). Resolves the `picture` line, or null when the helper did not answer.
 export const picturesDir = () => `${appHome()}/flockbook/pictures`;
 export async function picture(log, pic, box = null) {
   const a = await call("picture", ["--log", log, "--pic", JSON.stringify(pic), "--dir", picturesDir(), ...(box === "view" ? ["--view"] : box ? ["--box", `${box.w}x${box.h}`] : ["--full"])]);
   return a.error ? null : a.lines.find((l) => l.type === "picture") ?? null;
 }
-// Opens a row picture at full size in the default app. Resolves { path } or { why }.
 export async function openPicture(log, pic, run = exec, platform = window()?.platform) {
   const l = await picture(log, pic, null);
   if (l?.ok !== true || typeof l.path !== "string" || !l.path.startsWith("/")) return { why: l?.why || "The picture could not be opened." };
@@ -118,29 +96,18 @@ export async function openPicture(log, pic, run = exec, platform = window()?.pla
   return { path: l.path };
 }
 export const status = (terminal) => call("status", ["--terminal", terminal, "--cache", cachePath()]);
-// `answers` (the `answer` format, the answers so far): the card's `blocked` also checks the own answers.
-// `question` (full question kept from an earlier `--all`): lets `card` re-check `blocked` without sending keys.
 export const card = (terminal, all = false, answers = null, question = null) => call("card", ["--terminal", terminal, ...(all ? ["--all"] : []),
   ...(answers ? ["--answers", JSON.stringify(answers)] : []),
   ...(question ? ["--question", JSON.stringify(question)] : []),
   "--cache", cachePath()]);
 export const approve = (terminal, request, allow) => call("approve", ["--terminal", terminal, "--request", request, allow ? "--allow" : "--deny", "--cache", cachePath()]);
 export const answer = (terminal, request, answers) => call("answer", ["--terminal", terminal, "--request", request, "--answers", JSON.stringify(answers), "--cache", cachePath()]);
-// Only after the user pressed Install on the card; `sha256` is the one the card showed.
-// `--cache`: the sidecar remembers machines beside it (a platform, a missing helper), and install or remove resets that.
 export const installHelper = (machine, sha256) => call("helper", ["install", "--machine", machine, "--sha256", sha256, "--cache", cachePath()]);
 export const removeHelper = (machine) => call("helper", ["remove", "--machine", machine, "--cache", cachePath()]);
-// A newer Flockbook? `dismiss`: hide that version's line (docs/protocol.md, update).
 export const updateCheck = (dismiss = null) => call("update-check", dismiss ? ["--dismiss", dismiss] : []);
-// The phone page as a user service: status, on, off (docs/protocol.md, phone).
 export const phone = (what) => call("phone", [what]);
-// A Claude Code terminal's "/" commands (read from files; nothing goes to the agent).
 export const commands = (terminal) => call("commands", ["--terminal", terminal, "--cache", cachePath()]);
 export const pasteImage = () => call("paste-image", ["--dir", `${appHome()}/flockbook/paste`]);
-// `seen`: the agent kind and the log the chat last showed; the sidecar refuses another agent or conversation.
-// `--cache`: the sidecar looks the log up again and writes it there, so the next `feed` reads a new conversation at once.
-// That look does not find every AGY agent's log, and then nothing is sent: the log is looked up here, and the text goes out
-// without the sidecar's check of the log when it is the one the chat showed.
 export async function send(terminal, text, files = [], seen = null) {
   const post = (path) => call("send", ["--terminal", terminal, "--text", text,
     ...files.flatMap((f) => ["--file", f]),
@@ -154,27 +121,13 @@ export async function send(terminal, text, files = [], seen = null) {
   return post(null);
 }
 
-// The sidecar's "changed" reply when another agent took the pane: nothing was sent (AGENT_CHANGED, core/herd.js).
 export const agentChanged = (done) => done?.result === "changed" && /another agent/i.test(done?.message ?? "");
-// A gate stop after some keys of the answer went in: its own message must stay (AGENT_CHANGED says nothing was sent).
 export const keysMayBeIn = (done) => agentChanged(done) && /some keys may already be in/i.test(done?.message ?? "");
-// The same agent started a new conversation (`/clear`): nothing was sent; the chat reads the new log.
 export const NEW_CONVERSATION = "The agent started a new conversation; the chat now shows it. Nothing was sent.";
 export const newConversation = (done) => done?.result === "changed" && /new conversation/i.test(done?.message ?? "");
-// What each agent's last turn did, by rules, from its log (docs/protocol.md, glance). Every agent on this
-// machine in one call; nothing goes to an agent.
 export const glance = () => call("glance", ["--cache", cachePath()]);
-// Two lines about one agent's last turn, by that agent's small model (docs/protocol.md, summary). The helper
-// refuses unless the setting Summaries is on.
-// The models a program (claude, codex, pi) can run for a summary, for the settings' list. Nothing of an agent is read.
 export const summaryModels = (by) => call("summary-models", ["--by", by]);
-// How many times a model ran for a summary since each time in `since` (ms), and how much text went and came
-// (docs/protocol.md, summary-usage). It reads the helper's count; nothing is sent.
 export const summaryUsage = (since) => call("summary-usage", ["--cache", cachePath(), ...since.flatMap((s) => ["--since", String(s)])]);
 export const summary = (terminal) => call("summary", ["--terminal", terminal, "--cache", cachePath()]);
-// What the agent pointed to (Rust helper only; ask hasCommand("resources") first). `since`: the last `end` cursor.
-// The real file a doc path opens (links followed), or why not: one `openable` line. Ask hasCommand("open-check") first.
 export const openCheck = (path) => call("open-check", ["--path", path]);
-// `chunk`: a long log read the first time comes in parts of about that many bytes, newest first (an older helper reads it
-// whole: its answer has no `more`).
 export const resources = (terminal, since = null, chunk = null) => read(terminal, () => call("resources", ["--terminal", terminal, "--cache", cachePath(), ...(since ? ["--since", since] : []), ...(chunk ? ["--chunk", String(chunk)] : [])]), (a) => !a.error && (a.end?.cursor ?? null) === null);

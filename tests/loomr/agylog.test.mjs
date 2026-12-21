@@ -1,4 +1,3 @@
-// sidecar.feed with an AGY agent the helper could not place: the cache is patched, then the helper is asked once more.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, log, reset } from "./stub/herdr.mjs";
@@ -18,7 +17,6 @@ const answer = (path, ...rows) => jl({ type: "header", protocol: 1 }, { type: "l
 const info = { address: "t1", pid: 42, created_ms: 9, cwd: "/w", foreground: { argv: ["agy", "--conversation=" + ID], pid: 42, cwd: "/w" } };
 const feeds = () => log.exec.filter(([cmd]) => cmd === sidecarPath()).map(([, args]) => args);
 
-// The helper reads the log its cache names; `found`: the one log there is.
 function helper({ cache = '{"entries":{},"feeds":{}}', found = LOG, trusts = true, agent = "agy", argv = info.foreground.argv, lsof = [] } = {}) {
   fake.readText = (p) => (p === cachePath() ? cache : null);
   fake.writeText = (p, text, was) => { assert.equal(p, cachePath()); assert.equal(was, cache); cache = text; return null; };
@@ -43,7 +41,7 @@ test("feed: path:null is resolved through the cache, with the same cursor and pi
   assert.ok(feeds()[1].includes("3.x") && feeds()[1].includes("--pictures"));
   assert.equal(log.writes.length, 1);
   assert.deepEqual(log.exec.find(([cmd]) => cmd === "hc")[1], ["get", "t1", "--json"]);
-  await feed("t1", "3.x", true);   // found now: one call, no second patch
+  await feed("t1", "3.x", true);
   assert.equal(feeds().length, 3);
   assert.equal(log.writes.length, 1);
 });
@@ -87,8 +85,6 @@ test("feed: another agent, or a terminal on another machine, is never looked up"
   assert.equal(log.writes.length, 0);
 });
 
-// A helper that looked again (30 s, or any `send`) and lost the log: its cache says path null, and so does every answer until it
-// is patched. `world.lock`: the conversation whose presence lock is open; `world.pid`: the agent's process.
 function rescanned(world = {}) {
   Object.assign(world, { lock: ID, pid: 42, sent: [], ...world });
   let cache = null;
@@ -130,7 +126,6 @@ test("a rescan that lost the log: older, newer, search and resources find it aga
     assert.ok(good(a), JSON.stringify(a));
     assert.equal(feeds().length, 2);
   }
-  // another log now, or another kind of agent: the first answer stands
   reset(); rescanned({ lock: OLD });
   assert.equal((await older("t1", 10, LOG)).error.code, "moved");
   reset(); rescanned({ kind: "claude" });
@@ -144,7 +139,6 @@ test("send: the helper's own look loses the log; the text goes out once when the
   assert.equal(done(await send("t1", "hi", [], seen)).result, "sent");
   assert.deepEqual(w.sent, ["hi"]);
   assert.ok(feeds()[1].includes("--expect-kind") && !feeds()[1].includes("--expect-path"));
-  // another conversation, none found, or another agent: nothing is sent
   reset(); w = rescanned({ lock: OLD });
   assert.ok(newConversation(done(await send("t1", "hi", [], seen))));
   assert.deepEqual(w.sent, []);
@@ -155,7 +149,6 @@ test("send: the helper's own look loses the log; the text goes out once when the
   }
 });
 
-// Herdr names a terminal "hc:t1"; hc and the helper's cache name it "t1".
 test("hc:t1: hc get, the cache entry and the held log all go by the bare terminal", async () => {
   const exec = async ([cmd, ...args]) => { log.exec.push([cmd, args]); return cmd === "hc" ? jl(info) : cmd === "ls" ? { code: 0, stdout: LOG + "\n" } : { code: 0, stdout: "" }; };
   assert.equal((await findAgyLog({ terminal: "hc:t1", home: "/home/test", exec })).path, LOG);
@@ -171,11 +164,10 @@ test("hc:t1: hc get, the cache entry and the held log all go by the bare termina
   assert.deepEqual(log.exec.find(([cmd]) => cmd === "hc")[1], ["get", "t1", "--json"]);
   assert.equal(log.writes.length, 1);
   assert.deepEqual(Object.keys(JSON.parse(fake.readText(cachePath())).entries), ["t1"]);
-  await feed("hc:t1", null);   // found now: one call, no second patch
+  await feed("hc:t1", null);
   assert.equal(feeds().length, 3);
   assert.equal(log.writes.length, 1);
 
-  // a rescan lost it again and the cache cannot be patched: the log read before holds for that process
   reset(); const w = rescanned();
   assert.equal((await feed("hc:t1", null)).lines.find((l) => l.type === "log").path, LOG);
   w.stale = true; w.wipe();
@@ -183,7 +175,6 @@ test("hc:t1: hc get, the cache entry and the held log all go by the bare termina
   assert.equal(held.held, true);
   w.pid = 43; w.wipe();
   assert.equal((await feed("hc:t1", null)).held, undefined);
-  // the other reads find it again through the bare entry
   reset(); rescanned();
   assert.equal((await older("hc:t1", 10, LOG)).lines[0]?.type, "older");
 });
@@ -195,11 +186,11 @@ test("chat: a log lost for one poll does not blank the conversation; another pro
   await v.poll(cx);
   const f = v.feed();
   assert.deepEqual([f.path, f.rows.map((r) => r.text)], [LOG, ["hello"]]);
-  w.stale = true; w.wipe();      // the helper looked again, and its cache cannot be patched
+  w.stale = true; w.wipe();
   await v.poll(cx);
   assert.deepEqual([f.path, f.rows.map((r) => r.text)], [LOG, ["hello"]]);
   assert.doesNotMatch(textOf(v.render(cx)), /has not found this agent's log/);
-  w.pid = 43; w.wipe();          // another AGY in the same terminal
+  w.pid = 43; w.wipe();
   await v.poll(cx);
   assert.equal(f.path, null);
   assert.match(textOf(v.render(cx)), /has not found this agent's log/);

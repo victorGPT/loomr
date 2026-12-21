@@ -1,4 +1,3 @@
-// The "settings" dialog (sidebar row "Loomr" or ⌘⇧,): General settings saved in <appHome>/flockbook/config.json.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, closeOverlay } from "herdr";

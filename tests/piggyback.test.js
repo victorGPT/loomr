@@ -1,6 +1,3 @@
-// Delta Digest: routine background completions never wake a Lead. They ride as one "[since last turn: ...]" line in front of the
-// next Turn Input that reaches it anyway (a human's chat send, a high-entropy notice), and its cursor moves only after that send
-// succeeded. Real reconciler ticks over a real git repo with a fake hc, as tests/reconciler.test.js does it.
 import { test, expect, afterEach } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -24,8 +21,6 @@ const markLead = (file, terminal, repo) => {
   writeFileSync(join(dirname(file), "orchestrators", terminal), JSON.stringify({ terminal, repo, agent: "claude", ts: new Date().toISOString() }) + "\n");
 };
 
-// The repo "app" with its contract, a guarded Lead "lead1" live in hc, every hc call recorded. LOOM_NO_NOTIFY is off: any
-// notice the code would send to a Lead is sent and counted.
 function rig() {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "piggyback-"))), dir = join(root, "app"), file = join(root, "state/feed-v2.jsonl");
   const git = (at, ...a) => { const r = Bun.spawnSync(["git", "-C", at, "-c", "user.name=t", "-c", "user.email=t@t", ...a]); if (r.exitCode) throw new Error(r.stderr.toString()); return r.stdout.toString().trim(); };
@@ -64,13 +59,12 @@ function rig() {
   return { root, dir, file, env, hc, exec, cli, tick, auto, deliver, toLead, api };
 }
 const promptOf = (plan) => { const i = plan.args.indexOf("--append-system-prompt"); return i >= 0 ? plan.args[i + 1] : null; };
-const staticPart = (prompt) => prompt.split("\n\nL0 brief")[0]; // the launch-time L0 brief follows it (cli/orch.js)
+const staticPart = (prompt) => prompt.split("\n\nL0 brief")[0];
 
 test("B1..B3 routine ships send nothing to the Lead; the next human send carries them as one <= 400 B digest line, once", async () => {
   const r = rig(), send = r.api();
   const lead = async () => JSON.parse(await r.cli(["lead", "--agent", "claude", "--repo", "app", "--dir", r.dir, "--print-cmd"]));
   const before = await lead();
-  // The first human send starts the Lead's cursor at the log's tail: nothing from before is replayed.
   expect(await send("start")).toEqual({ status: 200, body: { ok: true, terminal: "lead1", synced: [] } });
   expect(r.toLead()).toEqual([["lead1", "start"]]);
   r.hc.sent.length = 0;
@@ -78,17 +72,15 @@ test("B1..B3 routine ships send nothing to the Lead; the next human send carries
   for (const id of ["B1", "B2", "B3"]) {
     await r.cli(["post", "--repo", "app", "--title", "Goal " + id, "--thread", id, "--owns", "src/", "--auto"]);
     expect(await r.tick()).toMatchObject({ action: "launch", thread: id });
-    heads[id] = await r.deliver(id); // a worker's evidence on an L0 goal: routine, the reconciler proves it
+    heads[id] = await r.deliver(id);
     expect(await r.tick()).toMatchObject({ action: "verify_proof", thread: id, ok: true });
     expect(await r.tick()).toMatchObject({ action: "ship", thread: id, ok: true });
   }
-  // Zero Lead wakeups: not one hc send, no queued notice, and a flush finds nothing to send.
   expect(r.hc.sent).toEqual([]);
   expect(existsSync(queuePath(r.file))).toBe(false);
   expect(await flushNotifyQueue({ file: r.file, exec: r.exec })).toEqual({ sent: 0, dropped: 0, pending: 0 });
   expect(r.hc.sent).toEqual([]);
   const undelivered = await lead();
-  // The next human Turn Input: the digest first, then the human's text, verbatim.
   const res = await send("status?");
   expect(res.status).toBe(200);
   expect(res.body.synced.map((i) => [i.thread, i.kind, i.sha])).toEqual(["B1", "B2", "B3"].map((id) => [id, "shipped", heads[id].slice(0, 7)]));
@@ -98,11 +90,8 @@ test("B1..B3 routine ships send nothing to the Lead; the next human send carries
   expect(line).toBe("[since last turn: " + ["B1", "B2", "B3"].map((id) => id + " shipped " + heads[id].slice(0, 7)).join(" \u00b7 ") + "]");
   expect(Buffer.byteLength(line)).toBeLessThanOrEqual(400);
   expect(rest).toEqual(["status?"]);
-  // Delivered once: the following turn has no digest.
   expect(await send("thanks")).toEqual({ status: 200, body: { ok: true, terminal: "lead1", synced: [] } });
   expect(r.toLead().at(-1)).toEqual(["lead1", "thanks"]);
-  // The digest is Turn Input only: the Lead's --append-system-prompt is byte-identical and never holds it.
-  // The digest's state (delivered or not, the cursor moved or not) is no input to it, and its static prefix never changes.
   const after = await lead();
   expect(promptOf(before)).toEqual(expect.stringContaining("You are the Loomr lead"));
   expect(promptOf(after)).toBe(promptOf(undelivered));
@@ -163,8 +152,6 @@ test("high-entropy blocked interrupts an idle Lead at once and piggybacks the co
   r.hc.sent.length = 0;
   expect(await r.cli(["reply", "H1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "drop the table?"], { FEED_AUTHOR: "w", FEED_TERMINAL: "w7" })).toContain("notified lead1");
   expect(r.toLead()).toEqual([["lead1", "[since last turn: V1 verified 1234567]\n<loomr> H1 BLOCKED:awaiting_approval (drop the table?) · loomr show H1"]]);
-  // A hold from the reconciler takes the same road, and the completion is not told twice. (The Lead withdraws H1 itself first:
-  // a BLOCKED thread stops the repo, and the Lead's own act is not news to it.)
   await r.cli(["withdraw", "H1", "not needed"], { FEED_TERMINAL: "lead1" });
   await r.cli(["post", "--repo", "app", "--title", "Goal G", "--thread", "G", "--owns", "src/", "--auto"]);
   await r.cli(["dispatch", "G", "--worker", "w", "--terminal", "gone", "--accept", "go"], { FEED_TERMINAL: "x9" });
@@ -183,7 +170,7 @@ test("multi-AC evidence on one thread collapses to one notice: the latest, with 
   for (const ac of ["ac1", "ac2", "ac3"]) expect(await r.cli(["reply", "T", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "7777777aaa", "--summary", ac, "done"], { FEED_AUTHOR: "w", FEED_TERMINAL: "w5" })).toContain("queued lead1");
   await r.cli(["reply", "U", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "8888888bbb", "--summary", "u", "done"], { FEED_AUTHOR: "w", FEED_TERMINAL: "w6", LOOM_NO_NOTIFY: "1" });
   await r.cli(["verify", "--repo", "app", "--head", "8888888bbb", "--cmd", "bun test", "--exit", "0"], { FEED_TERMINAL: "ci" });
-  expect(r.hc.sent.filter(([to]) => to === "lead1").length).toBe(1); // only "start"
+  expect(r.hc.sent.filter(([to]) => to === "lead1").length).toBe(1);
   r.hc.sent.length = 0; r.hc.live.get("lead1").status = "idle";
   expect(await flushNotifyQueue({ file: r.file, exec: r.exec })).toEqual({ sent: 1, dropped: 2, pending: 0 });
   expect(r.toLead()).toEqual([["lead1", "[since last turn: U verified 8888888]\n<loomr> T evidence ready (ac3) · loomr show T"]]);
@@ -214,7 +201,7 @@ test("lead cursors: one file per (repo, terminal), monotonic, written whole (tem
   expect(readLeadCursor(file, leadKey("app", "hc:t1"))).toBeNull();
   const first = await buildDeltaDigest(file, { repo: "app", terminal: "hc:t1" });
   expect(first).toEqual({ text: "", items: [], nextCursor: { id: (await readEvents(file)).at(-1).id, n: 2 } });
-  expect(readLeadCursor(file, leadKey("app", "t1"))).toEqual(first.nextCursor); // hc:t1 and t1 are one terminal
+  expect(readLeadCursor(file, leadKey("app", "t1"))).toEqual(first.nextCursor);
   expect(commitLeadCursor(file, leadKey("app", "t1"), { id: "older", n: 1 })).toBe(false);
   expect(commitLeadCursor(file, leadKey("app", "t1"), { id: "e-new", n: 3 })).toBe(true);
   expect(commitLeadCursor(file, leadKey("other", "t1"), { id: "o", n: 1 })).toBe(true);

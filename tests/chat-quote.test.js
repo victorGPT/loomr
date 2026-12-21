@@ -77,7 +77,7 @@ test("orchNames: Chat capsules read Lead · <engine>, #1/#2 only when engines re
   expect(orchNames([{ terminal: "t5", agent: "", orch: true }])).toEqual({ t5: "Lead · ?" });
   expect(orchNames()).toEqual({});
   const pair = [{ terminal: "t1", agent: "antigravity", orch: true }, { terminal: "t2qm", agent: "antigravity", orch: true }];
-  expect(orchNames([...pair].reverse())).toEqual(orchNames(pair)); // the working one moves to the front, its number does not
+  expect(orchNames([...pair].reverse())).toEqual(orchNames(pair));
 });
 
 test("orchNames: a plain session never reads Lead: its explicit name, else Session · <engine>; the header names a kind only when all share it", () => {

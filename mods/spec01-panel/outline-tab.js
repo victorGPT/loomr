@@ -1,11 +1,3 @@
-// The Outline tab of the right panel: the active workspace's outline, the same one the web page edits
-// (<feed dir>/outlines/<repo>.md), read and written only through loomr serve (/api/outline?repo=, /api/outline/save,
-// /api/outline/promote), so the outline lock, the code-owned strikethrough and the idle pull queue are the server's, exactly
-// as on the web. The tab follows the panel's scope (else the active space's repo, else the first repo): a switch saves what
-// the outline left behind still holds and reads the new one. With serve down the tab reads through the CLI and turns
-// read-only. It edits like any outliner (as the web page does): a click puts the caret in a line, Enter splits it, Tab and
-// Shift+Tab nest it, Backspace on a blank line takes it away, Up and Down walk the lines, Alt+Up and Alt+Down move it,
-// Cmd+Z and Cmd+Shift+Z undo and redo, Esc leaves it. The tree logic is outline.js; this file holds the state and draws it.
 import { div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exec, checking } from "herdr";
@@ -14,9 +6,6 @@ import { clip, threadRepos } from "./core/view.js";
 import * as O from "./outline.js";
 import * as C from "./core/outline.js";
 
-// The line being written takes the outliner's keys (Enter is the field's own submit). Its wrapper's key context is EDIT, or
-// EMPTY while the line is blank, and Backspace is bound under EMPTY alone: on a line with text it deletes as always, and an
-// IME composition (which has text) keeps it. Every other key is bound under both.
 const EDIT = "Spec01OutlineEdit", EMPTY = "Spec01OutlineEmpty";
 export const OUTLINE_ACTIONS = {
   indent: "spec01_outline_indent", outdent: "spec01_outline_outdent", up: "spec01_outline_up", down: "spec01_outline_down",
@@ -33,12 +22,10 @@ let bound = false;
 function bindKeys(cx) {
   if (bound || typeof cx?.bind_keys !== "function") return;
   try { cx.bind_keys(OUTLINE_KEYS); bound = true; }
-  catch { /* no keys: a click still edits, Enter still splits, leaving the field still saves */ }
+  catch { }
 }
 
-// TYPE_SAVE_MS: typing saves after this pause (a key that changes structure, Esc, a blur or a switch saves at once).
 const INDENT = 18, EDIT_SETTLE_MS = 300, TYPE_SAVE_MS = 350;
-// A caret: a UTF-16 offset, "end", or a { start, end } selection; clamped to the text.
 const rangeOf = (caret, len) => {
   const at = (x) => Math.max(0, Math.min(x, len));
   if (caret && typeof caret === "object") return { start: at(caret.start), end: at(caret.end) };
@@ -48,17 +35,12 @@ const rangeOf = (caret, len) => {
 const stop = (fn) => (_e, cx) => { cx.stop_propagation?.(); fn(cx); };
 const stopOnly = (_e, cx) => cx.stop_propagation?.();
 
-// One workspace's outline as the tab holds it, with its own sync state, so a read or a save still on its way when the tab
-// switches lands in the outline it belongs to. repo null: no workspace yet (nothing to read or write).
 class Sheet {
   constructor(repo) {
     this.repo = repo;
     this.nodes = null; this.via = null; this.error = null; this.saveError = null; this.root = null;
-    // seq: edits; saves: saves started. A read that raced either is stale: it lends its marks and nothing else.
     this.dirty = false; this.seq = 0; this.saves = 0; this.inflight = null; this.retrying = false;
-    // One read at a time; one out for OUTLINE_READ_MS no longer counts, and its late answer is dropped.
     this.busy = 0; this.again = false; this.lastRead = 0;
-    // Undo and redo, and the pending typing save (a later keystroke supersedes it).
     this.history = C.createHistory(); this.typing = 0;
   }
   pending() { return this.dirty || Boolean(this.inflight); }
@@ -66,19 +48,15 @@ class Sheet {
 }
 
 export class OutlineTab {
-  // host: the panel (its threads, scope, active workspace, receipt line, tone colors and Threads tab).
   constructor(host, cx) {
     this.host = host;
-    // sheets: every repo's outline the tab has shown; sheet: the one on screen.
     this.sheets = new Map(); this.sheet = new Sheet(null);
-    // editing: the line the caret is in (one field, drawn in that row); editAt: when the caret last moved there.
     this.hover = null; this.editing = null; this.editAt = 0; this.send = null;
     this.editInput = InputState.new({ placeholder: "Write a note…" });
     this.editInput.on("change", (_e, cx) => this.typed(cx));
     this.editInput.on("submit", (_e, cx) => this.enter(cx));
     this.editInput.on("blur", (_e, cx) => this.blurred(cx));
     bindKeys(cx);
-    // What each key does on the line being written.
     this.keys = [
       [OUTLINE_ACTIONS.indent, (cx) => this.keyEdit((nodes, id) => C.indent(nodes, id), cx)],
       [OUTLINE_ACTIONS.outdent, (cx) => this.keyEdit((nodes, id) => C.outdent(nodes, id, { floor: this.floor() }), cx)],
@@ -91,11 +69,9 @@ export class OutlineTab {
       [OUTLINE_ACTIONS.escape, (cx) => this.endEdit(cx)],
       [OUTLINE_ACTIONS.drop, (cx) => this.dropEmpty(cx)],
     ];
-    // Never exec in the constructor's turn: a layout switch that builds the panel must not wait on curl.
     if (!checking()) cx.timer.after(0, (cx) => this.follow(cx));
   }
 
-  // The sheet on screen, field by field (what draws and edits reads these).
   get repo() { return this.sheet.repo; }
   get nodes() { return this.sheet.nodes; } set nodes(v) { this.sheet.nodes = v; }
   get via() { return this.sheet.via; } set via(v) { this.sheet.via = v; }
@@ -109,10 +85,7 @@ export class OutlineTab {
   pending() { return this.sheet.pending(); }
   stale(now = Date.now()) { return Boolean(this.repo) && now - this.sheet.lastRead > O.OUTLINE_REFRESH_MS; }
 
-  // ── Workspace ─────────────────────────────────────────────────────────────────────────────────────────────────
   want() { return O.outlineRepo({ scope: this.host.repo, workspace: this.host.workspaceRepo(), repos: threadRepos(this.host.threads) }); }
-  // Show want()'s outline. The one left behind keeps its line being written and saves whatever it still holds; the new one
-  // shows what the tab last held of it at once and reads. true when it switched (the caller redraws).
   follow(cx) {
     const repo = this.want() ?? null, was = this.sheet;
     if (repo === was.repo) return false;
@@ -125,7 +98,6 @@ export class OutlineTab {
     return true;
   }
 
-  // ── Sync ──────────────────────────────────────────────────────────────────────────────────────────────────────
   refresh(cx) {
     const sh = this.sheet;
     if (checking() || !sh.repo) return;
@@ -149,7 +121,6 @@ export class OutlineTab {
     });
   }
 
-  // One save at a time per outline, its latest nodes each time; { ok } or { ok: false, error } (dirty stays set for the retry).
   async flush(sh = this.sheet) {
     while (sh.inflight) await sh.inflight;
     if (!sh.dirty) return { ok: true };
@@ -175,7 +146,6 @@ export class OutlineTab {
     cx.timer.after(O.OUTLINE_RETRY_MS, (cx) => { sh.retrying = false; if (sh.dirty) this.save(cx, sh); });
   }
   adopt(server, sh = this.sheet) { const next = C.adoptMarks(sh.nodes ?? [], server); if (next !== sh.nodes) { sh.nodes = next; this.settle(sh); } }
-  // What the nodes no longer hold lets go: a hoist, and on screen the line being written and an open Send drawer.
   settle(sh = this.sheet) {
     sh.root = O.liveRoot(sh.nodes ?? [], sh.root);
     if (sh !== this.sheet) return;
@@ -183,7 +153,6 @@ export class OutlineTab {
     if (this.send && !O.editable(this.find(this.send.id)) && !this.send.busy) this.send = null;
   }
 
-  // An edit from outline.js ({ nodes } or null) lands at once as one undo step and saves: now, or after a typing pause.
   apply(r, cx, { key = null, soon = false } = {}) {
     if (!r || this.readOnly() || this.nodes === null) return false;
     const sh = this.sheet;
@@ -199,16 +168,12 @@ export class OutlineTab {
     cx.timer.after(TYPE_SAVE_MS, (cx) => { if (sh.typing === mine && sh.dirty) this.save(cx, sh); });
   }
 
-  // ── Writing ───────────────────────────────────────────────────────────────────────────────────────────────────
   floor() { return C.floorOf(this.nodes ?? [], O.liveRoot(this.nodes ?? [], this.root)); }
-  // Where the keyboard is: { id, caret } of the line being written, or null.
   caret() { return this.editing ? { id: this.editing, caret: this.editInput.selected_range().start } : null; }
 
-  // The caret onto a line (see rangeOf); false when that line cannot be written.
   focusLine(id, caret, cx) {
     const n = this.find(id);
     if (!O.editable(n) || this.readOnly()) return false;
-    // The line first, then its text: a change the new text fires lands on the line it belongs to.
     this.editing = id; this.editAt = Date.now();
     if (this.editInput.value() !== n.text) this.editInput.set_value(n.text);
     this.editInput.set_selected_range(rangeOf(caret, n.text.length));
@@ -216,18 +181,13 @@ export class OutlineTab {
     cx.notify();
     return true;
   }
-  // A click on a line's text: the caret at its end.
   startEdit(id, cx) { this.focusLine(id, "end", cx); }
 
-  // Every keystroke's text lands in the node at once (a burst is one undo step) and saves after a pause, so a key that moves
-  // on, a switch or a blur never loses a letter. The redraw also moves the blank-line key context.
   typed(cx) {
     const id = this.editing;
     if (id) this.apply(O.setText(this.nodes ?? [], id, this.editInput.value()), cx, { key: "text:" + id, soon: true });
     cx.notify();
   }
-  // Esc, a blur, a hoist or a switch: the line keeps what was typed (an emptied line stays empty), saves now, and the
-  // keyboard leaves.
   endEdit(cx) {
     if (!this.editing) return;
     this.typed(cx);
@@ -237,15 +197,12 @@ export class OutlineTab {
     if (sh.dirty) this.save(cx, sh);
     cx.notify();
   }
-  // The click or key that moved the caret to another line may blur the field on its way: a blur that soon after keeps it.
   blurred(cx) {
     if (!this.editing) return;
     if (Date.now() - this.editAt < EDIT_SETTLE_MS) { this.editInput.focus(); return; }
     this.endEdit(cx);
   }
 
-  // A key on the line being written: its text lands first, then the edit, then the caret follows the edit's focus (on the
-  // same line with no caret of its own: the selection it had). No focus: the keyboard leaves.
   keyEdit(make, cx) {
     const id = this.editing;
     if (!id || this.readOnly() || this.nodes === null) return;
@@ -255,15 +212,12 @@ export class OutlineTab {
     if (!r.focus) { this.endEdit(cx); return; }
     this.focusLine(r.focus.id, r.focus.caret ?? (r.focus.id === id ? range : "end"), cx);
   }
-  // Enter: a selection goes, then the line splits at the caret (outline.js split: an empty last child steps out instead).
   enter(cx) {
     this.keyEdit((nodes, id, { start, end }) => {
       const v = this.editInput.value(), set = O.setText(nodes, id, v.slice(0, start) + v.slice(end));
       return O.split(set?.nodes ?? nodes, id, start, C.newId(Math.random, Date.now()), { floor: this.floor() });
     }, cx);
   }
-  // Backspace on a blank line (only bound there): the line goes, the caret to the end of the line above. Text that came in
-  // after the last redraw (the key context is a frame behind) gets an ordinary Backspace instead.
   dropEmpty(cx) {
     const v = this.editInput.value();
     if (v) {
@@ -277,7 +231,6 @@ export class OutlineTab {
     }
     this.keyEdit((nodes, id) => O.dropEmpty(nodes, id, { rootId: O.liveRoot(nodes, this.root) }), cx);
   }
-  // Up / Down: the caret to the line above / below that is not sent, at the same offset where the line is long enough.
   hop(dir, cx) {
     const id = this.editing;
     if (!id || this.nodes === null) return;
@@ -285,7 +238,6 @@ export class OutlineTab {
     const to = O.neighbor(this.nodes, O.liveRoot(this.nodes, this.root), id, dir);
     if (to) this.focusLine(to, this.editInput.selected_range().start, cx);
   }
-  // Cmd+Z / Cmd+Shift+Z: the outline and the caret as they were before (after) the step. The server's marks stay.
   step(redo, cx) {
     const sh = this.sheet;
     if (this.readOnly() || sh.nodes === null) return;
@@ -300,20 +252,16 @@ export class OutlineTab {
     if (!f || !this.focusLine(f.id, f.caret ?? "end", cx)) this.endEdit(cx);
     cx.notify();
   }
-  // A click on the empty end of the list, or on the placeholder line: a blank line to write on (never a stack of them).
   append(cx) {
     if (this.readOnly() || this.nodes === null) return;
     this.writeOn(O.appendNode(this.nodes, O.liveRoot(this.nodes, this.root), C.newId(Math.random, Date.now())), cx);
   }
-  // A click on a sent line (or its + button): a blank line right below it; the sent node itself stays as it went out.
   insertAfter(id, cx) {
     if (this.readOnly() || this.nodes === null) return;
     this.writeOn(O.insertAfter(this.nodes, id, C.newId(Math.random, Date.now()), { floor: this.floor() }), cx);
   }
-  // The caret onto the blank line an edit offers, adding it first unless it is already there.
   writeOn(r, cx) { if (r && (r.same || this.apply(r, cx))) this.focusLine(r.focus.id, r.focus.caret, cx); }
 
-  // The row buttons (the mouse's way to the same edits).
   indent(id, cx) { this.apply(C.indent(this.nodes ?? [], id), cx); }
   outdent(id, cx) { this.apply(C.outdent(this.nodes ?? [], id, { floor: this.floor() }), cx); }
   toggle(id, cx) { const n = this.find(id); if (n) this.apply(C.setCollapsed(this.nodes, id, !n.collapsed), cx); }
@@ -327,8 +275,6 @@ export class OutlineTab {
     cx.notify();
   }
 
-  // ── Send to Lead ──────────────────────────────────────────────────────────────────────────────────────────────
-  // Where Send may point: every repo the feed holds, the outline's own among them; it points at the outline's own first.
   repos() { return [...new Set([...threadRepos(this.host.threads), ...(this.repo ? [this.repo] : [])])].sort(); }
   openSend(id, cx) {
     const n = this.find(id);
@@ -340,9 +286,6 @@ export class OutlineTab {
   pickRepo(repo, cx) { if (this.send && !this.send.busy) { this.send.repo = repo; this.send.error = null; cx.notify(); } }
   toggleParents(cx) { if (this.send && !this.send.busy) { this.send.withParents = !this.send.withParents; cx.notify(); } }
 
-  // mode now: to the repo's Lead at once (the server strikes it through only after a send that went out); queue: for the
-  // idle pull; cancel_queue: unqueue. The outline is saved first, so the server holds the node; the marks shown are the
-  // ones the server answers with.
   promote(id, mode, cx) {
     const n = this.find(id), s = this.send?.id === id ? this.send : null, sh = this.sheet;
     if (!n || n.promoted || this.readOnly() || s?.busy || !sh.repo) return;
@@ -369,7 +312,6 @@ export class OutlineTab {
     });
   }
 
-  // ── Drawing ───────────────────────────────────────────────────────────────────────────────────────────────────
   key(id, label, tip, on, fn) {
     return flexCenter().id(id).h(22).min_w(22).px(5).rounded(INK.clean ? 7 : 3).text_size(11.5).tooltip(tip)
       .when(on, (el) => el.cursor_pointer().text_color(INK.muted).hover((s) => s.bg(INK.well).text_color(INK.foreground)).on_click(stop(fn)))
@@ -392,7 +334,6 @@ export class OutlineTab {
       .child(div().text_size(10.5).font_medium().text_color(color).child(c.label));
   }
 
-  // Whose outline this is: the workspace it follows.
   repoBar() {
     const clean = INK.clean;
     return h_flex().id("outline-repo").flex_none().px(clean ? 18 : 14).pt(clean ? 2 : 0).pb(clean ? 8 : 0).gap(5).items_center()
@@ -507,8 +448,6 @@ export class OutlineTab {
       .when(this.send?.id === id, (el) => el.child(this.sendDrawer(n, nodes, pad + 38)));
   }
 
-  // Where the list does not already end on a blank line: a bullet and a hint below it (the only line of an empty outline); a
-  // click makes it a real line with the caret in it.
   newLine() {
     const clean = INK.clean;
     return h_flex().id("outline-new").w_full().min_h(clean ? 32 : 28).pl((clean ? 12 : 8) + 16).pr(clean ? 12 : 8).py(4).gap(3).items_start().cursor_text()
@@ -521,8 +460,6 @@ export class OutlineTab {
     const clean = INK.clean, nodes = this.nodes ?? [], root = O.liveRoot(nodes, this.root), threads = this.host.threads ?? [];
     const rows = C.visibleRows(nodes, root), crumbs = O.breadcrumbs(nodes, root), floor = C.floorOf(nodes, root);
     const ro = this.readOnly(), status = ro || Boolean(this.saveError) || Boolean(this.error);
-    // Writable and loaded: a list not ending on a blank line gets a placeholder line to click and type in, and the empty end
-    // below it is a place to click for the same. Otherwise an empty list says why.
     const writable = !ro && this.nodes !== null;
     const empty = !this.repo ? "No workspace yet · pick a project to open its outline" : this.nodes === null ? (this.error ? "Outline unavailable" : "Loading outline…")
       : root ? "Nothing under this item yet" : "No ideas yet";

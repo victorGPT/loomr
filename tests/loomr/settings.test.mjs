@@ -1,4 +1,3 @@
-// Flockbook settings (<appHome>/flockbook/config.json) and the settings dialog (one column, Quiet Lead chat first).
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, log, reset } from "./stub/herdr.mjs";

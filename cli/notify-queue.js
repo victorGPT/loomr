@@ -1,8 +1,3 @@
-// Interrupt-free delivery: a notice (evidence, a human's answer, a worker's blocked) for a lead that is mid-turn
-// (hc status "working") waits in a queue beside the feed log; serve flushes it once that terminal is free (see `holds`,
-// or the oldest item waited maxWaitMs), merged into one line per terminal. Which Lead a notice goes to is judged at
-// delivery and again at flush time (see `liveSnapshot`), so a restarted or handed-over Lead still gets it. A notice
-// is dropped only when its repo has no live Lead left, or when it is moot by flush time (see `moot`): it would only wake the lead.
 import { appendFileSync, existsSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { RUNTIMES, makeRuntime, runtimeOf } from "./runtime.js";
@@ -26,9 +21,6 @@ export function clearServePid(file) {
   try { if (readFileSync(pidPath(file), "utf8").trim() === String(process.pid)) unlinkSync(pidPath(file)); } catch {}
 }
 
-// One O_APPEND write of one line: concurrent writers never interleave.
-// kind: evidence | reply | blocked; text: what the notice says after the thread id. role "lead" (the default): `to` is
-// only where the notice was headed, and the flush sends it to whichever Lead of `repo` (else of the thread's repo) is live then.
 export const enqueueNotification = (file, { to, runtime, thread, repo = null, role = "lead", kind = "evidence", summary, text = `evidence ready (${summary})`, msg, ts = new Date().toISOString() }) =>
   appendItems(queuePath(file), [{ to, runtime, thread, repo, role, kind, summary, text, msg, ts }]);
 
@@ -42,7 +34,6 @@ export function formatMergedNotification(items) {
   return `<loomr> ${all.length} threads evidence ready: ${all.map(part).join(" · ")} · loomr show <T>`;
 }
 
-// Evidence and blocked keep the latest text per thread; every distinct human answer is listed, none hides another.
 function formatMixed(items) {
   const by = new Map();
   for (const i of items) {
@@ -54,7 +45,6 @@ function formatMixed(items) {
   return `<loomr> ${parts.length > 1 ? parts.length + " notices: " : ""}${lines.join(" | ")} · loomr show ${threads.size === 1 ? parts[0].thread : "<T>"}`;
 }
 
-// Thread snapshots by id. Fails open: with a missing or unreadable log no notice is moot.
 export async function feedThreads(file) {
   try {
     if (!existsSync(file)) return new Map();
@@ -65,18 +55,6 @@ export async function feedThreads(file) {
 const bare = (t) => String(t ?? "").replace(/^hc:/, "");
 const mtimeOf = (p) => { try { return statSync(p).mtimeMs; } catch { return Number.NaN; } };
 
-// One look at the live terminals, for one delivery or one flush: a single `hc ls` (another runtime is asked only when a
-// terminal of it is named), the Lead lists cached per repo. Nothing here throws on a missing hc or a bad marker.
-// lead({ repo, preferred, runtime, since }) → { to, runtime, status } | null, the Lead a notice goes to now:
-//   - `preferred` (the thread's dispatcher, or where a queued notice was headed) while it is live and no guarded Lead of
-//     the repo started after it did (a restart beside it, `loomr lead --force`);
-//   - else the newest live guarded Lead of the repo (latest start first, then listLiveOrchestrators' order);
-//   - null when neither exists: nobody to tell.
-// Only a guarded Lead (a marker from `loomr lead` or `loomr guard on`) is ever chosen in place of `preferred`: any other
-// top-level agent in the repo's checkout may be a person's unrelated session, and a notice typed into it would derail it.
-// A Lead's start is its marker's `ts` (the marker's mtime when it has none: a rename rewrites the file, so mtime comes
-// second). An unguarded `preferred` has no marker; it was running when it dispatched, so `since` (the dispatch time)
-// stands in for its start, and without it nothing supersedes it.
 export function liveSnapshot({ file, env = process.env, exec } = {}) {
   const lives = new Map(), leads = new Map();
   let terminals = null, starts = null;
@@ -117,27 +95,16 @@ export function liveSnapshot({ file, env = process.env, exec } = {}) {
     }
     return newest ? { to: newest.terminal, runtime: "hc", status: newest.status ?? null } : null;
   }
-  // The hc record of a live terminal ({ address, status, turn, ... }), or null when it is not live there.
   const terminal = async (id) => (await hcList()).find((t) => t.state === "live" && (bare(t.address) === bare(id) || t.name === id)) ?? null;
   return { live, lead, terminal };
 }
 
-// --- Delta Digest ------------------------------------------------------------------------------------------------------
-// State sync is decoupled from interrupts. A routine background completion (an autonomous ship, a passing verify, a thread
-// retired by someone else) never wakes a Lead: it waits in the log, and rides as one line, "[since last turn: ...]", in front of
-// the next text that reaches that Lead anyway (a human's chat send, or a high-entropy notice). Each (repo, Lead terminal) keeps a
-// monotonic cursor, the last event it was told about, in <feed dir>/lead-cursors/<key>.json; it moves only after a send succeeded.
-// The digest is Turn Input only, never part of a system prompt, so the Lead's prompt prefix stays byte-identical.
-// The cursors' directory; with a key, that key's file.
 export const cursorPath = (file, key) => (key === undefined ? join(dirname(file), "lead-cursors") : keyPath(join(dirname(file), "lead-cursors"), key));
 export const leadKey = (repo, terminal) => repo + "@" + bare(terminal);
 const validCursor = (c) => Boolean(c && typeof c === "object" && Number.isInteger(c.n) && c.n >= 0 && (c.id === null || typeof c.id === "string"));
 const stamped = (cursor) => ({ id: cursor.id, n: cursor.n, ts: new Date().toISOString() });
-// Sets the cursor whatever it was: for a log that no longer holds it.
 const resetCursor = (file, key, cursor) => writeKeyed(cursorPath(file), key, stamped(cursor));
-// { id, n } or null: id is the last event seen, n how many events of the log it is from the start.
 export const readLeadCursor = (file, key) => { const c = readKeyed(cursorPath(file), key); return validCursor(c) ? { id: c.id, n: c.n } : null; };
-// Monotonic: a cursor at or behind the stored one changes nothing, also against a commit racing it on the same key. true when it moved.
 export function commitLeadCursor(file, key, cursor) {
   if (!validCursor(cursor)) return false;
   const cur = readLeadCursor(file, key);
@@ -147,8 +114,6 @@ export function commitLeadCursor(file, key, cursor) {
   return moved;
 }
 
-// High-entropy kinds need the Lead now; low-entropy ones only change state it will read later. Evidence on an L0/L1 goal is
-// the reconciler's to prove and ship, so it is routine too. Anything unknown interrupts: a lost notice costs more than a spare one.
 const INTERRUPT_KINDS = new Set(["blocked", "hold", "reply", "critical", "needs_unlocked", "attempt_failed"]);
 const PIGGYBACK_KINDS = new Set(["shipped", "verified", "retired"]);
 export function classifyInterrupt(item) {
@@ -171,10 +136,6 @@ export function formatDigest(items, maxBytes = 400) {
   return line([], items.length).slice(0, maxBytes);
 }
 
-// What a Lead of repo, at terminal, has not been told yet: { text, items, nextCursor }. text "" when nothing; items are
-// { thread, kind: shipped|verified|retired, summary, sha } (sha7 or null), one per thread, its latest, sorted by thread id.
-// With no cursor yet the cursor starts at the log's tail and nothing from before is replayed. Events the Lead's own terminal
-// wrote are skipped: it already knows. Reads only; commit nextCursor after the send succeeded (deliverToLead does).
 export async function buildDeltaDigest(file, { repo, terminal, maxBytes = 400 } = {}) {
   const none = (nextCursor) => ({ text: "", items: [], nextCursor });
   if (!repo || !terminal) return none(null);
@@ -182,7 +143,6 @@ export async function buildDeltaDigest(file, { repo, terminal, maxBytes = 400 } 
   try { if (existsSync(file)) events = await readEvents(file); } catch { return none(null); }
   const key = leadKey(repo, terminal), tail = { id: events.at(-1)?.id ?? null, n: events.length };
   let cur = readLeadCursor(file, key);
-  // A log that no longer holds the cursor's event where it was: find it again by id, else start over at the tail.
   if (cur && cur.n > 0 && events[cur.n - 1]?.id !== cur.id) {
     const at = cur.id ? events.findIndex((e) => e.id === cur.id) : -1;
     cur = at >= 0 ? { id: cur.id, n: at + 1 } : null;
@@ -204,9 +164,6 @@ export async function buildDeltaDigest(file, { repo, terminal, maxBytes = 400 } 
   return { text: formatDigest(items, maxBytes), items, nextCursor: tail };
 }
 
-// One send to a Lead with its digest in front: send(text) is the transport, called once with the digest line (if any) and msg.
-// The cursor is committed only when the send answered ok; a failed send leaves the cursor file as it was, so the next
-// send carries the same digest. msg "" sends the digest alone. → { ok, result, synced }.
 export async function deliverToLead({ file, repo, terminal, msg, send }) {
   let digest = { text: "", items: [], nextCursor: null };
   try { digest = await buildDeltaDigest(file, { repo, terminal }); } catch {}
@@ -216,19 +173,10 @@ export async function deliverToLead({ file, repo, terminal, msg, send }) {
   return { ok: Boolean(result?.ok), result, synced: result?.ok ? digest.items : [] };
 }
 
-// A terminal that takes no notice now: mid-turn ("working"), or asking a question or a permission ("blocked", where hc
-// refuses text and a line typed in would land in that dialog).
 export const holds = (status) => status === "working" || status === "blocked";
 
-// Nothing left to act on: the thread is retired, its evidence is verified, or its question is already answered.
-// A human's answer on a verified thread still stands.
 const moot = (t, kind = "evidence") => Boolean(t && (t.retired || (kind === "evidence" && t.verified) || (kind === "blocked" && !t.blocked_kind)));
 
-// A flush claims the queue by renaming it to <queue>.<pid>.<tag>.flushing, and drops the claim only after what it did not send
-// is back in the queue. A claim whose flusher died before that (serve killed mid-send) is an orphan: the next flush adopts it,
-// renaming it to a claim of its own (only one adopter wins the rename), and sends its notices with the batch. A crash between
-// the put-back and the drop repeats a notice; none is ever lost. An orphan is a claim of a dead pid, or of this pid that no
-// flush of this process holds (a pid reused after a restart).
 const CLAIM = /^notify-queue\.jsonl\.(\d+)\.(?:[a-z0-9]+\.)?flushing$/;
 const claimsHeld = new Set();
 const pidDead = (pid) => { try { process.kill(pid, 0); return false; } catch (e) { return e?.code === "ESRCH"; } };
@@ -251,31 +199,26 @@ function claimFrom(path) {
 
 export async function flushNotifyQueue({ file, env = process.env, exec, now = Date.now(), maxWaitMs = 5 * 60 * 1000 } = {}) {
   const q = queuePath(file);
-  // Orphans first: their notices are the oldest. New appends after the rename start a fresh queue file.
   const claims = [...orphanClaims(q), ...(existsSync(q) ? [q] : [])].map(claimFrom).filter(Boolean);
   if (!claims.length) return { sent: 0, dropped: 0, pending: 0 };
   const read = claims.map((c) => readLines(c)), items = read.flat();
   let out;
   try { out = await deliverBatch(items, { file, env, exec, now, maxWaitMs }); } catch { out = { sent: 0, dropped: 0, keep: items }; }
-  // An append that opened the old path just before the rename landed in its claim after we read it: keep it too.
   const late = claims.flatMap((c, k) => readLines(c).slice(read[k].length));
   appendItems(q, [...out.keep, ...late]);
   for (const c of claims) { try { unlinkSync(c); } catch {} claimsHeld.delete(c); }
   return { sent: out.sent, dropped: out.dropped, pending: out.keep.length + late.length };
 }
 
-// One batch: → { sent, dropped, keep }, keep being what goes back to the queue.
 async function deliverBatch(items, { file, env, exec, now, maxWaitMs }) {
   const groups = new Map(), keep = [];
   let sent = 0, dropped = 0, snap = null;
   const threads = items.length ? await feedThreads(file) : new Map();
-  // Multi-AC evidence: only each thread's latest evidence is still news; the older ones are dropped, not sent.
   const lastEvidence = new Map();
   items.forEach((i, n) => { if ((i.kind ?? "evidence") === "evidence") lastEvidence.set(i.thread, n); });
   for (const [n, i] of items.entries()) {
     const t = threads.get(i.thread);
     if (moot(t, i.kind) || classifyInterrupt(i) === "piggyback" || ((i.kind ?? "evidence") === "evidence" && lastEvidence.get(i.thread) !== n)) { dropped++; continue; }
-    // Where it goes now, not where it was headed: a Lead that restarted or was handed over takes its predecessor's queue.
     let dest;
     try {
       snap ??= liveSnapshot({ file, env, exec });
@@ -293,7 +236,6 @@ async function deliverBatch(items, { file, env, exec, now, maxWaitMs }) {
       const oldest = Math.min(...group.map((i) => Date.parse(i.ts) || now));
       if (holds(status) && now - oldest < maxWaitMs) { keep.push(...group); continue; }
       const rt = makeRuntime(runtime, { env, exec }), msg = formatMergedNotification(group);
-      // A Lead hears what completed in the background along with the interrupt: the digest of the batch's repo in front.
       const lead = group.every((i) => (i.role ?? "lead") === "lead"), repo = lead ? [...new Set(group.map((i) => i.repo).filter(Boolean))][0] ?? null : null;
       const ok = repo ? (await deliverToLead({ file, repo, terminal: to, msg, send: (text) => rt.send(to, text) })).ok : (await rt.send(to, msg)).ok;
       if (ok) sent += group.length; else keep.push(...group);
@@ -302,28 +244,15 @@ async function deliverBatch(items, { file, env, exec, now, maxWaitMs }) {
   return { sent, dropped, keep };
 }
 
-// --- Single bus to a worker ----------------------------------------------------------------------------------------------
-// A Lead's or a human's reply or decision reaches the thread's worker as one canonical line naming the event; the text itself
-// is in the log, read with `loomr body`. Nothing else ever types a non-worker answer into a worker terminal.
 const shown = (role) => (role === "orchestrator" ? "lead" : role);
 export const workerNotice = ({ thread, role, kind, summary, eventId }) =>
   `<loomr> ${thread} ${shown(role)} ${kind} (${oneLineOf(summary, 80)}) · loomr body ${eventId}`;
 
-// --- Worker Idle Watchdog ------------------------------------------------------------------------------------------------
-// A 1-shot anti-stall latch. When a dispatch, reply or decision reaches a live worker, an arm is written to
-// <feed dir>/worker-watchdog/<terminal>.json (one per worker terminal; a newer delivery replaces it). serve's tick folds each
-// arm with the worker's terminal and the log: any worker event after the arm, or a commit, disarms it; a worker that went quiet
-// ("done" or "idle") without either is kicked once; a second quiet stop, an "error", a terminal that is gone, or KICK_TRIES
-// kicks that could not be sent escalate to the Lead. The arm only ever moves forward (kicks 0 -> 1 -> removed, kickAttempts
-// up), so no worker is kicked twice for one delivery, and none that cannot be reached is watched in silence forever.
 export const WATCHDOG_GRACE_MS = 15_000;
 export const KICK_TRIES = 2;
-// The arms' directory: one file per worker terminal.
 export const watchdogPath = (file) => join(dirname(file), "worker-watchdog");
 const validArm = (x) => Boolean(x && typeof x === "object" && !Array.isArray(x) && x.terminal && x.thread && x.eventId);
-// Every arm, by terminal.
 export const readArms = (file) => readAllKeyed(watchdogPath(file)).filter(validArm).sort((a, b) => (bare(a.terminal) < bare(b.terminal) ? -1 : bare(a.terminal) > bare(b.terminal) ? 1 : 0));
-// Arms the watchdog for one delivery; replaces the arm of the same terminal. Never throws.
 export function armWatchdog(file, { thread, repo = null, terminal, eventId, headAtSend = null, turnAtSend = null, sentAt = Date.now() }) {
   try {
     const arm = { thread, repo, terminal, eventId, headAtSend: headAtSend || null, turnAtSend: Number.isInteger(turnAtSend) ? turnAtSend : 0, sentAt, kicks: 0, kickAttempts: 0 };
@@ -331,17 +260,10 @@ export function armWatchdog(file, { thread, repo = null, terminal, eventId, head
     return arm;
   } catch { return null; }
 }
-// Moves one arm to next (null: removes it), only while it is still the arm a tick read: a newer delivery's arm always wins.
 const sameArm = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const advanceArm = (file, arm, next) => updateKeyed(watchdogPath(file), bare(arm.terminal), (cur) => (sameArm(cur, arm) ? next : undefined));
 
 const QUIET = new Set(["done", "idle"]);
-// Pure: what to do with one arm now. term: the worker's live hc record ({ status, turn }) or null when it is gone.
-//   HEALTHY_DISARM  the worker wrote an event after the arm, or its HEAD moved: it is alive and the arm is spent.
-//   ESCALATE        the terminal is gone, offline or in error; or it stopped quiet again after its one kick; or KICK_TRIES
-//                   kicks could not be sent to it.
-//   WAIT            it is working (or in a dialog), or it stopped quiet but within graceMs of the send without a new turn.
-//   KICK_ONCE       it stopped quiet with nothing to show, and was never kicked for this delivery.
 export function evaluateWatchdog(arm, { term = null, hasNewEvent = false, headNow = null, now = Date.now(), graceMs = WATCHDOG_GRACE_MS } = {}) {
   if (hasNewEvent || (headNow && arm.headAtSend && headNow !== arm.headAtSend)) return "HEALTHY_DISARM";
   const status = term?.status ?? null;
@@ -354,8 +276,6 @@ export function evaluateWatchdog(arm, { term = null, hasNewEvent = false, headNo
 
 export const kickText = (arm) => `<loomr> ${arm.thread} watchdog: you stopped with no progress/evidence after ${arm.eventId}. Run loomr show ${arm.thread} --full and proceed or raise blocked.`;
 
-// One watchdog pass over every arm: → { kicked, escalated, disarmed, waiting }. Free when nothing is armed. An hc that does
-// not answer leaves every arm as it was: "no list" is not "every worker is gone".
 export async function tickWorkerWatchdog({ file, env = process.env, exec, now = Date.now(), graceMs = WATCHDOG_GRACE_MS } = {}) {
   const out = { kicked: [], escalated: [], disarmed: [], waiting: [] };
   const arms = readArms(file);
@@ -366,10 +286,8 @@ export async function tickWorkerWatchdog({ file, env = process.env, exec, now = 
   const threads = await feedThreads(file);
   let events = [];
   try { events = existsSync(file) ? await readEvents(file) : []; } catch {}
-  // Each arm moves on its own key, and only while it is still the arm read here: one a delivery wrote meanwhile stays.
   for (const arm of arms) {
     const t = threads.get(arm.thread);
-    // A retired thread, or one handed to another terminal, has nothing left for this arm to watch.
     if (!t || t.retired || bare(t.terminal) !== bare(arm.terminal)) { advanceArm(file, arm, null); out.disarmed.push(arm.thread); continue; }
     const at = events.findIndex((e) => e.id === arm.eventId);
     const hasNewEvent = at >= 0 && events.slice(at + 1).some((e) => e.thread === arm.thread && e.role === "worker");
@@ -384,7 +302,6 @@ export async function tickWorkerWatchdog({ file, env = process.env, exec, now = 
     if (verdict === "WAIT") { out.waiting.push(arm.thread); continue; }
     if (verdict === "KICK_ONCE") {
       const sent = await makeRuntime(t.runtime ?? runtimeOf(arm.terminal), { env, exec }).send(arm.terminal, kickText(arm)).catch(() => ({ ok: false }));
-      // A kick that did not land is counted and tried again next tick, KICK_TRIES times in all; then the Lead hears of it.
       advanceArm(file, arm, sent.ok ? { ...arm, kicks: 1, turnAtSend: Number.isInteger(term?.turn) ? term.turn : arm.turnAtSend, sentAt: now } : { ...arm, kickAttempts: (arm.kickAttempts ?? 0) + 1 });
       if (sent.ok) out.kicked.push(arm.thread);
       continue;

@@ -1,4 +1,3 @@
-// The "side" view: sidebar header (collapse, terminal, Resources), New tab, Workspaces with the vertical Tabs of every open one (in Lead mode, the live Leads' squads), and Settings.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { spaces, run, closeOverlay, props, shared, setShared } from "herdr";
@@ -14,10 +13,7 @@ import { LeadNames } from "./leadname.js";
 
 const drag = dragger("y");
 
-// The quiet track of an off switch: the web's --off over either sheet (#d9d9d9 over white, #3a3a3a over the dark chrome).
 export const SWITCH_OFF = "#8080804d";
-// The Lead mode switch, drawn as the web rail's Toggle (web/src/herd.jsx): a 20 x 12 track, ink with its knob at the right when
-// on, a quiet grey with it at the left when off; then the word in grey, and the "!" while Lead mode hides something blocked.
 function leadSwitch(t, on, buried, flip, stop) {
   return h_flex().id("side-orch-mode").h(20).px(4).mr(4).flex_none().gap(6).items_center().rounded(6)
     .text_size(12).text_color(t.muted).hover((s) => s.text_color(t.foreground))
@@ -57,10 +53,8 @@ export class SideView {
       .child(div().flex_1().min_w(0).truncate().child(label))
       .when(Boolean(extra), (el) => el.child(extra));
 
-    // Lead mode: only the workspaces with a live Lead, and in them its squads; else every workspace. Each folds on its own.
     const squads = orchMode() ? orchSpaces() : null;
     const list = squads ? spaces().filter((s) => squads.has(s.id)) : spaces();
-    // What waits for the human, by workspace, whatever is folded or filtered; and how much of it Lead mode leaves off screen.
     const rows = new Map(spaces().map((s) => [s.id, sideRows(s)])), needs = new Map([...rows].map(([id, r]) => [id, blockedKeys(r)]));
     const buried = squads ? alertMark("lead-mode", buriedNeeds(needs, squads.keys()), t, "Blocked in a hidden workspace") : null;
     const flip = (_e, cx) => { drag.cancel(cx); toggleOrchMode(); cx?.notify?.(); };
@@ -86,7 +80,6 @@ export class SideView {
         .when(Boolean(line), (el) => el.child(div().id("space-drop-line").absolute().left(4).right(4).h(2).rounded(1).bg(t.accent)
           .when(line.after, (l) => l.bottom(-1.5)).when(!line.after, (l) => l.top(-1.5))))
         .child(fold)
-        // Its one status, in the column of the Lead rows' marks below (the gap is sideTabs' inset); kept when empty, so names line up.
         .child(h_flex().id(`space-status-${s.id}`).w(SIDE_ICON).flex_none().justify_center().when(Boolean(status), (el) => el.child(statusMark(status, t))))
         .child(div().id(`space-name-${s.id}`).flex_1().min_w(0).truncate().text_size(13.5)
           .font_weight(s.active ? 600 : 500).text_color(s.active ? t.foreground : t.muted).child(s.name))

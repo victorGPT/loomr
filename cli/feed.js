@@ -18,7 +18,6 @@ export function workerClockLine(t, now = Date.now(), prevUpdated = t?.updated) {
   return `clock ${new Date(now).toISOString()} · elapsed ${fmtElapsed(elapsed)} · idle ${fmtElapsed(idle)}${idle >= 45 * 60e3 ? " · cache-ttl near 1h: report progress or close out" : ""}`;
 }
 
-// Another thread's verify can be the repo's latest (it makes this one STALE); its mark is not shown as this thread's.
 const verifyTag = ({ thread, verify: v }) => (v && (!v.thread || v.thread === thread) ? `v:${shortHead(v.head)}${v.exit === 0 ? "✓" : "✗"}` : null);
 const needsTag = (t) => t.needs.length && "needs:" + t.needs.map((k) => k + (k in t.needs_retired ? "⊘" + (t.needs_retired[k] ? "→" + t.needs_retired[k] : "") : t.needs_open.includes(k) ? "✗" : "✓")).join(",");
 export const formatLsLine = (t, now = Date.now()) => [
@@ -104,7 +103,6 @@ export const USAGE = [
 
 const FLAGS = new Set(["json", "force", "help", "full", "all", "launch", "dry-run", "retire", "ready", "stale", "raw", "print-cmd", "queue", "auto", "schema", "secret-stdin", "to-bot"]);
 const VALUES = new Set(["repo", "filter", "since", "title", "thread", "parent", "needs", "role", "idempotency-key", "body", "worker", "terminal", "accept", "runtime", "kind", "blocked-kind", "cmd", "exit", "head", "summary", "file", "by", "repo-dir", "agent", "model", "limit", "option", "recommend", "dead-end", "session", "settings", "host", "port", "url", "message", "pre", "older-than", "cwd", "dir", "name", "files", "threads", "tier", "owns", "reason", "for-event", "for-head", "effort", "rethink", "repos", "secret", "auth", "window"]);
-// short: the one-letter forms a command takes, e.g. {"-m": "--message"}; a flag's value is never rewritten.
 export function parseArgv(args, short = {}) {
   const values = {}, positionals = [];
   for (let i = 0; i < args.length; i++) {
@@ -113,7 +111,7 @@ export function parseArgv(args, short = {}) {
     if (!arg.startsWith("--")) { positionals.push(arg); continue; }
     const eq = arg.indexOf("="), name = arg.slice(2, eq < 0 ? undefined : eq);
     if (FLAGS.has(name) && eq < 0) values[name] = true;
-    else if (name === "resume") {   // its id is optional: bare means the most recent session
+    else if (name === "resume") {
       const val = eq >= 0 ? arg.slice(eq + 1) : args[i + 1]?.startsWith("-") === false ? args[++i] : true;
       if (val === "") usage("--resume= needs a session id");
       values[name] = val;
@@ -126,8 +124,6 @@ export function parseArgv(args, short = {}) {
   return { values, positionals };
 }
 
-// The threads a verify unlocked: every need was open before it and is verified after it. A retired, verified or autonomous
-// (tier) thread is left out: nobody dispatches the first two, and loomr auto picks up the third on its own.
 export function unlockedByVerify(before, after) {
   const was = new Map(before.map((t) => [t.thread, t]));
   return after.filter((t) => !t.retired && !t.verified && !t.tier && t.needs.length > 0 && t.needs_open.length === 0 && (was.get(t.thread)?.needs_open.length ?? 0) > 0);
@@ -150,14 +146,13 @@ async function evidenceFrom(v) {
 let guardMod;
 async function runGuard(rest, { env, stdin, now, exec }) {
   const file = env.FEED_FILE || DEFAULT_FILE, home = env.HOME ?? "";
-  // With no lead anywhere only the envelope gate is left: Claude's and Pi's, inside an hc terminal.
   const envelope = env.HC_TERMINAL_ID && (!rest.length || rest[1] === "pi");
   if ((((!rest.length || rest[0] === "--agent") && !envelope) || (rest.length === 1 && (rest[0] === "stop" || rest[0] === "brief"))) && !existsSync(dirname(file) + "/orchestrators")) return { code: 0, out: "" };
   guardMod ??= await import("./guard.js");
   const parsed = rest.length ? parseArgv(rest) : { values: {}, positionals: [] };
   if (parsed.values.help) return { code: 0, out: USAGE + "\n" };
   const sub = parsed.positionals[0], v = parsed.values;
-  if (!sub || sub === "check") {   // check: the bare hook by name
+  if (!sub || sub === "check") {
     const no = guardMod.preToolUse(await stdin(), file, home, env, v.agent);
     if (no && !no.agy) throw new Exit(2, no.reason);
     return { code: 0, out: no ? JSON.stringify({ decision: "deny", reason: no.reason }) + "\n" : "" };
@@ -173,8 +168,6 @@ async function runGuard(rest, { env, stdin, now, exec }) {
   }
   if (sub === "install" || sub === "uninstall") {
     const settings = v.settings ?? home + "/.claude/settings.json", bin = guardMod.homeBin(home + "/.local/bin/loomr", home), dry = Boolean(v["dry-run"]), bad = [];
-    // --settings names one Claude file; without it AGY's and Codex's hooks and Pi's extension go along. A file that does
-    // not parse, or an extension loomr did not write, is left alone and reported after the others are done.
     let out = "";
     const did = (fresh, what, path) => (fresh ? (dry ? "would  install " : "installed ") : "ok     ") + what + " loomr guard in " + path + "\n";
     for (const { agent, path } of [{ agent: "claude", path: settings }, ...(v.settings ? [] : guardMod.agentHookFiles(home, env))]) {
@@ -204,7 +197,6 @@ async function runGuard(rest, { env, stdin, now, exec }) {
   return { code: 0, out: (isOrchestrator(file, session) ? "lead " : "not lead ") + session + "\n" };
 }
 
-// decide has its own argv: --choice and --score shape the --q before them, so order matters.
 async function runDecide(rest, { env, stdin, fetch }) {
   const { parseDecideArgs, checkQuestions, decide, formatDecision } = await import("./decide.js"), a = parseDecideArgs(rest);
   if (a.help) return { code: 0, out: USAGE + "\n" };
@@ -280,27 +272,20 @@ export async function run(argv, deps = {}) {
     if (t.terminal && !v.force && await makeRuntime(t.runtime, { env, exec }).isLive(t.terminal)) throw new Exit(1, `busy: ${t.thread} is held by live ${t.runtime} terminal ${t.terminal} (worker ${t.worker}); --force takes it over`);
     return t;
   };
-  // Checked before anything is written, so a refused agent or model leaves no thread behind. task() gives the
-  // {title, body} the optional decision model routes by; it runs only when routing can happen: no --model, no --cmd, a
-  // decision provider on and both tiers set. A routed model that is not the agent's is dropped like any other failure.
   const launchAgent = async (task) => {
     if (v.terminal) usage("--launch starts its own terminal; drop --terminal");
     const [{ AGENTS }, { resolveAgent, resolveWorkerProfile, checkModel, modelMismatch, effortProblem }] = await Promise.all([import("./launch.js"), import("./config.js")]);
-    // A profile fills the agent, model and effort; a flag overrides its own field. The profile's model and effort go with its
-    // agent only: --agent codex on a claude profile takes neither.
     const fromProfile = (p) => {
       const same = v.agent === undefined || v.agent === p.agent, from = "worker profile " + p.name;
       const model = v.model !== undefined ? { model: v.model || null, modelFrom: "--model" } : same ? { model: p.model, modelFrom: p.model ? from : null } : { model: null, modelFrom: null };
       const effort = v.effort !== undefined ? { effort: v.effort || null, effortFrom: "--effort" } : same ? { effort: p.effort, effortFrom: p.effort ? from : null } : { effort: null, effortFrom: null };
       return { agent: v.agent ?? p.agent, agentFrom: v.agent !== undefined ? "--agent" : from, ...model, ...effort, profile: p.name };
     };
-    // --cmd runs no agent: the name only labels the worker.
     if (v.cmd && (v.worker !== undefined || v.effort !== undefined)) usage("--cmd runs no agent: drop --worker and --effort");
     let picked = v.cmd ? { agent: v.agent ?? "claude", agentFrom: "--agent", model: null } : v.worker !== undefined ? fromProfile(resolveWorkerProfile(v.worker, { env })) : resolveAgent("worker", { flags: v, env });
     if (!AGENTS[picked.agent]) usage("--agent must be " + Object.keys(AGENTS).join("|") + (picked.agentFrom === "--agent" ? "" : ` (${picked.agentFrom} is "${picked.agent}")`));
     const effortBad = effortProblem(picked.agent, picked.effort);
     if (effortBad) usage((picked.effortFrom === "--effort" ? "--" : "") + effortBad);
-    // A profile's own model is a choice already made: the decision model routes only a launch that has none.
     if (!v.cmd && v.model === undefined && !(picked.profile && picked.model)) {
       const settings = await decisionOf(env);
       if (settings.active && settings.light_model && settings.heavy_model) {
@@ -312,7 +297,6 @@ export async function run(argv, deps = {}) {
     checkModel(picked);
     return picked;
   };
-  // The thread's title, its latest intent and the acceptance text, for routing a dispatch --launch.
   const threadTask = (id, accept) => async () => {
     const events = await readEvents(file), t = foldThreads(events).find((x) => x.thread === id), intent = events.findLast((e) => e.thread === id && e.kind === "intent");
     return { title: t?.title ?? id, body: [intent ? await fullBody(file, intent) : null, accept].filter(Boolean).join("\n\n") };
@@ -336,7 +320,6 @@ export async function run(argv, deps = {}) {
       started.worktree = tree.worktree;
       return { kind: "dispatch", role: LEAD_ROLE, thread: t.thread, repo: t.repo, assignee: { worker, terminal: started.id, runtime, worktree: tree.worktree }, body, rethink };
     }, k);
-    // The first prompt is a delivery too: a worker that stops on it with nothing to show is kicked once by serve's watchdog.
     if (started && !done.duplicate && runtime === "hc" && env.LOOM_NO_NOTIFY !== "1")
       armWatchdog(file, { thread: done.event.thread, repo: done.event.repo, terminal: started.id, eventId: done.event.id, headAtSend: await headOf(exec, started.worktree), turnAtSend: 0, sentAt: now });
     return started ? { code: 0, out: done.out + profileLine(picked) + routedLine(picked) + `launched ${runtime} ${started.id} in ${started.worktree}\n` } : done;
@@ -346,9 +329,6 @@ export async function run(argv, deps = {}) {
     for (const t of targets) results.push(await retireOne(t, { exec, env, ...opts, record: (x, body) => write(() => ({ kind: "progress", role: "system", thread: x.thread, repo: x.repo, body }), null) }));
     return { results, retireLine, text: results.filter((r) => r.action !== "skip" && r.action !== "nothing").map(retireLine).join("\n") };
   };
-  // The reclaim that follows a withdraw or a supersede. A window or worktree another thread still works in stays, and so does
-  // the caller's own window. A worktree retire refuses to delete is kept, but its window still closes. Never fatal: the
-  // retire event is already written.
   const reclaimRetired = async (ids) => {
     const snapshots = foldThreads(await readEvents(file)), held = snapshots.filter((t) => !t.retired), lines = new Set();
     for (const id of ids) {
@@ -365,8 +345,6 @@ export async function run(argv, deps = {}) {
     }
     return [...lines].join("\n");
   };
-  // Best effort and never fatal: a verify keeps its exit code whatever the ratchet does. Git history comes from the cwd
-  // only when the cwd is the verified repo.
   const ratchetsOf = async (named, snapshots, events) => {
     if (!named.length) return [];
     try {
@@ -377,8 +355,6 @@ export async function run(argv, deps = {}) {
     } catch { return []; }
   };
   const signed = (ev, done) => { if (v.file !== undefined && ev.exit) throw new Exit(1, `${ev.summary}, not ${ev.head} (${v.file}); recorded ${done.out.trim()}`); return done; };
-  // --rethink: the Lead's root cause and new approach, recorded on the event it writes. It resets the rework breaker
-  // (core/ratchet.js), and it is the only way past a tripped one short of a human ruling or a passing verify.
   if (v.rethink !== undefined && command !== "reply" && command !== "dispatch" && command !== "send") usage("--rethink goes with a lead's reply, decision, dispatch or send");
   if (v["to-bot"] && command !== "reply") usage("--to-bot goes with a lead's reply only");
   const rethink = v.rethink === undefined ? null : v.rethink.replace(/\s/g, "").length >= RETHINK_MIN ? v.rethink.trim() : usage(`--rethink needs the root cause and the new approach: at least ${RETHINK_MIN} non-space characters`);
@@ -399,7 +375,6 @@ export async function run(argv, deps = {}) {
     const shown = selectThreads(snapshots, { filter: lsFilter(), repo }), set = new Set(shown);
     return emit(shown, formatLs(shown, now, snapshots.filter((t) => (!repo || t.repo === repo) && t.retired && !set.has(t)).length));
   }
-  // ls and the show of every thread a panel draws, from one read of the log and one look at the live terminals.
   if (command === "view") {
     if (positionals.length) usage("view takes no positional arguments: --threads <a,b> names threads");
     const { events, snapshots } = await load(), threads = selectThreads(snapshots, { filter: lsFilter(), repo: v.repo ?? null });
@@ -414,7 +389,7 @@ export async function run(argv, deps = {}) {
     return emit(view, formatShow(view, { since: v.since ?? null, now, full: Boolean(v.full), workerThread: env.FEED_THREAD ?? null }));
   }
   if (command === "brief") { const { view, text } = await executeBrief({ file, repo: v.repo ?? null, env, exec, now }); return emit(view, text); }
-  if (command === "lead" || command === "orch") {   // orch: its old name
+  if (command === "lead" || command === "orch") {
     if (positionals[0] === "rename") {
       if (!positionals[1] || positionals.length > 2 || v.name === undefined) usage("lead rename needs <terminal> and --name <label>");
       const { renameOrch } = await import("./orch-bridge.js"), r = await renameOrch({ terminal: positionals[1], name: v.name, file, env, exec });
@@ -447,7 +422,6 @@ export async function run(argv, deps = {}) {
     return { code: 0, out: (await fullBody(file, e)) ?? "" };
   }
   if (command === "post") {
-    // A bare word here is almost always a thread id missing its --thread; posting anyway would bury it under a random t… slug.
     if (positionals.length) usage(`post takes no positional arguments — pass --thread <id> (got: ${positionals.join(" ")})`);
     if (!v.repo || !v.title) usage("post needs --repo and --title");
     const body = await textArg(v.body, stdin), picked = v.launch ? await launchAgent(async () => ({ title: v.title, body: [body, v.accept && v.accept !== "-" ? v.accept : null].filter(Boolean).join("\n\n") })) : null;
@@ -480,7 +454,6 @@ export async function run(argv, deps = {}) {
     return write(async (events) => { const t = await claimable(events); reworkGate(events, t.thread, rethink); return { kind: "dispatch", role: LEAD_ROLE, thread: t.thread, repo: t.repo, assignee: { worker: v.worker, terminal: v.terminal, runtime }, body, rethink }; });
   }
   if (command === "reply") {
-    // A blocked's --head is the commit it asks about, not evidence.
     const blocking = v.kind === "blocked", evidence = await evidenceFrom(blocking ? { ...v, head: undefined } : v), body = await textArg(positionals[1], stdin);
     const r = await executeReply({ file, caller, thread: positionals[0], kind: v.kind, role: v.role, body, blockedKind: v["blocked-kind"] ?? null, blockedHead: blocking ? v.head ?? null : null,
       options: v.option ?? null, recommend: v.recommend ?? null, deadEnds: v["dead-end"] ?? null, evidence, forEvent: v["for-event"] ?? null, forHead: v["for-head"] ?? null,
@@ -499,8 +472,6 @@ export async function run(argv, deps = {}) {
     return emit({ ok: true, ...done }, ["GREEN " + r.thread + " @" + r.head.slice(0, 7), r.committed ? "committed" : "HEAD as is", "evidence " + r.event, ...notes].join(" · ") + "\n");
   }
   if (command === "verify") {
-    // --thread names the repo and head for the caller (a squash merge leaves main without the worker's SHA) and binds the
-    // verify to that thread: others sharing the head (read-only probes of one main commit) are not signed off. A a --repo or --head that disagrees with the thread is refused.
     if (v.thread !== undefined) {
       const t = foldThreads(await readEvents(file)).find((x) => x.thread === v.thread) ?? usage("unknown thread: " + v.thread);
       if (!t.evidence_head) usage("thread " + t.thread + " has no evidence head to verify");
@@ -509,7 +480,6 @@ export async function run(argv, deps = {}) {
       v.repo = t.repo; v.head = t.evidence_head;
     }
     if (!v.repo || !v.head || (v.file === undefined && (!v.cmd || v.exit === undefined))) usage("verify needs --thread or --repo with --head, and --cmd with --exit or --file");
-    // An abbreviated --head is written as the one evidence head of the repo it abbreviates, and refused when it could be two.
     if (v.file === undefined) {
       const heads = foldThreads(await readEvents(file)).filter((t) => t.repo === v.repo).map((t) => t.evidence_head), full = expansions(v.head, heads);
       if (full.length > 1) usage("--head " + v.head + " is ambiguous in " + v.repo + ": it abbreviates " + full.join(", ") + "; give the full sha");
@@ -521,8 +491,6 @@ export async function run(argv, deps = {}) {
     const events = evidence.exit === 0 ? await readEvents(file) : [], snapshots = foldThreads(events);
     const named = snapshots.filter((t) => t.verified && t.verify?.id === written.event.id);
     const done = signed(evidence, written), struck = await ratchetsOf(named, snapshots, events);
-    // needs_unlocked: the edge from "some need open" to "all needs verified", folded on the log just before and just after this
-    // verify, so a repeat verify (or one that unlocks nothing) wakes nobody. Each goes to the repo's Lead on the single bus.
     const at = written.duplicate ? -1 : events.findIndex((e) => e.id === written.event.id);
     const unlocked = at < 0 ? [] : unlockedByVerify(foldThreads(events.slice(0, at)), snapshots), unlockLines = [];
     if (unlocked.length) {
@@ -638,7 +606,6 @@ export async function run(argv, deps = {}) {
     const target = positionals[0] || usage("send needs <terminal>"), text = (await textArg(positionals[1], stdin)) || usage("send needs a text (or -)");
     guardMod ??= await import("./guard.js");
     if (!v.raw && !guardMod.ENVELOPE.test(text)) throw new Exit(2, "refused: agent-to-agent message must start with <hc> or <loomr> (pass --raw for raw input)");
-    // A message to a thread's terminal is logged on that thread as a reply, so a lead's counts as rework: checked before it is sent.
     const role = pickRole("reply", v.role, LEAD_ROLE), events = v.raw ? [] : await readEvents(file);
     const bound = v.raw ? null : sortThreads(foldThreads(events).filter((t) => !t.retired && t.terminal === target))[0] ?? null;
     if (rethink && !(bound && role === LEAD_ROLE)) usage("--rethink goes with a lead's send that a thread logs (not --raw, and the terminal holds a thread)");

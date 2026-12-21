@@ -1,4 +1,3 @@
-// The auto loop in cli/serve.js and GET /api/auto/status, over temp feeds, a temp git repo and a fake hc.
 import { test, expect, afterAll, spyOn } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";

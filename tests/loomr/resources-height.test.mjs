@@ -1,5 +1,3 @@
-// The Resources window is one height (owner 11-25): from under the bar (TOP) to GAP above the chat input, with
-// any list (empty, short, long, every group folded). A drawer as before.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, log, reset } from "./stub/herdr.mjs";
@@ -37,7 +35,6 @@ test("the open window keeps its size when its list changes: empty, more items, e
   assert.equal(R.placeNow(["links"]).height, empty.height, "one shown in full");
   fake.shared[R.KEY_COLLAPSED] = ["links", "github"];
   assert.equal(R.placeNow().height, empty.height, "all folded");
-  // Open: a tick after the list changed does not open it again.
   fake.shared[R.KEY_COLLAPSED] = [];
   fake.props = { view: "resources", overlay: "o7" };
   fake.shared[R.KEY_OPEN] = "o7"; fake.shared[R.KEY_RUN] = R.RUN; fake.shared[R.KEY_FRAME] = empty;

@@ -1,5 +1,3 @@
-// The flockbook-modfeed chat helper in install.sh / uninstall.sh, offline: the release is a file:// folder, and a curl shim
-// on PATH records every request, so "no network" is what the log says. bun is a stub: the build is not under test here.
 import { test, expect } from "bun:test";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -15,7 +13,6 @@ function box({ release = {}, uname } = {}) {
   for (const p of ["install.sh", "uninstall.sh"]) cpSync(join(REPO, p), join(src, p));
   mkdirSync(join(src, "bin"), { recursive: true });
   mkdirSync(home);
-  // bun build --outfile <f> leaves a runnable loomr; every other bun call is a no-op.
   write(join(shim, "bun"), '#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = --outfile ] && { printf "#!/bin/sh\\n" > "$2"; chmod +x "$2"; }; shift; done\nexit 0\n', 0o755);
   write(join(shim, "curl"), '#!/bin/sh\necho "$*" >> "' + log + '"\nexec "' + Bun.which("curl") + '" "$@"\n', 0o755);
   if (uname) write(join(shim, "uname"), '#!/bin/sh\n[ "$1" = -s ] && echo "' + uname[0] + '" || echo "' + uname[1] + '"\n', 0o755);
@@ -119,7 +116,7 @@ test("uninstall keeps the user's other files beside the helper, and the helper i
   expect(b.sh("uninstall.sh").code).toBe(0);
   expect(readdirSync(join(b.herdr, "flockbook"))).toEqual(["config.json"]);
   expect(b.sh("install.sh").code).toBe(0);
-  write(join(b.herdr, "flockbook/install.json"), "{}\n"); // what Flockbook's own installer leaves
+  write(join(b.herdr, "flockbook/install.json"), "{}\n");
   const u = b.sh("uninstall.sh");
   expect([u.code, u.out]).toEqual([0, expect.stringContaining("keep   " + b.helper)]);
   expect([existsSync(b.helper), existsSync(b.mark)]).toEqual([true, false]);

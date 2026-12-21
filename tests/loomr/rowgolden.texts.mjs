@@ -1,5 +1,3 @@
-// A fixed set of texts for the row height golden test (rowgolden.test.mjs). Do not change a text: its golden
-// numbers are the heights the chat guesses today. Add new texts at the end, with their numbers.
 export const TEXTS = {
   short: "hi",
   latin: "The helper reads the log on that machine and sends the lines back as they are. ".repeat(4).trim(),
@@ -26,24 +24,20 @@ export const TEXTS = {
   codeLong: ["```js", "const x = " + "\"a long string that wraps in the box\" + ".repeat(4) + "1;", "```"].join("\n"),
   twoCodes: ["```", "a", "```", "between", "```py", "b", "c", "```"].join("\n"),
   codeUnclosed: ["Start", "```", "never closed", "still code"].join("\n"),
-  // Split differently by the estimate and the drawing before both used blocks.js.
   tildeFence: ["Run:", "", "~~~", "one", "two", "three", "~~~"].join("\n"),
   fenceInfo: ["```js title=a.js", "const a = 1;", "```", "", "after"].join("\n"),
 };
 
-// Texts the estimate and the drawing split into different blocks (their test is a TODO). None now.
 export const KNOWN_MISMATCH = new Set();
 
 export const WIDTHS = [748, 400];
 const PICS = [{ digest: "a", offset: 1, width: 400, height: 200 }, { digest: "b", offset: 2, width: 100, height: 300 }];
 
-// Rows of every kind, closed and open where a row opens. [name, row, open]
 export const ROWS = [
   ["user", { k: "user", text: TEXTS.cjkReply }, false],
   ["user short", { k: "user", text: TEXTS.short }, false],
   ["user images", { k: "user", text: TEXTS.short, images: 2 }, false],
   ["user only images", { k: "user", text: "", images: 1 }, false],
-  // Pictures (feed --pictures): the strip instead of the "N images" line; a tool group's under its chips or calls.
   ["user pictures", { k: "user", text: TEXTS.short, images: 2, pics: PICS }, false],
   ["user only pictures", { k: "user", text: "", images: 1, pics: [PICS[0]] }, false],
   ["tools pictures", { k: "tools", chips: [{ calls: [{}, {}] }, { calls: [{}] }], pics: PICS }, false],

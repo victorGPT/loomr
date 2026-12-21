@@ -1,4 +1,3 @@
-// A Flockbook release on disk for install.sh (FLOCKBOOK_RELEASE_URL=file://...): a fake helper per target and its SHA256SUMS.
 import { createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";

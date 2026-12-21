@@ -13,14 +13,11 @@ import {
 import { OutlineTab } from "./outline-tab.js";
 import { stateChange, outlinesDir } from "./outline.js";
 
-// A toast stamped now: core/view.js reads no clock.
 const receiptNow = (ok, text) => receiptOf(ok, text, Date.now());
 
 const TICK_MS = 1000, REFRESH_MS = 5000, ROW_CHARS = 280, GROUP_STEP = 25;
 const BAR_H = 56;
-// A worker stuck on a terminal prompt must be loud on every skin, monochrome ones included: a fixed alert red.
 const TERM_ALERT = "#e5484d";
-// Live stays green on every clean skin, monochrome ones included: the web's --green (web/src/index.css), light and dark.
 const LIVE_GREEN = "#16865a", LIVE_GREEN_DARK = "#3fb37f";
 const liveGreen = () => (parseInt(INK.foreground.slice(3, 5), 16) > 127 ? LIVE_GREEN_DARK : LIVE_GREEN);
 const subtleRule = () => alpha(INK.hair, "70");
@@ -66,8 +63,6 @@ export default class Spec01Panel extends View {
     this.watchOutlines(cx);
   }
 
-  // The outlines dir (one file per repo) on a watch of its own; it may not exist until the first outline is saved, and the
-  // state dir's watch sees it appear and starts this one again.
   watchOutlines(cx) {
     if (this.outlinesWatched) return;
     this.outlinesWatched = true;
@@ -85,9 +80,7 @@ export default class Spec01Panel extends View {
   bin() { return feedBin(home()); }
   toast(ok, text) { this.receipt = receiptNow(ok, text); }
   workspaceRepo() { return defaultScope(spaces().find((s) => s.active), this.threads); }
-  // A #tmx chip's color: the same live green and alert red the thread cards use.
   toneColor(tone) { return tone === "working" ? liveGreen() : tone === "blocked" ? TERM_ALERT : tone === "unverified" ? INK.unverified : INK.dim; }
-  // A #tmx chip's click: Threads, scoped so the thread shows, its group open and its card unfolded.
   openThread(threadId, cx) {
     const t = this.threads.find((x) => x.thread === threadId);
     if (!t) return;
@@ -96,7 +89,6 @@ export default class Spec01Panel extends View {
     this.streamKey = this.repo + "|";
     const now = Date.now(), groups = deliverableGroups(inScope(this.threads, this.repo), this.events, { now, snoozed: this.snoozed, query: "" });
     const key = ["needsYou", "live", "unverified", "verified", "snoozed"].find((k) => groups[k].some((c) => c.thread.thread === threadId));
-    // A question waiting on the human is an Inbox card; every other thread is a Threads row, its group opened far enough.
     if (key === "needsYou") { this.tab = "pending"; cx.notify(); return; }
     const at = groups[key]?.findIndex((c) => c.thread.thread === threadId) ?? -1;
     if (key === "unverified") { if (at >= freshCount(groups.unverified, now)) this.groupLimits.set(key, true); }
@@ -194,7 +186,6 @@ export default class Spec01Panel extends View {
       cx.notify();
     }
     if (this.receipt && !liveReceipt(this.receipt, now)) { this.receipt = null; cx.notify(); }
-    // The Outline follows the scope and the active space (a switch render() saw lands here within a tick).
     if (this.outliner.follow(cx)) cx.notify();
     if (this.tab === "outline" && this.outliner.stale(now) && window()?.visible !== false) this.outliner.refresh(cx);
     if (now - this.lastLoad > REFRESH_MS) this.dirty = true;
@@ -231,7 +222,6 @@ export default class Spec01Panel extends View {
     if (!this.events.has(threadId) && !this.loadingThreads.has(threadId)) this.loadThread(threadId, cx);
     cx.notify();
   }
-  // A compact row (any Threads group but Live) opens into its full card in place; a second click, or its ▴, folds it back.
   toggleUnfold(threadId, cx) {
     if (this.unfolded.has(threadId)) { this.unfolded.delete(threadId); this.expanded.delete(threadId); this.historyLimits.delete(threadId); }
     else this.unfolded.add(threadId);
@@ -300,8 +290,6 @@ export default class Spec01Panel extends View {
       .on_click((_e, cx) => { this.tab = id; cx.notify(); }).child(label).when(count > 0, (el) => el.child(txt(String(count), 11.5, cColor).font_medium()));
   }
 
-  // A decision is two steps: pick an option, then Confirm sends it. Nothing is picked for the reader, the recommended one included.
-  // The pick belongs to one question (blocked_at): a new question on the same thread, or an option that is gone, starts unpicked.
   pickedOf(t) {
     const p = this.picks.get(t.thread);
     return p && p.at === t.blocked_at && choicesOf(t).some((c) => c.label === p.label) ? p.label : null;
@@ -465,15 +453,12 @@ export default class Spec01Panel extends View {
       .when(!pill, (el) => el.hover((s) => s.text_color(INK.foreground))).on_click(stop(onClick)).child(label);
   }
 
-  // The footer's label once the terminal is gone: who ran the thread, plain text, nothing to click.
   pastTag(t, past) { return div().id("past-" + t.thread).min_w(0).truncate().text_size(11.5).text_color(INK.dim).tooltip("Terminal no longer live").child(past); }
-  // An unfolded compact card's way back to one line.
   collapseKey(t) {
     return flexCenter().id("collapse-" + t.thread).role("button").accessibility_label("Collapse").size(20).rounded(INK.clean ? 10 : 4).cursor_pointer().text_size(11).text_color(INK.dim)
       .hover((s) => s.bg(INK.hover).text_color(INK.foreground)).tooltip("Collapse").on_click(stop((cx) => this.toggleUnfold(t.thread, cx))).child("▴");
   }
 
-  // One collapsed line for a non-Live Threads card: truncated title, a status dot (its label as tooltip) and a time; click opens the card.
   foldedRow(c, now, first = false, group = null) {
     const t = c.thread, r = compactRow(c, group, now), click = (_e, cx) => this.toggleUnfold(t.thread, cx);
     if (!INK.clean) return h_flex().id("row-" + t.thread).w_full().h(30).px(14).gap(8).items_center().border_b(1).border_color(INK.hair).cursor_pointer().hover((s) => s.bg(INK.hover)).on_click(click)
@@ -567,7 +552,6 @@ export default class Spec01Panel extends View {
     return INK.clean ? div().w_full().pt(40).flex().justify_center().text_size(12.5).text_color(INK.dim).child(l) : div().pt(24).text_size(12).font_family(MONO).text_color(INK.dim).child(l);
   }
 
-  // "<project> ▾": a menu button, and only that. It opens and closes the drawer; the drawer's chips pick the scope.
   scopeControl() {
     const now = Date.now(), open = this.scopeOpen, offBlocked = offScopeBlocked(this.threads.filter((t) => !(this.snoozed[t.thread] > now)), this.repo);
     return h_flex().id("scope-toggle").flex_none().h(28).px(8).mr(-4).gap(4).items_center().rounded(14).cursor_pointer().text_color(open ? INK.foreground : INK.muted)
@@ -592,7 +576,6 @@ export default class Spec01Panel extends View {
       }));
   }
 
-  // fresh: an open group shows that many rows, then one "+N older" row that opens the rest (Unverified).
   deliverableSection(key, title, items, now, { folded = false, searching = false, first = false, fresh = null } = {}) {
     if (!items.length) return null;
     const clean = INK.clean, limKey = (searching ? "q:" : "") + key;
@@ -651,7 +634,6 @@ export default class Spec01Panel extends View {
         if (el) sections.push(el);
       }
     } else {
-      // One group per state. Live and Unverified stay open, Unverified up to its fresh rows; Verified and Snoozed fold to a header row.
       const live = this.deliverableSection("live", "Live", groups.live, now, { first: true });
       const unverified = this.deliverableSection("unverified", "Unverified", groups.unverified, now, { first: !live, fresh: freshCount(groups.unverified, now) });
       const foldedOrder = [["verified", "Verified"], ["snoozed", "Snoozed"]];

@@ -13,15 +13,11 @@ import { threadRefs } from "../../core/outline.js";
 import { createScroller } from "./scroll.js";
 import { SettingsSheet } from "./settings.jsx";
 
-// Same mental model as Herdr's right column: Inbox | Threads | Outline on a desk; on a phone Chat joins Inbox | Threads, and
-// the Outline is a view of its own behind the top bar's Outline button.
 const TABS = ["chat", "pending", "deliverables"];
 const DESK_TABS = ["pending", "deliverables", "outline"];
 const TAB_LABEL = { chat: "Chat", pending: "Inbox", deliverables: "Threads", outline: "Outline" };
 const ALL = "__all__";
-// An answered card stays out of Inbox until the feed stops listing it as blocked (or this long has passed).
 const ANSWER_HOLD_MS = 60_000;
-// The expanded texts kept: past that many, the one opened longest ago folds again.
 const BODIES_KEPT = 32;
 
 const ScopeSelect = (props) => (
@@ -40,18 +36,14 @@ export default function App() {
   const [side, setSideState] = createSignal(readSide(localStorage));
   const setSide = (on) => { writeSide(localStorage, on); setSideState(on); };
   const sideOpen = () => wide() && (side() ?? tri());
-  // What the middle column shows instead of the Chat: a live agent's address, or { id, thread } for a settled thread's gone terminal.
-  // The object matches no rail row, and the thread it names is the one that was clicked, whoever else ran on that terminal id.
   const [focus, setFocus] = createSignal(null);
   const tree = createTree({ feed, chat, orch, orchs: createOrchs(), focus, setFocus, valid: (r) => REPO_RE.test(r) });
   const [tab, setTabState] = createSignal([...TABS, "outline"].find((t) => location.hash === "#" + t || localStorage.getItem("loomr.tab") === t) ?? "pending");
   const setTab = (t) => { localStorage.setItem("loomr.tab", t); setTabState(t); };
   const [q, setQ] = createSignal(""), [peek, setPeek] = createSignal(null), [bodies, setBodies] = createSignal({});
-  // sending: the threads (or terminal ids) with a send on its way. One per target: a send to A never holds B.
   const [open, setOpen] = createSignal(new Set()), [sending, setSending] = createSignal(new Set()), [toast, setToast] = createSignal(null);
   const [groups, setGroups] = createSignal(new Set()), [quote, setQuote] = createSignal(null), [unfolded, setUnfolded] = createSignal(new Set());
   const [answered, setAnswered] = createSignal(new Map()), [drawer, setDrawer] = createSignal(false);
-  // thread -> why its last Dismiss failed, shown on its card until the next try.
   const [dismissErr, setDismissErr] = createSignal({});
   const [refreshing, setRefreshing] = createSignal(false), [settings, setSettings] = createSignal(false);
   let search;
@@ -59,24 +51,17 @@ export default function App() {
   let started = false;
   const d = () => feed.data();
 
-  // The Outline: on a desk a right-rail tab, or expanded into the middle column (720px; the Chat stays mounted behind it); on a
-  // phone a view of its own. One per workspace: it follows the active one (the scope; under All the Chat's project; else the
-  // first repo), as Inbox and Threads do. A feed write re-reads it; while a line waits for the idle pull, so does a terminal that
-  // changed and the minute, so the line shows as sent once it is.
   const outline = createOutline(() => feed.repo() || chat.repo || feed.all()?.repos?.[0]?.repo || "");
   const [expanded, setExpandedState] = createSignal(localStorage.getItem("loomr.outline.expand") === "1");
   const setExpanded = (on) => { localStorage.setItem("loomr.outline.expand", on ? "1" : "0"); setExpandedState(on); };
-  // phoneOutline: the phone's Outline view is open. autofocus: the human opened the Outline (not a reload landing on its tab).
   const [phoneOutline, setPhoneOutline] = createSignal(false), [autofocus, setAutofocus] = createSignal(false);
   let outlineHandle = null;
   const closeOutline = () => { outline.save(); setPhoneOutline(false); };
-  // Expanding moves the Outline out of the rail, which falls back to Inbox; docking puts it back in the rail as its tab.
   const expandOutline = (on) => {
     setAutofocus(true);
     if (on) { if (tab() === "outline") setTab("pending"); setExpanded(true); }
     else { setExpanded(false); setTab("outline"); }
   };
-  // ⌘⇧D: to the Outline, wherever it is, with the keys in it.
   const jumpOutline = () => {
     setAutofocus(true);
     if (!wide()) { setPhoneOutline(true); return; }
@@ -89,14 +74,12 @@ export default function App() {
     read = rows;
     outline.refresh();
   });
-  // The threads its lines name, also the settled ones the feed does not carry.
   const refRows = createThreadRows(feed, () => {
     const here = new Set((feed.all()?.threads ?? []).map((t) => t.thread));
     return feed.all() ? threadRefs((outline.tree() ?? []).map((n) => n.text).join("\n")).filter((id) => !here.has(id)) : [];
   });
   const refThreads = createMemo(() => [...(feed.all()?.threads ?? []), ...refRows()]);
 
-  // First Chat project: the remembered one, else the scoped repo; under All, the first repo with a live Herdr agent, a real Lead first.
   createEffect(d, (data) => {
     const remembered = untrack(() => chat.repo || feed.repo());
     if (started || !(remembered || data)) return;
@@ -125,8 +108,6 @@ export default function App() {
     return () => window.removeEventListener("keydown", key);
   });
   createEffect(toast, (t) => { if (!t) return; const id = setTimeout(() => setToast(null), 4000); return () => clearTimeout(id); });
-  // A fresh feed settles the optimistic answers: a thread it no longer lists as blocked leaves the hold. It reads the whole feed:
-  // the Chat can answer for a project outside the Inbox scope.
   createEffect(() => [feed.all(), answered()], ([data, held]) => {
     if (!data || !held.size) return;
     const still = new Set(livePending(data.threads ?? [], {}, Date.now()).map((t) => t.thread)), now = Date.now();
@@ -136,10 +117,8 @@ export default function App() {
 
   const notify = (ok, text) => setToast({ ok, text, at: Date.now() });
   const hold = (to, on) => setSending((s) => { const n = new Set(s); if (on) n.add(to); else n.delete(to); return n; });
-  // A second send to the same target while one is on its way says so (the caller keeps the text); never a silent drop.
   const held = (to) => { if (!sending().has(to)) return false; notify(false, "Still sending the last message → " + to); return true; };
   const failed = (to, err) => "Failed " + (err.step || "http") + " → " + to + " · " + err.message;
-  // The text reached the terminal but the log write failed (err.sent): delivered, so no resend that would give it twice.
   const unlogged = (err) => "Delivered → " + err.sent + " · not logged: " + err.message;
   async function deliver(to, post, body, done) {
     body.text = String(body.text ?? "").trim();
@@ -153,7 +132,6 @@ export default function App() {
     finally { hold(to, false); feed.reload(); }
   }
   const replied = (thread) => (j) => "Delivered → " + (j.sent || thread) + " · logged as your reply";
-  // A history that fell out of the kept ones closes: opening it again reads it again.
   const history = createThreadEvents((id) => setOpen((s) => without(s, id)));
   const act = {
     get now() { return feed.now(); },
@@ -164,7 +142,6 @@ export default function App() {
     past: (thread, id) => { if (wide()) setFocus({ id, thread }); },
     toggle: (id) => setOpen((s) => toggled(s, id)),
     get snoozed() { return snz.map(); }, get groups() { return groups(); }, get unfolded() { return unfolded(); }, get answered() { return answered(); }, get dismissErr() { return dismissErr(); },
-    // A compact Threads row opens into its full card; folding it again also closes its history.
     unfold: (id) => {
       const folding = unfolded().has(id);
       setUnfolded((s) => toggled(s, id));
@@ -174,7 +151,6 @@ export default function App() {
     showSnoozed: () => { setGroups((s) => new Set(s).add("snoozed")); setQ(""); setTab("deliverables"); },
     snooze: (t, ms, label) => { snz.snooze(t.thread, ms); notify(true, "Snoozed " + label + " → " + clip(t.title ?? t.thread, 24)); },
     unsnooze: (t) => { snz.unsnooze(t.thread); notify(true, "Back in Inbox → " + clip(t.title ?? t.thread, 24)); },
-    // True once the quote is in the composer; the button that was clicked says so, no toast.
     cite: (t) => {
       if (!chat.repo) { notify(false, "Pick a project in Chat first, then quote"); return false; }
       setFocus(null); if (!wide()) setTab("chat");
@@ -187,9 +163,6 @@ export default function App() {
       catch (err) { notify(false, "Expand failed " + id + " · " + err.message); }
     },
     send: (thread, text) => deliver(thread, (b) => write("/api/reply", b), { thread, text }, replied(thread)),
-    // An Inbox answer (an option or a custom reply): the card leaves at once; a failed send brings it back with a toast. The
-    // answer names the question it saw (its blocked event and head): if the thread asks something else by now, serve refuses it
-    // (409 stale) and the reload shows the new question.
     async answer(t, text) {
       const thread = t.thread;
       text = String(text ?? "").trim();
@@ -204,8 +177,6 @@ export default function App() {
         return false;
       } finally { hold(thread, false); feed.reload(); }
     },
-    // Dismiss an obsolete card: it leaves Chat and Inbox at once, like an answer; serve logs a human decision that approves
-    // nothing and wakes nobody. A failed one brings the card back with the reason on it.
     async dismiss(t) {
       const thread = t.thread;
       if (held(thread)) return false;
@@ -219,8 +190,6 @@ export default function App() {
         return false;
       } finally { hold(thread, false); feed.reload(); }
     },
-    // A ruling on a workspace question (work.jsx WorkspaceCard), pinned to the rev the card shows: the card leaves at once; a
-    // refused one (409 stale: ruled on, declined or lapsed since) comes back with the reason, and the reload shows what stands.
     async workspace(t, verdict) {
       const thread = t.thread, w = t.workspace;
       if (!w?.rev || held(thread)) return false;
@@ -248,11 +217,9 @@ export default function App() {
   const threads = () => d()?.threads ?? [];
   const pending = createMemo(() => livePending(threads(), snz.map(), Date.now(), answered()).length);
   const away = () => (d()?.repos ?? []).filter((r) => r.repo !== feed.repo()).reduce((n, r) => n + r.blocked, 0);
-  // rail: the desk's right-rail tab (Chat lives in the middle; an expanded Outline too). wtab: the board shown, Inbox or Threads.
   const rail = () => (tab() === "chat" || (tab() === "outline" && expanded()) ? "pending" : tab());
   const wtab = () => (tab() === "outline" || (wide() && tab() === "chat") ? "pending" : tab());
   const railOutline = () => wide() && rail() === "outline";
-  // Inbox and Threads each keep their own reading position per project (a tab switch, a trip to Chat and back).
   const board = createScroller(() => wtab() + ":" + (feed.repo() || ""));
   const Trigger = (p) => (
     <TabsTrigger value={p.t} active={(p.desk ? rail() : wtab()) === p.t} onSelect={(t) => (t !== "outline" ? setTab(t) : expanded() ? expandOutline(false) : (setAutofocus(true), setTab(t)))} class={p.class}>
@@ -266,21 +233,17 @@ export default function App() {
       <button type="button" class="icon-btn -ml-1 mr-1" onClick={() => setSide(true)} aria-label="Expand sidebar" aria-expanded="false" title="Expand sidebar"><PanelLeftOpen /></button>
     </Show>
   );
-  // The desk's columns: sidebar? | middle (the Chat, a worker, or the expanded Outline) | right rail.
   const cols = () => (sideOpen() ? 3 : 2);
   const grid = () => (sideOpen() ? "grid-cols-[clamp(224px,17.5vw,252px)_minmax(0,1fr)_clamp(360px,30vw,428px)]" : "grid-cols-[minmax(0,1fr)_clamp(360px,36vw,420px)]");
   const chatThreads = createMemo(() => (feed.all()?.threads ?? []).filter((t) => t.repo === chat.repo));
   const chatView = () => <Chat chat={chat} orch={orch} threads={chatThreads()} act={act} repos={d()?.repos ?? []} label={tree.label} quote={quote()} onQuoted={() => setQuote(null)} lead={expandBtn()} phone={!wide()} picker={wide() && !sideOpen()} />;
   const center = () => <Show when={focus()} keyed fallback={chatView()}>{(f) => <WorkerView id={f.id ?? f} thread={f.thread} data={feed.all()} onBack={() => setFocus(null)} act={act} lead={expandBtn()} />}</Show>;
-  // The phone's one project label: over the Chat the project it talks to (the scope may be All), elsewhere the scope.
   const here = () => { const r = (tab() === "chat" && !focus() && chat.repo) || feed.repo(); return r ? tree.label(r) : "All"; };
   const themeBtn = () => (
     <button type="button" class="icon-btn max-lg:size-10" onClick={() => theme.toggle()} aria-label={theme.dark() ? "Light mode" : "Dark mode"} title={theme.dark() ? "Light mode" : "Dark mode"}>
       <Show when={theme.dark()} fallback={<Moon />}><Sun /></Show>
     </button>
   );
-  // Settings: in the sidebar's footer on a desk (the rail's top row while the sidebar is shut), in the top bar on a phone, where
-  // it takes the theme toggle's place and the sheet carries the toggle instead.
   const settingsBtn = () => (
     <button type="button" data-settings-open class="icon-btn max-lg:size-10" onClick={() => setSettings(true)} aria-label="Settings" title="Settings \u00b7 Lead, Workers and Autonomous fleet"><Settings /></button>
   );
@@ -290,8 +253,6 @@ export default function App() {
       <span class="relative flex"><ListTree /><Show when={outline.queued()}><span class="dot hollow absolute -top-0.5 -right-1" /></Show></span>
     </button>
   );
-  // A thread chip in the Outline opens that thread where the human reads threads: its agent (or its settled history) in the
-  // middle column on a desk (an expanded Outline docks to make room), its Inbox card (blocked) or its row in Threads on a phone.
   const openThread = (t) => {
     if (!wide()) {
       closeOutline();
@@ -311,10 +272,6 @@ export default function App() {
     tree.pickOrch(repo, terminal || null);
     if (!wide()) setTab("chat");
   };
-  // Configure with Lead (Settings): the sheet closes, the Chat opens, and the server hands the live Lead a CONFIG request (POST
-  // /api/config/handoff: the Chat's own Lead, else the repo's, else any; else the repo's web Chat). The Chat then follows the
-  // Lead that took it. When none did, the request waits in the composer instead, a frame later, once the sheet has handed focus
-  // back, so the composer keeps it; the toast says why.
   const askLead = async () => {
     setSettings(false); setFocus(null);
     if (!wide()) { closeOutline(); setTab("chat"); } else if (expanded()) setExpanded(false);
@@ -368,7 +325,6 @@ export default function App() {
 
   return (
     <div data-shell class="fixed inset-x-0 top-0 flex h-dvh w-full max-w-full min-w-0 flex-col overflow-hidden overflow-x-hidden bg-canvas pt-[env(safe-area-inset-top)]">
-      {/* The shell's own top row, over every layout and view: no sidebar, tab or Outline can hide it. */}
       <Show when={feed.staleBuild()}>
         <div class="shrink-0 px-2 pt-2">
           <button type="button" data-refresh-build aria-busy={refreshing() ? "true" : "false"} disabled={refreshing()} onClick={() => { setRefreshing(true); feed.hardReload(); }}
@@ -381,7 +337,6 @@ export default function App() {
       <Show when={wide()} fallback={
         <>
         <Show when={phoneOutline()}><div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden overflow-x-hidden rounded-t-[16px] bg-sheet">{outlineView("phone")}</div></Show>
-        {/* Behind the Outline the phone's own view stays mounted (a half-written message, its scroll), only hidden. */}
         <div class={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden overflow-x-hidden", phoneOutline() && "hidden")}>
           <div class="flex h-13 min-w-0 shrink-0 items-center gap-1.5 px-1.5">
             <button type="button" aria-label="Open workspaces" title="Workspaces" onClick={() => setDrawer(true)}
@@ -390,7 +345,6 @@ export default function App() {
               <span data-here class="min-w-0 truncate" title={here()}>{here()}</span>
             </button>
             <TabsList class="shrink-0 [&_.seg-btn]:!gap-1 [&_.seg-btn]:!px-2">{TABS.map((t) => <Trigger t={t} />)}</TabsList>
-            {/* No room for a third icon at 390px beside a whole project name: on a phone the theme toggle lives in Settings. */}
             <div class="-mr-1 flex flex-[1_0_auto] justify-end">{outlineBtn()}{settingsBtn()}</div>
           </div>
           <Show when={tab() === "chat"} fallback={<Board />}>

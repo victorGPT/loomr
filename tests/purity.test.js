@@ -1,7 +1,3 @@
-// R2, functional core: core/ computes and never reaches the machine. Every module in it is scanned, and with it everything it
-// imports, so no effect can come in through a helper: an import may only name another module of core/ (no package, no node:
-// builtin, nothing of cli/, web/ or mods/), and no ambient capability is touched: the file system, processes, the network,
-// the environment, timers, the DOM, the clock or chance. A caller that needs the time or a random number passes it in.
 import { test, expect } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -10,30 +6,23 @@ const ROOT = join(import.meta.dir, "..");
 const js = new Bun.Transpiler({ loader: "js" });
 const read = (f) => readFileSync(join(ROOT, f), "utf8");
 
-// Every .js module under core/, at any depth.
 const CORE = readdirSync(join(ROOT, "core"), { recursive: true }).filter((f) => /\.m?js$/.test(f)).map((f) => "core/" + f).sort();
 
-// An import is allowed only when it is relative and lands inside core/. The transpiler drops the comments, so prose may name
-// what code may not.
 const imports = (src) => js.scanImports(src).map((i) => i.path);
 const outside = (file, spec) => !/^\.\.?\//.test(spec) || !relative(ROOT, join(ROOT, dirname(file), spec)).startsWith("core/");
 const BANNED = new RegExp([
   "(?<![\\w$.])(?:Bun|process|globalThis|self|window|document|navigator|location|localStorage|sessionStorage|indexedDB|require|module|WebSocket|XMLHttpRequest|EventSource|Worker|eval|Function|fetch|crypto|performance|setTimeout|setInterval|setImmediate|clearTimeout|clearInterval|queueMicrotask|requestAnimationFrame|requestIdleCallback)(?![\\w$])",
-  "(?<![\\w$.])import\\s*\\(", // import(): loads code at run time
+  "(?<![\\w$.])import\\s*\\(",
   "(?<![\\w$.])Date\\s*\\.\\s*now(?![\\w$])", "(?<![\\w$.])Math\\s*\\.\\s*random(?![\\w$])",
-  "(?<![\\w$.])new\\s+Date\\s*\\(\\s*\\)", "(?<![\\w$.]|new\\s)Date\\s*\\(", // the clock: new Date() and Date() read it; new Date(x) does not
+  "(?<![\\w$.])new\\s+Date\\s*\\(\\s*\\)", "(?<![\\w$.]|new\\s)Date\\s*\\(",
 ].join("|"), "g");
-// The code with every string's text blanked (a template keeps its ${} parts), so words inside strings are not code.
 const code = (src) => js.transformSync(src).replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\$]|\$(?!\{))*(?:\$\{|`)|\}(?:\\.|[^`\\$]|\$(?!\{))*(?:\$\{|`)/g, (s) => s[0] + s.slice(-2).replace(/^[^$]/, "").padStart(s.at(-1) === "{" ? 2 : 1, ""));
-// A name used as an object key ({ process: x }) names a field, not the global.
 const isKey = (text, at, len) => /[{,]\s*$/.test(text.slice(0, at)) && /^\s*:/.test(text.slice(at + len));
 const impurities = (file, src) => {
   const text = code(src);
   return [...imports(src).filter((p) => outside(file, p)).map((p) => "import " + p), ...[...text.matchAll(BANNED)].filter((m) => !isKey(text, m.index, m[0].length)).map((m) => m[0].replace(/\s+/g, " "))];
 };
 
-// The core modules entry loads, itself first, depth first; an import out of core/ is not followed (impurities names it). A
-// loop throws and names it: no core module may need a lazy import to dodge one.
 function closure(entry, load = read) {
   const done = new Set(), path = [], out = [];
   const visit = (at) => {
@@ -86,5 +75,5 @@ test("closure() walks every import once and throws on a cycle, naming it", () =>
   expect(closure("core/a.js", (f) => fake[f])).toEqual(["core/a.js", "core/b.js", "core/c.js"]);
   expect(() => closure("core/d.js", (f) => fake[f])).toThrow("import cycle: core/d.js -> core/e.js -> core/d.js");
   expect(() => closure("core/s.js", (f) => fake[f])).toThrow("import cycle: core/s.js -> core/s.js");
-  expect(closure("core/o.js", () => 'import { f } from "../cli/feed.js";\nimport fs from "node:fs";')).toEqual(["core/o.js"]); // named by impurities, not walked
+  expect(closure("core/o.js", () => 'import { f } from "../cli/feed.js";\nimport fs from "node:fs";')).toEqual(["core/o.js"]);
 });

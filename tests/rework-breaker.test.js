@@ -10,7 +10,6 @@ import { spawnExec } from "../cli/runtime.js";
 const T = "T", HEAD = "abc1234def5678";
 const RETHINK = "root cause: the parser owns no grammar; replace the regex patches with a real tokenizer";
 
-// An hc whose worker terminal t9 is live and working; every hc call is recorded.
 function fakeHc(live = ["t9"]) {
   const calls = [];
   const exec = async (cmd) => {
@@ -30,7 +29,6 @@ function setup() {
   const lines = () => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").length : 0);
   const sends = () => hc.calls.filter((c) => c[0] === "send").length;
   const rounds = async () => reworkRoundsOf(await readEvents(file), T);
-  // Multi-AC evidence: several evidence events make one submission.
   const evidence = async (n = 1, head = HEAD) => { for (let i = 1; i <= n; i++) expect((await worker(["reply", T, "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", head, "--summary", "AC" + i, "ac" + i])).code).toBe(0); };
   return { dir, file, hc, lead, worker, human, lines, sends, rounds, evidence };
 }
@@ -42,7 +40,6 @@ async function seeded() {
   return c;
 }
 
-// The three rework kinds, each a round once the worker has submitted.
 const reworks = [
   ["reply", T, "--kind", "reply", "--role", "lead", "AC2 still red, fix it"],
   ["reply", T, "--kind", "decision", "--role", "lead", "take approach B instead"],
@@ -62,7 +59,6 @@ test("the reconciler's relaunches are no Lead rework: 4 resumes and relaunches c
   let n = 0;
   const ev = (o) => makeEvent({ id: "r" + ++n, repo: "app", thread: T, author: "x", ...o });
   const evidence = () => ev({ role: "worker", terminal: "w" + n, kind: "evidence", evidence: { cmd: "check", exit: 0, head: String(n).padStart(40, "c"), summary: "ok" } });
-  // What cli/reconciler.js STEPS.launch writes: a dispatch that names its attempt, under the Lead's role.
   const relaunch = (id) => ev({ author: "loomr-auto", role: LEAD_ROLE, kind: "dispatch", attempt: id, branch: "wt/t-" + id, assignee: { worker: "claude", terminal: "w" + id, runtime: "hc" } });
   const events = [ev({ role: LEAD_ROLE, kind: "intent", title: "goal", tier: "L0", owns: ["src/**"] }), relaunch("a1")], rounds = [];
   for (let i = 2; i <= 5; i++) {
@@ -70,7 +66,6 @@ test("the reconciler's relaunches are no Lead rework: 4 resumes and relaunches c
     rounds.push(reworkRoundsOf(events, T));
   }
   expect(rounds).toEqual(Array(4).fill({ rounds: 0, state: "SUBMITTED", tripped: false }));
-  // A Lead's own rework between them still counts, round by round, and trips at the limit.
   for (let i = 1; i <= REWORK_LIMIT; i++) {
     events.push(evidence(), relaunch("b" + i), ev({ role: LEAD_ROLE, kind: i === 2 ? "dispatch" : "reply", ...(i === 2 ? { assignee: { worker: "w", terminal: "t9" } } : {}), body: "redo" }));
     expect(reworkRoundsOf(events, T)).toEqual({ rounds: i, state: "IDLE", tripped: i === REWORK_LIMIT });
@@ -88,12 +83,10 @@ test("pure counter: multi-AC evidence is one submission, consecutive lead messag
   expect(reworkRoundsOf(events, T).rounds).toBe(1);
   for (let i = 0; i < 2; i++) events.push(evidence(), ev("dispatch", "lead", { assignee: { worker: "w", terminal: "t9" } }));
   expect(reworkRoundsOf(events, T)).toEqual({ rounds: 3, state: "IDLE", tripped: true });
-  // Another thread's events and a passing verify of another head or repo leave it alone.
   events.push(ev("reply", "human", { thread: "OTHER" }), makeEvent({ kind: "verify", role: "system", thread: null, repo: "app", author: "s", evidence: { cmd: "c", exit: 0, head: "fff9999aaa", summary: null } }),
     makeEvent({ kind: "verify", role: "system", thread: null, repo: "other", author: "s", evidence: { cmd: "c", exit: 0, head: HEAD, summary: null } }));
   expect(reworkRoundsOf(events, T).rounds).toBe(3);
   expect(reworkRoundsOf(events, "OTHER").rounds).toBe(0);
-  // rethink is a lead's reply, decision or dispatch only.
   expect(() => ev("evidence", "worker", { evidence: { cmd: "t", exit: 0, head: HEAD, summary: null }, rethink: RETHINK })).toThrow(/rethink is a non-empty string/);
   expect(() => ev("reply", "human", { rethink: RETHINK })).toThrow(/rethink is a non-empty string/);
   expect(ev("reply", "lead", { rethink: RETHINK }).rethink).toBe(RETHINK);
@@ -102,7 +95,7 @@ test("pure counter: multi-AC evidence is one submission, consecutive lead messag
 test("rounds 1-3 pass; the 4th lead rework (reply, decision, dispatch, send) exits 2, writes nothing and sends no notice", async () => {
   const c = await seeded();
   await threeRounds(c);
-  expect(c.sends()).toBeGreaterThan(0); // the reworks that passed did notify the live worker
+  expect(c.sends()).toBeGreaterThan(0);
   await c.evidence(2);
   expect(await c.rounds()).toEqual({ rounds: 3, state: "SUBMITTED", tripped: true });
   const before = c.lines(), sent = c.sends();
@@ -117,7 +110,6 @@ test("rounds 1-3 pass; the 4th lead rework (reply, decision, dispatch, send) exi
   expect(send.code).toBe(2);
   expect(send.err).toContain("rework circuit breaker tripped on T");
   expect([c.lines(), c.sends()]).toEqual([before, sent]);
-  // A lead's follow-up before any new evidence is refused as well: the breaker holds until someone rules.
   expect((await c.lead(["reply", T, "--kind", "reply", "--role", "lead", "never mind"])).code).toBe(2);
 });
 
@@ -149,7 +141,6 @@ test("a tripped breaker never blocks blocked, progress, evidence or a human; a h
   ]) expect([args.slice(0, 3), (await who(args)).code]).toEqual([args.slice(0, 3), 0]);
   expect(await c.rounds()).toEqual({ rounds: 0, state: "IDLE", tripped: false });
   expect((await c.lead(reworks[0])).code).toBe(0);
-  // A human reply resets it too.
   await threeRounds(c);
   await c.evidence(1);
   expect((await c.lead(reworks[1])).code).toBe(2);
@@ -168,7 +159,6 @@ test(`--rethink: under ${RETHINK_MIN} non-space chars exits 2; a real one is rec
     expect([short, r.code]).toEqual([short, 2]);
     expect(r.err).toContain("--rethink needs the root cause");
   }
-  // Wrong places for it: a worker's evidence, a human's reply, a blocked card, a post.
   expect((await c.worker(["reply", T, "--kind", "evidence", "--cmd", "x", "--exit", "0", "--head", HEAD, "--rethink", RETHINK, "x"])).code).toBe(2);
   expect((await c.human(["reply", T, "--kind", "reply", "--role", "human", "--rethink", RETHINK, "x"])).code).toBe(2);
   expect((await c.lead(["reply", T, "--kind", "blocked", "--blocked-kind", "needs_input", "--rethink", RETHINK, "x"])).code).toBe(2);
@@ -186,7 +176,6 @@ test(`--rethink: under ${RETHINK_MIN} non-space chars exits 2; a real one is rec
   expect(d.code).toBe(0);
   expect((await readEvents(c.file)).at(-1)).toMatchObject({ kind: "dispatch", rethink: RETHINK });
   expect((await c.rounds()).rounds).toBe(0);
-  // send carries it onto the reply it logs.
   await threeRounds(c);
   expect((await c.lead(["send", "t9", "--rethink", RETHINK, "<loomr> new approach: tokenizer"])).code).toBe(0);
   expect((await readEvents(c.file)).at(-1)).toMatchObject({ kind: "reply", role: "orchestrator", rethink: RETHINK });

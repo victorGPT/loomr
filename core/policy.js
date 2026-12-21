@@ -1,8 +1,3 @@
-// Policy as code, the pure half: the tier a change needs from the paths it touches (the blast radius), the question an
-// optional decision model answers, and the policy CLI's argv and output. cli/policy.js asks the model and runs git.
-//   docs      every path is prose or the preview image: a fast gate is enough
-//   standard  anything else: the full check
-//   critical  a path in the hard set (core/contract.js CRITICAL): the full check and a human ack
 import { CRITICAL, DOCS, matchesCritical } from "./contract.js";
 
 export const TIERS = ["docs", "standard", "critical"];
@@ -10,7 +5,6 @@ export const TIERS = ["docs", "standard", "critical"];
 export const criticalFiles = (files, patterns = CRITICAL) => files.filter((f) => matchesCritical(f, patterns));
 const isDocs = (f) => DOCS.some((re) => re.test(f));
 
-// Pure. An empty list is standard, never docs: an empty or merge-only diff must not buy the fast gate.
 export function classifyFiles(files) {
   if (criticalFiles(files).length) return "critical";
   if (files.length && files.every(isDocs)) return "docs";

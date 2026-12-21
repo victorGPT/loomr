@@ -1,5 +1,3 @@
-// Chat search in the mod: the jump window (feedstate.js), the find bar's state (find.js) and the marks
-// (mdblocks.js: where a match in a row's text is in each TextView's markdown).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { emptyFeed, applyFeed, applyOlder, olderFrom, openWindow, newerFrom, applyNewer, closeWindow, liveRows } from "../../mods/loomr/feedstate.js";
@@ -18,22 +16,18 @@ test("a jump window shows the part around a hit, pages both ways, and joins the 
   assert.ok(openWindow(f, older(1000, ["a", "hit"]), 2000));
   assert.deepEqual(ids(f), ["a", "hit"]);
   assert.deepEqual(liveRows(f).map((r) => r.id), ["t1", "t2", "t3"]);
-  // Up: the page before the window, on top of it.
   assert.equal(olderFrom(f), 1000);
   assert.equal(applyOlder(f, older(0, ["z"]), 1000), 1);
   assert.deepEqual(ids(f), ["z", "a", "hit"]);
   assert.equal(olderFrom(f), null);
-  // The tail goes on while the window is open, and nothing drawn changes.
   const grow = { lines: [{ type: "log", path: "/l", start: 8000, size: 9500, cursor: "3.a.8000.9500.y" }, { type: "splice", at: 3, count: 4 }, row("t4")] };
   assert.equal(applyFeed(f, grow), -1);
   assert.deepEqual(ids(f), ["z", "a", "hit"]);
   assert.deepEqual(liveRows(f).map((r) => r.id), ["t1", "t2", "t3", "t4"]);
-  // Down: an answer for another place is dropped; the right one goes under.
   assert.deepEqual(newerFrom(f), { after: 2000, until: 8000 });
   assert.equal(applyNewer(f, newer(2000, 5000, true, ["b"]), 1234), 0);
   assert.equal(applyNewer(f, newer(2000, 5000, true, ["b"]), 2000), 1);
   assert.deepEqual(ids(f), ["z", "a", "hit", "b"]);
-  // The last page reaches the tail's start: one list, the tail's copy of a row both have.
   const kept = f.rows[1];
   assert.equal(applyNewer(f, newer(5000, 8000, false, ["c", "t1"]), 5000), 2);
   assert.equal(f.win, null);
@@ -47,7 +41,6 @@ test("the tail moves on while the window pages: it pages on to the new start", (
   const f = emptyFeed("t1");
   applyFeed(f, feed(8000, ["t1"]));
   openWindow(f, older(1000, ["hit"]), 2000);
-  // A new tail range: further on in the log.
   applyFeed(f, feed(12000, ["u1"], "/l", 13000));
   assert.ok(f.win);
   applyNewer(f, newer(2000, 8000, false, ["b"]), 2000);
@@ -64,7 +57,6 @@ test("a hit near the end joins the tail at once; another log or Back to newest c
   assert.ok(openWindow(f, older(6000, ["x", "t1"]), 8100));
   assert.equal(f.win, null);
   assert.deepEqual(ids(f), ["x", "t1", "t2"]);
-  // Nothing came, another log: no window.
   assert.equal(openWindow(f, older(0, []), 10), false);
   assert.equal(openWindow(f, older(0, ["q"], "/other"), 10), false);
   openWindow(f, older(100, ["q"]), 200);
@@ -91,15 +83,12 @@ test("the find bar counts newest first while the parts come in, from the top onc
   assert.equal(applySearch(s, part([hit("r9", [[0, 4], [10, 14]]), hit("r5", [[3, 7]])], { before: 600, size: 1000, more: true }), { before: null, path: null }), 3);
   assert.deepEqual(s.matches.map((m) => [m.row, m.start]), [["r9", 10], ["r9", 0], ["r5", 3]]);
   assert.deepEqual(label(s), { count: "1 / 3", searching: "Searching… 40%" });
-  // An answer for another part is dropped.
   assert.equal(applySearch(s, part([hit("x", [[0, 1]])], { before: 0, size: 1000, more: false }), { before: 999, path: "/l" }), 0);
   assert.deepEqual(searchFrom(s), { before: 600, path: "/l" });
-  // Next goes older and stops at the oldest found so far while parts are left.
   step(s, 1); step(s, 1); step(s, 1);
   assert.equal(current(s).row, "r5");
   applySearch(s, part([hit("r1", [[1, 5]])], { before: 0, size: 1000, more: false }), { before: 600, path: "/l" });
   assert.equal(progress(s), 1);
-  // r5 is the third newest of 4: the second from the top.
   assert.deepEqual(label(s), { count: "2 / 4", searching: "" });
   assert.equal(step(s, 1).row, "r1");
   assert.equal(step(s, 1).row, "r9", "wraps once all is read");
@@ -139,7 +128,6 @@ test("the same log rewritten shorter closes the window; a tail that only grows k
   assert.equal(f.win, null);
   assert.deepEqual(ids(f), ["n1"]);
   assert.equal(olderFrom(f), 100);
-  // A page asked for before the rewrite comes late: it is of the old log and opens nothing.
   const gen = f.gen;
   applyFeed(f, feed(50, ["r1"], "/l", 200));
   assert.equal(openWindow(f, older(0, ["old"]), 100, gen), false);
@@ -148,7 +136,6 @@ test("the same log rewritten shorter closes the window; a tail that only grows k
   assert.ok(openWindow(f, older(0, ["new"]), 100, f.gen), "a page of this log still opens");
 });
 
-// codeMarkdown as it was before marks, to check the new one writes the same.
 const NB = String.fromCharCode(0xa0);
 const oldCode = (text) => codeCopyText({ text }).split("\n").map((l) => {
   const e = l.replace(/\t/g, "    ").replace(/[!-/:-@[-`{-~]/g, "\\$&");
@@ -202,7 +189,6 @@ test("markdownView paints each match where it is drawn: prose, a code box, a tab
   const views = (el) => { const out = []; const walk = (e) => { if (!e || typeof e !== "object") return; if (e.tag === "md") out.push(e); (e.kids || []).forEach(walk); }; walk(el); return out; };
   const painted = views(markdownView("r", text, t, 600, 1, null, all)).filter((v) => v._a.marks).map((v) => v._a.marks.map(([a, b, c]) => [v._a.text.slice(a, b), c]));
   assert.deepEqual(painted, [[["搜尋", MARK]], [["搜尋", MARK_CURRENT]], [["搜尋", MARK]]]);
-  // No marks: nothing painted.
   assert.ok(views(markdownView("r", text, t, 600)).every((v) => !v._a.marks));
   assert.equal(splitBlocks(text)[1].start, text.indexOf("find"));
 });

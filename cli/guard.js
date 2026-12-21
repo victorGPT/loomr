@@ -7,23 +7,16 @@ import { decisionOf } from "./config.js";
 
 export const HOOK_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash";
 export const BRIEF_MATCHER = "compact|clear";
-// The hooks of the other leads' CLIs: the file's top-level key they live under, the tools PreToolUse matches, and whether a
-// Stop hook goes beside it. AGY groups hooks by name, so the key is the owner mark; Codex has Claude's shape, where the command is the mark.
 export const AGENT_HOOKS = {
   agy: { key: "loomr-guard", matcher: "edit_file|write_file|run_command|ask_question", stop: true },
   codex: { key: "hooks", matcher: "apply_patch|Bash" },
 };
 export const STOP_WINDOW_MS = 600_000;
 export const STOP_REASON = "You asked the human in chat, but nothing is in the Inbox. Make reversible decisions yourself and keep going. If the human must decide, run loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\" first, then stop.";
-// AGY's ask_question opens a picker in the lead's terminal. The web and mobile Inbox cannot reliably answer one (flockbook-modfeed
-// rejects multi-question and wrapped prompts), so an armed AGY lead puts the question in the Inbox instead.
 export const ASK_QUESTION_REASON = "A lead does not ask the human through ask_question: the web and mobile Inbox cannot reliably answer an AGY terminal picker (flockbook-modfeed rejects multi-question and wrapped prompts). Make reversible decisions yourself and keep going. If the human must decide, put it in the Loomr Inbox: loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option \"<A>\" --option \"<B>\" --recommend \"<A>\" \"<context>\" (no thread fits: loomr post one first), then stop.";
 export const PIPELINE_REASON = "Pipeline still has ready/active goals (E > 0) with no irreversible barrier. Management by Exception: do not ask whether to continue \u2014 push the pipeline forward or record a real blocked exception.";
 const CODE = new Set("js mjs cjs jsx ts mts cts tsx py rb go rs java kt kts swift c h cc cpp hpp m mm cs php sh bash zsh fish sql vue svelte css scss sass less html lua dart scala ex exs zig ipynb json jsonc yaml yml toml".split(" "));
-// Chinese asking phrases first (\u-escaped: waiting for you, please decide, you decide, pick A or B, reply with, confirm, shall I), then English ones.
 const ASKS = /\u7b49\u4f60[:\uff1a]|\u7b49\u4f60(\u6765)?(\u62cd\u677f|\u5b9a|\u51b3\u5b9a|\u786e\u8ba4|\u9009|\u56de\u590d)|\u8bf7(\u4f60)?\u62cd\u677f|\u4f60(\u6765)?\u5b9a[\u5427\u3002\uff1f?\uff01!]|\u7531\u4f60(\u6765)?\u5b9a|\u9009\s*\S{1,20}?\s*\u8fd8\u662f|[AB12\u4e00\u4e8c]\s*\u8fd8\u662f\s*[AB12\u4e00\u4e8c]|\u4f60\u56de[\u300c"\u201c]|\u786e\u8ba4\u4e00\u4e0b|\u8981\u4e0d\u8981|\u662f\u5426\u9700\u8981\u4f60|\bwaiting (for|on) your\b|\byour call\b|\bshould I\b|\bdo you want me to\b|\bwhich (one|option) (do|would|should) you\b|\blet me know (which|whether|if)\b/i;
-// "May I go on with the plan?", in any wording: asked for leave (should I, want me to), ready for the next step, then in Chinese
-// (\u-escaped) whether to go on, what to do next, and a question that ends on going on.
 const GO_ON = "(?:(?:just|now|also|then|still)\\s+)?(?:continue|proceed|resume|move\\s+(?:on|forward|ahead)|go\\s+(?:on|ahead)|carry\\s+on|keep\\s+(?:going|pushing)|(?:start|begin|launch|dispatch|do|run|take)\\s+(?:on\\s+|with\\s+)?(?:the\\s+)?(?:next|step|phase|stage))\\b";
 const CONTINUE = new RegExp([
   "\\b(?:should|shall|can|may|could)\\s+(?:I|we)\\s+" + GO_ON,
@@ -62,13 +55,9 @@ export function bashTargets(command) {
   return out;
 }
 
-// Agent-to-agent envelope: Lead mode folds a message that starts with <hc> / <hc ...> / <loomr> into its quiet chip.
 export const ENVELOPE = /^\s*<(hc|loomr)(\s|>)/i;
 export const ENVELOPE_REASON = 'blocked: hc send between agents must start with <hc> or <loomr> (or pass --from). Retry with "<hc> ..."';
 
-// The simple commands in a Bash command line as arrays of words, quotes removed. Heredoc bodies and # comments are
-// dropped, redirections and their targets skipped, and ; | & ( ) newline split commands, so quoted prose
-// (git commit -m "hc send t1 x") stays one word. A word that starts with a $ or ` expansion is null: not inspectable.
 export function shellCommands(command) {
   const s = command.replace(HEREDOC, "").replace(/\\\n/g, " "), cmds = [];
   let words = [], w = null, dyn = false, skip = false;
@@ -103,8 +92,6 @@ export function shellCommands(command) {
   return cmds;
 }
 
-// True when the command line runs `hc send <t> <text>` whose text is inline, inspectable and not in an envelope.
-// Passes --help/-h, --from, a text on stdin (none or -), and a text that starts with an expansion.
 export function bareHcSend(command) {
   for (const words of shellCommands(command)) {
     const at = words.findIndex((x) => x === null || !/^(sudo|env|command|exec|nohup|time|\w+=.*)$/.test(x));
@@ -127,18 +114,14 @@ export function bareHcSend(command) {
   return false;
 }
 
-// agy watches its brain/ tree with kqueue, one descriptor per file: a bulk tree copied or linked into it kills the session.
 export const BRAIN_WATCH_REASON = "agy watches ~/.gemini/antigravity-cli/brain/<id> recursively with kqueue; recursive copy or node_modules into brain/ opens 90k+ FDs and crashes the session with EMFILE. Copy only specific files, put bulk trees in /tmp, or use rsync --exclude=node_modules --exclude=.git.";
 const BULK = /(^|\/)(node_modules|\.git)(\/|$)/;
 const RECURSIVE = { cp: /^-[a-zA-Z]*[rRaL]|^--(recursive|archive)$/, rsync: /^-[a-zA-Z]*[ar]|^--(recursive|archive)$/ };
-// The options whose value is the next word, which is therefore no path.
 const VALUED = { rsync: /^(-[a-zA-Z]*[ef]|--(exclude|include|filter|exclude-from|include-from|rsh))$/, cp: /^-[a-zA-Z]*t$|^--target-directory$/ };
 VALUED.mv = VALUED.ln = VALUED.cp;
 
-// True when the command line copies a tree into agy's brain/, or puts node_modules or .git there by any means.
 export function brainBulkCopy(command, { cwd, home }) {
   const brain = resolve(home, ".gemini/antigravity-cli/brain");
-  // $HOME reads as ~; every other expansion stays as literal text, so that "$REPO/node_modules" is still seen.
   const literal = command.replace(/\$(\{HOME\}|HOME\b)/g, "~").replace(/(?<!\\)\$/g, "\\$");
   let dir = cwd || "/";
   const abs = (p) => resolve(dir, p.replace(/^~(?=\/|$)/, () => home));
@@ -167,19 +150,15 @@ export function brainBulkCopy(command, { cwd, home }) {
   return false;
 }
 
-// The command a shell tool call runs, and the directory it runs in; null for any other tool.
 function shellCall(input) {
   const call = input?.toolCall, tool = call?.name ?? input?.tool_name, ti = call?.args ?? input?.tool_input;
   const command = tool === "run_command" ? ti?.CommandLine : tool === "Bash" || tool === "bash" ? ti?.command : null;
   return typeof command === "string" ? { command, cwd: ti.Cwd || input.cwd } : null;
 }
 
-// The files an apply_patch envelope touches; its content lines start with "+", "-" or " ", so they never match.
 const patchTargets = (patch) => [...patch.matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$/gm)].map((m) => m[1]);
 const shellTargets = (command) => [...bashTargets(command), ...(command.includes("*** Begin Patch") && shellCommands(command).some((w) => w[0] === "apply_patch") ? patchTargets(command) : [])];
 
-// Claude's tools, then AGY's (edit_file, write_file, run_command), Codex's (apply_patch; its shell is also Bash) and Pi's
-// (edit, write, bash; Pi drops a leading @ from a path).
 function targets(tool, ti) {
   const str = (x) => (typeof x === "string" && x ? [x] : []);
   switch (tool) {
@@ -210,7 +189,6 @@ function armed(text, feedFile, env) {
   return (isOrchestrator(feedFile, input.session_id) || isOrchestrator(feedFile, env.HC_TERMINAL_ID) || isOrchestrator(feedFile, env.REX_BLOCK)) ? input : null;
 }
 
-// Inside an hc terminal (workers and leads alike, armed or not) a bare agent-to-agent `hc send` is refused first.
 export function envelopeVerdict(text, env = {}) {
   if (!env.HC_TERMINAL_ID || !/\bhc\b[\s\S]*\bsend\b/.test(text)) return null;
   let input;
@@ -221,12 +199,10 @@ export function envelopeVerdict(text, env = {}) {
 
 export const hook = (text, feedFile, home, env = {}) => { const e = envelopeVerdict(text, env); if (e) return e; const i = armed(text, feedFile, env); return i && verdict(i, home); };
 
-// Codex serves most sessions from one background `codex app-server`, whose env is that of the terminal it was first
-// started in: a hook running under it says nothing about the session's own terminal. The nearest codex above us tells.
 export function inCodexServer(pid = process.ppid) {
   for (let i = 0; i < 16 && pid > 1; i++) {
     const row = Bun.spawnSync(["ps", "-ww", "-o", "ppid=,command=", "-p", String(pid)]).stdout.toString().match(/^\s*(\d+)\s+(.*)/);
-    if (!row) return true;   // unknown: an ordinary session is never refused on a guess
+    if (!row) return true;
     const codex = row[2].match(/^(?:.*?\/)?codex(?: (\S+)|$)/);
     if (codex) return codex[1] === "app-server";
     pid = Number(row[1]);
@@ -234,11 +210,6 @@ export function inCodexServer(pid = process.ppid) {
   return false;
 }
 
-// `loomr guard` as any CLI's PreToolUse hook: null lets the call through, else {reason, agy}. A bulk copy into agy's
-// brain/ is refused to every session, armed or not. AGY names the call in
-// `toolCall` and is refused by JSON on stdout (it ignores a non-zero exit); the others by exit 2. Claude and Pi get the
-// envelope gate and the armed lead's edit gate; for AGY and Codex only an armed lead is ever refused, its subagents included.
-// An armed AGY lead is refused ask_question too (ASK_QUESTION_REASON).
 export function preToolUse(text, feedFile, home, env = {}, agent = null, shared = inCodexServer) {
   let input = null;
   try { input = JSON.parse(text); } catch {}
@@ -254,8 +225,6 @@ export function preToolUse(text, feedFile, home, env = {}, agent = null, shared 
   return reason && { reason, agy };
 }
 
-// The repo an armed lead drives (its marker's, else the one its marker's or its session's directory is in) and the
-// terminal it writes from, which stamps the events it posts.
 async function leadOf({ ids, cwd }, feedFile, env, known) {
   const own = [...ids, env.HC_TERMINAL_ID, env.REX_BLOCK].filter(validSession).map((k) => readMarker(markerOf(feedFile, k))).filter((m) => m && m.guard !== false);
   const terminal = env.FEED_TERMINAL || env.HC_TERMINAL_ID || env.REX_BLOCK || own.find((m) => typeof m.terminal === "string" && m.terminal)?.terminal || null;
@@ -265,9 +234,6 @@ async function leadOf({ ids, cwd }, feedFile, env, known) {
   return { repo: typeof cwd === "string" && cwd ? (await import("./outline.js")).cwdRepo(cwd) : null, terminal };
 }
 
-// Where a repo's autonomous goals stand: "moving" while one can go on with no human (an attempt under way, or ready to launch),
-// "settled" when every one is verified, held, or behind a human (a question, a pause, an L2 approval), null when it has none.
-// An L2 goal is the human's to start, so it never counts as moving.
 async function pipelineOf(feedFile, repo) {
   const { foldAutoState, energyOf, stopReason } = await import("./reconciler.js");
   const events = await readEvents(feedFile), threads = foldThreads(events), state = foldAutoState(events), byId = new Map(threads.map((t) => [t.thread, t]));
@@ -280,12 +246,8 @@ async function pipelineOf(feedFile, repo) {
   };
   return !stopReason(repo, threads, state) && goals.some(moving) ? "moving" : "settled";
 }
-// Why a lead may not stop on "shall I continue?": its plan can go on without an answer. Null when it asks no such thing, or cannot.
 export const pseudoPromptVerdict = async (text, feedFile, repo) => (repo && asksToContinue(text) && (await pipelineOf(feedFile, repo)) === "moving" ? PIPELINE_REASON : null);
 
-// The text of the last model reply in a JSONL transcript, read from its last TRANSCRIPT_TAIL bytes only: AGY's PLANNER_RESPONSE
-// step, or a line whose role (or type) is "assistant". "" when the file is missing or unreadable, the reply holds no text, or a
-// user turn comes after it.
 export const TRANSCRIPT_TAIL = 32 * 1024;
 const textOf = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.flatMap((b) => (typeof b === "string" ? [b] : b?.type === "text" && typeof b.text === "string" ? [b.text] : [])).join("\n") : "");
 export function lastAssistantText(path) {
@@ -306,9 +268,6 @@ export function lastAssistantText(path) {
   return "";
 }
 
-// An armed lead's stop as {ids, cwd, said, agy}; null when it is none of the guard's business. Claude's and Pi's payload carries
-// the last message and stop_hook_active. AGY's is camelCase and names its transcript; continuationActive says a Stop hook already
-// sent it on this turn, and only a turn that ended on its own (terminationReason NO_TOOL_CALL) is held, never an error, a cancel or a cap.
 function stopping(text, feedFile, env, agent) {
   let input;
   try { input = JSON.parse(text); } catch { return null; }
@@ -324,30 +283,13 @@ function stopping(text, feedFile, env, agent) {
   return lead && !lead.stop_hook_active ? { ids: [lead.session_id], cwd: lead.cwd, said: lead.last_assistant_message, agy: false } : null;
 }
 
-// The momentum gate a lead's stop passes through, cheapest layer first; every layer but L2 reads only the log.
-//   L1_STRUCTURE   block: a worker's evidence on the lead's repo has had no verify, answer or blocked card since it came
-//   INBOX_PRESENT  allow: a blocked card already hands the work to the human (one filed in the last STOP_WINDOW_MS anywhere,
-//                  or any open one on the lead's repo)
-//   KEYWORD        block: the asking phrases (STOP_REASON) or leave to go on while the plan moves (PIPELINE_REASON)
-//   PURE_CHAT      allow: the lead changed no state of its repo in the last STOP_WINDOW_MS, so its turn was talk
-//   CIRCUIT_BREAKER allow: L2 already blocked once at this ledger cursor; a false positive never deadlocks the lead
-//   L2_SEMANTIC    block: the decision model reads the last message as holding the work for a human (WAITING_REASON)
-//   L2_CLEAR, FAIL_OPEN, NO_REPO  allow: the model says no; it is off, slow or failed; the lead's repo is unknown
-// null when the stop is none of the guard's business, else {allow, layer, reason, agy}.
 export const EVIDENCE_WINDOW_MS = 86_400_000;
 export const BREAKER_DIR = "guard-stop-breaker";
 export const evidenceReason = (threads) => "Worker evidence on " + threads.join(", ") + " is still unaddressed. Before you stop, verify it (loomr verify --repo <r> --head <sha> --cmd <c> --exit <n>), reply with the rework it needs, or put the decision in the Inbox: loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\".";
 export const WAITING_REASON = "You are holding the work for a human, but nothing is in the Inbox. Make reversible decisions yourself and keep going. If the human must decide, run loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\" on the thread it concerns (none fits: loomr post a thread for it first), then stop.";
-// What a lead does to its repo's state; any of them in the last STOP_WINDOW_MS makes its turn an engineering one.
 const TRANSITIONS = new Set(["intent", "dispatch", "verify", "decision", "reply", "withdraw", "supersede", "reparent", "auto_hold", "auto_resume", "auto_pause", "auto_unpause"]);
-// What answers a worker's evidence on its thread, from anyone but a worker; a blocked card from anyone does too.
 const ANSWERS = new Set(["reply", "decision", "dispatch"]);
 
-// The threads of a repo whose latest worker evidence, newer than EVIDENCE_WINDOW_MS, nothing has answered: the thread is not
-// verified, and no reply, decision or new dispatch from a lead or a human, and no blocked card, came after that evidence.
-// "Verified" is foldThreads' own verdict (t.verified), never a second reading of the verify events: the board and the Stop
-// gate cannot disagree on it. Retired threads and autonomous goals (an intent with a tier: the reconciler takes their
-// evidence) are left out.
 export function owedEvidence(events, threads, repo, now) {
   const mine = threads.filter((t) => t.repo === repo && !t.retired);
   const open = new Set(mine.filter((t) => !t.verified).map((t) => t.thread)), auto = new Set(), owed = new Map();
@@ -360,7 +302,6 @@ export function owedEvidence(events, threads, repo, now) {
   return [...owed.values()].filter((e) => !auto.has(e.thread) && now - Date.parse(e.ts) <= EVIDENCE_WINDOW_MS).map((e) => e.thread);
 }
 
-// Whether the lead moved its repo's state in the last STOP_WINDOW_MS: by its own terminal when it has one, else as the lead.
 function transitioned(events, { repo, terminal }, now) {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
@@ -371,18 +312,13 @@ function transitioned(events, { repo, terminal }, now) {
   return false;
 }
 
-// The 1-shot circuit breaker: one file per "<repo>@<lead>" key beside the log, holding the ledger cursor at L2's last block.
-// Each lead writes only its own key, so leads stopping at once never undo each other's breaker.
 const breakerDir = (feedFile) => join(dirname(feedFile), BREAKER_DIR);
-// The file of one lead's breaker.
 export const breakerPath = (feedFile, key) => keyPath(breakerDir(feedFile), key);
 const breakerAt = (feedFile, key) => readKeyed(breakerDir(feedFile), key)?.cursor;
-// False when it cannot be written: a block nobody can undo is never risked.
 function recordBreaker(feedFile, key, cursor) {
   try { writeKeyed(breakerDir(feedFile), key, { cursor, ts: new Date().toISOString() }); return true; } catch { return false; }
 }
 
-// opts: settings (the decision model's, else loomr's config), fetch and timeoutMs, for L2 alone.
 export async function stopGate(text, feedFile, env, now, agent = null, { settings, fetch, timeoutMs } = {}) {
   const s = stopping(text, feedFile, env, agent);
   if (!s) return null;
@@ -396,7 +332,6 @@ export async function stopGate(text, feedFile, env, now, agent = null, { setting
   const goesOn = asksToContinue(said);
   if (goesOn || asksHuman(said)) {
     const repo = goesOn ? lead.repo : null, pseudo = await pseudoPromptVerdict(said, feedFile, repo);
-    // A settled plan leaves nothing to push, so asking to go on is fair there. Any other question still needs its Inbox card.
     const rest = !pseudo && repo && (await pipelineOf(feedFile, repo)) === "settled" ? said.replace(CONTINUE, " ") : said;
     const reason = pseudo ?? (asksHuman(rest) ? STOP_REASON : null);
     if (reason) return block("KEYWORD", reason);
@@ -413,8 +348,6 @@ export async function stopGate(text, feedFile, env, now, agent = null, { setting
   return recordBreaker(feedFile, key, cursor) ? block("L2_SEMANTIC", WAITING_REASON) : allow("FAIL_OPEN");
 }
 
-// `loomr guard stop`: null lets the lead stop, else {reason, agy, layer}. AGY is sent on by {"decision": "continue"} on stdout
-// (exit 0), Claude and Pi by exit 2 with the reason on stderr.
 export async function stopVerdict(text, feedFile, env, now, agent = null, opts = {}) {
   const v = await stopGate(text, feedFile, env, now, agent, opts);
   return v && !v.allow ? { reason: v.reason, agy: v.agy, layer: v.layer } : null;
@@ -446,7 +379,6 @@ export function setRole(feedFile, session, on, meta = {}) {
   if (!validSession(session)) return false;
   const path = markerOf(feedFile, session), old = readMarker(path);
   if (!on) {
-    // `guard off` disarms; the name stays with the terminal. A name-only marker has no guard to drop.
     if (old?.guard === false) return true;
     rmSync(path, { force: true });
     if (old?.name && old.terminal) nameTerminal(feedFile, old.terminal, old.name);
@@ -458,7 +390,6 @@ export function setRole(feedFile, session, on, meta = {}) {
   return true;
 }
 
-// A hooks file as {text, json}; a missing one is {text: null, json: {}}. Anything but a JSON object throws.
 function readHooks(path) {
   let text = null;
   try { text = readFileSync(path, "utf8"); } catch (err) { if (err.code !== "ENOENT") throw err; }
@@ -467,7 +398,6 @@ function readHooks(path) {
   return { text, json };
 }
 const isObject = (x) => Boolean(x) && typeof x === "object" && !Array.isArray(x);
-// Replaces a file's `text` (null: no file yet) with `next`, through a symlink and keeping its mode; false when nothing would change.
 function replaceFile(path, text, next, dryRun) {
   if (next === text) return false;
   if (dryRun) return true;
@@ -477,14 +407,8 @@ function replaceFile(path, text, next, dryRun) {
   renameSync(tmp, real);
   return true;
 }
-// Keeps a missing final newline.
 const writeHooks = (path, { text, json }, dryRun = false) => replaceFile(path, text, JSON.stringify(json, null, 2) + (text === null || text.endsWith("\n") ? "\n" : ""), dryRun);
 
-// The exact inverse of install and installAgent: drops only the hooks whose command ends in "loomr guard", "loomr guard
-// stop", "loomr guard brief", "loomr guard --agent agy|codex" or "loomr guard stop --agent agy", grouped under a matcher or
-// flat (AGY's Stop), then the entries and events that held nothing else (and `key` itself if it ends up empty). Every other
-// hook, matcher, key and order is kept. No file, or no loomr hook: nothing written. Bad JSON throws, untouched. `drop`
-// removes a file left with nothing in it.
 const OURS = /\bloomr guard( stop| brief| --agent (agy|codex)| stop --agent agy)?$/;
 const isOurs = (h) => OURS.test(String(h?.command ?? "").trim());
 export function uninstall(settingsPath, { dryRun = false, key = "hooks", drop = false } = {}) {
@@ -507,16 +431,12 @@ export function uninstall(settingsPath, { dryRun = false, key = "hooks", drop = 
     if (kept.length) hooks[event] = kept; else delete hooks[event];
   }
   if (!removed.length || dryRun) return removed;
-  // Under loomr's own name a lone `enabled` flag is no hook either.
   if (key === "hooks" ? !Object.keys(hooks).length : !Object.values(hooks).some(Array.isArray)) delete doc.json[key];
   if (drop && !Object.keys(doc.json).length) rmSync(settingsPath, { force: true });
   else writeHooks(settingsPath, doc);
   return removed;
 }
 
-// The loomr path as the hooks write it: "$HOME/..." when bin is under home, so a synced settings file works under another
-// user name; any other bin stays absolute. Checked per agent: Claude Code, Codex and AGY run a hook command in a shell,
-// which expands $HOME; Pi's extension spawns with no shell and reads HOME itself (piExtension).
 export const homeBin = (bin, home) => (home && bin.startsWith(home + "/") ? "$HOME" + bin.slice(home.length) : bin);
 
 export function install(settingsPath, bin, { dryRun = false } = {}) {
@@ -531,9 +451,6 @@ export function install(settingsPath, bin, { dryRun = false } = {}) {
   return writeHooks(settingsPath, doc, dryRun);
 }
 
-// The AGY or Codex PreToolUse hook, and AGY's Stop hook, whose list holds handlers flat with no matcher. An older loomr
-// entry is rewritten where it stands and a new one goes last: Codex keeps its trust in a hook by position, so moving an
-// entry would switch off the user's own hooks.
 export function installAgent(path, bin, agent, { dryRun = false } = {}) {
   const doc = readHooks(path), { key, matcher, stop } = AGENT_HOOKS[agent];
   const hooks = (doc.json[key] ??= {}), list = isObject(hooks) ? (hooks.PreToolUse ??= []) : null;
@@ -553,7 +470,6 @@ export function installAgent(path, bin, agent, { dryRun = false } = {}) {
   return writeHooks(path, doc, dryRun);
 }
 
-// Pi has no hooks file: an extension, checked against pi 1.10.0, runs the same three hooks. Its first line is the owner mark.
 const PI_MARK = "// loomr-guard: managed by Loomr.";
 export const piExtension = (bin) => PI_MARK + String.raw` "loomr guard install" overwrites this file, "loomr guard uninstall" removes it.
 import { spawn } from "node:child_process";
@@ -616,7 +532,6 @@ export default function (pi: ExtensionAPI) {
   });
 }
 `;
-// The extension's text; null when there is none. A file without the mark is the user's own.
 const readPi = (path) => { try { return readFileSync(path, "utf8"); } catch (err) { if (err.code !== "ENOENT") throw err; return null; } };
 export function installPi(path, bin, { dryRun = false } = {}) {
   const text = readPi(path);
@@ -629,7 +544,6 @@ export function uninstallPi(path, { dryRun = false } = {}) {
   return true;
 }
 
-// Where each CLI on this machine reads its user hooks (Pi: its extension); a CLI that has never run here has no entry.
 export function agentHookFiles(home, env = {}) {
   const codex = env.CODEX_HOME || home + "/.codex", gemini = home + "/.gemini";
   const pi = (env.PI_CODING_AGENT_DIR || "~/.pi/agent").replace(/^~(?=\/|$)/, () => home);

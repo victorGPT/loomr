@@ -1,6 +1,3 @@
-// The node tests serve gpui-kit and gpui-base from one fake (stub/ui.mjs), so a name imported from the
-// wrong module passes here and fails in the app ("Could not find export 'Input' in module 'gpui-kit'").
-// Each name the mod imports must be one that module exports in Herdr 0.1.13 (gpui-kit.d.ts).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";

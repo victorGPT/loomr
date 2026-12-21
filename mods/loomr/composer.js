@@ -1,8 +1,3 @@
-// Under the chat: the status tag row (model, effort, context; no row while there is none) and the
-// box to reply in. Enter always sends at once through the sidecar's `send`, also while the agent works (the agent
-// keeps its own queue); "+" or a drop attaches files. Each sent message shows at once as a receipt bubble at the
-// bottom of its agent's chat (Sending…, Sent, Waiting for agent…, or a warning with what to do about it) until its real
-// row comes in the feed.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState } from "gpui-base";
 import { agents, panes, exec, hc, window } from "herdr";
@@ -15,35 +10,25 @@ import { withFiles, AGENT_CHANGED, fuzzyCommands, mergeSkills, RECEIPT_STATE, re
 import { BUBBLE_PAD_X, BUBBLE_PAD_Y, BUBBLE_GAP, IMAGES_FS, bubbleWidth } from "./metrics.js";
 
 export const STATUS_MS = 5000;
-// The send results after which the text is out of the composer (it went, may still arrive, or sits in the agent's box).
 export const WENT_OUT = ["sent", "unconfirmed", "unsubmitted"];
 export const UNSUBMITTED = "The text is in the agent's box but did not go. Press Enter in the terminal.";
 export const NOT_SENT = "The message was not sent.";
-// The agent's own box holds text (a draft typed in the terminal): the helper sends nothing over it.
 export const BOX_HAS_TEXT = "Not sent: the agent's box in the terminal already has text in it. Clear and resend erases that text, then sends this message.";
 export const BOX_KEPT = "Not sent: the text in the agent's box could not be cleared from here. Open the terminal, clear it there, then resend.";
 export const BOX_ASKS = "Not sent: the agent is waiting for an answer in the terminal. Open it and answer there, then resend.";
-// Retry while it still asks: nothing goes out (it would be refused again), and the line says so.
 export const STILL_ASKS = "Still not sent: the agent is still waiting for an answer in the terminal. Answer it there first, then retry.";
 const ASKED = { result: "failed", code: AGENT_ASKS, note: BOX_ASKS };
-// Emptying that box: Ctrl+K takes what is after the cursor and Ctrl+U what is before it, a line (or its break) a press; on
-// an empty box both do nothing, and neither stops the agent (Esc and Ctrl+C would). Checked in Claude Code, Codex and agy.
-// A draft longer than one round goes over several; the helper's own check before each send says when the box is empty.
 const CLEAR_KEYS = [...Array(24).fill("ctrl+k"), ...Array(24).fill("ctrl+u")], CLEAR_ROUNDS = 4;
 async function clearBox(address) {
   try { return (await hc(["keys", bare(address), ...CLEAR_KEYS]))?.code === 0; } catch { return false; }
 }
 const asksNow = (address) => (agents() ?? []).find((x) => x.address === address)?.status === "blocked";
-// The newest receipts that show in a chat; older ones still waiting are counted above them.
 export const RECEIPT_ROWS = 3;
 
-// The pane of a terminal address: its folder and branch.
 export function paneOf(address) {
   return panes().find((p) => p.terminal === address) ?? null;
 }
 
-// The tags to show: the sidecar's live model, effort and context, in its order. Where the agent runs and who it is are said
-// elsewhere (the sidebar, the branch by the send button). A text shown twice is shown once.
 const LIVE_TAGS = ["model", "effort", "context"];
 export function tagsFor(agent, status) {
   const seen = new Set();
@@ -51,11 +36,8 @@ export function tagsFor(agent, status) {
     .map((t) => ({ kind: t.kind, text: t.text, warn: Boolean(t.warn) }));
 }
 
-// The "+" button opens the macOS file dialog through osascript (a mod has no file picker of its own), so it
-// shows on macOS only. Elsewhere, drop files on the chat or paste an image.
 export const canPick = () => (window()?.platform ?? "macos") === "macos";
 
-// The macOS file dialog, through osascript. exec stops after 30 s.
 export async function chooseFiles() {
   const script = ['set l to choose file with prompt "Attach files" with multiple selections allowed',
     'set o to ""', "repeat with f in l", "set o to o & POSIX path of f & linefeed", "end repeat", "return o"];
@@ -70,9 +52,6 @@ export async function chooseFiles() {
 
 const base = (p) => p.split("/").pop();
 
-// ⌘V in the box (Ctrl+V on Linux). The box's own paste runs before any key handler and types the clipboard's
-// text, so a file copied in Finder came in as its name. The mod binds the chord under its own key context
-// instead (the keymap is the app's; the context keeps it to this box) and asks the sidecar first.
 export const PASTE_ACTION = "flockbook_paste";
 export const PASTE_CONTEXT = "FlockbookComposer";
 let pasteBound = false;
@@ -81,21 +60,13 @@ function bindPaste(cx) {
   try {
     cx.bind_keys([{ keystroke: "secondary-v", action: PASTE_ACTION, context: `${PASTE_CONTEXT} > Input` }]);
     pasteBound = true;
-  } catch { /* the box's own paste stays, and paste_other still attaches an image */ }
+  } catch { }
 }
 
-// "/" commands (docs/protocol.md, commands; the helper lists them for Claude Code, Codex, pi and agy, and none for
-// other agents): while the cursor is right after a "/" and a part of a name, wherever in the text that word starts, a
-// list of the agent's commands shows above the box; after "/model " (a built-in with values) its values. All the
-// matches are in the list; SLASH_ROWS show at a time, and the window follows the pick (↑ ↓ stop at the ends, no
-// wrap) or the wheel. Tab or Enter completes, Esc closes.
-// The box takes ↑ ↓ and Tab itself (as ⌘V), so they are bound under a key context the box's wrapper has only while
-// the list shows: without the list they move the cursor as before. Only full names go out: Claude Code's own "/"
-// menu takes the Enter of a part of a name and runs its first match.
 export const SLASH_CONTEXT = "FlockbookSlash";
 export const SLASH = { up: "flockbook_slash_up", down: "flockbook_slash_down", complete: "flockbook_slash_complete", close: "flockbook_slash_close" };
 export const SLASH_ROWS = 8;
-const CMDS_MS = 30000;   // the list is asked again after this long
+const CMDS_MS = 30000;
 let slashBound = false;
 function bindSlash(cx) {
   if (slashBound || typeof cx?.bind_keys !== "function") return;
@@ -103,12 +74,9 @@ function bindSlash(cx) {
     cx.bind_keys([["up", SLASH.up], ["down", SLASH.down], ["tab", SLASH.complete], ["escape", SLASH.close]]
       .map(([keystroke, action]) => ({ keystroke, action, context: `${SLASH_CONTEXT} > Input` })));
     slashBound = true;
-  } catch { /* no keys for the list: a click on a row and Enter still complete */ }
+  } catch { }
 }
 
-// The "/<part>" right before the cursor, at the start of the text or after whitespace: { start, end, query }, `end` the
-// cursor; else null. What follows the cursor is the user's own text, also with no space between ("/i|fix this").
-// Without a `cursor`: the "/" word the text starts with.
 export function slashToken(text, cursor) {
   const v = String(text ?? ""), end = cursor ?? /^\s*\/\S*/.exec(v)?.[0].length ?? -1;
   if (end < 0 || end > v.length) return null;
@@ -117,35 +85,26 @@ export function slashToken(text, cursor) {
 }
 export const slashQuery = (text, cursor) => slashToken(text, cursor)?.query ?? null;
 
-// The commands matching `query` (prefix first, then case-insensitive substring), in list order.
 export function matchCommands(list, query) {
   return fuzzyCommands(list, query);
 }
 
-// A command's values as list items: { name: value, description: label }. A value is a string, or
-// { value, label } (the helper's /model lists).
 export function argItems(args) {
   return (Array.isArray(args) ? args : []).map((x) => (x && typeof x === "object"
     ? { name: String(x.value ?? ""), description: x.label ? String(x.label) : "" }
     : { name: String(x) })).filter((x) => x.name);
 }
 
-// The values that have `query` in their value or label (any case), in the list's order: a model can be found by a
-// part of its name ("sonnet", "flash").
 export function matchArgs(items, query) {
   const q = String(query ?? "").toLowerCase();
   return items.filter((x) => x.name.toLowerCase().includes(q) || (x.description ?? "").toLowerCase().includes(q));
 }
 
-// "/<name> <part>" (one space, no other) as the whole text: the command and the part of a value typed after it; else null.
 export function argQuery(text) {
   const m = /^\s*\/([^\s]+) ([^\s]*)$/.exec(String(text ?? ""));
   return m ? { name: m[1], query: m[2] } : null;
 }
 
-// A screen command sent bare ("/model", spaces trimmed) opens a screen in the terminal the chat cannot show: why it is
-// not sent, or null. `list`: the agent's commands (a listed screen takes a value); `screens`: the names the helper
-// left out (they take none). The helper's `send` checks the same and builds the same text (commands.rs).
 export function screenNote(list, screens, text) {
   const m = /^\/(\S+)$/.exec(String(text ?? "").trim());
   if (!m) return null;
@@ -157,17 +116,15 @@ export function screenNote(list, screens, text) {
   return `/${name} opens a menu in the terminal. Add a value, like /${name} ${example}.`;
 }
 
-// The first shown row so that `pick` is shown, from the window's last top. Keeps the window still while it can.
 export function windowTop(top, pick, n, rows = SLASH_ROWS) {
   let t = Math.max(0, Math.min(top, Math.max(0, n - rows)));
   if (pick < t) t = pick;
   else if (pick >= t + rows) t = pick - rows + 1;
   return t;
 }
-const ROW_PX = 30;   // a list row; the wheel moves the window a row per ROW_PX
+const ROW_PX = 30;
 
 
-// What `paste-image` found to attach: copied files, else the saved image. Empty: paste the text.
 export function pastedFiles(lines) {
   const files = lines.find((l) => l.type === "files")?.paths;
   if (Array.isArray(files) && files.some(Boolean)) return files.filter((p) => typeof p === "string" && p);
@@ -175,9 +132,6 @@ export function pastedFiles(lines) {
   return image ? [image] : [];
 }
 
-// Enter in the box puts a new line at the cursor (over a selection) before it reports the submit, so in the
-// middle of the text that line went out. `before` is the text just before the key: when `now` is `before` with
-// one span turned into "\n", the text to send is `before`. Anything else is sent as it is.
 export function withoutEnter(now, before) {
   if (typeof before !== "string" || now === before) return now;
   let i = 0;
@@ -188,28 +142,20 @@ export function withoutEnter(now, before) {
 }
 
 export class Composer {
-  // One input box, made here: herdr-app does not let a view make input state while it draws.
-  // Each agent's unsent text and files are kept in `drafts` and swapped in when the agent changes.
   constructor(_cx) {
     this.input = TextareaState.new({ placeholder: "Reply to the agent", rows: 1 });
     this.input.set_auto_grow?.(1, 8);
     bindPaste(_cx);
     bindSlash(_cx);
-    // A paste that found no text, when the binding above is missing: the clipboard's image, if any.
     this.input.on("paste_other", (_e, cx) => cx.spawn((cx) => this.paste(cx, undefined)));
-    // Enter sends, whatever the agent is doing. On Shift+Enter the box puts the new line in itself (at the cursor,
-    // over a selection); the submit with shift only reports it, so do nothing here. Adding "\n" here gives two new lines.
     this.input.on("submit", (e, cx) => {
       if (e?.shift) return;
       cx.spawn((cx) => this.submit(cx));
     });
     this.empty = true;
-    // The last two texts the box reported, so a submit knows the text before Enter's new line (the box
-    // reports that line's change before or after the submit).
     this.typed = ["", ""];
     this.input.on("change", (_e, cx) => {
       const v = this.input.value();
-      // Enter's own new line, reported before its submit: the list keeps its pick, or stays closed, for that submit.
       const entered = withoutEnter(v, this.typed[1]) !== v;
       if (v !== this.typed[1]) this.typed = [this.typed[1], v];
       const e = !v.trim(); if (e !== this.empty) { this.empty = e; cx.notify(); }
@@ -220,36 +166,31 @@ export class Composer {
       if (slashToken(v, this.cursor()) || argQuery(v) !== null) cx.spawn((cx) => this.loadCommands(cx));
       cx.notify();
     });
-    this.cmds = new Map();      // address → { at, list } of a Claude Code agent's "/" commands
+    this.cmds = new Map();
     this.cmdsBusy = false;
-    this.agent = null;          // the agent the box is for (its kind decides the list)
-    this.pick = 0;              // the chosen match of the list
-    this.top = 0;               // the first shown match
-    this.wheel = 0;             // wheel pixels not yet a whole row
-    this.slashClosed = null;    // the text Esc closed the list at
-    this.drafts = new Map();   // address → { text, files } of agents not shown
-    this.quotes = new Map();   // address → { anchor, ts, selected }: the chat message the next send replies to
+    this.agent = null;
+    this.pick = 0;
+    this.top = 0;
+    this.wheel = 0;
+    this.slashClosed = null;
+    this.drafts = new Map();
+    this.quotes = new Map();
     this.address = null;
-    // address → { agent, path } the chat showed last (set by the chat); send is bound to it.
     this.seen = null;
-    // (address, cx): the send found a new conversation of the same agent; the chat reads its feed again (set by the chat).
     this.onNewConversation = null;
-    this.onSend = null;          // (address, cx): a message goes out (the chat leaves a jump window)
-    // address → the feed rows the chat has for it (set by the chat): a receipt notes the user rows there were.
+    this.onSend = null;
     this.rowsOf = null;
     this.files = [];
-    this.note = null;          // { text, bad } under the box (a screen command, a paste, the file dialog)
-    this.status = new Map();   // address → status line
+    this.note = null;
+    this.status = new Map();
     this.statusAt = 0;
     this.statusBusy = false;
-    this.receipts = new Map();  // address → [receipt] (pure.js) sent from here, not in the feed yet
+    this.receipts = new Map();
     this.receiptSeq = 0;
-    this.lanes = new Map();     // address → the last send's promise: one agent's sends go out one after another
+    this.lanes = new Map();
     watchComposerQuote(this, _cx);
   }
 
-  // Quote (chat.js rowMenu): the next message to `address` starts with a short pointer to that chat message.
-  // One per agent, so another agent's chat never gets it. The box takes the keys when it is the shown agent's.
   setQuote(address, q, cx) {
     if (!address || !q?.anchor) return;
     this.quotes.set(address, { anchor: String(q.anchor), ts: q.ts ?? null, selected: Boolean(q.selected) });
@@ -263,10 +204,8 @@ export class Composer {
     if (this.quotes.delete(address)) cx?.notify?.();
   }
 
-  // Sets the box's text from here (no change report counts on it).
   setText(v) { this.input.set_value(v); this.typed = [v, v]; }
 
-  // Shows `agent`'s draft in the box. Safe while drawing: it only sets values.
   box(agent) {
     this.agent = agent ?? null;
     const a = agent?.address ?? null;
@@ -280,8 +219,6 @@ export class Composer {
     return a ? this : null;
   }
 
-  // Asks the helper for the shown agent's commands (at most every CMDS_MS), if it has `commands`. An agent it lists
-  // none for gets an empty list: no list shows.
   async loadCommands(cx) {
     const a = this.address;
     if (!a || !this.agent || this.cmdsBusy) return;
@@ -299,16 +236,12 @@ export class Composer {
     } finally { this.cmdsBusy = false; }
   }
 
-  // Where the cursor is in the box's text; -1 with text selected. A Herdr that does not say: the end.
   cursor() {
     let r = null;
-    try { r = this.input.selected_range?.(); } catch { /* the end */ }
+    try { r = this.input.selected_range?.(); } catch { }
     return !r ? this.input.value().length : r.start === r.end ? r.end : -1;
   }
 
-  // The list to show now: { kind, query, items, pick, top, cmd, text, start, end } or null. `kind` "cmd": commands for
-  // "/<part>" at the cursor; "arg": the values of `cmd` for "/<cmd> <part>" (items are { name: value, description: label }).
-  // `start` to `end` of `text` is what completing replaces.
   slash() {
     const v = this.input.value();
     return v === this.slashClosed ? null : this.slashFor(v, this.cursor());
@@ -319,7 +252,6 @@ export class Composer {
     const list = this.cmds.get(this.address)?.list ?? [], token = slashToken(v, cursor);
     let kind = "cmd", { query = null, start = 0, end = v.length } = token ?? {}, items, cmd = null;
     if (token) {
-      // The cursor inside a whole name ("/comp|act"): that name, not its first part.
       const whole = query + /^\S*/.exec(v.slice(end))[0];
       if (whole !== query && list.some((c) => c.name === whole)) { query = whole; end = start + 1 + whole.length; }
       items = matchCommands(list, query);
@@ -335,23 +267,21 @@ export class Composer {
     return { kind, query, items, pick, top: windowTop(this.top, pick, items.length), cmd, text: v, start, end };
   }
 
-  // Replaces what was typed and nothing else. A command: "/<name>" and a space (which closes the list or opens its
-  // values), the one already there when there is one; before a line break none is needed. A value: itself.
   complete(s, item, cx) {
     const rest = s.text.slice(s.end), name = s.kind === "arg" ? item.name : `/${item.name}`;
     const head = s.text.slice(0, s.start) + name + (s.kind === "arg" || /^\s/.test(rest) ? "" : " ");
     const text = head + rest, at = head.length + (s.kind === "cmd" && /^[^\S\r\n]/.test(rest) ? 1 : 0);
     this.setText(text);
     this.input.focus?.();
-    try { this.input.set_selected_range?.({ start: at, end: at }); } catch { /* the cursor stays */ }
+    try { this.input.set_selected_range?.({ start: at, end: at }); } catch { }
     this.empty = false; this.pick = 0; this.top = 0; this.wheel = 0;
-    this.slashClosed = s.kind === "cmd" && /^[\r\n]/.test(rest) ? text : null;   // the cursor is still at the name's end
+    this.slashClosed = s.kind === "cmd" && /^[\r\n]/.test(rest) ? text : null;
     cx?.notify?.();
   }
 
   slashKey(what, cx) {
     const s = this.slash();
-    if (!s) return cx.notify();   // the cursor left the word: the list goes
+    if (!s) return cx.notify();
     if (what === "up") this.pick = Math.max(0, s.pick - 1);
     else if (what === "down") this.pick = Math.min(s.items.length - 1, s.pick + 1);
     else if (what === "complete") return this.complete(s, s.items[s.pick], cx);
@@ -360,12 +290,10 @@ export class Composer {
     cx.notify();
   }
 
-  // Wheel or trackpad over the list: the window moves a row per ROW_PX (small steps add up), and the pick stays on
-  // a shown row.
   slashWheel(e, cx) {
     const s = this.slash();
     if (!s || s.items.length <= SLASH_ROWS) return;
-    this.wheel -= Number(e?.delta?.y) || 0;   // y > 0: up
+    this.wheel -= Number(e?.delta?.y) || 0;
     const rows = Math.trunc(this.wheel / ROW_PX);
     if (!rows) return;
     this.wheel -= rows * ROW_PX;
@@ -393,10 +321,6 @@ export class Composer {
     this.files = this.files.concat(add); this.note = null; cx.notify();
   }
 
-  // ⌘V: copied files (Finder) are attached like picked files; plain text is typed at the cursor, also with a
-  // picture beside it (spreadsheet cells); an image alone (a screenshot, a browser's Copy Image) is attached.
-  // The sidecar decides (paste-image). `text` is the clipboard's text when the key was pressed. A broken
-  // sidecar still lets text paste.
   async paste(cx, text) {
     const a = this.address;
     const r = await sidecar.pasteImage();
@@ -419,8 +343,6 @@ export class Composer {
 
   setReceipts(address, list) { list.length ? this.receipts.set(address, list) : this.receipts.delete(address); }
 
-  // The feed of `address` has `rows` now: the receipts whose real row came go (pure.js reconcileReceipts).
-  // Returns whether any went.
   reconcile(address, rows) {
     const had = this.receipts.get(address);
     if (!had?.length) return false;
@@ -430,7 +352,6 @@ export class Composer {
     return true;
   }
 
-  // A new receipt for a message going to `a` now: at the bottom of that agent's chat.
   addReceipt(a, text, files) {
     const r = { id: ++this.receiptSeq, text, files, sent: withFiles(text, files), at: Date.now(), seen: userRowIds(this.rowsOf?.(a)),
       state: "sending", note: null };
@@ -438,8 +359,6 @@ export class Composer {
     return r;
   }
 
-  // Sends receipt `r` to `a`, after the agent's sends before it (two sends at once would type into each other).
-  // `clear`: empty the agent's box first when it has text. Resolves when it has gone (or not).
   sendReceipt(a, r, cx, clear = false) {
     r.state = clear ? "clearing" : "sending"; r.note = null; r.code = null;
     cx?.notify?.();
@@ -452,11 +371,8 @@ export class Composer {
 
   async deliverReceipt(a, r, cx, clear = false) {
     const gone = () => !this.receiptsOf(a).includes(r);
-    if (gone()) return;   // dismissed, or its row came, while it waited its turn
-    // An agent that asks something takes no text until it is answered (hc refuses it): nothing goes out.
+    if (gone()) return;
     let out = asksNow(a) ? ASKED : await this.deliver(a, r.text, r.files, cx);
-    // Keys go out only right after the helper said "this agent's box has text" (so it is the same agent, at its box), and
-    // never while it asks something: there they would answer. Then the same send again, which checks the box itself.
     for (let i = 0; clear && out.code === BOX_FULL; i++) {
       if (asksNow(a)) { out = ASKED; break; }
       const cleared = i < CLEAR_ROUNDS && await clearBox(a);
@@ -468,14 +384,10 @@ export class Composer {
     r.state = result === "unconfirmed" ? "waiting" : result;
     r.code = code ?? null;
     r.note = result === "failed" || result === "unsubmitted" ? note : null;
-    // A "/" command runs in the terminal; it makes no chat message to wait for.
     if (result === "sent" && /^\//.test(r.text.trim()) && !r.files.length) this.dropReceipt(a, r.id);
     cx?.notify?.();
   }
 
-  // Retry: the same text and files again. When the agent's box is full a plain second send would fail the same way, so that
-  // one empties the box first ("Clear and resend"). While the agent still asks something nothing goes out: it would be
-  // refused again.
   retryReceipt(a, id, cx) {
     const r = this.receiptsOf(a).find((x) => x.id === id);
     if (!r || !receiptStuck(r)) return null;
@@ -489,21 +401,15 @@ export class Composer {
     cx?.notify?.();
   }
 
-  // One sidecar send: { result: "sent", "unconfirmed", "unsubmitted" or "failed", note: the reason to show,
-  // code: the helper's own word for a failure }.
   async deliver(a, text, files, cx) {
     this.onSend?.(a, cx);
     const r = await sidecar.send(a, withFiles(text, files), files, this.seen?.(a) ?? null);
     const done = r.lines.find((l) => l.type === "done");
     const moved = sidecar.agentChanged(done), fresh = sidecar.newConversation(done);
-    // "sent", "unconfirmed" (it may still arrive) and "unsubmitted" (it sits in the agent's box) mean the text went
-    // out: a second send would type it twice. Any other result did not send.
-    // The mod never presses Enter itself: the sidecar's send already checked the agent's box (docs/protocol.md, done).
     if (r.error || !done || !WENT_OUT.includes(done.result)) {
       if (fresh) this.onNewConversation?.(a, cx);
       const code = r.error?.code ?? done?.result ?? null;
       if (fresh || moved) return { result: "failed", code, note: fresh ? sidecar.NEW_CONVERSATION : AGENT_CHANGED };
-      // The helper refused because the agent asks something now ("herdr-core did not take the text"): say what to do.
       if (!r.error && asksNow(a)) return ASKED;
       return { result: "failed", code, note: code === BOX_FULL ? BOX_HAS_TEXT : (r.error?.message ?? done?.message) || NOT_SENT };
     }
@@ -511,36 +417,26 @@ export class Composer {
     return { result: done.result, note: null };
   }
 
-  // Enter: the text and files go now, whatever the agent is doing, and show at once as a receipt in its chat.
   async submit(cx) {
     const a = this.address, b = this;
     if (!a) return;
     const now = b.input.value(), raw = withoutEnter(now, now === this.typed[1] ? this.typed[0] : this.typed[1]);
     const text = raw.replace(/\s+$/, "");
     if (!text.trim() && !b.files.length) { b.setText(""); return; }
-    // A screen command alone ("/model", "/status"): not sent; the text stays for a value to be added.
     const had = this.cmds.get(a);
     const blocked = b.files.length ? null : screenNote(had?.list, had?.screens, text);
     if (blocked) { b.setText(text); this.note = { text: blocked, bad: true }; cx.notify(); return; }
-    // The list shows and the name is not whole yet: Enter completes it (a part of a name would run another command).
-    // The cursor before Enter's new line; a lone "/<part>" counts wherever the cursor is.
     const at = this.cursor() - (raw === now ? 0 : 1), alone = /^\s*\/\S*$/.test(text);
     const closed = this.slashClosed !== null && (raw === this.slashClosed || text === this.slashClosed);
     const s = closed ? null : this.slashFor(text, at) ?? (alone ? this.slashFor(text, text.length) : null);
     if (s && !s.items.some((c) => c.name === s.query)) return this.complete(s, s.items[s.pick], cx);
     const files = b.files;
-    // A quote goes first, as a pointer; a "/" command goes bare and the quote waits for the next message.
     const q = /^\//.test(text.trim()) ? null : this.quoteOf(a);
     if (q) this.quotes.delete(a);
     b.setText(""); b.files = []; this.empty = true; this.note = null;
     return this.sendReceipt(a, this.addReceipt(a, q ? formatChatQuote(q, text) : text, files), cx);
   }
 
-  // The receipts of `address` as bubbles at the bottom of its chat, right like the user's own rows: the text (and
-  // its files), and under it how the send went in one muted line. Stuck ones say why, with Retry and ×; one the agent's
-  // full box stopped has no Retry (it could only fail again) but Clear and resend, and the way to the terminal; one an
-  // agent's question stopped has Retry (for after the answer) and the way to the terminal, where it is answered.
-  // `w`: the chat's reading column. Null when there are none.
   receiptsView(address, t, w) {
     const all = this.receiptsOf(address);
     if (!all.length) return null;
@@ -589,7 +485,6 @@ export class Composer {
       .child(div().flex_none().text_size(13).font_semibold().text_color(t.foreground).child(s.kind === "arg" ? c.name : `/${c.name}`))
       .when(Boolean(c.hint), (el) => el.child(div().flex_none().text_size(12).text_color(t.dim).child(c.hint)))
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(c.description || ""))
-      // Sent bare, it opens a screen in the terminal (a picker, settings): it goes out only with a value.
       .when(Boolean(c.screen), (el) => el.child(div().flex_none().text_size(11).text_color(t.dim).child("needs a value")));
     const more = s && s.items.length > SLASH_ROWS
       ? div().id("slash-more").w_full().px(10).pt(2).text_size(11).text_color(t.dim)

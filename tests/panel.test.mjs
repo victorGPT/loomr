@@ -22,7 +22,6 @@ import { byId, textOf } from "./loomr/stub/ui.mjs";
 import { fakeCx } from "./loomr/fake-cx.mjs";
 import { run } from "../cli/main.js";
 
-// A fold snapshot: status VERIFIED always comes with verified true, so the helper sets it unless a test says otherwise.
 const snap = (thread, status, extra = {}) => ({ thread, status, repo: "r", title: thread + " title", updated: "2026-12-07T00:00:00Z", events: 1, terminal: null, needs: [], needs_open: [], verified: String(status).startsWith("VERIFIED"), ...extra });
 const ev = (id, role, kind, extra = {}) => ({ id, ts: "2026-12-07T00:00:00Z", role, kind, terminal: null, body: id + " body", evidence: null, assignee: null, ...extra });
 
@@ -125,11 +124,9 @@ test("loadFeed is one view call a refresh, and keeps a thread's cached entry whi
   await assert.rejects(loadFeed(async () => ({ code: 2, stdout: "", stderr: "feed: boom\n" })), /feed: boom/);
 });
 
-// The cold refresh that cost 1 + N feed processes (ls, then a show per streamed or expanded thread) is one view now.
 test("against the real feed CLI, loadFeed reads 20 pending threads and the expanded ones in one feed process, as ls plus a show each did", async () => {
   const dir = await mkdtemp(join(tmpdir(), "spec01-view-"));
   const env = { FEED_FILE: join(dir, "feed.jsonl"), FEED_LIVE: "", FEED_AUTHOR: "test", FEED_TERMINAL: "", LOOM_NO_NOTIFY: "1" };
-  // One second a command, so no two posts tie and T0, T2 rank past the stream.
   let clock = Date.now() - 3600e3;
   const feed = async (args) => {
     try { const r = await run(args, { env, stdin: () => "", now: (clock += 1000) }); return { code: r.code, stdout: r.out, stderr: "" }; }
@@ -144,7 +141,6 @@ test("against the real feed CLI, loadFeed reads 20 pending threads and the expan
     const expanded = ["T0", "T2", "T1", "NOPE"];
     const got = await loadFeed(counted, new Map(), expanded);
     assert.equal(calls, 1);
-    // What the N+1 load read: ls, then one show for each streamed thread and each expanded one the stream left out.
     const ls = JSON.parse((await feed(["ls", "--json"])).stdout), want = streamOf(ls), seen = new Set(want.map((t) => t.thread));
     for (const t of ls) if (!t.retired && expanded.includes(t.thread) && !seen.has(t.thread)) want.push(t);
     const shows = [];
@@ -296,7 +292,6 @@ test("smart scope: a space opens on its project whatever state its threads are i
   assert.equal(defaultScope(undefined, threads), null);
   assert.equal(defaultScope({ name: "roubao" }, []), null, "nothing loaded → 全部");
   assert.equal(defaultScope({ name: "nawaban" }, [snap("X", "OPEN", { repo: "nawaban-rex" })]), "nawaban-rex");
-  // The chip row: All with every blocked thread, then each project by name with its own; a picked one that left the feed stays listed.
   assert.deepEqual(scopeChips(threads), [
     { repo: null, label: "All", blocked: 2 }, { repo: "loomr", label: "loomr", blocked: 1 }, { repo: "nawaban", label: "nawaban", blocked: 0 }, { repo: "roubao", label: "roubao", blocked: 1 }]);
   assert.deepEqual(scopeChips(threads, "nawaban").map((c) => c.label), ["All", "loomr", "nawaban", "roubao"], "listed once, in its place");
@@ -338,7 +333,6 @@ test("on Flockbook's themes the clean skin takes the theme's own colors; our own
   assert.equal(L.accentForeground, "#ffffff", "no accent_foreground → paper on ink");
   const D = inkOf(flock, "linear-light", dark);
   assert.deepEqual([D.surface, D.foreground, D.hair, D.accentForeground, D.radius], ["#202020", "#ededed", "#363636", "#202020", 6]);
-  // Our layouts: exactly the fixed skins, whatever theme() says.
   assert.equal(inkOf({ theme: { light: "linear-light", dark: "linear-dark" } }, "linear-light", light), SKINS["linear-light"]);
   assert.equal(inkOf({ theme: "spec01" }, "spec01", dark), SKINS.spec01);
   assert.equal(inkOf({ theme: "glass" }, undefined, light), SKINS.glass);
@@ -385,29 +379,23 @@ test("the Lead is called Lead: bylines, names and tags, with no ORCH left in the
 test("minimal clean panel regressions: no half-line body clip, no avatar/quote box, self-sizing choices, open+copy artifacts", () => {
   const src = readFileSync(new URL("../mods/spec01-panel/main.js", import.meta.url), "utf8");
   const block = (name) => src.match(new RegExp(`^  ${name}\\s*\\([^)]*\\)\\s*\\{([\\s\\S]*?)^  \\}`, "m"))?.[1] ?? "";
-  // Stream body never clips mid-line with max_h + overflow_hidden.
   assert.doesNotMatch(src, /\.max_h\([^)]*\)\.overflow_hidden\(\)/);
-  // Clean stream removes avatar circles and nested quote cards, renders one card per task.
   const cleanTaskCard = block("cleanTaskCard");
   assert.ok(cleanTaskCard.length > 0, "cleanTaskCard method exists");
   assert.ok(!cleanTaskCard.includes("this.avatar("), "cleanTaskCard has no avatar");
   assert.ok(!cleanTaskCard.includes("this.quote("), "cleanTaskCard has no nested quote box");
-  // Clean tabs have no parentheses or heavy dot indicators.
   const cleanTab = block("cleanTab");
   assert.ok(cleanTab.length > 0, "cleanTab method exists");
   assert.ok(!cleanTab.includes("rounded_full()"), "cleanTab has no alert dot");
   assert.doesNotMatch(src, /cleanTab\("pending",\s*`待决 \(/);
-  // Blocked choices are self-sizing (no fixed h(30) + truncate).
   const choices = block("choices");
   assert.ok(choices.includes("min_h(") && choices.includes("whitespace_normal()"));
   assert.ok(!choices.includes(".h(clean ? 30") && !choices.includes(".truncate()"));
-  // The OKR view is gone: no body, no card, no command.
   assert.doesNotMatch(src, /okr/i);
 });
 
 test("Flockbook-native calmText, summaryOf and fullPostText: quiet summaries with zero path noise and clean boundaries", () => {
   assert.equal(SUMMARY_CHARS, 130);
-  // Deep local paths collapse to basename; URLs, short 2-segment refs, ratios, dates and CJK slashes stay untouched.
   const sample = "设计稿 ?skin=plum：播放页二改（#2771 已合）、标签统一成一种小标签 kit.tag（16 处，#2778 合并中）、全 App 墨紫夜底 + 玫红 #ff3d8e 主色 + 错误色改 #FF7A45（对比度全过 4.5:1）。截图：/private/tmp/claude-501/s/040143925104/scratchpad/shots/{tags-combo,tag-pages,skin-6pages}.png。定了以后 apps/web 跟进，跟上后设计稿默认切新外观。";
   assert.ok(!calmText(sample).includes("/private/tmp/claude-501"));
   assert.ok(calmText(sample).includes("{tags-combo,tag-pages,skin-6pages}.png"));
@@ -419,24 +407,20 @@ test("Flockbook-native calmText, summaryOf and fullPostText: quiet summaries wit
   assert.equal(calmText("file:///Users/victor/a/b/c.png"), "file:///Users/victor/a/b/c.png");
   assert.equal(calmText(null), "");
 
-  // Long body breaks cleanly at sentence punctuation within budget without mid-word cut or dangling ellipsis after period.
   const sum = summaryOf(sample);
   assert.equal(sum.clipped, true);
   assert.ok([...sum.text].length <= SUMMARY_CHARS, `summary length ${[...sum.text].length}`);
   assert.ok(sum.text.endsWith("（对比度全过 4.5:1）。"), sum.text);
   assert.equal(sum.full, plain(sample));
 
-  // Short clean text is not marked clipped (no unnecessary 展开 toggle).
   const short = summaryOf("请确认今天是否上线 roubao.ai 官网。");
   assert.deepEqual(short, { text: "请确认今天是否上线 roubao.ai 官网。", full: "请确认今天是否上线 roubao.ai 官网。", clipped: false });
 
-  // Short text whose deep path was simplified marks clipped so the user can expand the original path on demand.
   const withPath = summaryOf("看 /private/tmp/claude-501/s/out/shot.png");
   assert.equal(withPath.text, "看 shot.png");
   assert.equal(withPath.full, "看 /private/tmp/claude-501/s/out/shot.png");
   assert.equal(withPath.clipped, true);
 
-  // Full post text preserves content beyond POST_CHARS (240) when expanded.
   const longBody = "这是一段很长的进展说明。".repeat(30);
   const full = fullPostText(ev("e", "worker", "progress", { body: longBody }));
   assert.equal(full.length, longBody.length);
@@ -446,7 +430,6 @@ test("Flockbook-native calmText, summaryOf and fullPostText: quiet summaries wit
 test("Flockbook-native geometry regressions: 56px borderless bar, capsule tabs, borderless rounded choices/inputs, INK.chrome symmetry", () => {
   const src = readFileSync(new URL("../mods/spec01-panel/main.js", import.meta.url), "utf8");
   const block = (name) => src.match(new RegExp(`^  ${name}\\s*\\([^)]*\\)\\s*\\{([\\s\\S]*?)^  \\}`, "m"))?.[1] ?? "";
-  // 1. 56px top bar aligned with side.js, zero bottom hairline on clean head, capsule tabs without 2px underline.
   assert.match(src, /const BAR_H = 56;/);
   const render = block("render");
   const cleanHead = render.match(/const head = clean\s*\?([\s\S]*?):\s*h_flex/)?.[1] ?? "";
@@ -455,7 +438,6 @@ test("Flockbook-native geometry regressions: 56px borderless bar, capsule tabs, 
   const cleanTab = block("cleanTab");
   assert.ok(cleanTab.includes(".rounded(14)") && cleanTab.includes(".bg(INK.well)") && cleanTab.includes(".bg(INK.hover)"));
   assert.ok(!cleanTab.includes(".border_b("), "cleanTab has no 2px bottom underline");
-  // 2. Warm Flockbook geometry: rounded(12) borderless choices, rounded(14) reply box; the one-line search box is a full pill.
   const choices = block("choices");
   const cleanChoices = choices.slice(choices.indexOf("const fill = softFill()"));
   assert.ok(cleanChoices.includes(".rounded(12)") && cleanChoices.includes("INK.well") && cleanChoices.includes("INK.hover"));
@@ -465,12 +447,10 @@ test("Flockbook-native geometry regressions: 56px borderless bar, capsule tabs, 
   const body = block("body");
   assert.ok(body.includes(".h(34).pl(14).pr(7).gap(8).items_center().rounded(17).bg(softFill())"), "clean search box is a 34px pill on softFill");
   assert.ok(body.includes('.id("search-clear").size(20).rounded(10)'), "its round × keeps 7px to the cap on every side");
-  // 3. Calm summary + in-place expand/collapse on pending & stream.
   const bodyText = block("cleanBodyText");
   assert.ok(bodyText.includes("summaryOf(") && bodyText.includes('"Show more"') && bodyText.includes('"Show less"'));
   assert.ok(block("pendingCard").includes("this.cleanBodyText("));
   assert.ok(block("cleanTaskCard").includes("this.cleanBodyText("));
-  // 4. Right panel background uses INK.chrome for left-right symmetry in light (#ffffff) and dark (#1c1c1c).
   assert.ok(render.includes(".bg(INK.chrome)"), "root uses INK.chrome");
   assert.ok(body.includes(".bg(INK.chrome)"), "pending/stream body uses INK.chrome");
   assert.ok(block("scopeDrawer").includes(".bg(INK.chrome)"), "scopeDrawer uses INK.chrome");
@@ -515,7 +495,6 @@ test("a decision is two steps on every skin: nothing picked at first, a pick sen
       assert.deepEqual(state(), [false, false, false], "Confirm clears the pick");
       await cx.settle();
       assert.deepEqual(sent, ["A"]);
-      // The same labels asked again are another question; a thread that left the Inbox keeps no pick.
       panel.threads = [t];
       click("opt-T-1");
       t.blocked_at = "2";
@@ -620,8 +599,6 @@ export default class Harness extends View {
   }
 }
 `);
-    // One skin and one view (0 pending, 1 stream, 2 stream search) a run: herdr-app gives a render a wall-clock budget,
-    // and several full body() trees in one frame miss it when bun test runs 100+ files in parallel.
     for (let skin = 0; skin < 5; skin++) {
       for (let view = 0; view < 3; view++) {
         writeFileSync(join(harnessDir, "skin.js"), "export const skin = " + skin + ";\nexport const view = " + view + ";\n");
@@ -672,17 +649,14 @@ test("动态 one-task-one-card: active threads newest-first, no retired, latest 
   const fromObj = streamCards([noisy, fresh, done, retired], objEvents);
   assert.deepEqual(fromMap.map((c) => c.thread.thread), ["T-FRESH", "T-NOISY", "T-DONE"]);
   assert.deepEqual(fromObj.map((c) => c.thread.thread), ["T-FRESH", "T-NOISY", "T-DONE"]);
-  // 126-event thread occupies strictly 1 card and never floods fresher tasks; latest non-noise skips system & empty events.
   assert.equal(fromMap[1].event.id, "n-ev");
   assert.equal(fromMap[1].count, 126);
   assert.equal(fromMap[1].matchedHistory, false);
-  // Intent with empty body does not repeat title and stays non-noise.
   assert.equal(fromMap[2].event.id, "d0");
   assert.equal(eventBodyText(fromMap[2].event), "");
   assert.equal(isNoiseEvent(noisyEvents.at(-1)), true);
   assert.equal(isNoiseEvent(noisyEvents.at(-2)), true);
   assert.equal(latestEventOf(noisyEvents).id, "n-ev");
-  // Status light labels & evidence URL extraction.
   assert.deepEqual(["LIVE:t1", "BLOCKED:needs_input", "VERIFIED:abc", "STALE", "OPEN"].map((s) => taskStatus(snap("x", s)).label), ["Unverified", "Blocked", "Verified", "Unverified", "Unverified"]);
   assert.equal(taskStatus(snap("x", "LIVE:t1", { terminal_status: "working" })).label, "Live");
   assert.equal(evidenceUrl({ url: "https://a.example/1", summary: "see https://b.example" }), "https://a.example/1");
@@ -708,27 +682,21 @@ test("动态 search across full history surfaces the matching historical event o
     ],
   };
 
-  // Hit inside an older historical progress event → card switches to e2 and flags matchedHistory.
   const hitOld = streamCards([t1, t2], events, "Safari 黑屏");
   assert.deepEqual(hitOld.map((c) => [c.thread.thread, c.event.id, c.matchedHistory]), [["T1", "e2", true]]);
 
-  // Multi-word query combining thread title + older historical event → surfaces e2.
   const hitCombo = streamCards([t1, t2], events, "明星 Safari");
   assert.deepEqual(hitCombo.map((c) => [c.thread.thread, c.event.id, c.matchedHistory]), [["T1", "e2", true]]);
 
-  // Hit inside older evidence summary/url → surfaces e3.
   const hitEv = streamCards([t1, t2], events, "preview/v2");
   assert.deepEqual(hitEv.map((c) => [c.thread.thread, c.event.id, c.matchedHistory]), [["T1", "e3", true]]);
 
-  // Query matching thread title alone → keeps latest progress (e4), matchedHistory = false.
   const hitTitle = streamCards([t1, t2], events, "明星候选页");
   assert.deepEqual(hitTitle.map((c) => [c.thread.thread, c.event.id, c.matchedHistory]), [["T1", "e4", false]]);
 
-  // Multi-word query split across two different events → still matches T1 and picks newest matching event.
   const hitSplit = streamCards([t1, t2], events, "Safari 199");
   assert.deepEqual(hitSplit.map((c) => [c.thread.thread, c.event.id, c.matchedHistory]), [["T1", "e3", true]]);
 
-  // Non-matching query → empty.
   assert.deepEqual(streamCards([t1, t2], events, "根本不存在的词"), []);
 });
 
@@ -751,7 +719,6 @@ test("historySlice batches expanded timeline to newest 10 first with 更早 pagi
   assert.equal(all.rest, 0);
   assert.deepEqual(historySlice([]), { items: [], rest: 0, total: 0 });
 
-  // The panel's view keeps an expanded thread even when it ranks past STREAM_LIMIT (40).
   const many = Array.from({ length: 45 }, (_, i) => snap("T" + i, "OPEN", { updated: `2026-12-07T00:${String(i).padStart(2, "0")}:00Z` }));
   const viewed = viewedThreads(many, ["T0"]).map((t) => t.thread);
   assert.equal(viewed.includes("T0"), true, "oldest thread T0 viewed because it is expanded");
@@ -826,7 +793,6 @@ test("Snooze 持久化辅助、到期自动回弹进 needsYou、非 BLOCKED 忽�
   const blk2 = snap("B2", "BLOCKED:needs_input", { title: "决定 B", terminal: "t22" });
   const live = snap("L1", "LIVE:t9", { terminal_status: "working", title: "恢复运行的任务", terminal: "t9" });
 
-  // Snooze B1 for 1d, B2 for 3d; sorted by soonest expiry in snoozed.
   let map = setSnoozeEntry({}, "B2", now + SNOOZE_3D_MS);
   map = setSnoozeEntry(map, "B1", now + SNOOZE_1D_MS);
   map = setSnoozeEntry(map, "L1", now + SNOOZE_1D_MS);
@@ -835,32 +801,27 @@ test("Snooze 持久化辅助、到期自动回弹进 needsYou、非 BLOCKED 忽�
   const before = deliverableGroups([blk1, blk2, live], new Map(), { now: now + SNOOZE_1D_MS - 1, snoozed: map });
   assert.deepEqual(before.needsYou.map((c) => c.thread.thread), []);
   assert.deepEqual(before.snoozed.map((c) => c.thread.thread), ["B1", "B2"]);
-  // A non-blocked thread ignores a stale snooze entry and keeps its state group.
   assert.deepEqual(before.live.map((c) => c.thread.thread), ["L1"]);
 
-  // Exact expiry timestamp: B1 rebounds automatically into needsYou while B2 stays snoozed.
   const atExpiry = deliverableGroups([blk1, blk2, live], new Map(), { now: now + SNOOZE_1D_MS, snoozed: map });
   assert.deepEqual(atExpiry.needsYou.map((c) => c.thread.thread), ["B1"]);
   assert.deepEqual(atExpiry.snoozed.map((c) => c.thread.thread), ["B2"]);
   assert.deepEqual(pruneSnooze(map, now + SNOOZE_1D_MS), { B2: now + SNOOZE_3D_MS });
 
-  // Manual unsnooze removes B2 immediately.
   const unsnoozed = setSnoozeEntry(map, "B2", 0);
   assert.equal(unsnoozed.B2, undefined);
 
-  // Corrupt JSON degrades safely to empty map.
   assert.deepEqual(parseSnooze("not-json"), {});
   assert.deepEqual(parseSnooze('{"A": 123, "B": -5, "C": "bad"}'), { A: 123 });
   assert.equal(snoozeFile("/Users/v"), "/Users/v/loomr/.state/snooze.json");
   assert.equal(stateDir("/h"), "/h/loomr/.state");
-  assert.equal(feedBin("/h"), "/h/.local/bin/loomr"); // the link install.sh makes, wherever the clone lives
+  assert.equal(feedBin("/h"), "/h/.local/bin/loomr");
   assert.equal(snoozeLeft(now + 30_000, now), "due now");
   assert.equal(snoozeLeft(now + 25 * 60_000, now), "in 25m");
   assert.equal(snoozeLeft(now + 5 * 3600_000, now), "in 5h");
   assert.equal(snoozeLeft(now + SNOOZE_1D_MS, now), "in 1d");
   assert.equal(snoozeLeft(now + 54 * 3600_000, now), "in 2d 6h");
 
-  // Quote text format for orchestrator composer.
   assert.equal(QUOTE_SHARED_KEY, "loomr.composer.quote");
   assert.equal(quoteTextFor(blk1), 'Re: "决定 A" (@t21): ');
   assert.equal(quoteTextFor(snap("NO-TERM", "OPEN", { title: "无终端任务" })), 'Re: "无终端任务" (NO-TERM): ');
@@ -913,7 +874,6 @@ test("Spec01Panel UI 回归：顶栏精简为 Inbox + Threads 两 Tab，支持 S
   assert.ok(src.includes('"Quote"') && src.includes('"Reply · Enter to send"') && src.includes('"Recommended"') && src.includes('"Send"'));
   assert.ok(src.includes('"No pending decisions"') && src.includes('"No threads yet"'));
   assert.ok(src.includes('"Withdraw"') && src.includes('"withdraw"') && !src.includes('"Resume"'));
-  // Threads cards: one Quote (Unsnooze when snoozed, Withdraw when unverified), no Reply, and pins open on click with no Copy.
   const blk = (name) => src.match(new RegExp(`^  ${name}\\s*\\([^)]*\\)\\s*\\{([\\s\\S]*?)^  \\}`, "m"))?.[1] ?? "";
   for (const card of ["cleanTaskCard", "taskCard"]) {
     const b = blk(card);
@@ -957,12 +917,10 @@ test("Threads compact rows: Unverified, Verified and Snoozed fold to one line (t
   assert.deepEqual(compactRow({ thread: snap("V", "VERIFIED:abc", { updated: h(80) }) }, "verified", now), { title: "V title", label: "Verified", tone: "done", time: "3d", mark: "✓" });
 });
 
-// The rail lights a terminal, the Threads tab its thread. Both read the one state machine, so the two lights are one colour.
 test("left == right: a terminal and the thread it runs wear the same LED for every status; a verified one swaps its amber for the ✓", () => {
   const color = { working: "green", blocked: "red", error: "red" };
   for (const s of ["working", "done", "idle", null, undefined, "unauthenticated", "starting", "blocked", "error"])
     for (const status of ["LIVE:t9", "BLOCKED:needs_input", "BLOCKED:awaiting_approval"]) for (const delivered_at of [null, "2026-12-07T00:00:00Z"]) for (const verified of [false, true]) {
-      // The ask is older than the verify, so a verified thread's card is obsolete.
       const asked = { blocked_at: "2026-12-07T00:00:00Z", verify: { exit: 0, ts: "2026-12-07T01:00:00Z" } };
       const t = snap("P", status, { terminal: "t9", terminal_status: s, delivered_at, verified, ...asked }), name = JSON.stringify({ s, status, delivered_at, verified });
       const want = status.startsWith("BLOCKED") && !verified ? "red" : color[s] ?? "amber", left = LED_COLOR[terminalState({ address: "t9", status: s }, t).tone], right = taskStatus(t);
@@ -988,7 +946,6 @@ test("terminal_status blocked: a worker stuck on a terminal prompt badges as a l
   assert.equal(terminalBlocked(stuck), true);
   assert.equal(terminalBlocked({ ...stuck, terminal_status: "working" }), false);
   assert.deepEqual(cardStatus({ thread: stuck }, "unverified"), { label: "Blocked", tone: "blocked", terminal: true });
-  // A stuck terminal is not working: its card sits in its state's group (Unverified here) and the badge carries the alert.
   const g = deliverableGroups([{ ...stuck, delivered_at: "2026-12-07T00:00:00Z" }], new Map(), { now: Date.parse("2026-12-07T01:00:00Z") });
   assert.deepEqual(g.unverified.map((c) => c.thread.thread), ["K"]);
 });
@@ -1057,7 +1014,6 @@ test("verified/retired rows drop their dead @terminal link (row meta and Quote);
   assert.deepEqual(["VERIFIED:abc", "VERIFIED:children", "LIVE:t1", "WITHDRAWN", "OPEN"].map((s) => compactRow({ thread: snap("x", s) }, "verified").mark), ["✓", "✓", null, null, null]);
   const now = Date.parse("2026-12-09T12:00:00Z");
   assert.equal(compactRow({ thread: { ...verified, updated: new Date(now - 3600e3).toISOString() } }, "verified", now).mark, "✓");
-  // Both panel cards route the footer tag through rowTerminal and name the past worker when it is gone.
   const src = readFileSync(new URL("../mods/spec01-panel/main.js", import.meta.url), "utf8");
   assert.equal(src.split("terminal = rowTerminal(t, e), past = terminal ? null : pastWorker(t, e, events)").length - 1, 2);
   assert.ok(!src.includes("verifiedMark"), "no card draws its own ✓");
@@ -1128,7 +1084,6 @@ test("exhaustive truth table from real events: three states, MECE, no Done; only
       e(1, "intent", { role: "orchestrator", title: "x", needs: [], parent_thread: null }),
       e(2, "dispatch", { role: "orchestrator", assignee: { worker: "w", terminal: "t1", runtime: "hc" } }),
       ...(evidence ? [e(3, "evidence", { evidence: { cmd: "check", exit: 0, head: HEAD } })] : []),
-      // Asked between the evidence and the verify: only an approval question survives a passing verify in the log.
       ...(blocked === "before" ? [{ ...e(3, "blocked", { blocked_kind: "awaiting_approval", options: null }), id: "b3", ts: at(3.5) }] : []),
       ...(verify === "none" ? [] : [{ id: "v4", ts: at(4), kind: "verify", repo: "r", role: "system", evidence: { cmd: "check", exit: verify === "fail" ? 1 : 0, head: verify === "other-head" ? "fff9999aaa" : HEAD } }]),
       ...(blocked === "after" ? [e(5, "blocked", { blocked_kind: "awaiting_approval", options: null })] : []),
@@ -1190,7 +1145,6 @@ test("a passing verify retires the questions before it: its unanswered awaiting_
   ];
   const events = [...asks("V"), { id: "v4", ts: at(4), kind: "verify", repo: "r", role: "system", evidence: { cmd: "check", exit: 0, head: HEAD } }, ...asks("Q").map((x) => ({ ...x, repo: "q" }))];
   const threads = withStatus(foldThreads(events), new Map()), v = threads.find((t) => t.thread === "V"), q = threads.find((t) => t.thread === "Q");
-  // The ledger keeps the question (only a human closes an approval question) and records no approval.
   assert.deepEqual([v.status, v.verified, v.blocked_kind, v.approval], ["BLOCKED:awaiting_approval", true, "awaiting_approval", null]);
   assert.deepEqual([q.status, q.verified], ["BLOCKED:awaiting_approval", false]);
   assert.deepEqual(pendingOf(threads).map((t) => t.thread), ["Q"]);

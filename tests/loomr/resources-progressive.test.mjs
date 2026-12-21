@@ -1,5 +1,3 @@
-// Resources load in parts (owner 11-27): the helper reads a long log newest first (`--chunk`); the window shows what
-// is found so far, "Loading earlier… N%" under it, and "Reading this chat…" until the first part is in.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, reset } from "./stub/herdr.mjs";
@@ -14,11 +12,9 @@ const jl = (...lines) => ({ code: 0, stdout: lines.map((l) => JSON.stringify(l))
 const header = (cmd) => ({ type: "header", protocol: 1, sidecar: "0.1.0", cmd });
 const res = (id, last_ts) => ({ type: "res", id, kind: "link", target: `https://x.com/${id}`, title: id, detail: "x.com", row: `r-${id}`, first_ts: last_ts, last_ts, mentions: 1 });
 const SIZE = 1000;
-// The end line of a part (`read` bytes of SIZE so far) or of the last one.
 const part = (cursor, read) => ({ type: "end", ok: true, ms: 1, cursor, full: true, more: true, read, size: SIZE });
 const done = (cursor, full = true) => ({ type: "end", ok: true, ms: 1, cursor, full });
 
-// A helper whose resources answers are `steps` in turn ([lines, end] or a whole exec result), then nothing new.
 function helper(steps, seen = []) {
   const asked = [];
   let i = 0;
@@ -61,7 +57,6 @@ test("one ask goes on part after part, newest first, each with --chunk and the l
   assert.deepEqual(asked.map(since), [null, "p1.a", "p1.b"]);
   assert.deepEqual(asked.map(chunk), [String(R.CHUNK), String(R.CHUNK), String(R.CHUNK)]);
   assert.equal(R.CHUNK, 8 * 1024 * 1024);
-  // What the window had while the next part was read.
   assert.deepEqual(seen[1].items.map((i) => i.id), ["n2", "n1"]);
   assert.deepEqual(seen[1].loading, { read: 250, size: SIZE });
   assert.deepEqual(seen[2].loading, { read: 750, size: SIZE });
@@ -85,7 +80,6 @@ test("older parts never count as new: the badge stays 0 (first part with items, 
   await R.pollResources(fakeCx(), true);
   assert.equal(fake.shared[R.seenKey("t1")], 40, "set from the whole list (the first part had none)");
   assert.equal(R.badgeFor(addr()), 0);
-  // A newer item after the load: that one is new.
   helper([[[res("x", 99)], done("r4.y", false)]]);
   await R.pollResources(fakeCx(), true);
   assert.equal(R.badgeFor(addr()), 1);
@@ -96,7 +90,6 @@ test("the window: Reading this chat… before the first part, then the list and 
   let el = v.render(fakeCx());
   assert.match(textOf(byId(el, "res-empty")), /Reading this chat…/, "no answer yet");
   assert.doesNotMatch(textOf(el), /No resources yet/);
-  // A part with nothing in it: still reading.
   R.putData({ terminal: "t1", cursor: "p1.a", items: [], at: 1, loading: { read: 100, size: SIZE } });
   el = v.render(fakeCx());
   assert.match(textOf(byId(el, "res-empty")), /Reading this chat…/);
@@ -105,7 +98,6 @@ test("the window: Reading this chat… before the first part, then the list and 
   assert.ok(byId(el, "res-n1"), "the items found so far");
   assert.match(textOf(byId(el, "res-loading")), /Loading earlier… 35%/, "rounded down");
   assert.ok(byId(el, "res-list").kids.at(-1)._a.id === "res-loading", "at the end of the list");
-  // Done.
   R.putData({ terminal: "t1", cursor: "r4.z", items: [res("n1", 80)].map(({ type: _t, ...r }) => r), at: 2 });
   el = v.render(fakeCx());
   assert.equal(byId(el, "res-loading"), null);
@@ -122,7 +114,6 @@ test("no log: Can't find this chat's log; a log that cannot be read: Can't read 
   helper([jl(header("resources"), { type: "error", code: "read", message: "cannot read the log: denied" }, { type: "end", ok: false, ms: 1 })]);
   await R.pollResources(fakeCx(), true);
   assert.match(textOf(byId(v.render(fakeCx()), "res-empty")), /Can't read this chat's log/);
-  // A read error after a list: the list stays.
   R.forgetCache(); R.forgetResources();
   helper([[[res("a", 5)], done("r4.a")], jl(header("resources"), { type: "error", code: "read", message: "x" }, { type: "end", ok: false, ms: 1 })]);
   await R.pollResources(fakeCx(), true);
@@ -139,7 +130,6 @@ test("a load left off (another agent shown) goes on from its cursor, also for a 
     [[res("n1", 80), res("o1", 40), res("o0", 10)], done("r4.z")],
   ]);
   const real = fake.exec;
-  // After the first part, the shown agent is another one.
   fake.exec = (c, args) => { const r = real(c, args); if (args[0] === "resources") fake.shared[KEY_AGENT] = "t2"; return r; };
   await R.pollResources(fakeCx(), true);
   assert.equal(asked.length, 1, "stopped after the first part");

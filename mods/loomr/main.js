@@ -1,4 +1,3 @@
-// Loomr for herdr-app: one native mod, layout picks props.view ("side", "chat", "termbar", "menu", "settings", "resources", "viewer").
 import { View, div } from "gpui-kit";
 import { props } from "herdr";
 import { theme } from "./paper.js";
@@ -13,7 +12,6 @@ import { ViewerView } from "./viewer.js";
 const VIEWS = { side: SideView, chat: ChatView, termbar: TermBar, menu: MenuView, settings: SettingsView, resources: ResourcesView, viewer: ViewerView };
 
 export default class Loomr extends View {
-  // The block's props come from props(); init's first argument is not them.
   init(_props, cx) {
     const name = props()?.view;
     const Impl = VIEWS[name];

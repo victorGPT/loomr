@@ -1,13 +1,9 @@
-// Herdr JSON side of uninstall.sh: the keys.json entries install.sh adds (layout:loomr) or an older install added (layout:loomr-flockbook), the active layout in shared.json
-// when it names a layout uninstall.sh removed, and (purge only) the loomr / loomr-flockbook / spec01 mod state in shared.json.
-// Pure core + a tiny CLI: bun cli/uninstall.js herdr <herdr-home> --gone <layout,…> [--purge-state] [--dry-run]
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
-export const ADDED_KEYS = ["loomr", "loomr-flockbook"]; // keys.json "layout:<name>" entries copied from layout:flockbook
+export const ADDED_KEYS = ["loomr", "loomr-flockbook"];
 export const STATE_PREFIXES = ["loomr.", "loomr-flockbook.", "spec01."];
 
-// keys: parsed keys.json, shared: parsed shared.json (either may be null). Returns the next objects (null: unchanged) and what changed.
 export function cleanHerdr({ keys, shared }, { gone = [], purge = false, fallback = null } = {}) {
   const notes = [], goneSet = new Set(gone);
   let nextKeys = null, nextShared = null;

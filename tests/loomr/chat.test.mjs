@@ -65,18 +65,13 @@ test("estimates: wide characters wrap sooner; code and headings add height", () 
 });
 
 test("estimates: code boxes and tables are guessed at their drawn height (no wrap margin, no gap)", () => {
-  // codeBox: 6 px margin + 10 px padding + 1 px border, each side; 21 px per line (a TextView line at 13 px).
   assert.equal(markdownHeight("```\na\nb\nc\n```", 600), 3 * 21 + 34);
-  // table: 6 px margin + 1 px border each side; a row is 8 + 22 + 8 px plus a 1 px line (1 px high on the head row, on purpose).
   assert.equal(markdownHeight("| A | B |\n|---|---|\n| a | b |", 600), 14 + 17 + 22 + 17 + 22);
-  // The prose gets a small pad at the end, once per text, so a long answer with code is not guessed far too tall.
   const prose = "word ".repeat(30);
   const code = "```\n" + "x = 1\n".repeat(30) + "```";
   const pad = markdownHeight("a", 600) - LH;
-  // The blank lines around a box add nothing: the box's own margin is the gap.
   const both = markdownHeight(`${prose}\n\n${code}\n\n${prose}`, 600);
-  assert.ok(Math.abs(both - (2 * markdownHeight(prose, 600) - pad + markdownHeight(code, 600))) <= 1, `${both}`);  // 1 px: rounding
-  // Between two paragraphs the blank line stays a 10 px gap.
+  assert.ok(Math.abs(both - (2 * markdownHeight(prose, 600) - pad + markdownHeight(code, 600))) <= 1, `${both}`);
   assert.equal(markdownHeight("a\n\nb", 600), 2 * LH + 10 + pad);
 });
 
@@ -142,7 +137,6 @@ test("a tool call with a multi-line input shows one line, cut with …, and its 
   assert.match(text, /echo one …/);
   assert.match(text, /git status(?! …)/);
   assert.match(text, /Ran 3 commands …/);
-  // Each call row is one line tall and clips what does not fit.
   const rows = [];
   const walk = (n) => { if (!n || typeof n !== "object") return; if (n._a?.h === 26) rows.push(n); (n.kids || []).forEach(walk); };
   walk(el);
@@ -216,7 +210,6 @@ test("messages for a missing sidecar, a wrong protocol and a non-agent terminal"
   assert.match(missing, /helper is missing\. Get it from github\.com\/minchenlee\/flockbook\/releases\./);
   assert.match(await show(() => jl({ ...header, protocol: 2 }, end)), /protocol 2; this mod needs 1/);
   assert.match(await show(() => jl(header, { type: "error", code: "not-agent", message: "t1 runs no agent" }, { type: "end", ok: false })), /runs no agent/);
-  // Issue #17: no log found is not an empty conversation; say the log was not found.
   const nolog = await show(() => jl(header, logLine("c1", null), { type: "splice", at: 0, count: 0 }, end));
   assert.match(nolog, /^Loomr has not found this agent's log yet\./);
   assert.doesNotMatch(nolog, /Flockbook/);
@@ -257,7 +250,7 @@ test("every chat opens at its newest row: switching back to a read chat, and com
   fake.exec = (_c, args) => jl(header, logLine("c-" + args[2]), { type: "splice", at: 0, count: 2 }, user("u-" + args[2], "a"), asst("a-" + args[2], "b"), end);
   const cx = fakeCx(); const v = new ChatView(cx); await cx.settle(); v.width = 900;
   fake.shared[KEY_AGENT] = "t2"; await v.tick(cx); await cx.settle();
-  v.follow = false;                                  // scrolled up in t2
+  v.follow = false;
   fake.exec = () => jl(header, logLine("c-t1"), { type: "unchanged" }, end);
   calls.length = 0;
   fake.shared[KEY_AGENT] = "t1"; await v.tick(cx); await cx.settle();
@@ -282,7 +275,6 @@ test("applyOlder puts older rows on top; a new tail start drops them; start 0 me
   assert.equal(applyOlder(f, older(0, user("u1", "a")), 5000), 0, "an answer for an old request is dropped");
   assert.equal(applyOlder(f, older(0, user("u1", "a")), 2000), 1);
   assert.equal(olderFrom(f), null);
-  // A splice counts in tail rows; the index it returns counts what is shown.
   assert.equal(applyFeed(f, parseAnswer(jl(header, { ...logLine("c2"), start: 5000 }, { type: "splice", at: 1, count: 2 }, asst("a3", "d!"), end).stdout)), 4);
   assert.deepEqual(f.rows.map((r) => r.id), ["u1", "u2", "a2", "u3", "a3"]);
   applyFeed(f, tail(9000, user("u9", "z")));
@@ -294,8 +286,8 @@ test("reaching the top asks for older rows once and keeps the same row in view",
     ? jl(header, { type: "older", path: "/logs/s.jsonl", start: 0, count: 2 }, user("u0", "old"), asst("a0", "older"), end)
     : jl(header, { ...logLine("c1"), start: 4000 }, { type: "splice", at: 0, count: 2 }, user("u1", "a"), asst("a1", "b"), end);
   const cx = fakeCx(); const v = new ChatView(cx); await cx.settle(); v.width = 900;
-  await v.tick(cx); await cx.settle();   // the chat screen is up (its first tick opens it at the end)
-  v.autoOlder = 5;   // loads by themselves used up (they fill a short chat): here only the wheel loads
+  await v.tick(cx); await cx.settle();
+  v.autoOlder = 5;
   let el = v.render(cx); lastList._args.render({ start: 0, end: 1 });
   assert.ok(!v.wantOlder, "the first row on screen alone loads nothing");
   const wheel = (n) => (n?._h?.on_scroll_wheel ? n : (n?.kids ?? []).map(wheel).find(Boolean));
@@ -312,7 +304,6 @@ test("reaching the top asks for older rows once and keeps the same row in view",
   assert.equal(olderFrom(v.feed()), null);
 });
 
-// A log whose last 2 MB holds few rows (big tool results): rows before `start`, read 2 MB at a time.
 const shortTail = (olderAnswers) => {
   const asked = [];
   fake.exec = (_c, args) => {
@@ -336,7 +327,7 @@ test("rows that all fit on screen load older rows by themselves, until the log's
 });
 
 test("loading older rows by themselves stops after 5 loads per open (a log of huge tool results)", async () => {
-  const asked = shortTail((before) => [before - 1, []]);   // only tool output: no rows, every time
+  const asked = shortTail((before) => [before - 1, []]);
   const cx = fakeCx(); const v = new ChatView(cx); await cx.settle(); v.width = 900;
   await runTicks(v, cx, 20);
   assert.deepEqual(asked, [9000, 8999, 8998, 8997, 8996], "a range with no rows goes on back, at most 5 times");
@@ -408,7 +399,6 @@ test("right-click on a code box opens a menu with Copy code (that box as written
   assert.equal(copied, "echo two");
   press("a1", 8 + yOf("  tailscale serve 8787"));
   assert.equal(log.overlays.at(-1).props.items[0].args.text, "  tailscale serve 8787");
-  // On the prose, or on a user bubble without code: only Copy message and Quote. On an unknown row: no menu.
   press("a1", 8 + 4);
   assert.deepEqual(log.overlays.at(-1).props.items.map((i) => i.label), ["Copy message", "Quote"]);
   press("u1", BAR_H + 20);
@@ -467,15 +457,12 @@ test("a feed with a new cursor version drops the rows read with the old ids; Sho
   const chat = new ChatView(fakeCx());
   const f = chat.feed();
   const codex = (cursor, start) => ({ ...logLine(cursor), agent: "codex", start });
-  // Before the update: the tail and an older page, Codex ids numbered from each range's start.
   applyFeed(f, parseAnswer(jl(header, codex("1.9c1d.5000.9000.aa", 5000), { type: "splice", at: 0, count: 2 }, user("cx1", "old tail"), asst("cx2", "x"), end).stdout));
   applyOlder(f, parseAnswer(jl(header, { type: "older", path: "/logs/s.jsonl", start: 2000, count: 2 }, user("cx1-older", "a"), asst("cx3", "b"), end).stdout), 5000);
   assert.equal(f.rows.length, 4);
-  // After it: the same log, the same start, a "2." cursor and offset ids. The older page had the old ids: gone.
   applyFeed(f, parseAnswer(jl(header, codex("2.9c1d.5000.9000.bb", 5000), { type: "splice", at: 0, count: 2 }, user("cx@5000", "old tail"), asst("cx@6100", "x"), end).stdout));
   assert.deepEqual(f.rows.map((r) => r.id), ["cx@5000", "cx@6100"]);
   assert.equal(olderFrom(f), 5000, "older rows are read again from the tail's start, with the new ids");
-  // Resources names the row by its offset id: the chat scrolls to it.
   calls.length = 0;
   fake.shared[KEY_JUMP] = { terminal: "t1", row: "cx@6100", at: 7 };
   chat.screen = "chat"; fake.shared[KEY_SCREEN] = "chat";
@@ -484,7 +471,6 @@ test("a feed with a new cursor version drops the rows read with the old ids; Sho
 });
 
 
-// Pictures (feat/chat-images): a terminal on this machine, a helper with `picture`.
 const PIC = { digest: "d1", offset: 40, index: 0, width: 400, height: 200, mime: "image/png" };
 function picHelper(opened) {
   return (cmd, args) => {
@@ -555,7 +541,6 @@ test("pictures: Open picture in the menu is opened by the chat view, once; the p
   const b = pictureBox(row, w), pad = Math.max(GUTTER, Math.floor((900 - w) / 2));
   lastList._h.on_item_secondary_click("u1", { local_position: { x: pad + b.x + 5, y: b.y + 5 } });
   const menu = log.overlays.at(-1);
-  // The popup: a click closes it and runs nothing that must outlive it.
   fake.props = { view: "menu", items: menu.props.items, overlay: "o9" };
   const before = log.exec.length;
   byId(new MenuView(fakeCx()).render(fakeCx()), "menu-0")._h.on_click({}, fakeCx());
@@ -563,12 +548,10 @@ test("pictures: Open picture in the menu is opened by the chat view, once; the p
   assert.equal(log.closed.at(-1), "o9");
   assert.equal(log.exec.length, before, "the popup calls no helper and no open");
   assert.deepEqual(opened, []);
-  // The chat view takes the ask and opens the full picture.
   v.lastPoll = Date.now(); await v.tick(cx); await cx.settle(); await cx.settle();
   const full = log.exec.filter(([, a]) => a[0] === "picture" && a.includes("--full"));
   assert.equal(full.length, 1);
   assert.deepEqual(opened, [[`${fake.appHome}/flockbook/pictures/full-d1.png`]]);
-  // Once: the next tick does not open it again.
   await v.tick(cx); await cx.settle();
   assert.equal(opened.length, 1);
 });
@@ -606,7 +589,7 @@ test("pictures: a click hits the right one after scrolling, in a tool group fold
   assert.equal(views().length, 1, "folded: the viewer opens");
   assert.equal(views()[0].props.pics[views()[0].props.i].digest, "d2", "on the second picture");
   assert.equal(v.open.has("t3"), false, "a picture click does not open the group");
-  v.press = { x: pad + 3, y: top + 3, at: Date.now() };   // the chip
+  v.press = { x: pad + 3, y: top + 3, at: Date.now() };
   lastList._h.on_item_click("t3", cx); await cx.settle();
   assert.equal(v.open.has("t3"), true);
   b = pictureBox(row, w, true);
@@ -625,7 +608,7 @@ test("a long chat is counted over a few renders, newest rows first; the rest wai
     : user("u" + i, "Run `bun test` and check it before the release. ".repeat(1 + (i % 4))));
   fake.exec = () => jl(header, logLine("c1"), { type: "splice", at: 0, count: many.length }, ...many, end);
   const cx = fakeCx(); const v = new ChatView(cx); await cx.settle(); v.width = 900;
-  v.heightMs = 0;  // the render's time is up at once: one row is counted, the newest
+  v.heightMs = 0;
   v.render(cx);
   const rows = v.shownRows(), exact = rows.map((r) => rowHeight(r, v.colWidth()));
   const first = lastList._args.sizes;
@@ -633,7 +616,6 @@ test("a long chat is counted over a few renders, newest rows first; the rest wai
   assert.equal(v.rough, rows.length - 1, "the others are guessed");
   first.forEach((h, i) => assert.ok(h >= exact[i], `row ${i}: guessed ${h} under ${exact[i]}`));
   assert.ok(v.settling, "a frame is asked for");
-  // The next frame (the timers a render left: this one, and the rows' fade-ins), with time to count them all.
   v.heightMs = 1e9;
   const frames = cx.timers.filter((t) => t.once); cx.timers.length = 0;
   const notified = cx.notified;

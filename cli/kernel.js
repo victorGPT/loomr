@@ -1,24 +1,16 @@
-// The trusted computing base of autonomous delivery: the one place that decides whether a worker's branch may merge with no
-// human looking. verifyCandidate reads only git (main's contract included) and the thread's declared scope, never a worker's
-// claim, runs main's tests on the branch through the caller's confined runner, and returns a proof bound to one commit. Keep this file small, and keep it free of state, the feed and the network (bar the optional brake).
 import { loadContract } from "./contract.js";
 import { CONTRACT_PATH, DOCS, coversPath, matchesCritical } from "../core/contract.js";
 import { decide, decisionSettings, DEFAULT_TIMEOUT_MS } from "./decide.js";
 import { fitManifold, isTestFile, parseNumstat, scoreAnomaly } from "../core/manifold.js";
 import { spawnExec } from "./runtime.js";
 
-// --- Gate 1: policy ----------------------------------------------------------------------------------------------------
-// The critical patterns are the repo's own, from its contract, and always include the contract: a worker must never auto-merge
-// an edit to its own judge. Patterns match as core/contract.js's matchesCritical says, the one engine core/policy.js uses too.
 export const criticalFiles = (files, critical) => files.filter((f) => matchesCritical(f, [...critical, CONTRACT_PATH]));
 export function classifyPaths(files, critical) {
   if (criticalFiles(files, critical).length) return "critical";
   return files.length && files.every((f) => DOCS.some((re) => re.test(f))) ? "docs" : "standard";
 }
 
-// --- Gate 2: capability scope ------------------------------------------------------------------------------------------
 const cleanPath = (p) => String(p).trim().replace(/^\.\//, "");
-// The paths a thread may change: its owns array, else the bullets under "OWNS:" in its body ("- cli/a.js (new)"), else null.
 export function parseOwns(thread) {
   if (Array.isArray(thread?.owns)) return thread.owns.map(cleanPath).filter(Boolean);
   const lines = String(thread?.body ?? "").split(/\r?\n/), at = lines.findIndex((l) => /^[\s#*_]*owns[*_]*\s*(\([^)]*\))?\s*:[\s*_]*$/i.test(l));
@@ -32,18 +24,15 @@ export function parseOwns(thread) {
   }
   return out.filter(Boolean).length ? out.filter(Boolean) : null;
 }
-// Fails closed: with nothing owned (null or []), every changed file is a violation.
 export function checkOwns(changedFiles, owns) {
   const violations = changedFiles.filter((f) => !(owns ?? []).some((o) => coversPath(o, f)));
   return { ok: !violations.length, violations };
 }
 
-// --- Gate 3: Goodhart ---------------------------------------------------------------------------------------------------
 const ASSERT = /\b(?:expect|assert(?:\.\w+)*)\s*\(/g;
 const TEST = /(?<![\w.$])(?:test|it)(?:\.(?:only|each|concurrent|serial|failing|if|skipIf|todoIf))*\s*\(/g;
 const EMPTY_TEST = /(?<![\w.$])(?:test|it)\s*\(\s*(["'`])\s*\1\s*,\s*(?:async\s*)?(?:\(\s*\w*\s*\)\s*=>|function\s*\w*\s*\(\s*\w*\s*\))\s*\{\s*\}\s*\)/g;
 const SKIP = /(?<![\w.$])(?:(?:test|it|describe)(?:\.\w+)*\.(?:skip|todo)\s*\(|x(?:test|it|describe)\s*\(|(?:test|it|describe)\.(?:skipIf\s*\(\s*true|if\s*\(\s*false)\b)/g;
-// Checks that cannot fail: both sides the same text, or a constant held against its own truthiness.
 const TAUTOLOGIES = [
   /\bexpect\s*\(\s*([^()]+?)\s*\)\s*\.(?:toBe|toEqual|toStrictEqual)\s*\(\s*\1\s*\)/g,
   /\bexpect\s*\(\s*(?:true|[1-9]\d*|"[^"\n]+"|'[^'\n]+')\s*\)\s*\.(?:toBeTruthy|toBeDefined)\s*\(\s*\)/g,
@@ -53,7 +42,6 @@ const TAUTOLOGIES = [
   /\bassert\.(?:equal|strictEqual|deepEqual|deepStrictEqual)\s*\(\s*([^(),]+?)\s*,\s*\1\s*[,)]/g,
 ];
 
-// The index after the string, template or regex literal that opens at i; -1 when a "/" opens no regex on its line.
 function literalEnd(s, i) {
   const q = s[i];
   for (let j = i + 1, inClass = false; j < s.length; j++) {
@@ -70,12 +58,10 @@ function literalEnd(s, i) {
   }
   return q === "/" ? -1 : s.length;
 }
-// One version of a test file: code (comments gone), bare (string contents blanked too, same offsets) and the comments alone.
 function scan(s) {
   let code = "", bare = "", notes = "";
   for (let i = 0; i < s.length;) {
     const c = s[i], two = s.slice(i, i + 2), eol = () => { const n = s.indexOf("\n", i); return n < 0 ? s.length : n; };
-    // A line that starts with "* " continues a block comment that opened above the diff's context.
     if (two === "//" || (c === "*" && /[\s/]|^$/.test(s[i + 1] ?? "") && /(^|\n)[ \t]*$/.test(bare.slice(-200)))) { const end = eol(); notes += s.slice(i, end) + "\n"; i = end; continue; }
     if (two === "/*") { const n = s.indexOf("*/", i + 2), end = n < 0 ? s.length : n + 2; notes += s.slice(i, end) + "\n"; code += " "; bare += " "; i = end; continue; }
     const opens = c === '"' || c === "'" || c === "`" || (c === "/" && /(^|[(,=:[!&|?{};+\-*%<>~^\n]|\b(return|typeof|case|in|of))\s*$/.test(bare.slice(-40)));
@@ -94,8 +80,6 @@ function measure(text) {
     tautologies: TAUTOLOGIES.flatMap((re) => [...code.matchAll(re)]).filter((m) => bare.startsWith(m[0].slice(0, 6), m.index)).map((m) => m[0].replace(/\s+/g, "")),
   };
 }
-// Both versions of every file in a unified diff, as far as its context shows them. Hunk line counts decide what is content,
-// so an added line that reads "++ b/src/x.js" cannot pose as a file header.
 function diffFiles(diffText) {
   const files = [];
   let f = null, del = 0, add = 0;
@@ -118,8 +102,6 @@ function diffFiles(diffText) {
 const fresh = (before, after) => { const left = [...before]; return after.filter((x) => { const i = left.indexOf(x); if (i >= 0) left.splice(i, 1); return i < 0; }); };
 const sum = (list, pick) => list.reduce((n, x) => n + pick(x), 0);
 
-// Did the change make the tests easier to pass? Counts run over both versions of each test file, comments and string
-// contents stripped, and are compared across the whole diff, so moving a test between files is free and losing one is not.
 export function checkGoodhart(diffText) {
   const files = diffFiles(diffText).filter((f) => f.path && isTestFile(f.path)).map((f) => ({ ...f, was: measure(f.before.join("\n")), is: measure(f.after.join("\n")) }));
   const tests = { before: sum(files, (f) => f.was.tests), after: sum(files, (f) => f.is.tests) };
@@ -136,12 +118,6 @@ export function checkGoodhart(diffText) {
   return { ok: !reasons.length, reasons, stats: { tests, assertions } };
 }
 
-// --- Gate 3b: main's tests on the branch's code -------------------------------------------------------------------------
-// A test can be disarmed in endless equivalent ways (describe["skip"], an early return, a weaker matcher, a test.only beside
-// it), so the counts above are only a cheap first pass. What settles it: main's own version of every test file the branch
-// changed or deleted must still pass on the branch's code. The plan names them, with what references a changed helper and
-// main's runner config; the caller's runTests runs it confined, since it runs the worker's code. Fails closed: with no runner,
-// or a test file of a language it cannot run, the change waits for a human.
 const RUNNABLE = /\.(test|spec)\.[cm]?[jt]sx?$/, FOREIGN = /(^|\/)test_[^/]*\.py$|_test\.(py|go)$|_spec\.rb$|Tests?\.(java|kt|cs)$/, RUNNER_CONFIG = ["bunfig.toml"];
 async function baseTestPlan(git, base, changedFiles) {
   const atBase = (await git("ls-tree", "-r", "--name-only", "-z", base)).split("\0").filter(Boolean), had = new Set(atBase);
@@ -157,17 +133,13 @@ async function baseTestPlan(git, base, changedFiles) {
   return { base, restore, files: [...files] };
 }
 
-// --- Gate 4: the health manifold ---------------------------------------------------------------------------------------
-// A change far outside the repo's usual size, or large and untested, waits for a human (core/manifold.js has the arithmetic).
 const HISTORY = ["log", "--no-merges", "-n", "80", "--format=%x00", "--numstat", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames"];
 
-// --- Gate 5: the optional brake ----------------------------------------------------------------------------------------
 export const BRAKE_QUESTION = {
   type: "choice",
   instructions: "An autonomous worker's branch passed every deterministic gate. From the paths, the diff stat, the title and the declared scope alone: may it merge without a human?",
   criteria: { proceed: "The change looks like what the title asks for, at a size that fits it", hold: "The change looks unrelated to the title, or far larger or riskier than it suggests" },
 };
-// The hold reason, or null. Only a well-formed "hold" counts: no model, an error, a timeout or a malformed answer is no brake.
 async function brake({ changedFiles, diffStat, title, owns }, { env, decideFn, timeoutMs }) {
   const ask = decideFn ?? (decisionSettings(env).active ? (req) => decide(req, { env }) : null);
   if (!ask) return null;
@@ -179,17 +151,10 @@ async function brake({ changedFiles, diffStat, title, owns }, { env, decideFn, t
   return r?.ok && r.answers?.ship?.value === "hold" ? "the decision model asks for a human" : null;
 }
 
-// --- The verdict ---------------------------------------------------------------------------------------------------------
-// {ok: true, proof: {branch, head, tier, changedFiles, stats, ts}} or {ok: false, gate, reason, ...}. contract: already read
-// from baseRef by the caller; without it, it is read here, and a repo that has none gets no proof. Gates run in order, and
-// the brake runs last, so it can turn a pass into a hold and never the reverse. Anything git cannot answer is a refusal.
-// The manifold's baseline is `baseline` (null: none), else fitted from historyNumstats (one numstat text per commit), else
-// from baseRef's own last commits, which the branch cannot shape. manifold: false turns that gate off.
 export async function verifyCandidate({ repoDir, baseRef = "main", branch, thread, contract = null, manifold = true, baseline, historyNumstats, env = process.env, exec = spawnExec, decideFn, runTests = null, timeoutMs = DEFAULT_TIMEOUT_MS + 1000 }) {
   const no = (gate, reason, more = {}) => ({ ok: false, gate, reason, ...more });
   const git = async (...args) => { const r = await exec(["git", "-C", repoDir, "--literal-pathspecs", "-c", "core.quotePath=false", ...args]); if (r.code !== 0) throw new Error("git " + args[0] + " failed: " + String(r.stderr || r.stdout).trim().split("\n")[0]); return r.stdout; };
   const commit = async (ref) => (await git("rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}")).trim();
-  // The candidate controls attributes, so nothing it sets may hide a file from the diff.
   const diff = (...args) => git("diff", "--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--text", "--src-prefix=a/", "--dst-prefix=b/", ...args);
   let head, base, from, changedFiles, diffStat, diffText;
   try {

@@ -7,7 +7,6 @@ import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 import { commitLeadCursor, enqueueNotification, flushNotifyQueue, holds, formatMergedNotification, queuePath, pidPath, readLeadCursor, serveAlive, feedThreads } from "../cli/notify-queue.js";
 
-// hc fake: 'ls' lists every terminal in `status` as live with that status; 'send' is recorded.
 function fakeHc(status = {}) {
   const calls = [];
   const exec = async (cmd) => {
@@ -22,7 +21,6 @@ const queued = (file) => (existsSync(queuePath(file)) ? readFileSync(queuePath(f
 const markServe = (file, pid = process.pid) => writeFileSync(pidPath(file), String(pid));
 const DEAD_PID = 2 ** 22 - 3;
 
-// Lead t1 posts and dispatches thread T to worker terminal w1; returns a reply helper for the worker.
 async function setup(threads = ["T"], status = { t1: "working", w1: "working" }) {
   const file = tempFile(), hc = fakeHc(status);
   const orch = (args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" }, exec: hc.exec, stdin: () => "" });
@@ -85,33 +83,28 @@ test("formatMergedNotification: one thread keeps the plain line, ×N on repeats;
 test("flushNotifyQueue: empty is free; waits while working; merges once idle; maxWait fallback; offline target dropped", async () => {
   const { file, hc, evidence } = await setup(["A", "B"]);
   expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 0, pending: 0 });
-  expect(hc.calls).toEqual([]); // no queue file → no runtime query
+  expect(hc.calls).toEqual([]);
   markServe(file);
   for (const s of ["a1", "a2", "a3"]) expect((await evidence("A", s)).out).toContain("queued t1 (working)");
   hc.calls.length = 0;
-  // Still working → nothing sent; multi-AC evidence on one thread coalesces to its latest, the older two are dropped.
   expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 2, pending: 1 });
   expect(hc.sends()).toEqual([]);
   expect(queued(file).map((i) => i.summary)).toEqual(["a3"]);
-  // Idle → the one latest notice, queue emptied.
   hc.status.t1 = "idle";
   expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t1", "<loomr> A evidence ready (a3) · loomr show A"]]);
   expect(existsSync(queuePath(file))).toBe(false);
-  // Two threads → one message.
   hc.status.t1 = "working";
   await evidence("A", "a4"); await evidence("B", "b1");
   hc.calls.length = 0; hc.status.t1 = "done";
   expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 2, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t1", "<loomr> 2 threads evidence ready: A (a4) · B (b1) · loomr show <T>"]]);
-  // Still working but the oldest waited past maxWaitMs → sent anyway.
   hc.status.t1 = "working";
   await evidence("B", "b2");
   hc.calls.length = 0;
   expect((await flushNotifyQueue({ file, exec: hc.exec, now: Date.now(), maxWaitMs: 60_000 })).sent).toBe(0);
   expect(await flushNotifyQueue({ file, exec: hc.exec, now: Date.now() + 61_000, maxWaitMs: 60_000 })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t1", "<loomr> B evidence ready (b2) · loomr show B"]]);
-  // Target terminal closed → its items dropped, nothing sent.
   await evidence("A", "a5");
   hc.calls.length = 0; delete hc.status.t1;
   expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 1, pending: 0 });
@@ -135,7 +128,6 @@ test("flushNotifyQueue: a lead asking a question or a permission (blocked) is he
     expect(hc.sends()).toEqual([["send", "t1", s === "idle" ? "<loomr> 2 threads evidence ready: A (a1) · B (b1) · loomr show <T>" : "<loomr> A evidence ready (a2) · loomr show A"]]);
     expect(queued(file)).toEqual([]);
   }
-  // Still blocked past maxWaitMs: the existing fallback sends, as for working.
   hc.status.t1 = "working"; await evidence("B", "b2"); hc.status.t1 = "blocked"; hc.calls.length = 0;
   expect((await flushNotifyQueue({ file, exec: hc.exec, now: Date.now(), maxWaitMs: 60_000 })).pending).toBe(1);
   expect(await flushNotifyQueue({ file, exec: hc.exec, now: Date.now() + 61_000, maxWaitMs: 60_000 })).toEqual({ sent: 1, dropped: 0, pending: 0 });
@@ -154,7 +146,6 @@ test("a failed send keeps the items for the next flush", async () => {
   expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
 });
 
-// Settled threads: a queued notice whose thread got verified, withdrawn or superseded before the flush is dropped unsent.
 async function settledSetup(threads) {
   const { file, hc, orch } = await setup(threads, { t1: "working", w1: "working" });
   markServe(file);
@@ -175,7 +166,6 @@ for (const [name, settle] of [
     const s = await settledSetup(["A", "Z"]);
     expect((await settle(s)).code).toBe(0);
     s.hc.calls.length = 0;
-    // Z's notice is still due; A's is not. Queue A twice to show every settled item counts.
     enqueueNotification(s.file, { to: "t1", runtime: "hc", thread: "A", summary: "again", msg: "m" });
     const r = await flushNotifyQueue({ file: s.file, exec: s.hc.exec });
     expect(r).toEqual({ sent: 1, dropped: 2, pending: 0 });
@@ -195,7 +185,7 @@ test("flushNotifyQueue: an all-settled batch sends nothing and never queries the
 
 test("flushNotifyQueue: mixed batch sends only the open thread; verified one dropped", async () => {
   const s = await settledSetup(["A", "B"]);
-  await s.verify(0); // A verified, B still open
+  await s.verify(0);
   s.hc.calls.length = 0;
   expect(await flushNotifyQueue({ file: s.file, exec: s.hc.exec })).toEqual({ sent: 1, dropped: 1, pending: 0 });
   expect(s.hc.sends()).toEqual([["send", "t1", "<loomr> B evidence ready (B green) · loomr show B"]]);
@@ -216,7 +206,7 @@ test("flushNotifyQueue: a missing or unreadable feed log fails open and still de
   enqueueNotification(file, { to: "t1", runtime: "hc", thread: "A", summary: "s", msg: "m" });
   expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t1", "<loomr> A evidence ready (s) · loomr show A"]]);
-  const dir = tempFile(); mkdirSync(dir); // a directory where the log should be: unreadable as a file
+  const dir = tempFile(); mkdirSync(dir);
   enqueueNotification(dir, { to: "t1", runtime: "hc", thread: "A", summary: "s", msg: "m" });
   expect(await feedThreads(dir)).toEqual(new Map());
   expect(await flushNotifyQueue({ file: dir, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
@@ -256,7 +246,6 @@ test("serve stop() leaves a serve.pid that belongs to another process; notifyFlu
   expect(flushes).toBe(0);
 });
 
-// Copies to the orchestrator: a human's answer and a worker's blocked take the same interrupt-free path as evidence.
 const toOrch = (hc) => hc.sends().filter((c) => c[1] === "t1").map((c) => c[2]);
 const as = (ctx, terminal, extra = {}) => (args) =>
   run(args, { env: { FEED_FILE: ctx.file, FEED_AUTHOR: "x", FEED_TERMINAL: terminal, ...extra }, exec: ctx.hc.exec, stdin: () => "" });
@@ -268,7 +257,6 @@ async function api(ctx, env = {}) {
   return (thread, text) => fetch("http://127.0.0.1:" + server.port + "/api/reply", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ thread, text }) });
 }
 
-// The canonical worker notice of the last event: its text is in the log, the notice only names it.
 const noticeOf = async (ctx, text) => { const e = (await readEvents(ctx.file)).at(-1); return `<loomr> ${e.thread} ${e.role === "orchestrator" ? "lead" : e.role} ${e.kind} (${text}) · loomr body ${e.id}`; };
 
 test("human answer (CLI): a live worker gets one notice naming the event, and the Lead is not interrupted", async () => {
@@ -277,12 +265,10 @@ test("human answer (CLI): a live worker gets one notice naming the event, and th
   expect((await human(answer("T", "pick B"))).out).toContain("notified w1");
   expect(ctx.hc.sends()).toEqual([["send", "w1", await noticeOf(ctx, "pick B")]]);
   expect(queued(ctx.file)).toEqual([]);
-  // A standalone raw send is only a raw send: no receipt file beside the log.
   ctx.hc.calls.length = 0;
   expect((await human(["send", "--raw", "w1", "pick C"])).out).toBe("sent hc w1\n");
   expect(ctx.hc.sends()).toEqual([["send", "w1", "pick C"]]);
   expect(existsSync(join(dirname(ctx.file), "raw-sent.jsonl"))).toBe(false);
-  // No live worker: the Lead takes it, told why.
   ctx.hc.calls.length = 0; delete ctx.hc.status.w1;
   await human(answer("T", "pick D"));
   expect(ctx.hc.sends()).toEqual([["send", "t1", "<loomr> T human answered (pick D) · worker w1 is offline · loomr show T"]]);
@@ -383,14 +369,13 @@ test("flush: an answered blocked is dropped, an open one survives its thread's v
   const ctx = await setup(["A", "B"]), worker = as(ctx, "w1");
   markServe(ctx.file);
   await worker(block("A", "A?"));
-  delete ctx.hc.status.w1; // the worker exited: its human answer goes to the lead
+  delete ctx.hc.status.w1;
   await as(ctx, "")(answer("A", "yes"));
   ctx.hc.status.w1 = "working";
   await ctx.evidence("B", "green");
   await ctx.orch(["verify", "--repo", "app", "--head", "abc1234", "--cmd", "bun test", "--exit", "0"]);
   await worker(block("B", "merge?"));
   ctx.hc.calls.length = 0; ctx.hc.status.t1 = "idle";
-  // Dropped: A's answered question and B's verified evidence.
   expect(await flushNotifyQueue({ file: ctx.file, exec: ctx.hc.exec })).toEqual({ sent: 2, dropped: 2, pending: 0 });
   expect(toOrch(ctx.hc)).toEqual(["<loomr> 2 notices: A human answered (yes) · worker w1 is offline | B BLOCKED:needs_input (merge?) · loomr show <T>"]);
 });
@@ -402,8 +387,6 @@ test("formatMergedNotification: mixed kinds list every distinct answer and only 
     .toBe("<loomr> 3 notices: A human answered (x) | A human answered (y) | A evidence ready (old item) · loomr show A");
 });
 
-// A Lead that exited or was replaced (`loomr lead --force`) after a notice was queued for it: the flush takes the
-// repo's Lead that is live now. Its marker is what `loomr lead` writes.
 const markLead = (file, terminal, msAgo = 0, repo = "app") => {
   mkdirSync(join(dirname(file), "orchestrators"), { recursive: true });
   writeFileSync(join(dirname(file), "orchestrators", terminal), JSON.stringify({ terminal, repo, agent: "claude", ts: new Date(Date.now() - msAgo).toISOString() }) + "\n");
@@ -437,7 +420,7 @@ test("flushNotifyQueue: t1 still runs but loomr lead --force started t2 after it
 test("flushNotifyQueue: notices queued under t1 and under t2 merge into one line for t2; the repo comes from the thread when the item has none", async () => {
   const { file, hc } = await setup(["A", "B"], { t2: "idle", w1: "working" });
   markLead(file, "t2");
-  enqueueNotification(file, { to: "t1", runtime: "hc", thread: "A", summary: "a1", msg: "m" }); // no repo: thread A's
+  enqueueNotification(file, { to: "t1", runtime: "hc", thread: "A", summary: "a1", msg: "m" });
   enqueueNotification(file, { to: "t2", runtime: "hc", thread: "B", repo: "app", summary: "b1", msg: "m" });
   expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 2, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t2", "<loomr> 2 threads evidence ready: A (a1) · B (b1) · loomr show <T>"]]);
@@ -456,9 +439,6 @@ test("flushNotifyQueue: dropped only when the repo has no live Lead; a Lead of a
 });
 
 
-// ---------------------------------------------------------------------------------------------------------------------
-// Crash and concurrency: no notice is lost to a killed flusher, no cursor rolls back under concurrent writers.
-
 const NQ = JSON.stringify(join(import.meta.dir, "../cli/notify-queue.js"));
 const deadPid = () => { const p = Bun.spawnSync(["true"]); return p.pid; };
 const claims = (file) => readdirSync(dirname(file)).filter((f) => f.endsWith(".flushing"));
@@ -467,7 +447,7 @@ test("N-b: a .flushing claim left by a dead flusher is adopted by the next flush
   const { file, hc, evidence } = await setup(["T", "U"]);
   markServe(file);
   await evidence("T", "from the dead flush");
-  const dead = deadPid(), orphan = queuePath(file) + "." + dead + ".flushing"; // the claim format before this fix: no tag
+  const dead = deadPid(), orphan = queuePath(file) + "." + dead + ".flushing";
   writeFileSync(orphan, readFileSync(queuePath(file), "utf8"));
   writeFileSync(queuePath(file), "");
   await evidence("U", "queued after");
@@ -477,7 +457,7 @@ test("N-b: a .flushing claim left by a dead flusher is adopted by the next flush
     hc.status.t1 = "idle";
     expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 2, dropped: 0, pending: 0 });
     expect(hc.sends()).toEqual([["send", "t1", "<loomr> 2 threads evidence ready: T (from the dead flush) · U (queued after) · loomr show <T>"]]);
-    expect(claims(file)).toEqual([held.split("/").at(-1)]); // the live flusher's claim is its own
+    expect(claims(file)).toEqual([held.split("/").at(-1)]);
   } finally { live.kill(); }
 });
 
@@ -501,7 +481,7 @@ await flushNotifyQueue({ file: process.argv[2], exec });`);
   expect(said).toContain("SENDING");
   child.kill("SIGKILL");
   await child.exited;
-  expect([queued(file), claims(file).length]).toEqual([[], 1]); // the notice sits in the dead flusher's claim
+  expect([queued(file), claims(file).length]).toEqual([[], 1]);
   hc.status.t1 = "idle";
   expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t1", "<loomr> T evidence ready (survives the kill) · loomr show T"]]);
@@ -512,11 +492,10 @@ test("N-b: what a flush cannot send goes back to the queue before its claim is d
   const { file, hc, evidence } = await setup();
   markServe(file);
   await evidence("T", "held");
-  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 0, pending: 1 }); // t1 still working
+  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 0, pending: 1 });
   expect([queued(file).length, claims(file)]).toEqual([1, []]);
 });
 
-// Each process commits its own key, rounds times, and reads it back at once: a read behind its own last commit is a rollback.
 const cursorStress = (key) => `import { commitLeadCursor, readLeadCursor } from ${NQ};
 const [file, me, rounds] = process.argv.slice(2);
 let rollbacks = 0, mine = 0;

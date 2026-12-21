@@ -1,5 +1,3 @@
-// Web Chat pictures: upload into the Herdr paste folder, send with files (Herdr composer withFiles), and /api/orch/pic
-// serving only uploaded pictures or pictures a feed named (allowlist), never an arbitrary file.
 import { test, expect, afterAll } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, symlinkSync, utimesSync, realpathSync, existsSync } from "node:fs";
 import { tmpdir, homedir } from "node:os";
@@ -44,7 +42,6 @@ test("sniffImage / quoted / withFiles: magic bytes; paths named exactly as the H
   expect(withFiles("看图", ["/h/paste/web-1.png", "/h/my shots/a'b.png"])).toBe("看图 /h/paste/web-1.png '/h/my shots/a'\\''b.png'");
   expect(withFiles("", ["/h/paste/web-1.png"])).toBe("/h/paste/web-1.png");
   expect(quoted("/a/$(id).png")).toBe("'/a/$(id).png'");
-  // parity with the Herdr mod's composer.js, when that checkout is here
   const herdr = join(homedir(), "loomr-flockbook/herdr-app/mods/loomr/composer.js");
   if (existsSync(herdr)) {
     const src = readFileSync(herdr, "utf8");
@@ -64,7 +61,6 @@ test("saveUpload: png/jpeg/webp/gif by type AND bytes, <= 10 MB, into <herdr>/fl
   for (const [bytes, type, ext] of [[JPG, "image/jpeg", "jpg"], [GIF, "image/gif", "gif"], [WEBP, "image/webp; charset=x", "webp"]]) {
     expect(saveUpload({ bytes, type, env }).name).toEndWith("." + ext);
   }
-  // wrong type, lying bytes, empty, too big
   expect(saveUpload({ bytes: PNG, type: "image/svg+xml", env })).toMatchObject({ ok: false, code: 415 });
   expect(saveUpload({ bytes: PNG, type: "text/html", env })).toMatchObject({ ok: false, code: 415 });
   expect(saveUpload({ bytes: new TextEncoder().encode("<svg onload=alert(1)>"), type: "image/png", env })).toMatchObject({ ok: false, code: 415 });
@@ -74,7 +70,6 @@ test("saveUpload: png/jpeg/webp/gif by type AND bytes, <= 10 MB, into <herdr>/fl
   expect(saveUpload({ bytes: big, type: "image/png", env })).toMatchObject({ ok: false, code: 413 });
   const edge = new Uint8Array(UPLOAD_MAX); edge.set(PNG);
   expect(saveUpload({ bytes: edge, type: "image/png", env }).ok).toBe(true);
-  // our own web-* pastes older than a day go; Herdr's paste-* and anything else stay
   const old = join(pasteDir(env), "web-20200101-000000-OLD000.png"), herdrPaste = join(pasteDir(env), "paste-20200101-000000-AAAAAA.png");
   writeFileSync(old, PNG); writeFileSync(herdrPaste, PNG);
   const past = (Date.now() - 3 * 86400_000) / 1000;
@@ -105,7 +100,7 @@ test("sendToOrch with files: text + files and files-only go out as withFiles(tex
   expect(await sendToOrch({ terminal: "t10", text: "", files: [a.path], env, exec: box.exec })).toEqual({ ok: true, terminal: "t10" });
   expect(await sendToOrch({ terminal: "t10", files: [a.path, a.path], env, exec: box.exec })).toEqual({ ok: true, terminal: "t10" });
   expect(box.sends).toEqual([["t10", "看这两张 " + quoted(a.path) + " " + quoted(b.path)], ["t10", quoted(a.path)], ["t10", quoted(a.path)]]);
-  expect(box.sends[1][1]).toStartWith("'"); // the folder has a space: quoted like the Herdr composer
+  expect(box.sends[1][1]).toStartWith("'");
   const n = box.sends.length;
   writeFileSync(join(h, "x.png"), PNG);
   for (const files of [["/etc/passwd"], [pasteDir(env) + "/../x.png"], [a.path, "/etc/hosts"], "a.png", { 0: a.path }, Array(SEND_FILES_MAX + 1).fill(a.path), [null]]) {
@@ -129,8 +124,7 @@ test("foldOrch keeps folded rows' pictures on the quiet chip; parseModfeed gives
   expect(u.view).toBe(u.url + "&size=view");
   expect(reg.get(u.url.split("t=")[1])).toEqual({ log, pic: p1 });
   expect(out[1].pics[0].url).toMatch(/t=[0-9a-f]{32}$/);
-  expect(shown[0].pics[0].url).toBeUndefined(); // rows are copied
-  // no log: no url (the page shows the count); a bad token reads as unknown
+  expect(shown[0].pics[0].url).toBeUndefined();
   expect(attachPics(shown, { log: null, registry: reg, env: {} })[0].pics[0].url).toBeUndefined();
   expect(reg.get("../../etc/passwd")).toBeNull();
   expect(reg.get("0".repeat(32))).toBeNull();
@@ -174,7 +168,6 @@ test("serve: POST /api/orch/upload validates type, bytes, size and origin; send 
   expect(j.name).toMatch(/^web-\d{8}-\d{6}-[0-9A-F]{6}\.png$/);
   expect(readdirSync(pasteDir(env))).toEqual([j.name]);
 
-  // the uploaded picture is served; nothing else is
   const pic = await fetch(base + j.url);
   expect(pic.status).toBe(200);
   expect(pic.headers.get("content-type")).toBe("image/png");
@@ -188,7 +181,6 @@ test("serve: POST /api/orch/upload validates type, bytes, size and origin; send 
   }
   expect((await fetch(base + "/api/orch/pic")).status).toBe(400);
 
-  // send: text + files, then files only
   const send = (body) => fetch(base + "/api/orch/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   expect((await send({ terminal: "t10", text: "看图", files: [j.path] })).status).toBe(200);
   expect((await send({ terminal: "t10", text: "", files: [j.path] })).status).toBe(200);
@@ -196,7 +188,6 @@ test("serve: POST /api/orch/upload validates type, bytes, size and origin; send 
   expect((await send({ terminal: "t10", text: "" })).status).toBe(400);
   expect(box.sends).toEqual([["t10", "看图 " + j.path], ["t10", j.path]]);
 
-  // the feed asks modfeed for pictures (the helper has `picture`), and each one gets an allowlisted url
   const f = await (await fetch(base + "/api/orch/feed?terminal=t10")).json();
   expect(box.calls.find((c) => c[0] === MODFEED && c[1] === "feed")).toEqual([MODFEED, "feed", "--terminal", "t10", "--pictures", "--cache", join(h, ".cache", "loomr", "modfeed", "t10.json"), "--home", h]);
   expect(f.log).toBeUndefined();
@@ -213,7 +204,7 @@ test("serve: POST /api/orch/upload validates type, bytes, size and origin; send 
   const [pc] = box.pictures;
   expect(pc.slice(0, 7)).toEqual([MODFEED, "picture", "--log", "/logs/session.jsonl", "--pic", JSON.stringify(p1), "--dir"]);
   expect(pc).toContain("--box");
-  await fetch(base + u1.pics[0].url); // a made thumbnail is served again without asking the helper
+  await fetch(base + u1.pics[0].url);
   expect(box.pictures.length).toBe(1);
   expect((await fetch(base + u1.pics[0].view)).status).toBe(200);
   expect(box.pictures.at(-1)).toContain("--view");
@@ -254,7 +245,6 @@ test("web/src/orch.js pictures: attach limits, drawable pics only via /api/orch/
   expect([1, 2].map(o.imagesLabel)).toEqual(["1 image", "2 images"]);
   expect(o.withoutPaths("看 /h/paste/web-1.png\n和 '/h s/paste/a.png' 这两张", ["/h/paste/web-1.png", "/h s/paste/a.png"])).toBe("看\n和 这两张");
   expect(o.withoutPaths("/h/paste/web-1.png", ["/h/paste/web-1.png"])).toBe("");
-  // a send with pictures settles on any new user row (the agent's echo names them its own way); without, only an identical one
   const rows = [{ id: "u1", k: "user", text: "继续" }];
   const p = o.pendingOf(rows, "", 1000, [{ path: "/h/paste/web-1.png", url: "/api/orch/pic?path=x" }]);
   expect(o.withPending(rows, [p]).at(-1)).toMatchObject({ k: "user", pending: true, text: "", pics: [{ url: "/api/orch/pic?path=x", file: "/h/paste/web-1.png", paste: true }] });

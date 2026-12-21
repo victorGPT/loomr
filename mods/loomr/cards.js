@@ -1,7 +1,3 @@
-// What an agent waits for: an approval ("Do you want to run …?") or a question, as a card with
-// buttons. Read with the sidecar's `card`; answered with `approve` and `answer` (docs/protocol.md).
-// Keys go out only on a button press or a key, never on a timer: that includes "Show all", which
-// walks the picker's tabs (`card --all`).
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex, Textarea, TextareaState } from "gpui-base";
 import { shared, setShared } from "herdr";
@@ -11,10 +7,8 @@ import * as sidecar from "./sidecar.js";
 import { AGENT_CHANGED } from "./core/herd.js";
 
 export const CARD_MS = 1500;
-const KEY_FULL = "flockbook.card.full"; // { address, card }: that full card
+const KEY_FULL = "flockbook.card.full";
 
-// Whether to read the card: herdr-app shows the agent as blocked, or the log ends with a call that
-// waits (a pending perm or question row).
 export function wanted(agent, rows) {
   if (!agent) return false;
   if (agent.status === "blocked") return true;
@@ -22,14 +16,12 @@ export function wanted(agent, rows) {
   return Boolean(last && (last.perm?.state === "pending" || last.question?.state === "pending"));
 }
 
-// Claude single-choice: non-empty own answer overrides any option pick (matches claude_steps).
 const answerItem = (q, picks, others, i, otherWins) => {
   const other = (others.get(i) ?? "").trim();
   const p = otherWins && !q?.multi && other ? [] : [...(picks.get(i) ?? [])].sort((a, b) => a - b);
   return other ? { picks: p, other } : { picks: p };
 };
 
-// The answers `answer --answers` takes, from the picks and "other" texts. Null while one is empty.
 export function answersFor(question, picks, others) {
   const qs = question?.questions ?? [];
   const otherWins = question?.agent === "claude";
@@ -42,8 +34,6 @@ export function answersFor(question, picks, others) {
   return out.length ? out : null;
 }
 
-// The answers so far, for `card --answers` (the sidecar checks the own answers against the review rule). Null
-// while no own answer is typed: then the card's labels alone decide.
 export function draftFor(question, picks, others) {
   const qs = question?.questions ?? [];
   const otherWins = question?.agent === "claude";
@@ -53,10 +43,8 @@ export function draftFor(question, picks, others) {
 
 export const MAX_QUESTIONS = 4;
 
-// Whether question `qi` has a pick or an own answer.
 const answered = (en, qi) => Boolean(en.picks.get(qi)?.size || (en.others.get(qi) ?? "").trim());
 
-// A digit key's number (1-9), or null.
 export function digit(e) {
   const m = e?.modifiers ?? {};
   if (m.platform || m.cmd || m.control || m.alt) return null;
@@ -64,20 +52,17 @@ export function digit(e) {
 }
 
 export class Cards {
-  // The "other answer" boxes are made here, once: a view may not make input state while it draws.
-  // `cx`: for the card's own focus, so 1-9 and Enter reach it and not the reply box.
   constructor(cx) {
     this.focus = cx?.focus_handle?.() ?? null;
-    this.canFocus = () => true;   // the chat says no while you type a reply
+    this.canFocus = () => true;
     this.byAgent = new Map();
-    this.address = null;   // whose card the boxes belong to now
+    this.address = null;
     this.others = Array.from({ length: MAX_QUESTIONS }, (_v, qi) => {
       const input = TextareaState.new({ placeholder: "Or type your own answer", rows: 1 });
       input.on("change", (_e, cx) => {
         const e = this.byAgent.get(this.address); if (!e) return;
         const was = Boolean((e.others.get(qi) ?? "").trim());
         e.others.set(qi, input.value());
-        // The card's `blocked` may change with it: the next poll reads it again at once.
         if (e.card?.kind === "question") e.at = 0;
         if (was !== Boolean(input.value().trim())) cx.notify();
       });
@@ -93,13 +78,11 @@ export class Cards {
 
   card(address) { return this.byAgent.get(address)?.card ?? null; }
 
-  // What the card asks, as a short key: a new request gets a new key (and fades in again).
   key(address) {
     const c = this.card(address);
     return c ? `${c.kind}:${c.command ?? c.title ?? c.questions?.[0]?.question ?? ""}` : "";
   }
 
-  // Reads the card when `want`, at most every CARD_MS unless `force`. Drops it when not wanted.
   async poll(cx, address, want, force = false) {
     if (!address) return;
     const e = this.entry(address);
@@ -114,23 +97,18 @@ export class Cards {
       const r = await sidecar.card(address, false, qSrc ? draftFor(qSrc.question, e.picks, e.others) : null, kept?.question ?? null);
       const line = r.error ? null : r.lines.find((l) => l.type === "card");
       let card = line && line.kind ? line : null;
-      // The screen shows one question at a time; keep the full set read with "Show all".
       if (card && kept && card.request === kept.request && card.unread > 0) card = kept;
-      // Keep the shared full card updated too so another view sees the latest `blocked`.
       if (card && !card.unread && full?.address === address && full.card?.request === card.request) setShared(KEY_FULL, { address, card });
       const fresh = card && card.request !== e.card?.request;
       if (JSON.stringify(card) !== JSON.stringify(e.card)) {
         if (card?.request !== e.card?.request) { e.picks = new Map(); e.others = new Map(); e.note = null; e.step = 0; if (this.address === address) this.others.forEach((i) => i.set_value("")); }
         e.card = card; cx.notify();
       }
-      // A new card takes the keyboard (1-9, Enter), unless you are typing a reply.
       if (fresh && address === this.shown && this.focus && this.canFocus()) this.focus.focus();
       if (!e.read) { e.read = true; cx.notify(); }
     } finally { e.busy = false; }
   }
 
-  // "Show all N questions": walks the picker's tabs (keys go out, on this click only) and keeps the
-  // full card, shared so the other views show it too.
   async loadAll(cx, address) {
     const e = this.entry(address);
     if (e.sending || !e.card?.unread) return;
@@ -143,14 +121,11 @@ export class Cards {
     } finally { e.sending = false; cx.notify(); }
   }
 
-  // 1-9 picks an option of the first question without a pick (a multi-choice one: toggles);
-  // on an approval 1 allows once and 2 denies. Enter sends the answer. True when it took the key.
   key_down(e, cx, address) {
     const en = this.byAgent.get(address), c = en?.card;
     if (!c || en.sending) return false;
     const n = digit(e);
     if (c.kind === "approval") {
-      // Answered already (the sidecar keeps one answer per prompt): the keys stay with whoever has the focus.
       if (c.answered) return false;
       if (n === 1 || n === 2) { cx.spawn((cx) => this.approve(cx, address, n === 1)); return true; }
       return false;
@@ -168,21 +143,18 @@ export class Cards {
     }
     if (n === null) return false;
     const qi = Math.min(en.step ?? 0, qs.length - 1);
-    // The number after the options moves the keyboard into the own-answer box.
     if (n - 1 === (qs[qi]?.options ?? []).length && this.others[qi]) { this.others[qi].focus?.(); return true; }
     if (!this.pick(en, qs, qi, n - 1)) return false;
     cx.notify();
     return true;
   }
 
-  // Picks option `oi` of question `qi`. A one-choice pick moves on to the next question.
   pick(en, qs, qi, oi) {
     const q = qs[qi];
     if (!q || oi >= (q.options ?? []).length) return false;
     const s = new Set(q.multi ? en.picks.get(qi) ?? [] : []);
     if (s.has(oi)) s.delete(oi); else s.add(oi);
     en.picks.set(qi, s);
-    // The card's `blocked` may change with picks: the next poll reads it again at once.
     if (en.card?.kind === "question") en.at = 0;
     if (!q.multi && s.size && qi < qs.length - 1) en.step = qi + 1;
     return true;
@@ -204,7 +176,7 @@ export class Cards {
     } finally { e.sending = false; }
     await this.poll(cx, address, true, true);
     if (changedNoMsg && !e.card) note = "The screen changed. Answer in the terminal.";
-    e.note = note;  // after the read: a new card would clear it
+    e.note = note;
     cx.notify();
   }
 
@@ -217,7 +189,6 @@ export class Cards {
     return this.act(cx, address, (c) => sidecar.answer(address, c.request, answers));
   }
 
-  // The card for `address`, or null. `id` makes the ids unique when two views show one.
   view(address, t, id = "card") {
     const e = this.byAgent.get(address);
     const c = e?.card;
@@ -236,7 +207,6 @@ export class Cards {
     const head = (text) => h_flex().gap(8).items_center()
       .child(div().size(8).flex_none().rounded(4).bg(t.blocked))
       .child(div().text_size(13.5).font_semibold().text_color(t.foreground).child(text));
-    // The terminal window for this agent (one at a time: an open one closes first).
     const toTerminal = async () => revealTerminal(address);
     const tail = () => e.note ? div().id(`${id}-note`).text_size(12).text_color(t.foreground).child(e.note) : null;
 
@@ -253,7 +223,6 @@ export class Cards {
       box.child(head(c.title || (c.tool ? `${c.tool} wants to run` : "Approval needed")));
       if (c.command) box.child(div().id(`${id}-command`).max_h(140).overflow_y_scrollbar().px(10).py(8).rounded(8).bg(t.background)
         .text_size(12.5).font_family("Menlo").text_color(t.foreground).child(c.command));
-      // Answered and still drawn (the agent has not moved on, or hc still holds the key): no second answer.
       const off = e.sending || c.answered === true;
       box.child(h_flex().gap(8).items_center()
         .child(button("allow", e.sending ? "Sending…" : "1  Allow once", true, (cx) => this.approve(cx, address, true), off))
@@ -264,7 +233,6 @@ export class Cards {
     }
 
     const q = c.question ?? { questions: [] };
-    // One question at a time, as in Flockbook: "Question 1 of 2", Back and Next, Send on the last.
     const count = q.questions.length, step = Math.min(e.step ?? 0, Math.max(0, count - 1));
     box.child(h_flex().gap(10).items_center()
       .child(head(count > 1 ? `The agent asks · question ${step + 1} of ${count}` : "The agent asks"))
@@ -291,11 +259,8 @@ export class Cards {
             .when(Boolean(o.detail), (el) => el.child(div().text_size(12).text_color(t.muted).child(o.detail))))
           .when(oi < 9, (el) => el.child(hint(oi + 1))));
       });
-      // The boxes are shared by every card; fill them with this card's text when it is shown.
       const input = this.others[qi];
       if (this.address !== address) { this.others.forEach((b, k) => b.set_value(e.others.get(k) ?? "")); this.address = address; }
-      // Own answer: a row like the options. Clicks and keys stay in the text box: the card would
-      // take the focus on a press and read 1-9 and Enter as picks.
       const keep = (_ev, cx) => cx.stop_propagation();
       if (input) sec.child(h_flex().id(`${id}-q${qi}-other`).px(10).py(7).gap(10).items_center().rounded(8)
         .bg(own ? t.selected : t.background).border(1).border_color(own ? t.accent : t.border)
@@ -305,7 +270,6 @@ export class Cards {
         .when((qq.options ?? []).length < 9, (el) => el.child(hint((qq.options ?? []).length + 1))));
       box.child(sec);
     });
-    // The terminal's review screen could not show these answers: `answer` would refuse, so Send is off from the start.
     if (c.blocked && !(c.unread > 0)) box.child(h_flex().id(`${id}-blocked`).gap(10).items_center()
       .child(div().flex_1().min_w(0).text_size(12).text_color(t.foreground).child(c.blocked))
       .child(button("terminal", "Answer in terminal", false, toTerminal)));
@@ -318,7 +282,6 @@ export class Cards {
     } else {
       const ready = !c.blocked && Boolean(answersFor(q, e.picks, e.others));
       const last = step >= count - 1;
-      // The hint on the left; Back, then Next or Send answer at the right end.
       box.child(h_flex().gap(10).items_center()
         .child(div().text_size(12).text_color(t.dim).child(count ? `1-9 picks · Enter ${last ? "sends" : "goes on"}` : ""))
         .child(div().flex_1())

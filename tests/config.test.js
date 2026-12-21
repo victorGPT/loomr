@@ -1,5 +1,3 @@
-// Which agent and model run: flag > env > config file > first CLI on PATH, for the lead and for workers, and no vendor's
-// model on another vendor's CLI. PATH holds stub CLIs only, so what this machine has installed decides nothing.
 import { test, expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -23,7 +21,6 @@ function rig({ clis = [], config, env = {} } = {}) {
   const exec = async (cmd) => { if (cmd[1] === "run") runs.push(cmd); return { code: 0, stdout: cmd[1] === "run" ? '{"address":"tl1"}' : '{"terminals":[]}', stderr: "" }; };
   const loomr = (...args) => run(args, { env: full, exec, stdin: () => "" });
   const lead = async (...args) => { const { agent, args: a } = JSON.parse((await loomr("lead", "--dir", repo, "--print-cmd", ...args)).out); return [agent, a.find((_, i) => ["--model", "-m"].includes(a[i - 1])) ?? null]; };
-  // The worker's own argv, after the env assignments hc run was given.
   const worker = async (...args) => {
     await loomr("post", "--repo", "app", "--title", "One", "--launch", "--runtime", "hc", "--repo-dir", repo, ...args);
     const a = runs.at(-1), at = a.findIndex((x) => x.startsWith("FEED_AUTHOR=")) + 1;
@@ -41,7 +38,6 @@ test("priority: flag over env over config file over PATH, for the lead and for w
   const r = rig({ clis: ALL, config, env });
   expect([await r.lead(), await r.worker()]).toEqual([["codex", "gpt-env"], ["codex", "gpt-env"]]);
   expect([await r.lead("--agent", "pi", "--model", "flag"), await r.worker("--agent", "pi", "--model", "flag")]).toEqual([["pi", "flag"], ["pi", "flag"]]);
-  // each half on its own: a bare model goes with whatever agent the other layers picked
   const halves = rig({ clis: ALL, config, env: { LOOMR_LEAD_MODEL: "sonnet", LOOMR_WORKER_MODEL: "gemini-env" } });
   expect([await halves.lead(), await halves.worker(), await halves.lead("--model", "haiku")]).toEqual([["claude", "sonnet"], ["agy", "gemini-env"], ["claude", "haiku"]]);
 });
@@ -86,9 +82,7 @@ test("lead, post --launch and dispatch --launch all refuse a mismatch, and write
   const before = readFileSync(r.feed, "utf8");
   await expect(r.loomr("dispatch", "T2", "--launch", "--runtime", "hc", "--repo-dir", r.repo, ...bad)).rejects.toMatchObject(refused);
   expect([readFileSync(r.feed, "utf8"), r.runs]).toEqual([before, []]);
-  // a mismatch that was configured names the place to fix
   await expect(rig({ clis: ALL, env: { LOOMR_LEAD_MODEL: "gpt-5" } }).lead()).rejects.toThrow("(model set by LOOMR_LEAD_MODEL)");
-  // --cmd runs no agent, so no configured model can stop it
   expect((await rig({ clis: ALL, config: "{" }).loomr("post", "--repo", "app", "--title", "C", "--launch", "--runtime", "hc", "--repo-dir", r.repo, "--cmd", "true")).out).toContain("launched hc tl1");
 });
 
@@ -150,7 +144,6 @@ test("effort: each agent's levels and flag, refused off its agent, null the agen
   expect(effortProblem("codex", "none")).toContain('effort "none" is not a level of codex');
   expect(effortProblem(null, "high")).toBe("effort needs an agent: each agent has its own levels");
   expect(effortProblem("pi", 3)).toBe("effort must be a string");
-  // every launcher puts the flag in, the worker's and the lead's
   const W = (a, e) => LAUNCH[a]("m", "go", "/w", e), L = (a, e) => orchPlan({ agent: a, model: "m", effort: e, repo: "r", cwd: "/w", brief: "b" }).args;
   expect([W("claude", "max"), W("codex", "low"), W("pi", "off")]).toEqual([["claude", "--model", "m", "--effort", "max", "go"], ["codex", "-m", "m", "-c", "model_reasoning_effort=low", "go"], ["pi", "--model", "m", "--thinking", "off", "--approve", "go"]]);
   expect(W("agy", "xhigh").slice(0, 5)).toEqual(["agy", "--model", "m", "--effort", "xhigh"]);
@@ -180,7 +173,7 @@ test("auto entries: agent, agent:model, agent:model:effort, agent::effort and th
   expect(autoSettings({}).l0).toEqual(AUTO_DEFAULTS.l0);
   for (const [entry, why] of [["agy::turbo", 'auto.l0: effort "turbo" is not a level of agy'], ["claude:opus:xhigh", "auto.l0: claude needs"], ["codex::none", 'effort "none" is not a level of codex'], [{ agent: "pi", effort: 2 }, "effort must be a string"], ["claude::high", "claude needs a model"]]) {
     const run = () => autoSettings({ auto: { l0: [entry] } });
-    if (entry === "claude:opus:xhigh") expect(run().l0[0]).toEqual({ agent: "claude", model: "opus:xhigh", effort: null });   // not claude's level: part of the model
+    if (entry === "claude:opus:xhigh") expect(run().l0[0]).toEqual({ agent: "claude", model: "opus:xhigh", effort: null });
     else expect(run).toThrow(why);
   }
 });
@@ -190,7 +183,6 @@ test("lead and worker effort from the config file reach the launched argv, and s
   const r = rig({ clis: ALL, config });
   const leadArgs = async (...a) => JSON.parse((await r.loomr("lead", "--dir", r.repo, "--print-cmd", ...a)).out).args;
   expect((await leadArgs()).slice(0, 6)).toEqual(["--disallowedTools", "Edit,Write,NotebookEdit", "--model", "opus", "--effort", "max"]);
-  // another agent by flag does not take claude's effort
   expect((await leadArgs("--agent", "agy")).join(" ")).not.toContain("--effort");
   await r.worker();
   const argv = r.runs.at(-1), at = argv.indexOf("codex");
@@ -198,7 +190,6 @@ test("lead and worker effort from the config file reach the launched argv, and s
   await r.worker("--agent", "pi");
   expect(r.runs.at(-1).join(" ")).not.toContain("xhigh");
   expect((await r.loomr("config")).out).toContain("lead   claude (" + r.path + ") · model opus (" + r.path + ") · effort max\n");
-  // an effort the file pins on the wrong agent, or with none, is a clear error where the file is read
   for (const [bad, why] of [[{ lead: { agent: "claude", effort: "none" } }, 'lead.effort "none" is not a level of claude'], [{ worker: { effort: "high" } }, "worker.effort needs an agent"]])
     await expect(rig({ clis: ALL, config: bad }).loomr("config")).rejects.toMatchObject({ exit: 2, message: expect.stringContaining(why) });
 });
@@ -236,20 +227,17 @@ test("discoverModels asks agy and pi with a timeout, reads codex's cache, and ne
   expect(r).toEqual({ ok: true, models: { claude: CLAUDE_MODELS, agy: ["gemini-5-pro"], codex: CODEX_FALLBACK, pi: ["openai/gpt-5"] },
     sources: { claude: "claude aliases", agy: "agy models", codex: "fallback: no " + join(home, ".codex/models_cache.json"), pi: "pi --list-models" }, efforts: EFFORT_LEVELS, fetchedAt: "2026-12-18T00:00:00.000Z" });
   expect(asked.sort()).toEqual([["agy models", 500], ["pi --list-models", 500]]);
-  // codex: the listed models of its cache by priority; CODEX_HOME moves it
   mkdirSync(join(home, "cx"));
   writeFileSync(join(home, "cx/models_cache.json"), JSON.stringify({ models: [{ slug: "b", priority: 2 }, { slug: "a", priority: 1 }, { slug: "hidden", visibility: "hide" }] }));
   expect((await discoverModels({ env: { ...env, CODEX_HOME: join(home, "cx") }, exec })).models.codex).toEqual(["a", "b"]);
   writeFileSync(join(home, "cx/models_cache.json"), "{");
   expect((await discoverModels({ env: { ...env, CODEX_HOME: join(home, "cx") }, exec })).sources.codex).toBe("fallback: " + join(home, "cx/models_cache.json") + " is unreadable");
-  // a hang, a throw, a non-zero exit, a missing CLI: empty lists, each with its reason, and still ok
   const hang = await discoverModels({ env, exec: (argv) => (argv[0] === "agy" ? new Promise(() => {}) : Promise.reject(new Error("no tty"))), timeoutMs: 50 });
   expect([hang.ok, hang.models.agy, hang.sources.agy, hang.models.pi, hang.sources.pi]).toEqual([true, [], "agy models timed out after 50ms", [], "pi --list-models failed: no tty"]);
   const exit = await discoverModels({ env, exec: async () => ({ code: 3, stdout: "gemini-x\n", stderr: "" }) });
   expect([exit.models.agy, exit.sources.agy]).toEqual([[], "agy models exited 3"]);
   const none = await discoverModels({ env: { HOME: home, PATH: "" }, exec: () => { throw new Error("never asked"); } });
   expect([none.models.agy, none.sources.agy, none.models.pi]).toEqual([[], "agy is not on PATH", []]);
-  // the default exec runs the real CLI found on PATH, and kills it at the timeout
   writeFileSync(join(bin, "agy"), "#!/bin/sh\necho 'gemini-real-1\tReal'\n");
   writeFileSync(join(bin, "pi"), "#!/bin/sh\nsleep 5\n");
   const real = await discoverModels({ env: { HOME: home, PATH: bin + ":/bin:/usr/bin" }, timeoutMs: 1000 });
@@ -264,12 +252,10 @@ test("readWebConfig and saveWebConfig: the decision model round-trips, its key n
     status: { active: true, provider: "jev", from: path, keyEnv: "JEV_API_KEY", keySet: true, model: "jev-2", base_url: "https://api.typesafe.ai", api_format: "systemone", reason: null } });
   expect(readWebConfig(env)).toEqual(saved);
   expect(JSON.stringify(saved)).not.toContain("jk-secret");
-  // jev-omni with no base URL is saved, and says what it still needs
   const omni = saveWebConfig(env, { decision: { provider: "jev-omni" } });
   expect([omni.decision.provider, omni.decision.light_model, omni.decision.status.active, omni.decision.status.reason]).toEqual(["jev-omni", null, false, "jev-omni needs a base URL: set decision.base_url or JEV_OMNI_BASE_URL"]);
   const withUrl = saveWebConfig(env, { decision: { provider: "jev-omni", base_url: "http://gpu:9000/v1/decisions" } });
   expect(withUrl.decision.status).toMatchObject({ active: true, keySet: false, api_format: "decisions", base_url: "http://gpu:9000/v1/decisions" });
-  // the environment's provider wins, and status says so
   expect(readWebConfig({ ...env, LOOMR_DECISION_PROVIDER: "off" }).decision.status).toMatchObject({ active: false, provider: "off", from: "LOOMR_DECISION_PROVIDER" });
   expect(() => saveWebConfig(env, { decision: { provider: "custom", api_key: "x" } })).toThrow("not api_key");
 });
@@ -294,7 +280,6 @@ test("workers: a roster of named profiles, each held to the worker's rules; the 
     [{ docs: {} }, "workers must be an array"],
   ]) expect(refusal(workers)).toEqual([2, expect.stringContaining(message)]);
   expect(workerProfiles({ workers: [{ name: "x", agent: "agy", when: "w".repeat(160) }] })[0].when).toHaveLength(160);
-  // readConfig holds the file to the same rules, so a launch or the lead never runs on a broken roster.
   const r = rig({ config: { workers: [{ name: "docs", agent: "claude" }] } });
   expect(() => readConfig(r.path)).toThrow("config " + r.path + ": workers.docs.model: claude needs a model");
 });
@@ -331,8 +316,6 @@ test("loomr config lists the worker profiles, one line each", async () => {
   expect(JSON.parse((await r.loomr("config", "--json")).out).workers.map((w) => w.name)).toEqual(["docs", "scout"]);
 });
 
-// The agent's config guide is written from the code: nothing it lists can drift from what the checks hold, and every example
-// it gives, and the current values it shows, go through loomr config apply (the real CLI, a process of its own) as they are.
 test("loomr config --schema names every agent, effort level, decision provider and wire format from the code, and its examples pass loomr config apply", async () => {
   const r = rig({ clis: ["claude", "codex"], config: { lead: { agent: "agy", effort: "xhigh" }, workers: [{ name: "docs", agent: "claude", model: "sonnet", when: "docs" }], note: "mine" } });
   const s = JSON.parse((await r.loomr("config", "--schema", "--json")).out), text = (await r.loomr("config", "--schema")).out;
@@ -352,14 +335,11 @@ test("loomr config --schema names every agent, effort level, decision provider a
   for (const [k, sec] of Object.entries(s.sections)) expect([k, ...apply({ [k]: sec.example })]).toEqual([k, 0, ""]);
   expect(apply(s.current)).toEqual([0, ""]);
   expect(r.saved().note).toBe("mine");
-  // A broken file: the guide still comes, and says why there are no current values.
   writeFileSync(r.path, "{");
   const broken = JSON.parse((await r.loomr("config", "--schema", "--json")).out);
   expect([broken.current, broken.problem]).toEqual([null, expect.stringContaining("is not valid JSON")]);
 });
 
-// The /v1 bots (cli/bot.js): the file holds each token's sha256, never the token, and a roster that could not be told apart
-// (a shared id or token) or that leaks a plain token is refused whole, naming the field.
 test("config bots: hashes only, unique ids and tokens, a non-empty repo list; apply replaces the roster", () => {
   const h = (c) => c.repeat(64);
   const ok = { id: "grok", token_sha256: h("a"), repos: ["app", "app", "docs"] };

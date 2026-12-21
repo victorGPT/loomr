@@ -1,6 +1,3 @@
-// loomr lead bridge: lets `loomr serve` (:4200) talk to the lead already live in Herdr instead of starting a second one.
-// list: cli/terminals.js; feed: flockbook-modfeed's structured rows, folded like
-// the Flockbook Lead mode; send: hc send. Nothing here throws: every failure comes back as { ok: false, error }.
 import { basename, isAbsolute, join } from "node:path";
 import { homedir, tmpdir } from "node:os";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, realpathSync, statSync, readdirSync, unlinkSync } from "node:fs";
@@ -21,8 +18,6 @@ const homeOf = (env) => env.HOME || homedir();
 export const modfeedBin = (env = process.env) => env.FLOCKBOOK_MODFEED || homeOf(env) + "/.config/herdr-app/flockbook/bin/flockbook-modfeed";
 export const herdrHome = (env = process.env) => env.HERDR_HOME || homeOf(env) + "/.config/herdr-app";
 
-// Names a live lead, "" back to its default. code: 400 bad terminal or name, 404 not a live lead.
-// `name` in the answer is what the list now calls it (null for the default).
 export async function renameOrch({ terminal, name, file = DEFAULT_FILE, env = process.env, exec = spawnExec, terminals = null } = {}) {
   const id = typeof terminal === "string" ? bare(terminal) : "", no = (code, error) => ({ ok: false, code, terminal: id, error });
   if (!ORCH_TERMINAL_RE.test(id)) return no(400, "terminal must match " + ORCH_TERMINAL_RE.source);
@@ -34,8 +29,6 @@ export async function renameOrch({ terminal, name, file = DEFAULT_FILE, env = pr
   return { ok: true, terminal: id, name: (await find())?.custom_name ?? null };
 }
 
-// modfeed JSONL → its rows in order (a splice at N cuts the rows back to N before the next ones arrive), and the log it read
-// (the `log` line's path: `picture --log` needs it to read a row picture back). `lost`: an AGY agent whose log it did not find.
 export function parseModfeed(text) {
   let rows = [], error = null, log = null, lost = false;
   for (const line of String(text ?? "").split("\n")) {
@@ -51,8 +44,6 @@ export function parseModfeed(text) {
   return { rows, error, log, lost };
 }
 
-// Lead mode: loomr/hc collaboration notes and tool rows collapse into one quiet chip per run; blank assistant rows drop.
-// A notice may carry the Lead's Delta Digest as its first line (cli/notify-queue.js deliverToLead): it is still a notice.
 const NOTE_RE = /^\s*<(loomr|hc)>/;
 export const DIGEST_LINE_RE = /^\s*\[since last turn: [^\n]*\]\r?\n/;
 export const isNote = (r) => r?.k === "user" && (r.from != null || NOTE_RE.test(String(r.text ?? "").replace(DIGEST_LINE_RE, "")));
@@ -69,7 +60,6 @@ export function foldOrch(rows) {
     if (!run) return;
     const q = { id: "quiet-" + run[0].id, k: "quiet", count: run.length, notes: 0, tools: 0, ts: run.at(-1).ts ?? null, label: "" };
     for (const r of run) isNote(r) ? q.notes++ : (q.tools += calls(r));
-    // A folded row's pictures (a tool's screenshot, a note's image) are never folded away: the chip carries them.
     const pics = run.flatMap((r) => (Array.isArray(r.pics) ? r.pics : [])), images = run.reduce((n, r) => n + Math.max(Number(r.images) || 0, Array.isArray(r.pics) ? r.pics.length : 0), 0);
     if (pics.length) q.pics = pics;
     if (images) q.images = images;
@@ -93,8 +83,6 @@ const withTimeout = (p, ms) => new Promise((res, rej) => {
   p.then((v) => { clearTimeout(t); res(v); }, (e) => { clearTimeout(t); rej(e); });
 });
 
-// An AGY log modfeed did not find is looked up here (agylog.js) and named in a cache of its own, for this one ask: in
-// Herdr's cache.json the helpers Herdr runs write over it. ask(cache) runs only once the log is found; else null.
 async function withAgyCache({ terminal, env, exec }, ask) {
   const dir = mkdtempSync(join(tmpdir(), "loomr-agylog-")), cache = join(dir, "cache.json");
   try {
@@ -102,15 +90,12 @@ async function withAgyCache({ terminal, env, exec }, ask) {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 
-// modfeed's own cache (terminal → session log, line hashes), kept per terminal so a spawn skips log discovery. Without a
-// folder for it the helper runs uncached.
 function feedCache(id, env) {
   const dir = join(homeOf(env), ".cache", "loomr", "modfeed");
   try { mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { return []; }
   return ["--cache", join(dir, id + ".json")];
 }
 
-// The lead's structured conversation: modfeed rows, Orch-folded, newest `limit`. Degrades to { ok: false, rows: [] }.
 export async function readOrchFeed({ terminal, limit = FEED_LIMIT, env = process.env, exec = spawnExec, terminals = null, timeoutMs = MODFEED_TIMEOUT_MS, pictures = false } = {}) {
   const id = bare(terminal);
   if (!ORCH_TERMINAL_RE.test(id)) return { ok: false, terminal: id, error: "terminal must match " + ORCH_TERMINAL_RE.source, rows: [] };
@@ -135,19 +120,8 @@ export async function readOrchFeed({ terminal, limit = FEED_LIMIT, env = process
   } catch (e) { return { ok: false, terminal: id, error: errOf(e), rows: [] }; }
 }
 
-// The HTTP status for a send the runtime refused (runtime.js sendOutcome kinds): 409 when the terminal's state stops it (a
-// question or a permission prompt is open, text waits in its box, the text sits unsubmitted), 404 when it is gone, else 502.
 export const sendCode = (kind) => ({ blocked: 409, box_not_empty: 409, not_started: 409, not_found: 404 })[kind] ?? 502;
 
-// hc send to a live lead. code: 400 bad input, 404 not live, sendCode when hc refused it (with its `kind` and a sentence a
-// person can act on, never hc's raw JSON). `files`: pictures uploaded to the
-// paste folder (each must be one of them); the text then names them the way the Herdr composer does (withFiles), so
-// the lead reads the same message whichever side sent it. With files the text may be empty.
-// feed (the feed file): a human's chat send. The Lead's Delta Digest ("[since last turn: ...]", cli/notify-queue.js) goes as the
-// first line of this Turn Input, its cursor moves only when the send is ok, and the answer lists it as synced ([] for none).
-// The Lead's repo is its own (listLiveOrchestrators), else `repo`; a terminal with neither gets no digest.
-// interrupt: the Lead is stopped first (interruptOrch) once the message is known good and the terminal live; a stop that fails
-// comes back as is and nothing is sent.
 export async function sendToOrch({ terminal, text, files, env = process.env, exec = spawnExec, terminals = null, feed = null, repo = null, interrupt = false } = {}) {
   const id = typeof terminal === "string" ? bare(terminal) : "";
   if (!ORCH_TERMINAL_RE.test(id)) return { ok: false, code: 400, terminal: id, error: "terminal must match " + ORCH_TERMINAL_RE.source };
@@ -180,9 +154,6 @@ export async function sendToOrch({ terminal, text, files, env = process.env, exe
   } catch (e) { return { ok: false, code: 502, terminal: id, error: errOf(e) }; }
 }
 
-// hc interrupt: presses the stop key in a live terminal and watches up to `timeout` seconds (1..30, 10 by default) for it to
-// take. code: 400 bad terminal or timeout, 404 not live, 502 when hc failed (its message, never its raw JSON). result: hc's
-// JSON answer, null when it printed none.
 export const INTERRUPT_TIMEOUT = 10, INTERRUPT_TIMEOUT_MAX = 30;
 export async function interruptOrch({ terminal, timeout = INTERRUPT_TIMEOUT, env = process.env, exec = spawnExec, terminals = null } = {}) {
   const id = typeof terminal === "string" ? bare(terminal) : "", no = (code, error) => ({ ok: false, code, terminal: id, error });
@@ -206,7 +177,6 @@ export async function interruptOrch({ terminal, timeout = INTERRUPT_TIMEOUT, env
 export const ALLOWED_KEYS = new Set(["up", "down", "left", "right", "enter", "esc", "tab", "space", "backspace", "ctrl+c", "ctrl+d", "1", "2", "3", "4", "5", "y", "n"]);
 export const SEND_KEYS_MAX = 8;
 
-// hc keys to a live terminal: named keys only, for driving a TUI prompt. code: 400 bad input, 404 not live, 502 hc failed.
 export async function sendKeysOrch({ terminal, keys, env = process.env, exec = spawnExec, terminals = null } = {}) {
   const id = typeof terminal === "string" ? bare(terminal) : "", no = (code, error) => ({ ok: false, code, terminal: id, error });
   if (!ORCH_TERMINAL_RE.test(id)) return no(400, "terminal must match " + ORCH_TERMINAL_RE.source);
@@ -220,16 +190,9 @@ export async function sendKeysOrch({ terminal, keys, env = process.env, exec = s
   } catch (e) { return no(502, errOf(e)); }
 }
 
-// ── Cards ───────────────────────────────────────────────────────────────────────────────────────────────────────────
-// What a lead waits for, an approval ("Do you want to run …?") or a question, read and answered through the same helper
-// commands the Herdr card asks (mods/loomr/cards.js, sidecar.js): `card` (`--all` walks the picker's tabs: keys go out),
-// `answer` and `approve`. Each answers { ok, terminal, … } or { ok: false, code, terminal, error }: 400 bad input, 404 not
-// live, 502 the helper failed. An answer the helper did not send (`changed`, `blocked`, …) is ok with sent: false and its
-// message, never a silent success.
 export const CARD_REQUEST_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,199}$/;
 export const CARD_MAX_QUESTIONS = 16, CARD_MAX_OPTIONS = 100, CARD_OTHER_MAX = 4000, CARD_QUESTION_MAX = 64 * 1024;
 
-// One helper answer, split as sidecar.js parseAnswer does; a run without its header and end is an error.
 export function parseHelper(r) {
   const out = { header: null, end: null, error: null, lines: [] };
   for (const raw of String(r?.stdout ?? "").split("\n")) {
@@ -245,8 +208,6 @@ export function parseHelper(r) {
   return out;
 }
 
-// The answers `answer --answers` takes ([{ picks, other? }] per question), checked and normalized; throws why not.
-// `draft`: the answers so far (`card --answers`), where a question may still be empty.
 export function cleanAnswers(v, { draft = false } = {}) {
   if (!Array.isArray(v) || !v.length || v.length > CARD_MAX_QUESTIONS) throw new Error("answers must be an array of 1-" + CARD_MAX_QUESTIONS + " { picks, other? }");
   return v.map((a, i) => {
@@ -263,8 +224,6 @@ export function cleanAnswers(v, { draft = false } = {}) {
 }
 
 
-// Runs one helper command for a live terminal. An AGY agent whose log the helper did not find is asked once more with
-// its log in a cache of our own (as the feed does), unless keys went out already.
 async function askCard({ terminal, cmd, more = [], env, exec, terminals, timeoutMs }) {
   const id = typeof terminal === "string" ? bare(terminal) : "", no = (code, error) => ({ ok: false, code, terminal: id, error });
   if (!ORCH_TERMINAL_RE.test(id)) return { no: no(400, "terminal must match " + ORCH_TERMINAL_RE.source) };
@@ -282,9 +241,6 @@ async function askCard({ terminal, cmd, more = [], env, exec, terminals, timeout
   } catch (e) { return { no: no(502, errOf(e)) }; }
 }
 
-// The card a live lead shows now: { ok, terminal, card } with card null when it waits for nothing. `all`: read every
-// question of a picker (walks its tabs: keys go out). `answers` (draft) and `question` (a full question kept from an
-// `all`): the helper re-checks `blocked` against them without keys.
 export async function readOrchCard({ terminal, all = false, answers = null, question = null, env = process.env, exec = spawnExec, terminals = null, timeoutMs = MODFEED_TIMEOUT_MS } = {}) {
   const id = typeof terminal === "string" ? bare(terminal) : "", no = (error) => ({ ok: false, code: 400, terminal: id, error });
   const more = [];
@@ -305,7 +261,6 @@ export async function readOrchCard({ terminal, all = false, answers = null, ques
   return { ok: true, terminal: r.id, card };
 }
 
-// The helper's `done` line as an answer: sent, or why not (its result and message).
 function doneOf(r) {
   if (r.no) return r.no;
   const done = r.lines.find((l) => l.type === "done");
@@ -316,7 +271,6 @@ function doneOf(r) {
 
 const requestError = (request) => (typeof request === "string" && CARD_REQUEST_RE.test(request) ? null : "request must match " + CARD_REQUEST_RE.source);
 
-// Answers the question card `request` (answers: one { picks, other? } per question).
 export async function answerOrch({ terminal, request, answers, env = process.env, exec = spawnExec, terminals = null, timeoutMs = MODFEED_TIMEOUT_MS } = {}) {
   const id = typeof terminal === "string" ? bare(terminal) : "", no = (error) => ({ ok: false, code: 400, terminal: id, error });
   if (!ORCH_TERMINAL_RE.test(id)) return no("terminal must match " + ORCH_TERMINAL_RE.source);
@@ -327,7 +281,6 @@ export async function answerOrch({ terminal, request, answers, env = process.env
   return doneOf(await askCard({ terminal: id, cmd: "answer", more: ["--request", request, "--answers", JSON.stringify(list)], env, exec, terminals, timeoutMs }));
 }
 
-// Allows (allow: true) or denies (false) the approval card `request`.
 export async function approveOrch({ terminal, request, allow, env = process.env, exec = spawnExec, terminals = null, timeoutMs = MODFEED_TIMEOUT_MS } = {}) {
   const id = typeof terminal === "string" ? bare(terminal) : "", no = (error) => ({ ok: false, code: 400, terminal: id, error });
   if (!ORCH_TERMINAL_RE.test(id)) return no("terminal must match " + ORCH_TERMINAL_RE.source);
@@ -337,9 +290,6 @@ export async function approveOrch({ terminal, request, allow, env = process.env,
   return doneOf(await askCard({ terminal: id, cmd: "approve", more: ["--request", request, allow ? "--allow" : "--deny"], env, exec, terminals, timeoutMs }));
 }
 
-// ── Pictures ────────────────────────────────────────────────────────────────────────────────────────────────────────
-// The web composer uploads into the same paste folder the Herdr composer's ⌘V fills (paste-image --dir), and a row's
-// pictures are read back by the same helper the Herdr chat asks (`picture`). Nothing outside those folders is served.
 export const UPLOAD_MAX = 10 * 1024 * 1024, SEND_FILES_MAX = 10, PIC_BOX = "640x640", PASTE_KEEP_MS = 24 * 3600 * 1000;
 export const IMAGE_TYPES = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/gif": "gif" };
 export const EXT_TYPES = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp", gif: "image/gif" };
@@ -348,7 +298,6 @@ export const picturesDir = (env = process.env) => herdrHome(env) + "/flockbook/p
 const extOf = (p) => (/\.([A-Za-z0-9]+)$/.exec(String(p)) ?? [])[1]?.toLowerCase() ?? "";
 export const typeOfPath = (p) => EXT_TYPES[extOf(p)] ?? null;
 
-// The image kind its first bytes say (png, jpg, gif, webp), else null.
 export function sniffImage(bytes) {
   const b = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes ?? []);
   const at = (i, s) => [...s].every((c, j) => b[i + j] === c.charCodeAt(0));
@@ -360,21 +309,16 @@ export function sniffImage(bytes) {
 }
 
 const real = (p) => { try { return realpathSync(p); } catch { return null; } };
-// A path under `dir` (links resolved): when it is a regular image file directly inside it, that file named under `dir` as
-// given (not its real path: Herdr names pastes under its home as is, and rows are matched against that form), else null.
 function imageIn(path, dir) {
   if (typeof path !== "string" || !path || path.length > 4096 || path.includes("\0") || !isAbsolute(path)) return null;
   const root = real(dir), p = real(path);
   if (!root || !p || !p.startsWith(root + "/") || p.slice(root.length + 1).includes("/") || !typeOfPath(p)) return null;
   try { return statSync(p).isFile() ? dir.replace(/\/+$/, "") + "/" + basename(p) : null; } catch { return null; }
 }
-// One of the uploaded / pasted pictures (the paste folder), else null.
 export const pasteFile = (path, env = process.env) => imageIn(path, pasteDir(env));
 export const pasteUrl = (path) => "/api/orch/pic?path=" + encodeURIComponent(path);
 
 const stamp = (d) => [d.getFullYear(), d.getMonth() + 1, d.getDate()].map((n) => String(n).padStart(2, "0")).join("") + "-" + [d.getHours(), d.getMinutes(), d.getSeconds()].map((n) => String(n).padStart(2, "0")).join("");
-// Saves one uploaded picture as <paste>/web-<ts>-<rand>.<ext> (folder 700, file 600). code: 400 empty, 413 too big,
-// 415 not png/jpeg/webp/gif (by its type and by its bytes). Our own web-* pastes older than a day go, like Herdr's.
 export function saveUpload({ bytes, type, env = process.env, now = Date.now(), rand = () => randomBytes(3).toString("hex").toUpperCase() } = {}) {
   const mime = String(type ?? "").split(";")[0].trim().toLowerCase(), ext = IMAGE_TYPES[mime];
   if (!ext) return { ok: false, code: 415, error: "only png, jpeg, webp or gif pictures" };
@@ -392,8 +336,6 @@ export function saveUpload({ bytes, type, env = process.env, now = Date.now(), r
   } catch (e) { return { ok: false, code: 500, error: "the picture could not be saved: " + errOf(e) }; }
 }
 
-// The feed's row pictures, allowlisted: a picture can be read back only after a feed named it. Keyed by an opaque
-// token (a digest of the log and the picture's place), so the page never sends a path or a log to read.
 export class PicRegistry {
   constructor(max = 5000) { this.max = max; this.map = new Map(); }
   add(log, pic) {
@@ -407,7 +349,6 @@ export class PicRegistry {
 }
 const drawableRaw = (p) => p && typeof p === "object" && Number(p.width) > 0 && Number(p.height) > 0;
 const PASTE_NAME = /^[A-Za-z0-9._-]+/;
-// Uploaded pictures a user row names by path (a web or Herdr send), in order, without repeats.
 export function pastePaths(text, env = process.env) {
   const dir = pasteDir(env), s = String(text ?? ""), out = [];
   for (let i = s.indexOf(dir + "/"); i >= 0; i = s.indexOf(dir + "/", i + 1)) {
@@ -417,8 +358,6 @@ export function pastePaths(text, env = process.env) {
   }
   return out;
 }
-// Gives each row picture a url (and a viewer-size `view`) the page can load: modfeed pics through the allowlist, and,
-// for a user row without them, the uploaded pictures its text names. Rows are copied, never changed in place.
 export function attachPics(rows, { log = null, registry, env = process.env } = {}) {
   return rows.map((r) => {
     const raw = Array.isArray(r.pics) ? r.pics : [];
@@ -433,7 +372,6 @@ export function attachPics(rows, { log = null, registry, env = process.env } = {
   });
 }
 
-// The helper's commands (`version`), or [] when it does not answer.
 export async function helperCommands({ env = process.env, exec = spawnExec, timeoutMs = 5000 } = {}) {
   try {
     const r = await withTimeout(Promise.resolve().then(() => exec([modfeedBin(env), "version", "--home", herdrHome(env)])), timeoutMs);
@@ -444,8 +382,6 @@ export async function helperCommands({ env = process.env, exec = spawnExec, time
   return [];
 }
 
-// One allowlisted row picture as a file in the pictures folder (the helper's `picture`): a thumbnail (PIC_BOX) or the
-// viewer's size. { ok, path, type } or { ok: false, code, error }. The answer's path must be an image in that folder.
 export async function readPicture({ log, pic, size = "thumb", env = process.env, exec = spawnExec, timeoutMs = MODFEED_TIMEOUT_MS } = {}) {
   const dir = picturesDir(env);
   try {

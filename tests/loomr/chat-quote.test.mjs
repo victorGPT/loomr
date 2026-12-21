@@ -15,7 +15,6 @@ const jl = (...lines) => ({ code: 0, stdout: lines.map((l) => JSON.stringify(l))
 const header = (command) => ({ type: "header", protocol: 1, sidecar: "0.1.0", command });
 const end = { type: "end", ok: true };
 const THEME = new Proxy({}, { get: (_t, k) => `#${k}` });
-// 2026-03-04 09:05 local: the time a row's [HH:MM] shows.
 const TS = new Date(2026, 2, 4, 9, 5, 30).getTime();
 const PARA = "## Rollout plan\n\nThe migration runs in three steps. First we copy the table, then we switch reads, and last we drop the old table after a week of watching the error rate.";
 
@@ -33,7 +32,6 @@ beforeEach(() => {
 });
 const sentText = (args) => args[args.indexOf("--text") + 1];
 
-// (a) the anchor and the quote line
 test("extractAnchor: first meaningful line or sentence, markdown marks gone, at most max with …", () => {
   assert.equal(extractAnchor(PARA), "Rollout plan");
   assert.equal(extractAnchor("> **Note:** the build is red. Fix it first."), "Note: the build is red.");
@@ -61,19 +59,16 @@ test("formatChatQuote: Re [HH:MM] \"anchor\" — text; a selection: Re: \"…\" 
   const out = formatChatQuote({ anchor: sel, ts: TS, selected: true }, "Why?");
   assert.equal(out, 'Re: "copy the table, then we switch reads, and last we drop the…" — Why?');
   assert.ok(/"(.*)"/.exec(out)[1].length <= 60);
-  // Never the paragraph: a long message gives a pointer of at most 40 (or 60) characters.
   for (const text of [PARA, PARA.replace("## Rollout plan\n\n", ""), "word ".repeat(400)]) {
     const line = formatChatQuote(rowQuote({ text, ts: TS }), "x");
     const quoted = /"(.*)"/.exec(line)[1];
     assert.ok(quoted.length <= 40, quoted);
     assert.ok(!line.includes("drop the old table"), line);
   }
-  // Files only: the pointer alone (the file paths follow it).
   assert.equal(formatChatQuote(q, ""), 'Re [09:05] "Rollout plan"');
   assert.equal(clipAnchor('say "hi"', 40), "say 'hi'", "a double quote cannot end the pointer early");
 });
 
-// (b) one quote per agent, on its composer
 test("the quote chip is per agent: another agent's composer never shows it; × clears it", () => {
   const cx = fakeCx(); const c = new Composer(cx);
   c.box(fake.agents[0]);
@@ -91,7 +86,6 @@ test("the quote chip is per agent: another agent's composer never shows it; × c
   assert.match(textOf(byId(c.render(fake.agents[1], THEME), "quote")), /Other chat/, "clearing t1 leaves t2's");
 });
 
-// (c) Enter sends the pointer and the text, and the chip goes
 test("Enter with a quote sends Re [HH:MM] \"anchor\" — text and clears the chip; the next message goes bare", async () => {
   const cx = fakeCx(); const c = new Composer(cx);
   const b = c.box(fake.agents[0]);
@@ -129,7 +123,6 @@ test("a quote set for t1 while t2 is shown waits on t1 and goes with t1's next m
   assert.equal(sentText(sent[1]), 'Re "Rollout plan" — hi t1');
 });
 
-// The whole way: right-click a message, Quote, the chat puts it on the composer of that agent.
 test("right-click Quote on a message: the popup only asks; the chat view puts the pointer on its composer once", async () => {
   const row = { type: "row", id: "a1", k: "assistant", text: PARA, ts: TS };
   fake.exec = (cmd, args) => {
@@ -157,7 +150,6 @@ test("right-click Quote on a message: the popup only asks; the chat view puts th
   assert.equal(sentText(sent.at(-1)), 'Re [09:05] "Rollout plan" — Why a week?');
 });
 
-// Quote on hover: one button over the list (its rows can hold no handler), where the pointer's message ends.
 async function hoverRig() {
   const rows = [{ type: "row", id: "u1", k: "user", text: "Ship it?", ts: TS }, { type: "row", id: "a1", k: "assistant", text: PARA, ts: TS },
     { type: "row", id: "tl1", k: "tools", chips: [{ text: "Bash", calls: [{ name: "Bash", done: true }] }], ts: TS },
@@ -189,7 +181,6 @@ test("hover Quote: hidden at rest, on the user's and the agent's messages only, 
   assert.deepEqual(lastList._args.sizes, sizes, "no row moves");
   for (const i of [2, 3, 4]) assert.deepEqual(h.button(h.move(tops[i] + 15)), [], `row ${i}: a tool chip, another agent's note, a message with no words`);
   assert.deepEqual(h.button(h.move(tops[4] + sizes[4] + 50)), [], "below the last row");
-  // No handler inside the rows: Herdr throws on one.
   const rows = lastList._args.render({ start: 0, end: 5 });
   (function walk(n) { if (!n || typeof n !== "object") return; assert.deepEqual(Object.keys(n._h ?? {}), []); (n.kids ?? []).forEach(walk); })({ kids: rows });
 });
@@ -197,7 +188,6 @@ test("hover Quote: hidden at rest, on the user's and the agent's messages only, 
 test("hover Quote: a click puts that message on the composer; the press starts no selection; right-click Quote stays", async () => {
   const h = await hoverRig(), tops = h.tops(), sizes = lastList._args.sizes;
   let [b] = h.button(h.move(tops[1] + 5));
-  // The pointer goes down to the button, whose lower part is over the next row: still a1's.
   const bx = b._a.left + 10, by = b._a.top + 18;
   assert.ok(by > tops[2]);
   [b] = h.button(h.move(by, bx));
@@ -233,7 +223,6 @@ test("an old Quote ask (kept over a restart) is dropped", () => {
   assert.equal(fake.shared[KEY_CHAT_QUOTE], null);
 });
 
-// (d) English-only copy
 test("Quote copy is English only, like the rest of the mod", () => {
   for (const f of ["core/herd.js", "mods/loomr/composer.js", "mods/loomr/chat.js", "mods/loomr/menu.js"]) {
     const src = readFileSync(new URL(`../../${f}`, import.meta.url), "utf8");

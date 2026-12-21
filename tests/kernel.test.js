@@ -1,5 +1,3 @@
-// cli/kernel.js, the judge of autonomous branches: every way to cheat the tests that we know of is caught, normal refactors
-// pass, scope and policy fail closed, and the optional model can only say no. Candidates are real branches in temp repos.
 import { test, expect } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -12,7 +10,6 @@ import { baseTestRunner } from "../cli/reconciler.js";
 
 const OWN = readFileSync(join(import.meta.dir, "..", CONTRACT_PATH), "utf8"), CRITICAL = JSON.parse(OWN).critical;
 
-// A suite that really runs: gate 3b runs main's version of it on the branch's code.
 const SUITE = [
   'import { test, expect } from "bun:test";', 'import { add } from "../src/add.js";', 'const link = () => "https://x.dev/a";', "",
   'test("adds", () => {', "  expect(add(1, 2)).toBe(3);", "  expect(add(0, 0)).toBe(0);", "  expect(add(-1, 1)).toBe(0);", "});", "",
@@ -20,7 +17,6 @@ const SUITE = [
 ].join("\n");
 const BASE = { "src/add.js": "export const add = (a, b) => a + b;\n", "tests/add.test.js": SUITE, "README.md": "# app\n", [CONTRACT_PATH]: OWN };
 
-// A repo whose main holds BASE and whose branch "wt/t" holds the edits ({path: text|null}, or a function of SUITE for the suite).
 function candidate(edits, base = BASE) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "kernel-")));
   const git = (...a) => { const r = Bun.spawnSync(["git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a]); if (r.exitCode) throw new Error(r.stderr.toString()); return r.stdout.toString().trim(); };
@@ -87,14 +83,12 @@ test("a regex with quotes or slashes in it does not throw the scanner off", () =
     expect([s, checkGoodhart(line(s)).stats.assertions]).toEqual([s, { before: 1, after: 1 }]);
 });
 
-// --- policy --------------------------------------------------------------------------------------------------------------
 test("loomr's own contract guards cli/policy.js's critical paths, the whole TCB", () => {
   expect(CRITICAL).toEqual(HARD_SET);
   for (const f of ["cli/contract.js", "core/contract.js", "cli/kernel.js", "core/manifold.js", "cli/cache.js", "cli/confine.js", CONTRACT_PATH]) expect([f, classifyPaths([f], CRITICAL)]).toEqual([f, "critical"]);
   for (const files of [[], ["README.md"], ["docs/a.png", "AGENT.md"], ["README.md", "cli/feed.js"], ["install.sh"], ["web/README.md"], ["cli/guard.js", "docs/a.md"]]) expect([files, classifyPaths(files, CRITICAL)]).toEqual([files, policy.classifyFiles(files)]);
 });
 
-// One engine for the kernel's critical gate, its OWNS gate and policy's tier: core/contract.js coversPath / matchesCritical.
 test("critical globs and OWNS share one matcher: exact, dir/**, *, **, a/**/b.js, ?, ./ and no prefix collision", () => {
   const critical = ["migrations/**", "auth/*.ts", "**/secret.json", "a/**/b.js", "db/schema?.sql", "./deploy.sh", "infra"];
   const hit = ["migrations/001.sql", "migrations/x/y.sql", "auth/login.ts", "secret.json", "conf/deep/secret.json", "a/b.js", "a/x/y/b.js", "db/schema1.sql", "deploy.sh", "./deploy.sh", "infra/k8s/a.yml"];
@@ -107,7 +101,6 @@ test("critical globs and OWNS share one matcher: exact, dir/**, *, **, a/**/b.js
 
 test("a critical path never gets a proof, the kernel's own file included, whatever the thread owns", async () => {
   for (const f of CRITICAL) expect(await candidate({ [f]: "x\n" }).verify()).toEqual({ ok: false, gate: "policy", reason: "critical tier requires human --ack-critical", files: [f] });
-  // moving it away names it too
   expect(await candidate({ "cli/kernel.js": null, "cli/k.js": "a\nb\n" }, { ...BASE, "cli/kernel.js": "a\nb\n" }).verify()).toMatchObject({ gate: "policy" });
 });
 
@@ -122,12 +115,11 @@ test("critical patterns are the repo's own: exact paths, dir/, a bare folder and
 test("the contract that judges a branch is main's: a branch cannot relax it, and a repo without one gets no proof", async () => {
   const lax = JSON.stringify({ ...JSON.parse(OWN), critical: [] });
   const cheat = candidate({ [CONTRACT_PATH]: lax, "install.sh": "x\n" });
-  cheat.git("checkout", "-q", "wt/t"); // even while the branch is the one checked out
+  cheat.git("checkout", "-q", "wt/t");
   expect(await cheat.verify()).toMatchObject({ ok: false, gate: "policy", files: [CONTRACT_PATH, "install.sh"] });
   const { [CONTRACT_PATH]: _, ...bare } = BASE;
   expect(await candidate({ "src/add.js": "x\n", "scripts/harness.sh": "exit 0\n" }, bare).verify()).toEqual({ ok: false, gate: "contract", reason: "missing .loomr/contract.json \u2014 run loomr init" });
   expect(await candidate({ "src/add.js": "x\n" }, { ...BASE, [CONTRACT_PATH]: "{}" }).verify()).toMatchObject({ ok: false, gate: "contract", reason: expect.stringContaining("version must be 1") });
-  // a caller that has read it already hands it over
   expect(await candidate({ "src/add.js": "x\n" }, bare).verify({ contract: { critical: ["src/"] } })).toMatchObject({ gate: "policy", files: ["src/add.js"] });
 });
 
@@ -137,7 +129,6 @@ test("kernel.js stays small and imports nothing from outside the repo", () => {
   expect([...src.matchAll(/^import .* from "([^"]+)"/gm)].map((m) => m[1])).toEqual(["./contract.js", "../core/contract.js", "./decide.js", "../core/manifold.js", "./runtime.js"]);
 });
 
-// --- scope ---------------------------------------------------------------------------------------------------------------
 test("parseOwns: the array wins, then the body's OWNS bullets, else null", () => {
   expect(parseOwns({ owns: ["./cli/a.js", " tests/ "], body: "OWNS:\n- web/" })).toEqual(["cli/a.js", "tests/"]);
   const body = "Goal: x\n\nOWNS:\n- cli/kernel.js (new)\n- `docs/my file.md`, tests/\n* src/*.js\n\nMUST NOT TOUCH:\n- cli/serve.js\n";
@@ -164,12 +155,10 @@ test("a branch that leaves its scope, or has none, gets no proof", async () => {
   expect(none.reason).toContain("declares no OWNS");
 });
 
-// --- the verdict -----------------------------------------------------------------------------------------------------------
 test("a proof names the branch, its exact commit, the tier, the files and the counts", async () => {
   const c = candidate({ "src/add.js": "export const add = (a, b) => b + a;\n" });
-  // main moving on is not the branch's doing
   writeFileSync(join(c.dir, "other.js"), "x\n"); c.git("add", "-A"); c.git("commit", "-q", "-m", "main moves");
-  c.git("tag", "main", "wt/t"); // a tag named main must not stand in for the branch
+  c.git("tag", "main", "wt/t");
   expect(await c.verify()).toEqual({ ok: true, proof: { branch: "wt/t", head: c.git("rev-parse", "wt/t"), tier: "standard", changedFiles: ["src/add.js"], stats: { files: 1, added: 1, removed: 1, tests: { before: 0, after: 0 }, assertions: { before: 0, after: 0 } }, ts: expect.stringMatching(/^\d{4}-.*Z$/) } });
   expect((await candidate({ "README.md": "# b\n" }).verify()).proof.tier).toBe("docs");
 });
@@ -180,17 +169,14 @@ test("what git cannot answer, or an empty branch, is a refusal and never a throw
   expect(await candidate({ "a.js": "1\n" }).verify({ baseRef: "nope" })).toMatchObject({ ok: false, gate: "git" });
 });
 
-// --- the manifold ----------------------------------------------------------------------------------------------------------
 const lines = (n, tag = "x") => Array.from({ length: n }, (_, i) => "export const " + tag + i + " = " + i + ";\n").join("");
 const many = (n, tag = "m") => Object.fromEntries(Array.from({ length: n }, (_, i) => ["src/" + tag + i + ".js", "export const a = " + i + ";\n"]));
-// Puts one commit per {path: text} on a branch, all in one git process.
 function grow(dir, branch, commits) {
   const data = (s) => "data " + Buffer.byteLength(s) + "\n" + s + "\n", ref = "refs/heads/" + branch;
   const stream = commits.map((files, i) => "commit " + ref + "\ncommitter t <t@t> " + (1700000000 + i) + " +0000\n" + data("c" + i) + (i ? "" : "from " + ref + "^0\n") + Object.entries(files).map(([p, text]) => "M 100644 inline " + p + "\n" + data(text)).join("")).join("");
   const r = Bun.spawnSync(["git", "-C", dir, "fast-import", "--quiet"], { stdin: Buffer.from(stream) });
   if (r.exitCode) throw new Error(r.stderr.toString());
 }
-// The same branch on a main that has n small commits behind it.
 function aged(n, edits) {
   const c = candidate(edits);
   grow(c.dir, "main", Array.from({ length: n }, (_, i) => ({ "a.js": lines(3, "v" + i + "_"), ...(i % 2 ? { "b.js": lines(3, "w" + i + "_") } : {}) })));
@@ -204,18 +190,17 @@ test("untested bulk and a massive rewrite wait for a human, even in a repo too y
   expect(await candidate({ "src/big.js": lines(150), "tests/add.test.js": suite }).verify()).toMatchObject({ ok: true });
   expect(await candidate({ "src/big.js": lines(1500), "tests/add.test.js": suite }).verify()).toMatchObject({ ok: false, gate: "manifold", reasons: [expect.stringMatching(/^massive_rewrite: 1501 /)] });
   expect(await candidate({ "docs/guide.md": lines(400) }).verify()).toMatchObject({ ok: true, proof: { tier: "docs" } });
-  expect(await candidate(many(30)).verify()).toMatchObject({ ok: true }); // no usual yet to be far from
+  expect(await candidate(many(30)).verify()).toMatchObject({ ok: true });
 });
 
 test("the usual is main's own history: a wide change is held, a normal one passes, and the branch's commits do not count", async () => {
   const wide = aged(12, many(30));
   expect(await wide.verify()).toMatchObject({ ok: false, gate: "manifold", reasons: [expect.stringMatching(/^files: 30 against a usual /)], metrics: { files: 30 } });
-  // a branch made of many wide commits cannot make width look usual
   grow(wide.dir, "wt/t", Array.from({ length: 14 }, (_, i) => Object.fromEntries(Object.entries(many(30)).map(([p, t]) => [p, t + "// " + i + "\n"]))));
   expect(wide.git("rev-list", "--count", "main..wt/t")).toBe("15");
   expect(await wide.verify()).toMatchObject({ ok: false, gate: "manifold" });
   expect(await aged(12, { "src/add.js": "export const add = (a, b) => b + a;\n", "tests/more.test.js": SUITE }).verify()).toMatchObject({ ok: true });
-  expect(await aged(6, many(30)).verify()).toMatchObject({ ok: true }); // under 10 commits: no baseline
+  expect(await aged(6, many(30)).verify()).toMatchObject({ ok: true });
 });
 
 test("a caller may hand over the baseline or the history, or turn the gate off", async () => {
@@ -235,16 +220,13 @@ test("the manifold runs after scope and the test checks, and before the model is
   expect(asked.calls).toEqual([]);
 });
 
-// --- the brake -------------------------------------------------------------------------------------------------------------
 const say = (value) => { const fn = async (req) => { fn.calls.push(req); return { ok: true, answers: { ship: { type: "choice", value, confidence: 0.9 } } }; }; fn.calls = []; return fn; };
 test("the decision model can only turn a pass into a hold", async () => {
   const good = candidate({ "src/add.js": "export const secretBody = 1;\n" });
   const hold = say("hold"), proceed = say("proceed");
   expect(await good.verify({ decideFn: hold })).toMatchObject({ ok: false, gate: "decision" });
   expect(await good.verify({ decideFn: proceed })).toMatchObject({ ok: true });
-  // it sees metadata, never the code or the thread's body
   expect(JSON.parse(proceed.calls[0].input)).toEqual({ title: "T", owns: ["*"], changedFiles: ["src/add.js"], diffStat: "1\t1\tsrc/add.js" });
-  // "proceed" never overrides a gate: the gate answers first and the model is not even asked
   const eager = say("proceed");
   for (const [edits, gate, thread] of [[{ "install.sh": "x\n" }, "policy"], [{ "a.js": "x\n" }, "owns", { owns: ["b.js"] }], [{ "tests/add.test.js": null }, "goodhart"]])
     expect(await candidate(edits).verify({ decideFn: eager, ...(thread ? { thread } : {}) })).toMatchObject({ ok: false, gate });

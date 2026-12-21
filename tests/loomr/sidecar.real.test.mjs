@@ -1,5 +1,3 @@
-// The mod's sidecar calls against a real sidecar binary: set FLOCKBOOK_MODFEED to its path (CI does, for the Rust
-// one in xplat/flockbook-modfeed). Without it these tests are skipped. herdr-core is a fake on a Unix socket (no app, no network).
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
@@ -47,8 +45,6 @@ before(async () => {
 const appHome = fake.appHome;
 after(() => { fake.appHome = appHome; if (server) server.close(); if (dir) rmSync(dir, { recursive: true, force: true }); });
 
-// herdr's exec, run for real: the mod's own path is swapped for the binary under test.
-// The cache file goes into the temp folder, not the stub's app home.
 function useBinary(extraEnv = {}) {
   reset();
   fake.appHome = dir;
@@ -91,7 +87,6 @@ test("real sidecar: card reads, approve sends only for that request", { skip }, 
   assert.deepEqual(keys, [["1"]]);
 });
 
-// Chat search end to end: the helper's own answers through the mod's parser, find state and jump window.
 test("real sidecar: search finds every match, a jump window opens at an old one and joins the tail", { skip }, async () => {
   useBinary();
   await glance();
@@ -127,7 +122,7 @@ test("real sidecar: search finds every match, a jump window opens at an old one 
     assert.ok(r, m.row);
     assert.equal(r.text.slice(m.start, m.end).toLowerCase(), "needle", `${m.row} ${m.start}`);
   };
-  check(oldest);   // after CJK and an emoji: UTF-16 offsets
+  check(oldest);
   assert.ok(f.win);
   for (let n = 0; f.win && n < 10; n++) {
     const from = newerFrom(f);
@@ -139,8 +134,6 @@ test("real sidecar: search finds every match, a jump window opens at an old one 
   assert.ok(f.rows.some((r) => r.id.startsWith("u0")) && f.rows.some((r) => r.id.startsWith("a9")));
 });
 
-// An AGY process with its subagents' folders open: the helper alone answers path:null; with the patched cache it reads the log.
-// Working, it has its database open; idle, only its presence lock, which also beats the conversation it was started with.
 for (const [name, file, flag] of [["working", "conversations/1.db", null], ["idle", "presence/1.lock", null], ["switched in place", "presence/1.lock", 2]])
 test(`real sidecar: an AGY log it cannot place is read once the cache names it, in the mod and on the web: ${name}`, { skip }, async () => {
   useBinary();
@@ -176,7 +169,6 @@ test(`real sidecar: an AGY log it cannot place is read once the cache names it, 
     assert.equal(a.lines.find((l) => l.type === "log").path, agyLogPath(dir, id(1)));
     assert.deepEqual(a.lines.filter((l) => l.type === "row").map((r) => r.text), ["hello 1"]);
 
-    // The helper looks again 30 s after its last look, whatever it is asked, and loses the log. Every read finds it again.
     const log1 = agyLogPath(dir, id(1)), entry = () => JSON.parse(readFileSync(cachePath(), "utf8")).entries.t2;
     const age = () => { const c = JSON.parse(readFileSync(cachePath(), "utf8")); c.entries.t2.checked -= 31; writeFileSync(cachePath(), JSON.stringify(c)); };
     for (const ask of [() => status("t2"), () => card("t2"), () => commands("t2"), () => glance()]) {
@@ -190,7 +182,6 @@ test(`real sidecar: an AGY log it cannot place is read once the cache names it, 
       [() => search("t2", "hello"), (a) => a.end.path === log1 && a.end.hits === 1],
       [() => resources("t2"), (a) => a.end.cursor !== null],
     ]) { await feed("t2"); age(); const r = await ask(); assert.ok(!r.error && good(r), JSON.stringify(r)); }
-    // `send` looks every time.
     sent = [];
     const result = async (n) => (await send("t2", "hi", [], { agent: "agy", path: agyLogPath(dir, id(n)) })).lines.find((l) => l.type === "done")?.result;
     assert.equal(await result(1), "sent");

@@ -1,4 +1,3 @@
-// Compact paper primitives (the former shadcn/ReUI set) on plain semantic HTML + ARIA: no UI runtime.
 import { Show, omit, onSettled } from "solid-js";
 import { Portal } from "@solidjs/web";
 import { clsx } from "clsx";
@@ -32,14 +31,12 @@ export const Button = (props) => {
   return <button type={props.type ?? "button"} class={cn(buttonVariants({ variant: props.variant, size: props.size }), props.class)} {...rest} />;
 };
 
-// Borderless ink pills: no hue anywhere, the tone is a weight and a grey step ("outline" sits on a grey fill).
 const NEUTRAL = { light: "bg-fill text-ink-2", outline: "bg-sheet text-ink-2" }, STRONG = { light: "bg-fill text-ink", outline: "bg-sheet text-ink" };
 const TONES = { secondary: NEUTRAL, success: NEUTRAL, warning: STRONG, destructive: STRONG, info: NEUTRAL, violet: NEUTRAL };
 export const Badge = (props) => {
   const rest = omit(props, "class", "variant", "appearance");
   return <span class={cn("inline-flex h-5 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-2 text-[11px] font-medium leading-none [&_svg]:size-3 [&_svg]:shrink-0", TONES[props.variant ?? "secondary"][props.appearance ?? "light"], props.class)} {...rest} />;
 };
-// A soft paper sheet: no frame, a #fafafa fill lifts it off the white page.
 export const Card = (props) => {
   const rest = omit(props, "class");
   return <div class={cn("min-w-0 rounded-xl bg-subtle text-foreground", props.class)} {...rest} />;
@@ -50,14 +47,10 @@ export const Input = (props) => {
   return <input class={cn("h-8.5 w-full min-w-0 rounded-xl bg-muted px-3 text-[13px] transition-[color,background-color,box-shadow] outline-none placeholder:text-dim hover:bg-hover focus-visible:bg-muted focus-visible:ring-2 focus-visible:ring-foreground/[0.06] max-lg:h-10 max-lg:text-sm", props.class)} {...rest} />;
 };
 
-// A plain overflow container (thin paper scrollbar from the base layer); data-scroll-viewport marks it for the smoke geometry.
 export const ScrollArea = (props) => (
   <div ref={props.ref} data-scroll-viewport class={cn("relative min-h-0 min-w-0 overflow-x-hidden overflow-y-auto overscroll-contain outline-none", props.class)}>{props.children}</div>
 );
 
-// A paper trigger (icon, value, chevron) with a transparent native <select> laid over it: the platform picker on every
-// device (the iOS wheel on a phone), full keyboard and screen-reader support, nothing to position or portal.
-// options: [{value, label, hint?}]; value "" shows the placeholder.
 export function Select(props) {
   const current = () => props.options.find((o) => o.value === props.value);
   return (
@@ -78,8 +71,6 @@ export function Select(props) {
   );
 }
 
-// Segmented capsules (Inbox | Threads, Chat | Inbox | Threads): the picked one a raised paper chip. ARIA tabs pattern:
-// role=tablist/tab, aria-selected, roving tabindex, ← → Home End move between them.
 const moveTab = (e) => {
   const tabs = [...e.currentTarget.querySelectorAll('[role="tab"]')], i = tabs.indexOf(document.activeElement);
   if (i < 0) return;
@@ -95,8 +86,6 @@ export const TabsTrigger = (props) => (
   </button>
 );
 
-// One modal layer: portalled to <body>, role=dialog + aria-modal, focus moves in (first control) and back out on close,
-// Tab stays inside, Esc closes. onKey sees every other key while it is open (the lightbox's ← →).
 const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select, textarea, [tabindex]:not([tabindex="-1"])';
 function Layer(props) {
   let box;
@@ -129,14 +118,12 @@ function Layer(props) {
 }
 export const Modal = (props) => <Show when={props.open}><Portal><Layer {...props} /></Portal></Show>;
 
-// The right-hand drawer on a desk, a bottom sheet on a phone.
 export const Sheet = (props) => (
   <Modal open={props.open} onClose={props.onClose} label={props.title} overlay="bg-black/25 backdrop-blur-[1px]"
     class="flex flex-col gap-0 bg-card shadow-[var(--shadow-pop)] animate-in duration-200 ease-out max-lg:inset-x-0 max-lg:bottom-0 max-lg:h-[85dvh] max-lg:overflow-hidden max-lg:rounded-t-[18px] max-lg:slide-in-from-bottom lg:inset-y-2 lg:right-2 lg:w-[min(760px,90vw)] lg:rounded-[14px] lg:overflow-hidden lg:slide-in-from-right">
     {props.children}
   </Modal>
 );
-// A small centred confirm: title, description, the actions, × in the corner.
 export const Dialog = (props) => (
   <Modal open={props.open} onClose={props.onClose} label={props.title} overlay="bg-black/30"
     class="top-1/2 left-1/2 flex w-[calc(100%-2rem)] max-w-md -translate-x-1/2 -translate-y-1/2 flex-col gap-4 rounded-2xl bg-card p-5 shadow-[var(--shadow-pop)] animate-in fade-in-0 zoom-in-95">
@@ -149,7 +136,6 @@ export const Dialog = (props) => (
   </Modal>
 );
 
-// The phone's sidebar: a left drawer over a soft scrim.
 export const Drawer = (props) => (
   <Modal open={props.open} onClose={props.onClose} label={props.title} overlay="bg-black/25"
     class="inset-y-0 left-0 flex w-[min(300px,86vw)] flex-col bg-canvas shadow-[var(--shadow-pop)] animate-in slide-in-from-left duration-200 ease-out">

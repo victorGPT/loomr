@@ -15,8 +15,6 @@ import { SEND_NOTE } from "../cli/runtime.js";
 import { AUTO_DEFAULTS, CODEX_FALLBACK, DECISION_PROVIDERS, EFFORT_LEVELS } from "../cli/config.js";
 import { API_FORMATS } from "../cli/decide.js";
 
-// hc mock: "ls" lists t9 as live (with `status` when set); "send" fails when sendFails is set, answers sendAnswer when set,
-// and calls onSend after it. Every call is recorded.
 function fakeHc() {
   const calls = [];
   const box = { calls, sendFails: false, sendAnswer: null, onSend: null };
@@ -45,7 +43,7 @@ async function setup(opts = {}) {
   await feed(["post", "--repo", "alpha", "--title", "Blocked child", "--thread", "B1", "--parent", "O1", "--body", "-"], "x".repeat(3000) + "\nTAIL");
   await feed(["dispatch", "B1", "--worker", "w1", "--terminal", "t9", "--accept", "go"]);
   await feed(["reply", "B1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "A", "--option", "B", "--recommend", "A", "A or B? <script>alert(1)</script>"]);
-  await Bun.sleep(3); // beta is the most recently updated repo
+  await Bun.sleep(3);
   await feed(["post", "--repo", "beta", "--title", "Beta task", "--thread", "L1"]);
   await feed(["post", "--repo", "beta", "--title", "Gone", "--thread", "G1"]);
   await feed(["withdraw", "G1"]);
@@ -122,7 +120,6 @@ test("GET /api/body returns the full text behind a >1KB preview", async () => {
   expect((await r.json()).body).toBe("x".repeat(3000) + "\nTAIL");
 });
 
-// The canonical worker notice for the last event of the log.
 const lastNotice = async (file) => { const e = (await readEvents(file)).at(-1); return `<loomr> ${e.thread} ${e.role} ${e.kind} (${e.body}) · loomr body ${e.id}`; };
 
 test("POST /api/reply records the human reply first, then the one bus gives the live worker one notice naming it, and unblocks", async () => {
@@ -138,13 +135,11 @@ test("POST /api/reply records the human reply first, then the one bus gives the 
   const b1 = reduceThreads(events, ["t9"]).find((t) => t.thread === "B1");
   expect(b1.status).toBe("LIVE:t9");
 
-  // A thread with no worker terminal and no live Lead only gets the recorded reply.
   hc.calls.length = 0;
   expect(await (await post({ thread: "L1", text: "note" })).json()).toEqual({ ok: true, thread: "L1", sent: null });
   expect(hc.calls.some((c) => c[1] === "send")).toBe(false);
 });
 
-// hc refuses with JSON on stdout and a non-zero exit (9: blocked); a send to an idle agent that never started is {started: false}.
 const HC_BLOCKED = { code: 9, stdout: JSON.stringify({ error: { kind: "blocked", message: "t9 is blocked (question): answer it first or pass --force" } }), stderr: "" };
 const HC_UNSTARTED = { code: 0, stdout: JSON.stringify({ started: false, status: "idle", turn: 3 }), stderr: "" };
 
@@ -209,7 +204,6 @@ test("GET /api/state carries each thread's pinned artifacts, and the page render
   expect((await feed(["reply", "B1", "--kind", "evidence", "--summary", "<img src=x onerror=alert(1)>", "--url", "javascript:alert(1)", "xss"])).code).toBe(0);
   const s = await (await fetch(base + "/api/state")).json();
   expect(s.threads.find((t) => t.thread === "B1").artifacts.map((a) => a.url)).toEqual(["https://ok.example/"]);
-  // The latest event's own link is in its evidence, so the row does not say it twice; the card pins both.
   expect(deliverableGroups(s.threads, {}, { now: Date.now() }).needsYou[0].artifacts.map((a) => a.url)).toEqual(["javascript:alert(1)", "https://ok.example/"]);
   expect(await (await fetch(base + "/")).text()).toContain("noopener noreferrer");
 });
@@ -224,7 +218,7 @@ test("GET / holds the pure Lead chat pane beside the Inbox | Threads workbench (
   const html = await (await fetch(base + "/")).text();
   for (const s of ["OKR", "动态", "data-okr-card", "搜索线程"]) expect(html).not.toContain(s);
   for (const s of ["Search threads…", "Live", "Unverified", "Verified", "Nothing live", " older", "Snoozed", "Show more", "Show less", "Unsnooze", "Quote", "Quoted", "Recommended", "No pending decisions", "No threads yet", SNOOZE_KEY]) expect(html).toContain(s);
-  for (const s of ["Lead · 1v1", "1v1 · "]) expect(html).not.toContain(s); // bare "1v1" also occurs in SVG paths and font base64
+  for (const s of ["Lead · 1v1", "1v1 · "]) expect(html).not.toContain(s);
   for (const s of ["Projects", "Live", "Lead", "Show shell", "New", "Connected", "Ask Lead…", "to send", "for newline", "Needs input", "Approval", "Verified", "Re: "]) expect(html).toContain(s);
   for (const s of ["待决", "交付物", "引用", "延后", "编排者", "搜索说过没"]) expect(html).not.toContain(s);
   for (const s of ["Chat", "agy", "/api/chat/stream?repo=", "/api/chat/history?repo=", "/api/chat/", "chat_repo", "loomr.chat.repo", "(min-width: 1024px)", "/api/terminal?id=", "/api/terminal/send", "/api/body?id=", "/api/reply"]) expect(html).toContain(s);
@@ -235,7 +229,6 @@ test("GET / Chat prefers the live Herdr lead: /api/orch/list → /api/orch/feed 
   const { base } = await setup();
   const html = await (await fetch(base + "/")).text();
   for (const s of ["/api/orch/list?repo=", "/api/orch/list", "/api/orch/feed?terminal=", "&limit=", "/api/orch/send", "if-none-match", "visibilitychange", "Live agents", "loomr.orch.", "quiet tool call", "data-quiet", "Looking for a live lead", "Herdr feed unavailable"]) expect(html).toContain(s);
-  // the local /api/chat/* session stays as the fallback
   for (const s of ["/api/chat/stream?repo=", "Lead agent", "New session?"]) expect(html).toContain(s);
 });
 
@@ -263,7 +256,6 @@ test("web/src/orch.js: guarded-first pick that sticks, mode gate, quiet chip cop
   expect(quietText({ count: 4, notes: 2, tools: 4 })).toBe("2 notes · 4 quiet tool calls");
   expect(quietText({ count: 1, notes: 1, tools: 0 })).toBe("1 note");
   expect(quietDetail({ count: 4, notes: 2, tools: 1 })).toEqual(["1 tool call (read, edit, shell…) done without a reply", "2 collaboration notes from <loomr> / <hc> (worker evidence, idle nudges)", "4 folded rows"]);
-  // an identical earlier message does not settle a new send; the orchestrator's echo (whitespace-normalized) does
   const rows = [{ id: "u1", k: "user", text: "继续" }, { id: "a1", k: "assistant", text: "好" }];
   const p = pendingOf(rows, " 继续 ", 1000);
   expect(p).toMatchObject({ text: "继续", at: 1000, before: ["u1"] });
@@ -272,7 +264,6 @@ test("web/src/orch.js: guarded-first pick that sticks, mode gate, quiet chip cop
   const echoed = [...rows, { id: "u2", k: "user", text: "继续\n" }];
   expect(settled(p, echoed, 2000)).toBe(true);
   expect(prunePending([p], echoed, 2000)).toEqual([]);
-  // No echo within PENDING_TTL_MS: the send turns failed and unconfirmed (Retry), never silently dropped; a late echo still settles it.
   const before = [p];
   expect(prunePending(before, rows, 1000 + PENDING_TTL_MS)).toBe(before);
   const late = prunePending(before, rows, 1000 + PENDING_TTL_MS + 1);
@@ -280,7 +271,6 @@ test("web/src/orch.js: guarded-first pick that sticks, mode gate, quiet chip cop
   expect(prunePending(late, rows, 1000 + 2 * PENDING_TTL_MS)).toBe(late);
   expect(withPending(rows, late).at(-1)).toMatchObject({ text: "继续", failed: true, unconfirmed: true, error: NO_ECHO });
   expect(prunePending(late, echoed, 1000 + 2 * PENDING_TTL_MS)).toEqual([]);
-  // A send the server refused stays failed until Retry or ×, echo or not.
   const refused = [{ ...p, failed: true, error: "t1 is waiting on a question" }];
   expect(prunePending(refused, echoed, 1000 + 2 * PENDING_TTL_MS)).toBe(refused);
 });
@@ -307,15 +297,13 @@ test("GET /api/terminals lists hc's live terminals tied to threads and repos, an
     { address: "t5", name: null, agent: "zsh", state: "live", status: null, parent: null, cwd: "/Users/me/商务中心/roubao", where: null, turn: null, repo: "roubao", workspace: null, thread: null },
     { address: "t6", name: null, agent: "zsh", state: "live", status: null, parent: null, cwd: "/x/beta", where: "", turn: null, repo: "beta", workspace: null, thread: null },
   ]);
-  expect(live).toEqual({ t9: "working" }); // only what a thread owns
-  // A withdrawn thread no longer owns its terminal.
+  expect(live).toEqual({ t9: "working" });
   await run(["dispatch", "L1", "--worker", "w2", "--terminal", "t6", "--accept", "go"], { env, exec: async () => ({ code: 0, stdout: "{}", stderr: "" }), stdin: () => "" });
   expect((await view(JSON.stringify(hcOut))).terminals.find((t) => t.address === "t6").thread).toBe("L1");
   await run(["withdraw", "L1"], { env, stdin: () => "" });
   expect((await view(JSON.stringify(hcOut))).terminals.find((t) => t.address === "t6").thread).toBe(null);
   for (const [out, code] of [["not json", 0], [JSON.stringify(hcOut), 1], ["{}", 0], ['{"terminals":{}}', 0]]) expect((await view(out, code)).terminals).toEqual([]);
   expect((await terminalsView(file, { env, exec: async () => { throw new Error("spawn hc ENOENT"); } })).terminals).toEqual([]);
-  // Over HTTP it has an ETag of its own, and a repo known only from hc is a valid scope, not a 404.
   const r = await fetch(base + "/api/terminals"), s = await r.json();
   expect((await fetch(base + "/api/terminals", { headers: { "if-none-match": r.headers.get("etag") } })).status).toBe(304);
   const h = handler({ env: { ...env, HOME: "/h" }, exec: async () => ({ code: 0, stdout: JSON.stringify(hcOut), stderr: "" }), chat: { watch: () => {}, close: async () => {} } });
@@ -433,7 +421,6 @@ test("GET /api/state caches steady 304 polls, deduplicates hc ls within TTL, iso
   expect(count(d3)).toBe(count(d1) + 1);
 });
 
-// One /api/state/stream reader: `events` are its data messages, stamped on arrival; `ended` is true once the server closed it.
 async function listen(base) {
   const ctl = new AbortController(), r = await fetch(base + "/api/state/stream", { signal: ctl.signal });
   const box = { r, events: [], ended: false, stop: () => ctl.abort() };
@@ -461,7 +448,6 @@ test("GET /api/state/stream sends the current etag on connect, then a new one wi
   const now = async () => { const r = await fetch(base + "/api/state"); return { etag: r.headers.get("etag"), state: await r.json() }; };
   expect(s.events[0].etag).toBe((await now()).etag);
 
-  // Another process appends: the push names the state that holds the event.
   let t0 = performance.now();
   expect(await Bun.spawn(["bun", join(import.meta.dir, "../cli/main.js"), "reply", "B1", "--kind", "progress", "from outside"], { env: { ...process.env, ...noNotify(file), FEED_LIVE: "" }, stdout: "ignore" }).exited).toBe(0);
   t0 = Math.max(t0, statSync(file).mtimeMs - performance.timeOrigin);
@@ -471,7 +457,6 @@ test("GET /api/state/stream sends the current etag on connect, then a new one wi
   expect(outside.state.threads.find((t) => t.thread === "B1").latest.summary).toBe("from outside");
   expect(s.events[1].etag).toBe(outside.etag);
 
-  // A whole new file renamed over the feed, then an append to that one.
   const last = JSON.parse(readFileSync(file, "utf8").trimEnd().split("\n").at(-1));
   writeFileSync(file + ".tmp", readFileSync(file, "utf8") + JSON.stringify({ ...last, id: "renamed", body: "renamed in" }) + "\n");
   t0 = performance.now();
@@ -512,7 +497,7 @@ test("a build names the page: GET / is web/dist/index.html to the byte, and its 
   expect(builds).toEqual(["one", "two", Bun.hash(dist.toString()).toString(36)]);
 });
 
-const TICK = { stateTickMs: 200 }, LOOK_MS = 2000; // past the server's 1.5 s hc cache and a tick
+const TICK = { stateTickMs: 200 }, LOOK_MS = 2000;
 test.concurrent("GET /api/state/stream never repeats a state: a touched feed, a write beside it and the ticks push nothing; a terminal's new status does", async () => {
   const { base, file, hc } = await setup(TICK);
   const s = await listen(base), other = await listen(base);
@@ -520,18 +505,16 @@ test.concurrent("GET /api/state/stream never repeats a state: a touched feed, a 
   const ls = () => hc.calls.filter((c) => c[1] === "ls").length, before = ls();
   utimesSync(file, new Date(), new Date());
   writeFileSync(join(dirname(file), "beside"), "x");
-  // The ticks only reach hc again once its cache has aged out: wait for that look, then two more ticks to settle.
   const end = performance.now() + LOOK_MS;
   while (ls() <= before && performance.now() < end) await Bun.sleep(TICK.stateTickMs / 4);
-  expect(ls()).toBeGreaterThan(before); // it did look again
+  expect(ls()).toBeGreaterThan(before);
   await Bun.sleep(2 * TICK.stateTickMs);
   expect(s.events.length).toBe(1);
   expect(other.events).toMatchObject([{ etag: s.events[0].etag }]);
-  // No file tells this one: the tick finds it.
   hc.status = "working";
   expect(await s.until(2, LOOK_MS)).toBe(2);
   expect(s.events[1].termEtag).not.toBe(s.events[0].termEtag);
-  expect(s.events[1].etag).toBe(s.events[0].etag); // the threads did not move
+  expect(s.events[1].etag).toBe(s.events[0].etag);
   s.stop(); other.stop();
 }, 15_000);
 
@@ -545,7 +528,6 @@ test.concurrent("GET /api/state/stream leaves nothing behind: a gone reader ends
   await Bun.sleep(LOOK_MS);
   expect(hc.calls.filter((c) => c[1] === "ls").length).toBe(ls);
 
-  // A watcher or a timer left open would keep this process alive: nothing in it calls exit.
   const dir = mkdtempSync(join(tmpdir(), "serve-stop-")), script = join(dir, "stop.js");
   writeFileSync(join(dir, "feed-v2.jsonl"), "");
   writeFileSync(script, `import { serve } from ${JSON.stringify(join(import.meta.dir, "../cli/serve.js"))};
@@ -561,8 +543,6 @@ console.log("closed");`);
   expect([text.trim(), code]).toEqual(["closed", 0]);
 }, 15_000);
 
-// The Inbox | Threads logic the page runs, driven without a browser: web/src/snooze.js over a fake Storage, Herdr's
-// deliverableGroups for where a thread lands, and the quote text Quote merges into the 1v1 composer.
 test("snooze 1d/3d persists under loomr.snooze, moves an Inbox card to Snoozed, and an expired entry rebounds and is pruned", () => {
   const box = new Map(), storage = { getItem: (k) => box.get(k) ?? null, setItem: (k, v) => box.set(k, String(v)) };
   const store = snoozeStore(storage), t0 = Date.parse("2026-12-10T08:00:00Z");
@@ -599,7 +579,6 @@ test('Quote quotes a thread as Re: "title" (@terminal|thread): and merges into a
   expect(mergeQuoteTextKeepTail("先看这个", q2)).toBe("先看这个\n" + q2);
 });
 
-// The rows as the page has them while hc says `status` of t9: the state with the terminals laid over.
 const liveRows = async (file, status) => {
   const [s, t] = await Promise.all([state(file), terminalsView(file, { env: {}, hcData: { list: [{ address: "t9", state: "live", status }], sig: status } })]);
   return withLive(s.threads, t.live);
@@ -645,7 +624,6 @@ test("terminalsView() carries hc terminal_status blocked: the thread leaves Live
   for (const s of ["data-compact-row", "data-row-time", "data-terminal-blocked", "Terminal blocked: @"]) expect(html).toContain(s);
 });
 
-// The memory budget of an open tab: 320 threads (310 verified, 10 active) and 2,560 events, with texts as long as real ones.
 async function bigFeed() {
   const file = join(mkdtempSync(join(tmpdir(), "serve-big-")), "feed-v2.jsonl"), events = [];
   let at = Date.parse("2026-11-01T00:00:00.000Z");
@@ -676,31 +654,27 @@ test("memory budget with 320 threads and 2,560 events: a 25 KB state, a 4 KB ter
   };
   const [s0, t0] = [await get("/api/state"), await get("/api/terminals")];
 
-  // (a) the state: every active thread, the newest 20 verified ones, and how many there are.
   expect(s0.bytes).toBeLessThanOrEqual(25_000);
   expect([s0.body.threads.length, s0.body.threads.filter((t) => t.verified).length, s0.body.verified_total]).toEqual([30, 20, 310]);
   expect(s0.body.threads.filter((t) => t.verified).map((t) => t.thread)).toEqual(Array.from({ length: 20 }, (_, i) => "tmx0" + (309 - i)));
   expect("events" in s0.body).toBe(false);
   for (const t of s0.body.threads) expect(t.latest.summary.length).toBeLessThanOrEqual(240);
 
-  // (b) a terminal turns idle: its own lane says so, in a few KB, and the state is the one the page has.
   expect(t0.bytes).toBeLessThanOrEqual(4096);
   hc.status = "idle"; hc.turn = 2;
   try {
-    setSystemTime(new Date(Date.now() + 2000)); // past the hc cache
+    setSystemTime(new Date(Date.now() + 2000));
     const t1 = await get("/api/terminals", t0.etag);
     expect([t1.status, t1.body.live.t410]).toEqual([200, "idle"]);
     expect(t1.bytes).toBeLessThanOrEqual(4096);
     expect((await get("/api/state", s0.etag)).status).toBe(304);
 
-    // (c) a minute, then an hour, in which nothing happened.
     for (const ms of [60_000, 3600_000]) {
       setSystemTime(new Date(Date.now() + ms));
       expect([(await get("/api/state", s0.etag)).status, (await get("/api/terminals", t1.etag)).status]).toEqual([304, 304]);
     }
   } finally { setSystemTime(); }
 
-  // (d) a thread's events whole, and the verified history by page and by search.
   const own = events.filter((e) => e.thread === "tmx0007");
   expect((await get("/api/thread/tmx0007")).body).toMatchObject({ ok: true, thread: { thread: "tmx0007", event_count: 7 }, events: own });
   const seen = [];
@@ -722,8 +696,6 @@ test("memory budget with 320 threads and 2,560 events: a 25 KB state, a 4 KB ter
   for (const bad of ["group=old", "limit=0", "limit=x", "offset=-1"]) expect((await get("/api/threads?" + bad)).status).toBe(400);
 }, 20_000);
 
-// The Settings sheet's API: ~/.config/loomr/config.json (here LOOMR_CONFIG in a temp dir) read and written whole-section,
-// every other key of the file kept, and a refused setting a 400 that leaves the file as it was.
 function configRig(initial, { env = {}, exec = async () => ({ code: 0, stdout: "{}", stderr: "" }) } = {}) {
   const home = mkdtempSync(join(tmpdir(), "serve-config-")), bin = join(home, "bin"), path = join(home, "config.json");
   mkdirSync(bin);
@@ -750,7 +722,6 @@ test("GET /api/config: the file's lead and worker, auto as it runs (defaults whe
   const [, v] = await set.get();
   expect([v.lead, v.worker, v.auto]).toEqual([{ agent: "agy", model: null, effort: "xhigh" }, { agent: "claude", model: "opus", effort: null },
     { wip: 3, l0: [{ agent: "claude", model: "sonnet", effort: "max" }], l1: [{ agent: "claude", model: "opus", effort: null }, { agent: "agy", model: null, effort: "none" }, { agent: "agy", model: null, effort: "low" }] }]);
-  // The decision model: the file's own fields, what they come to here, and never the key itself.
   const keyed = configRig({ decision: { provider: "custom", base_url: "http://box:8000/v1", model: "m1", api_format: "openai-chat", api_key: "sk-inline-secret", light_model: "sonnet", heavy_model: "opus" } });
   const [, k] = await keyed.get();
   expect(k.decision).toEqual({ provider: "custom", model: "m1", base_url: "http://box:8000/v1", api_format: "openai-chat", api_key_env: null, light_model: "sonnet", heavy_model: "opus",
@@ -760,7 +731,6 @@ test("GET /api/config: the file's lead and worker, auto as it runs (defaults whe
   expect(missing.decision.status).toMatchObject({ active: false, provider: "gemini-decision-2", keyEnv: "GEMINI_API_KEY", keySet: false, model: "gemini-decision-2", reason: "GEMINI_API_KEY is not set" });
   const [, on] = await configRig({ decision: { provider: "gemini-decision-2" } }, { env: { GEMINI_API_KEY: "g-secret-key" } }).get();
   expect([on.decision.status.active, on.decision.status.keySet, JSON.stringify(on).includes("g-secret-key")]).toEqual([true, true, false]);
-  // An auto section that cannot run is named, and the sheet starts from the defaults; a file that is no JSON is a 500.
   const [, broken] = await configRig({ auto: { wip: 0 } }).get();
   expect([broken.auto, broken.autoProblem]).toEqual([AUTO_DEFAULTS, expect.stringContaining("auto.wip must be a positive integer")]);
   const notJson = configRig();
@@ -780,7 +750,6 @@ test("POST /api/config saves lead, worker and auto, keeps every other key (decis
   expect(back.decision).toMatchObject({ provider: "gemini-decision-2", light_model: "flash" });
   expect(out).toEqual(back);
   expect([back.lead, back.worker, back.auto.wip, back.auto.l1.map((x) => x.agent)]).toEqual([{ agent: "agy", model: null, effort: null }, { agent: "claude", model: "sonnet", effort: null }, 4, ["claude", "agy", "codex"]]);
-  // One section alone leaves the others as they are; an unset agent and model drop the role.
   await c.post({ lead: { agent: null, model: null } });
   expect(c.saved().lead).toEqual({ note: "mine" });
   expect(c.saved().worker).toEqual({ agent: "claude", model: "sonnet" });
@@ -827,7 +796,6 @@ test("POST /api/config refuses a mismatched model, an unknown agent, wip < 1, an
     expect([JSON.stringify(body), code, out.ok, out.error]).toEqual([JSON.stringify(body), 400, false, expect.stringContaining(error)]);
   }
   expect(c.saved()).toEqual(start);
-  // A write from another origin, or not as JSON, never reaches the file.
   expect((await c.post({ lead: { agent: "agy" } }, { origin: "http://evil.example" }))[0]).toBe(403);
   expect((await c.post({ lead: { agent: "agy" } }, { "content-type": "text/plain" }))[0]).toBe(415);
   expect(c.saved()).toEqual(start);
@@ -842,7 +810,6 @@ test("POST /api/config saves each role's effort and every shorthand of an auto e
     auto: { wip: 2, l0: ["claude:opus:max"], l1: ["agy::high", "pi:ollama/qwen3:8b", "pi:ollama/qwen3:8b:off", "codex::low"] } });
   expect([out.lead, out.worker]).toEqual([{ agent: "codex", model: "gpt-5", effort: "xhigh" }, { agent: "pi", model: "ollama/qwen3:8b", effort: "minimal" }]);
   expect(out.auto.l1).toEqual([{ agent: "agy", model: null, effort: "high" }, { agent: "pi", model: "ollama/qwen3:8b", effort: null }, { agent: "pi", model: "ollama/qwen3:8b", effort: "off" }, { agent: "codex", model: null, effort: "low" }]);
-  // An empty effort is the agent's own default: the key goes.
   await c.post({ lead: { agent: "codex", model: "gpt-5", effort: "" } });
   expect(c.saved().lead).toEqual({ agent: "codex", model: "gpt-5" });
 });
@@ -860,7 +827,6 @@ test("GET and POST /api/config carry the named worker profiles whole: saved in o
   expect(out.workers).toEqual(read);
   const [, back] = await c.get();
   expect([back.workers, back.lead, back.worker]).toEqual([read, { agent: "agy", model: null, effort: null }, { agent: "claude", model: "opus", effort: null }]);
-  // Another section alone keeps the profiles; a refused profile writes nothing; an empty list drops the key.
   await c.post({ lead: { agent: "claude", model: "opus" } });
   expect(c.saved().workers).toHaveLength(3);
   const before = c.saved();
@@ -883,19 +849,15 @@ test("POST /api/config saves the decision model whole, keeps a key the file hold
   expect(c.saved()).toEqual({ lead: { agent: "agy" }, decision: { provider: "custom", api_key: "sk-kept", note: "mine", model: "qwen-dec", base_url: "http://box:8000/v1", api_format: "openai-chat", api_key_env: "BOX_KEY", light_model: "sonnet", heavy_model: "opus" } });
   expect(out.decision).toMatchObject({ provider: "custom", model: "qwen-dec", base_url: "http://box:8000/v1", api_format: "openai-chat", api_key_env: "BOX_KEY", status: { active: true, keyEnv: "BOX_KEY", keySet: true } });
   expect(JSON.stringify(out)).not.toContain("sk-kept");
-  // Blank fields go; Off keeps the provider named off and leaves the rest of the section.
   await c.post({ decision: { provider: "off", model: "", base_url: null, api_format: "", api_key_env: "", light_model: "", heavy_model: "" } });
   expect(c.saved().decision).toEqual({ provider: "off", api_key: "sk-kept", note: "mine" });
-  // A provider with its own key variable refuses the custom key the file still holds, and writes nothing.
   const [refused, why] = await c.post({ decision: { provider: "jev" } });
   expect([refused, why.error]).toEqual([400, expect.stringContaining("decision.api_key in the config file is for custom; jev reads JEV_API_KEY")]);
   expect(c.saved().decision.provider).toBe("off");
-  // Google with its defaults: no key here, so it is named as missing.
   const g = configRig();
   const [, gv] = await g.post({ decision: { provider: "gemini-decision-2", light_model: "flash", heavy_model: "pro" } });
   expect(g.saved()).toEqual({ decision: { provider: "gemini-decision-2", light_model: "flash", heavy_model: "pro" } });
   expect(gv.decision.status).toMatchObject({ active: false, keyEnv: "GEMINI_API_KEY", keySet: false, model: "gemini-decision-2", base_url: "https://generativelanguage.googleapis.com", reason: "GEMINI_API_KEY is not set" });
-  // Clearing every field drops the section.
   await g.post({ decision: { provider: "" } });
   expect(g.saved()).toEqual({});
 });
@@ -911,14 +873,12 @@ test("GET /api/models: each CLI's live models, cached for a minute, asked again 
   expect(code).toBe(200);
   expect(first).toEqual({ ok: true, models: { claude: ["opus", "sonnet", "haiku"], agy: ["gemini-4-neon-high", "claude-opus-5-5-low"], codex: ["gpt-5.6-luna", "gpt-6-luna"], pi: [] },
     sources: { claude: "claude aliases", agy: "agy models", codex: join(c.home, ".codex/models_cache.json"), pi: "pi is not on PATH" }, efforts: EFFORT_LEVELS, fetchedAt: expect.any(String) });
-  // pi is not on PATH, so only agy was asked; a second GET within the minute asks nothing.
   expect(asked).toEqual(["agy models"]);
   agyList = "gemini-5-pro\tGemini 5 Pro\n";
   const [, cached] = await c.models();
   expect([cached.models.agy, cached.fetchedAt, asked.length]).toEqual([["gemini-4-neon-high", "claude-opus-5-5-low"], first.fetchedAt, 1]);
   const [, fresh] = await c.models("?refresh=1");
   expect([fresh.models.agy, asked.length]).toEqual([["gemini-5-pro"], 2]);
-  // A CLI that fails, throws or hangs gives an empty list and says why; codex without its cache falls back.
   const broken = configRig(undefined, { exec: async () => { throw new Error("boom"); } });
   const [okCode, b] = await broken.models();
   expect([okCode, b.ok, b.models.agy, b.sources.agy, b.models.codex, b.sources.codex]).toEqual([200, true, [], "agy models failed: boom", CODEX_FALLBACK, expect.stringContaining("fallback: no ")]);
@@ -947,7 +907,6 @@ test("POST /api/reply with the question's version: a match approves it, a stale 
   expect(r.status).toBe(200);
   expect((await readEvents(file)).at(-1)).toMatchObject({ kind: "reply", role: "human", body: "A", approval_of: ask.id });
   expect(foldThreads(await readEvents(file)).find((t) => t.thread === "B1").approval).toMatchObject({ event_id: ask.id, head: null });
-  // The tab that still shows the answered question is refused, not taken as a second approval.
   const late = await post({ thread: "B1", text: "B", expected_event_id: ask.id });
   expect(late.status).toBe(409);
   expect((await late.json()).error).toBe("approval stale: B1 asks nothing now, not " + ask.id);
@@ -1000,12 +959,10 @@ test("POST /api/reply {dismiss: true}: a human decision closes the awaiting_appr
   expect(last.approval_of ?? null).toBeNull();
   const b1 = foldThreads(await readEvents(file)).find((t) => t.thread === "B1");
   expect([b1.approval, b1.blocked_kind, b1.status.startsWith("BLOCKED")]).toEqual([null, null, false]);
-  // The live worker t9 and the Lead hear nothing: not one hc send.
   await Bun.sleep(50);
   expect(hc.calls.filter((c) => c[1] === "send")).toEqual([]);
   const s = await (await fetch(base + "/api/state")).json();
   expect(s.repos.find((x) => x.repo === "alpha").blocked).toBe(0);
-  // Nothing is left to dismiss: a second one, from a stale tab, writes nothing.
   const again = await post({ thread: "B1", dismiss: true });
   expect(again.status).toBe(409);
   expect((await again.json()).error).toBe("dismiss: B1 asks nothing now");
@@ -1020,7 +977,7 @@ test("GET /api/state: a verified thread with an unanswered awaiting_approval is 
   const b1 = foldThreads(await readEvents(file)).find((t) => t.thread === "B1");
   expect([b1.verified, b1.blocked_kind, b1.approval]).toEqual([true, "awaiting_approval", null]);
   const s = await (await fetch(base + "/api/state")).json();
-  expect(s.repos.find((x) => x.repo === "alpha")).toMatchObject({ blocked: 0, verified: 2 }); // B1, and its parent O1 by attestation
+  expect(s.repos.find((x) => x.repo === "alpha")).toMatchObject({ blocked: 0, verified: 2 });
   expect(deliverableGroups(s.threads, new Map(), { now: Date.now() }).needsYou).toEqual([]);
   hc.calls.length = 0;
   expect((await post({ thread: "B1", dismiss: true, expected_event_id: b1.blocked_event_id })).status).toBe(200);
@@ -1028,8 +985,6 @@ test("GET /api/state: a verified thread with an unanswered awaiting_approval is 
   expect(hc.calls.filter((c) => c[1] === "send")).toEqual([]);
 });
 
-// Configure with Lead: POST /api/config/handoff hands a live Lead the <loomr> CONFIG: request, found at the time of the click
-// (the terminal the page names, the repo's Lead, any guarded Lead, the repo's web Chat), and is never an error when none takes it.
 function handoffRig({ terminals = [], sendFails = false, chat = { watch: () => {}, close: async () => {} } } = {}) {
   const home = mkdtempSync(join(tmpdir(), "serve-handoff-")), file = join(home, "feed-v2.jsonl"), path = join(home, "config.json"), sends = [];
   const exec = async (cmd) => {
@@ -1103,27 +1058,23 @@ test("POST /api/reply with one idempotency key logs one event however often it c
   expect((await readEvents(file)).at(-1)).toMatchObject({ thread: "B1", kind: "reply", role: "human", body: "A", idempotency_key: "web:B1:k-12345678" });
   expect(hc.calls.filter((c) => c[1] === "send").length).toBe(1);
 
-  // The header carries it too; the same key on another thread is another write.
   const keyed = (k) => ({ "content-type": "application/json", "idempotency-key": k });
   expect(await (await post({ thread: "L1", text: "note" }, keyed("k-12345678"))).json()).toEqual({ ok: true, thread: "L1", sent: null });
   expect(await (await post({ thread: "L1", text: "note" }, keyed("k-12345678"))).json()).toEqual({ ok: true, thread: "L1", sent: null, duplicate: true });
   expect(await count()).toBe(before + 2);
 
-  // Two at once (a double tap): the log's lock lets one through.
   const twin = { thread: "L1", text: "twice", idempotency_key: "tap-87654321" };
   const both = await Promise.all([post(twin), post(twin)].map(async (r) => (await r).json()));
   expect(both.filter((j) => j.ok).length).toBe(2);
   expect(both.filter((j) => j.duplicate).length).toBe(1);
   expect(await count()).toBe(before + 3);
 
-  // A Dismiss is one write too.
   await run(["reply", "B1", "--kind", "blocked", "--blocked-kind", "needs_input", "again?"], { env: { FEED_FILE: file, FEED_AUTHOR: "w1", FEED_TERMINAL: "t9" }, exec: hc.exec, stdin: () => "" });
   const dismiss = { thread: "B1", dismiss: true, idempotency_key: "dismiss-0001" };
   expect(await (await post(dismiss)).json()).toEqual({ ok: true, thread: "B1", dismissed: true, sent: null });
   expect(await (await post(dismiss)).json()).toEqual({ ok: true, thread: "B1", dismissed: true, sent: null, duplicate: true });
   expect(await count()).toBe(before + 5);
 
-  // A key that is not one, or two keys that disagree, write nothing.
   for (const [b, h] of [[{ thread: "L1", text: "x", idempotency_key: "short" }], [{ thread: "L1", text: "x", idempotency_key: 7 }], [{ thread: "L1", text: "x", idempotency_key: "k-aaaaaaaa" }, keyed("k-bbbbbbbb")], [{ thread: "L1", text: "x" }, keyed("bad key!")]]) {
     expect((await post(b, h)).status).toBe(400);
   }
@@ -1150,7 +1101,6 @@ test("the page's write() keeps one key across its retries: a reply whose answer 
     const events = await readEvents(file);
     expect(events.length).toBe(before + 1);
     expect(events.at(-1)).toMatchObject({ thread: "L1", body: "weak", idempotency_key: "web:L1:" + sent[0] });
-    // A refusal is an answer: no retry.
     calls = 0;
     await expect(write("/api/reply", { thread: "NOPE", text: "x" }, { backoffMs: 1 })).rejects.toThrow("unknown or retired thread");
     expect(calls).toBe(1);

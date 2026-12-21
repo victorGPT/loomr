@@ -1,5 +1,3 @@
-// The brand: one woven-knot mark and one round-cap wordmark on the web rail, the favicon, the Herdr mod's rail and the
-// README. Zero hue everywhere, and the knot's gaps are cut out, never painted, so no background shows a box behind it.
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";

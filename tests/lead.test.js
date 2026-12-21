@@ -1,5 +1,3 @@
-// Lead is the one name for what was ORCH / orchestrator: `loomr lead` and LOOMR_LEAD_AGENT lead, `loomr orch` and
-// LOOMR_ORCH_AGENT stay quiet aliases, and the feed, the markers and old logs keep the value they always had.
 import { test, expect } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -75,7 +73,7 @@ test("loomr lead rename names a live Lead on its marker, clears it with an empty
   expect([[...guardedTerminals(file)], isOrchestrator(file, "t11")]).toEqual([["t10"], false]);
   expect((await loomr("lead", "rename", "t11", "--name", "")).out).toBe("named t11 (default)\n");
   expect(Object.fromEntries(customNames(file))).toEqual({ t10: "Atlas desk" });
-  expect(existsSync(join(dir, "orchestrators"))).toBe(true); // the folder running sessions were guarded from
+  expect(existsSync(join(dir, "orchestrators"))).toBe(true);
   await expect(loomr("lead", "rename", "t77", "--name", "x")).rejects.toMatchObject({ exit: 1, message: "no live lead in hc: t77" });
   for (const bad of [["t10"], ["--name", "x"], ["t10", "t11", "--name", "x"], ["t10", "--name", "x".repeat(33)], ["../t10", "--name", "x"]])
     await expect(loomr("lead", "rename", ...bad)).rejects.toMatchObject({ exit: 2 });
@@ -88,9 +86,7 @@ test("the skill is skills/lead, and it uses the new words only", () => {
   for (const n of ["lead", "loomr"]) expect(readFileSync(join(ROOT, "skills", n, "SKILL.md"), "utf8")).not.toMatch(/orchestrator|loomr orch\b/i);
 });
 
-// The real process, from the source and as the compiled binary: what a terminal runs when somebody types `loomr lead`.
 const SRC = join(ROOT, "cli/main.js");
-// A stub agent: says who it is, keeps the marker it found, checks SIGPIPE still kills, echoes a line of stdin, exits 7.
 const STUB = `#!/bin/sh
 { echo "pid $$"; echo "ppid $PPID"; echo "cwd $(pwd -P)"; echo "argc $#"; } > "$OUT/who"
 cp "$FEED_DIR"/orchestrators/* "$OUT/marker" 2>/dev/null
@@ -118,12 +114,10 @@ test("loomr lead becomes the agent: same pid, no loomr left above it, the marker
     expect(l.who()).toMatchObject({ pid: String(l.pid), ppid: String(process.pid), cwd: l.repo });
     expect(JSON.parse(readFileSync(join(l.out, "marker"), "utf8"))).toMatchObject({ terminal: "t42", agent, repo: "alpha", cwd: l.repo, pid: l.pid });
     expect(existsSync(join(l.out, "sigpipe"))).toBe(false);
-    // the agent is gone while its terminal lives on as a shell: no guard, no lead, and the next reader drops the file
     expect(l.marks()).toEqual(["t42"]);
     expect(isOrchestrator(l.file, "t42")).toBe(false);
     expect([[...guardedTerminals(l.file)], l.marks()]).toEqual([[], []]);
   }
-  // claude and pi outside a terminal key their own session, and go the same way
   for (const agent of ["claude", "pi"]) {
     const own = launch([bin], agent);
     expect((await own.done).code).toBe(7);
@@ -131,7 +125,6 @@ test("loomr lead becomes the agent: same pid, no loomr left above it, the marker
     expect(JSON.parse(readFileSync(join(own.out, "marker"), "utf8"))).toMatchObject({ terminal: null, agent, pid: own.pid });
     expect([[...guardedTerminals(own.file)], own.marks()]).toEqual([[], []]);
   }
-  // no such agent, or one the kernel refuses: a clear line, 127, no marker
   for (const [stub, why] of [[null, /not found on PATH/], ["#!/no/such/interpreter\n", /ENOENT/]]) {
     const l = launch([bin], "agy", { stub, env: { HC_TERMINAL_ID: "t42" } }), r = await l.done;
     expect([r.code, r.stdout, l.marks()]).toEqual([127, "", []]);
@@ -170,7 +163,6 @@ test("agy and codex leads start disarmed for this session only: source and compi
     expect(plan.args[3]).toContain("L0 brief");
     expect(plan.args).toHaveLength(4);
   }
-  // the user's own developer_instructions stay in front of the role; a broken config.toml is as good as none
   const codex = tmp();
   writeFileSync(join(codex, "config.toml"), 'developer_instructions = """\nSay "hi".\n"""\n');
   for (const plan of plans("codex", { CODEX_HOME: codex })) expect(said(plan)).toStartWith('Say "hi".\n\nYou are the Loomr lead');
@@ -193,7 +185,6 @@ test("loomr lead --resume continues a session: each CLI's own flags, the deny fl
     expect(p.args.slice(0, 4)).toEqual([...head, "--no-daemon", "-c"]);
     expect(p.args.slice(5)).toEqual(["-m", "gpt-5"]);
   }
-  // the guard key: the terminal, plus the resumed id; outside a terminal the id alone, and none for the most recent
   expect((await plan(hc, "--agent", "agy", "--resume", "abc-1")).guard).toEqual({ session: "t42", terminal: "t42", resumed: "abc-1" });
   expect((await plan({}, "--agent", "claude", "--resume", "abc-1")).guard).toEqual({ session: "abc-1", terminal: null });
   expect((await plan({}, "--agent", "claude", "--resume")).guard).toBe(null);

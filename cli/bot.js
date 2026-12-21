@@ -1,10 +1,3 @@
-// The external bot engine: the five verbs of core/bot-contract.js over the feed, and their two transports, HTTP (/v1, with
-// server-sent events) and MCP (JSON-RPC at /v1/mcp), mounted by cli/serve.js. One engine, so the two cannot drift. Its IO is
-// cli/ledger.js alone: every write goes through the feed's flock and idempotency check, and each precondition a concurrent
-// write could falsify is checked inside that lock. A bot answers as role "bot", author "bot:<id>": an approval it relays is a
-// ticket the human confirms in the Inbox, never an approval (G1). What it reads is scrubbed of what is Loomr's own business:
-// terminals, worktree paths, liveness (G7). Every refusal is one of the contract's declared error codes, with a fix_hint and
-// the calls that make sense next; anything else is a fault of this server and throws.
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -32,50 +25,36 @@ const E = (code, message, allowed_next = []) => new BotError(code, message, allo
 export const errorOf = (e) => ({ ok: false, error_code: e.code, status: SPEC.errors[e.code].status, message: e.message, fix_hint: SPEC.errors[e.code].fix_hint,
   allowed_next: e.allowed_next, ...(e.fields ? { fields: e.fields } : {}) });
 
-// G7: what never leaves. LIVE:<terminal> reads "working"; an absolute or home path, "[path]"; a terminal id, "[terminal]".
 const LIVE = /\bLIVE:\S+/g, PATH = /(?:~|\/(?:Users|home|private|tmp|var|opt|Volumes|root|mnt|srv|workspace))\/[^\s"'`()<>[\]{},;]*/g;
 const TERMINAL = /@?\b(?:hc:)?t\d[0-9a-z]{2,4}\b|\bblock:[\w-]+/g;
 export const scrub = (s) => String(s ?? "").replace(LIVE, "working").replace(PATH, "[path]").replace(TERMINAL, "[terminal]");
 
 const sha256 = (s) => createHash("sha256").update(s).digest("hex");
-// A card's question version: the blocked event and the head it asks about. A newer question, or a new head, is a new rev.
 export const revOf = (t) => (t?.blocked_event_id ? "r_" + sha256(t.blocked_event_id + "|" + (t.blocked_head ?? "")).slice(0, 12) : null);
 const BY = { [LEAD_ROLE]: "lead", worker: "worker", human: "human", system: "loomr", bot: "bot" };
 const KEY_HINT = "<stable per human message>";
 const isApproval = (t) => t.blocked_kind === "awaiting_approval";
 const stateOf = (t) => (t.retired ? "retired" : t.blocked_kind ? (isObsoleteAsk(t) ? "obsolete" : "asking") : t.verified ? "verified" : t.worker ? "dispatched" : "open");
-// The bodies a bot writes, from the request alone, so a resent request can be told from a different one with the same key.
 const noteOf = (a) => (a.note?.trim() ? "\n\n" + a.note.trim() : "");
 const answerBody = (a, approval) => (approval ? relayBody(a.decision, a.rev, a.note?.trim() || null) : a.decision === "choose" ? "choice: " + a.choice.trim() + noteOf(a) : "dismissed" + noteOf(a));
-// The bodies an answer could have logged: a relay on an approval, a choice or a dismissal on a question.
 const answerBodies = (a) => (a.decision === "choose" ? [answerBody(a, false)] : a.decision === "dismiss" ? [answerBody(a, true), answerBody(a, false)] : [answerBody(a, true)]);
 const proposalBody = (author, a) => "Proposed by " + author + " for the Lead to review and dispatch.\n\n" + a.body.trim();
 const iso = (ms) => new Date(ms).toISOString();
-// A new card's thread: the time-ordered id of now, moved on a millisecond while the log has it already. The id keeps one random
-// byte, so two proposals in one millisecond would otherwise share a thread one time in 256 (and each other's card).
 function freshThread(events, at) {
   const taken = new Set(events.map((e) => e.thread));
   for (;; at++) { const id = "t" + newEventId(at).slice(1, 11); if (!taken.has(id)) return id; }
 }
 
-// A bot's scope: its repos, and the new workspaces it proposed itself, so it can follow their cards.
 export function scopeOf(events, principal) {
   const author = "bot:" + principal.id, scope = new Set(principal.repos);
   for (const e of events) if (e.kind === "intent" && e.author === author && e.workspace?.op === "create") scope.add(e.repo);
   return scope;
 }
-// What waits on the bot's human (core/bot-spike.js): the one set the inbox lists and the webhook pushes the news of.
 const attentionFor = (events, snaps, { author, inScope, workspaces }) => attentionOf(snaps, { inScope,
   ownPendingWorkspaces: [...workspaces.values()].filter((w) => w.bot === author && w.state === "S1"), reworkTripped: (id) => reworkRoundsOf(events, id) });
 
-// --- Workspaces --------------------------------------------------------------------------------------------------------------
 export const workspacesOf = (events, { roster = [], now }) => foldWorkspaces(events, { knownRepos: knownRepos(events, roster), liveOrchs: [], now: iso(now) });
-// The rev of a workspace question (core/workspace.js askOf): the proposal it is about and the hold it follows, so a ruling on an
-// older one, or on a proposal declined or lapsed since, is stale.
 export const workspaceRevOf = (ask) => (ask ? "r_" + sha256("workspace|" + ask.key).slice(0, 12) : null);
-// The human's ruling on a workspace question, from the Inbox (POST /api/reply {thread, workspace, rev}): one reply by role
-// human naming the proposal, written under the feed's lock only while rev names the question asked now. A bot has no way to it:
-// the ledger refuses a workspace ruling from anyone but a human. → {event, duplicate}, or throws a BotError.
 export async function workspaceVerdict({ file, thread, verdict, rev, key = null, author, now = () => Date.now() }) {
   if (verdict !== "confirm" && verdict !== "decline") throw new BotError("INVALID_ARGS", "workspace is confirm or decline", [], [{ field: "workspace", problem: "must be confirm|decline" }]);
   if (typeof rev !== "string" || !new RegExp(REV_RE).test(rev)) throw new BotError("INVALID_ARGS", "rev must match " + REV_RE, [], [{ field: "rev", problem: "must match " + REV_RE }]);
@@ -94,18 +73,14 @@ export async function workspaceVerdict({ file, thread, verdict, rev, key = null,
 
 export function makeEngine({ file, principal, roster = [principal], now = () => Date.now(), env = process.env, exec = spawnExec }) {
   const author = "bot:" + principal.id, rosterRepos = roster.flatMap((b) => b.repos);
-  // Its repos, and the new workspaces it proposed itself, so it can follow their cards. Read again with every load.
   let scope = new Set(principal.repos);
   const rescope = (events) => { scope = scopeOf(events, principal); };
   const inScope = (repo) => scope.has(repo);
-  // What a bot wrote goes out on the single notification bus, so it moves at once. The write already stands: a notice that
-  // cannot be sent changes nothing in what the bot is told.
   const tell = async (send) => {
     if (env.LOOM_NO_NOTIFY === "1") return;
     try { await send(liveSnapshot({ file, env, exec })); } catch {}
   };
   const toLead = (snap, target, kind, summary, text) => noticeToLead({ file, env, exec, snap, target, note: { kind, summary, text }, sender: null });
-  // A bot talks to the Lead alone, never past it to a worker: an answered question reaches the repo's Lead, which relays it.
   const answered = (t, event) => tell(async (snap) => {
     const summary = clip(event.body, 80);
     await toLead(snap, t, "reply", summary, author + " answered (" + summary + ")");
@@ -123,7 +98,6 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
       recommended: (t.blocked_options ?? []).find((o) => o.recommended)?.label ?? null, rev: revOf(t), obsolete: isObsoleteAsk(t),
       relayed: relay ? { decision: relay.decision, by: relay.by, ts: relay.ts, waiting_for: "the human's confirmation in the Loomr Inbox" } : null };
   };
-  // What a bot may do next with a card: only the moves its preconditions allow (G5: dismiss an approval once it is obsolete only).
   const nextOf = (t) => {
     if (t.retired) return t.retired.successor ? [{ verb: "card", args: { card_id: t.retired.successor } }] : [{ verb: "inbox", args: {} }];
     if (!t.blocked_kind) return [{ verb: "events", args: {} }];
@@ -131,7 +105,6 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
     if (isApproval(t)) return [{ verb: "answer", args: { ...base, decision: isObsoleteAsk(t) ? "dismiss" : "approve|reject" } }];
     return [{ verb: "answer", args: { ...base, decision: "choose", choice: (t.blocked_options ?? []).map((o) => o.label).join("|") || "<one of the options>" } }, { verb: "answer", args: { ...base, decision: "dismiss" } }];
   };
-  // A card a new workspace hangs on: the slug's phase, and what waits on the human. No path leaves (G7).
   const workspaceOf = (t, workspaces) => {
     const w = [...workspaces.values()].find((x) => x.thread === t.thread), ask = workspaceAsk(workspaces, t.thread);
     return w || ask ? { slug: (w ?? workspaces.get(ask.slug)).slug, phase: w ? w.state + " " + PHASE[w.state] + (w.why ? " " + w.why : "") : null, waiting_for: ask ? (ask.op === "create" ? "the human's confirm in the Loomr Inbox to create it" : "the human's confirm in the Loomr Inbox to wake its Lead") : null } : null;
@@ -149,8 +122,6 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
     if (!inScope(t.repo)) throw E("SCOPE_DENIED", "card " + id + " is in a repo outside this bot's scope");
     return t;
   };
-  // One write under the feed's lock: check(events, byId) runs the preconditions on the log as it is then, and returns the
-  // event's fields. The key is this principal's (G3): a resend of the same request is a duplicate, another request a conflict.
   const write = async (key, same, check) => {
     const w = await appendEvent(file, key, async (events, stored) => {
       const snaps = foldThreads(events);
@@ -192,7 +163,6 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
         if (!approval) question = t;
         return { kind: approval || a.decision === "choose" ? "reply" : "decision", thread: t.thread, repo: t.repo, body: answerBody(a, approval) };
       });
-      // An approval is only a ticket for the human to confirm: nobody is told of it.
       if (!w.duplicate && question) await answered(question, w.event);
       const relay = w.event.body.startsWith("relay ");
       return { card_id: w.event.thread, duplicate: w.duplicate, receipt: w.event.id, state: relay ? "pending_human_confirm" : "answered",
@@ -205,8 +175,6 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
       let op = null;
       const w = await write(a.idempotency_key, same, (events, byId) => {
         rescope(events);
-        // A repo outside its repos is a new workspace, or nothing (core/workspace.js): decided here, under the feed's lock, so
-        // two proposals at once cannot both take the last place of the quota.
         if (!principal.repos.includes(a.repo)) {
           const v = admitNewWorkspace({ slug: a.repo, bot: author, allowNew: principal.allow_new_repos === true, workspaces: workspacesOf(events, { roster: rosterRepos, now: now() }), knownRepos: knownRepos(events, rosterRepos) });
           if (v.error === "INVALID_ARGS") throw new BotError("INVALID_ARGS", v.message, [], [{ field: "repo", problem: v.message }]);
@@ -220,8 +188,6 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
           if (d.retired) throw E("DEP_RETIRED", "needed card " + n + " is " + (d.retired.successor ? "superseded by " + d.retired.successor : "withdrawn"),
             [{ verb: "propose", args: { ...a, idempotency_key: KEY_HINT, needs: needs.flatMap((x) => (x !== n ? [x] : d.retired.successor ? [d.retired.successor] : [])) } }]);
         }
-        // G6: an intent with no tier, no owned paths and no parent: the Lead's to review; nothing runs before it dispatches. A new
-        // workspace's is marked so, and waits for the human: nothing is made on disk and nothing starts before the confirm.
         return { kind: "intent", thread: freshThread(events, now()), repo: a.repo, title: a.title.trim(), needs, body, ...(op === "create" ? { workspace: { op: "create" } } : {}) };
       });
       const short = clip(a.title.trim(), 80), created = w.event.workspace?.op === "create";
@@ -233,8 +199,6 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
       return { card_id: w.event.thread, duplicate: w.duplicate, state: "proposed", message: "Proposed. The repo's Lead reviews and dispatches it; nothing runs before that.",
         allowed_next: [{ verb: "card", args: { card_id: w.event.thread } }] };
     },
-    // cursor c<n>: the n-th event of the append-only log. Nothing rewrites the log (prune appends), so a cursor never skips or
-    // repeats an event, with no sequence number stored.
     async events({ cursor, limit }) {
       const all = await readEvents(file), max = limit ?? 50, out = [];
       rescope(all);
@@ -261,8 +225,6 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
   };
 }
 
-// --- HTTP and MCP --------------------------------------------------------------------------------------------------------
-// The bot a request's bearer token names, or null. bots: the roster as the config file holds it ([{id, token_sha256, repos}]).
 export function principalOf(authorization, bots) {
   const m = /^Bearer\s+(\S{16,512})\s*$/i.exec(authorization ?? "");
   if (!m) return null;
@@ -271,7 +233,6 @@ export function principalOf(authorization, bots) {
 }
 
 const route = (verb) => SPEC.verbs[verb].route;
-// An allowed_next entry as HTTP: its method and href beside the verb and args.
 const linkOf = ({ verb, args }) => {
   const [method, tpl] = route(verb), rest = { ...args };
   const href = tpl.replace(/\{(\w+)\}/g, (_, k) => { const v = rest[k]; delete rest[k]; return encodeURIComponent(v); });
@@ -283,8 +244,6 @@ const refuse = (e, headers) => send(SPEC.errors[e.code].status, { ...errorOf(e),
 const INDEX = () => ({ ok: true, name: SPEC.name, version: SPEC.version, verbs: Object.fromEntries(Object.entries(SPEC.verbs).map(([v, s]) => [v, s.route.join(" ")])),
   contract: { openapi: "GET /v1/openapi.json", mcp: "GET /v1/mcp (tools); POST /v1/mcp (MCP JSON-RPC)", stream: "GET /v1/events/stream" }, allowed_next: [{ verb: "inbox", args: {} }, { verb: "events", args: {} }] });
 
-// The HTTP request → {verb, args}, or a BotError. A path argument comes from the path, a read's others from the query, a
-// write's from its JSON body; a write's idempotency key may come as the Idempotency-Key header instead (both: they agree).
 async function requestArgs(req, verb, fromPath) {
   const url = new URL(req.url), v = SPEC.verbs[verb];
   let args;
@@ -308,15 +267,10 @@ async function requestArgs(req, verb, fromPath) {
   return args;
 }
 
-// MCP 2026-07-28 over Streamable HTTP, the stateless core only: every POST is complete on its own (no initialize handshake, no
-// session, no standalone GET stream) and is answered as one JSON body. The headers that mirror the body must agree with it
-// before anything runs, so a gateway that routes on them sees what the engine executes. A tool's refusal is its result with
-// isError, the same shape as HTTP's.
 export const MCP_PROTOCOL = "2026-07-28";
 export const SUPPORTED_MCP_VERSIONS = [MCP_PROTOCOL];
 const META_VERSION = "io.modelcontextprotocol/protocolVersion", META_CAPS = "io.modelcontextprotocol/clientCapabilities";
 const isObject = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
-// A header value the client could not send as plain ASCII arrives as =?base64?…?=; one that does not decode matches nothing.
 const headerValue = (raw) => {
   const m = raw === null ? null : /^=\?base64\?(.*)\?=$/.exec(raw);
   if (!m) return raw;
@@ -324,7 +278,6 @@ const headerValue = (raw) => {
 };
 async function mcp(req, call) {
   const origin = req.headers.get("origin");
-  // DNS rebinding: a browser names the page it speaks for, and no page but this server's own may speak here.
   if (origin !== null && URL.parse(origin)?.host !== req.headers.get("host")) return new Response(null, { status: 403 });
   const msg = await req.json().catch(() => undefined);
   const no = (status, code, message, data) => send(status, { jsonrpc: "2.0", id: msg?.id ?? null, error: { code, message, ...(data ? { data } : {}) } });
@@ -345,7 +298,6 @@ async function mcp(req, call) {
 
   const serverInfo = { name: SPEC.name, version: String(SPEC.version) };
   const reply = (result) => send(200, { jsonrpc: "2.0", id: msg.id, result: { resultType: "complete", ...result, _meta: { "io.modelcontextprotocol/serverInfo": serverInfo } } });
-  // Nothing here varies between requests of one server build, but a token's answers are its own.
   const cache = { ttlMs: 0, cacheScope: "private" };
   if (msg.method === "server/discover") return reply({ protocolVersion: MCP_PROTOCOL, supportedVersions: SUPPORTED_MCP_VERSIONS, supportedProtocolVersions: SUPPORTED_MCP_VERSIONS,
     capabilities: { tools: { listChanged: false } }, serverInfo, ...cache,
@@ -359,9 +311,6 @@ async function mcp(req, call) {
   return no(404, -32601, "no method " + msg.method);
 }
 
-// GET /v1/events/stream: the events verb as server-sent events, each with its cursor as the event id, from ?cursor= or the
-// Last-Event-ID a reconnect sends. The feed is looked at every tickMs and read only when its stamp moved; a comment line
-// every beatMs keeps proxies from closing a quiet stream.
 function stream(req, call, file, { tickMs, beatMs }) {
   const url = new URL(req.url), from = req.headers.get("last-event-id") ?? url.searchParams.get("cursor") ?? undefined;
   const enc = new TextEncoder();
@@ -395,7 +344,6 @@ function stream(req, call, file, { tickMs, beatMs }) {
   })();
 }
 
-// The /v1 handler cli/serve.js mounts. bots() reads the roster on every request, so a config edit needs no restart.
 export const STREAM_TICK_MS = 1000, STREAM_BEAT_MS = 15_000;
 export function botHandler({ file, bots, now = () => Date.now(), tickMs = STREAM_TICK_MS, beatMs = STREAM_BEAT_MS, env, exec }) {
   return async (req) => {
@@ -425,11 +373,6 @@ export function botHandler({ file, bots, now = () => Date.now(), tickMs = STREAM
   };
 }
 
-// --- The outbound webhook ------------------------------------------------------------------------------------------------
-// Loomr tells a bot's endpoint when something new waits on its human (core/bot-spike.js, Model B). Its URL and secret are
-// Loomr's to keep, so each bot's live in a file of their own, mode 0600 in a 0700 folder beside the config (which is 0644):
-// <config dir>/bot-webhooks/<id>.json. A file anyone but its owner may read is refused, never used. What was delivered lives
-// beside the log (cli/store.js), one key per bot. Nothing prints or logs the secret or the URL's path: the host only.
 export const WEBHOOK_TICK_MS = 1000, WEBHOOK_WINDOW_MS = 10_000, WEBHOOK_TIMEOUT_MS = 5000, WEBHOOK_BODY_CAP = 4096, WEBHOOK_WINDOW_MAX_S = 3600;
 export const webhookDir = (env) => join(dirname(configPath(env)), "bot-webhooks");
 export const webhookPath = (env, id) => join(webhookDir(env), id + ".json");
@@ -441,15 +384,12 @@ export function webhookStore(file) {
 const feedOf = (env) => env.FEED_FILE || DEFAULT_FILE;
 const hmacSha256Hex = (key, data) => createHmac("sha256", key).update(data).digest("hex");
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
-// The URL a webhook may POST to, as a URL: https, or http to this machine only. null for anything else.
 export function webhookUrl(raw) {
   const u = typeof raw === "string" ? URL.parse(raw.trim()) : null;
   return u && (u.protocol === "https:" || (u.protocol === "http:" && LOOPBACK.has(u.hostname))) ? u : null;
 }
 const hostOf = (url) => URL.parse(url)?.host ?? "(bad url)";
 
-// A bot's webhook {id, url, secret, auth, window_ms}, or null when it has none. Throws, naming no secret, when its file is not
-// a regular file only its owner may read, or does not hold a webhook.
 export function readWebhook(env, id) {
   const p = webhookPath(env, id), refuse = (why) => { throw new Error("the webhook file of bot " + id + " " + why); };
   let fd;
@@ -468,7 +408,6 @@ export function readWebhook(env, id) {
     refuse("holds no valid webhook: set it again");
   return { id, url: h.url, secret: h.secret, auth: h.auth, window_ms: h.window_ms };
 }
-// Atomic and private from the first byte: a temp file created 0600 in a 0700 folder, renamed over the old one.
 function writeWebhook(env, hook) {
   const dir = webhookDir(env), p = webhookPath(env, hook.id), tmp = p + "." + process.pid + "." + randomBytes(4).toString("hex") + ".tmp";
   mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -476,16 +415,11 @@ function writeWebhook(env, hook) {
   try { writeFileSync(tmp, JSON.stringify(hook) + "\n", { mode: 0o600, flag: "wx" }); chmodSync(tmp, 0o600); renameSync(tmp, p); }
   catch (e) { rmSync(tmp, { force: true }); throw e; }
 }
-// A bot's webhook and its delivery state, gone: clear and revoke.
 function dropWebhook(env, id) {
   rmSync(webhookPath(env, id), { force: true });
   webhookStore(feedOf(env)).remove(id);
 }
 
-// One look at the log for one bot, with no IO: its attention keys, whether anyone else wrote in its scope since state.cursor,
-// and the spike to push now, built and scrubbed (G7). state null is the first look: what waits now counts as delivered and the
-// cursor starts at the log's end, so a new binding replays nothing. Its keys are the attention set and what the Lead addressed to
-// the bot (leadMessagesOf), one diff, one window, one spike_id. -> {state (to store), keys, fire, spike_id, body}
 const pushItem = (i) => (i.kind === "pending_workspace" ? { kind: i.kind, card_id: i.card_id, repo: i.repo }
   : i.kind === "lead_message" ? { kind: i.kind, card_id: i.card_id, repo: i.repo, event_id: i.event_id, title: scrub(i.title), body: scrub(i.body), at: i.at }
   : { kind: i.kind, card_id: i.card_id, repo: i.repo, title: scrub(i.snap.title), ...(i.kind === "rework_tripped" ? { rounds: i.rounds } : { rev: revOf(i.snap) }) });
@@ -494,11 +428,9 @@ export function webhookPlan({ events, principal, roster = [principal], state, no
   const attention = attentionFor(events, snaps, { author, inScope, workspaces: workspacesOf(events, { roster: roster.flatMap((b) => b.repos), now }) });
   const news = new Map([...attention, ...leadMessagesOf(events, snaps, { inScope })]), keys = [...news.keys()];
   if (!state) return { state: { ...initSpike(keys), cursor: events.length }, keys, fire: null };
-  // Since the cursor: the bot's own writes, and the time of the earliest one in its scope it did not write (foreign), which
-  // starts the window.
   let from = state.cursor ?? 0, foreign = false;
   const ownIds = new Set();
-  if (from > events.length) { from = events.length; foreign = now; } // the log was replaced: take it as news
+  if (from > events.length) { from = events.length; foreign = now; }
   for (let i = from; i < events.length; i++) {
     const e = events[i];
     if (e.role === "bot" && e.author === author) { ownIds.add(e.id); continue; }
@@ -516,7 +448,6 @@ export function webhookPlan({ events, principal, roster = [principal], state, no
   return { state: next, keys, fire: plan.fire, spike_id, body };
 }
 
-// The first cap bytes of a response's body, then the rest dropped.
 async function cappedText(res, cap) {
   const reader = res.body?.getReader();
   if (!reader) return "";
@@ -526,9 +457,6 @@ async function cappedText(res, cap) {
   catch {} finally { reader.cancel().catch(() => {}); }
   return new TextDecoder().decode(Buffer.concat(parts).subarray(0, cap));
 }
-// One POST. What is signed is the exact body sent; no redirect is followed (a 3xx is a failure); a slow or silent peer is cut
-// at timeoutMs; a refusal's body is read up to WEBHOOK_BODY_CAP bytes. Never throws. -> {ok, status, retryable, error}: error
-// names what failed, never the URL.
 export async function postWebhook({ hook, body, idempotencyKey, now, post = globalThis.fetch, timeoutMs = WEBHOOK_TIMEOUT_MS }) {
   const raw = JSON.stringify(body);
   const headers = { "Content-Type": "application/json", "Idempotency-Key": idempotencyKey, "User-Agent": "loomr-webhook",
@@ -541,9 +469,6 @@ export async function postWebhook({ hook, body, idempotencyKey, now, post = glob
   return { ok: false, status: res.status, retryable, error: "HTTP " + res.status };
 }
 
-// One bot's tick. The look is stored before the POST (only over the state it was planned on: another serve that moved it has
-// the newer look), and the delivery after its 2xx, so a crash in between sends the same spike again, same spike_id, and
-// loses none. A revoke or clear while the POST is out leaves no state behind.
 export async function webhookBotTick({ events, principal, roster, hook, store, now, post = globalThis.fetch, timeoutMs = WEBHOOK_TIMEOUT_MS }) {
   const id = principal.id, before = store.read(id), was = JSON.stringify(before);
   const plan = webhookPlan({ events, principal, roster, state: before, now, windowMs: hook.window_ms });
@@ -557,9 +482,6 @@ export async function webhookBotTick({ events, principal, roster, hook, store, n
   return { id, spike_id: plan.spike_id, fired: plan.fire.length, status: r.status,
     ...(r.ok ? {} : { error: hostOf(hook.url) + ": " + r.error + (r.retryable ? ", will retry" : ", not retried") }) };
 }
-// One tick of serve's webhook loop, over every bot on the roster (read now: a revoke stops the next tick) that has a webhook.
-// With the log, the roster and the webhooks as memo last saw them and no wake due, it reads nothing. Bots tick side by side, so
-// a slow peer holds up no other bot; no lock is held across a POST. -> {skipped, results: [{id, error?, ...}]}
 export async function webhookTick({ file, bots, env = process.env, now = Date.now(), post = globalThis.fetch, store = webhookStore(file), memo = null, timeoutMs = WEBHOOK_TIMEOUT_MS }) {
   const roster = typeof bots === "function" ? bots() : bots, hooks = [], results = [];
   for (const b of roster) {
@@ -573,9 +495,6 @@ export async function webhookTick({ file, bots, env = process.env, now = Date.no
   return { skipped: false, results };
 }
 
-// --- loomr bot add|ls|revoke|webhook ------------------------------------------------------------------------------------
-// Issues and withdraws the bearer tokens principalOf reads. The config file keeps a token's sha256 only: the token itself is
-// in add's output, once. webhook set|clear|test: the bot's outbound webhook above. → {data (for --json), text, code?}
 export const DEFAULT_BOT_HOST = "http://127.0.0.1:4200";
 const WEBHOOK_FLAGS = "--url, --secret, --secret-stdin, --auth and --window go with bot webhook set only";
 const webhookOf = (env, id) => { try { const h = readWebhook(env, id); return h ? { webhook: { host: hostOf(h.url), auth: h.auth, window_ms: h.window_ms } } : {}; } catch (e) { return { webhook: { error: e.message } }; } };
@@ -645,7 +564,6 @@ async function webhookCommand({ args, url, secret, secretStdin, auth, windowSec,
   let old = null;
   try { old = readWebhook(env, id); } catch {}
   writeWebhook(env, { id, url: u.href, secret: key, auth: mode, window_ms });
-  // Another URL is a new binding: its first tick takes what waits now as delivered, and replays nothing.
   if (old?.url !== u.href) webhookStore(feedOf(env)).remove(id);
   return { data: { ok: true, id, host: u.host, auth: mode, window_ms }, text: "webhook " + id + " -> " + u.host + " · " + mode + " · window " + window_ms / 1000 + "s\n" };
 }

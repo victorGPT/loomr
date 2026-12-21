@@ -1,6 +1,3 @@
-// A message the agent's own box stopped (the helper's box_not_empty): the receipt says why and gets out of it in place.
-// "Clear and resend" empties that box with Ctrl+K / Ctrl+U through hc and sends again; the helper's check before each
-// send decides whether it is empty. There is never a bare Retry that can only fail again.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, log, reset } from "./stub/herdr.mjs";
@@ -15,8 +12,6 @@ const T = new Proxy({}, { get: (_t, k) => `#${k}` });
 const jl = (...lines) => ({ code: 0, stdout: lines.map((l) => JSON.stringify(l)).join("\n") + "\n", stderr: "" });
 const ADDR = "hc:t1";
 
-// The agent's terminal: `lines` of text in its box. A key batch takes away up to `perBatch` lines; a send goes only into
-// an empty box. `acts`: what reached it, in order.
 let box, acts;
 beforeEach(() => {
   reset(); acts = [];
@@ -107,7 +102,6 @@ test("a box that stays full ends after a few rounds with the way to the terminal
   await press("clear");
   assert.deepEqual(acts, ["send", "keys"]);
   assert.equal(r.note, BOX_KEPT);
-  // Cleared by hand after that: the same button sends.
   box.lines = 0;
   await press("clear");
   assert.equal(r.state, "sent");
@@ -148,7 +142,6 @@ test("a failure of another kind keeps its Retry, and that Retry presses no key",
   box.lines = 0; box.result = "failed";
   const { r, at, press } = await failed();
   assert.ok(at("retry")); assert.equal(at("clear"), null); assert.equal(at("terminal"), null);
-  // The box is full by the time of the Retry: it says so, it does not clear what it was not asked to.
   box.lines = 1; acts.length = 0;
   await press("retry");
   assert.deepEqual(acts, ["send"]);

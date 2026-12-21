@@ -10,12 +10,7 @@ import { addCopyButtons } from "./copy.jsx";
 const TERM_RE = /^[a-zA-Z0-9_-]{1,32}$/;
 const displayLen = (s) => [...String(s ?? "")].reduce((n, ch) => n + (ch.charCodeAt(0) > 0x2ff ? 2 : 1), 0);
 
-// Markdown → HTML with micromark + GFM: safe by default (raw HTML is escaped, javascript:/data: links are dropped),
-// every link opens in a new tab. Cached per text, so a re-poll that keeps a message never re-parses it; the cache holds the
-// texts used last, within its budget.
 const MD_CACHE = lru({ entries: 64, bytes: 256 * 1024, weigh: (src, html) => 2 * (src.length + html.length) });
-// As in the TUI, every newline of a reply is a line break: a soft line ending in text is retyped and compiled to <br>.
-// A "•" line also keeps its indent, which micromark drops, so 4+ spaces before one must not start a code block.
 const toHtml = (src) => {
   const options = {
     extensions: [gfm(), /^(?: {4}|\t)[ \t]*•/m.test(src) ? { disable: { null: ["codeIndented"] } } : {}],
@@ -56,14 +51,12 @@ export const Mono = (props) => {
   const rest = omit(props, "class");
   return <span class={cn("font-mono text-[11px] tabular-nums text-dim", props.class)} {...rest} />;
 };
-// The one loud mark: something waits for the human. "!" for one, "! N" for more, nothing for none.
 export const Bang = (props) => (
   <Show when={props.n > 0}>
     <span data-alert={props.n} role="img" aria-label={props.n + " blocked"} title={props.title ?? (props.n > 1 ? props.n + " need you" : "Needs you")} class="bang">{props.n > 1 ? "! " + props.n : "!"}</span>
   </Show>
 );
 
-// Herdr's dim @terminal text: no frame, a soft fill only on hover.
 const TERM_CLS = "term-link";
 export const TermBadge = (props) => (
   <Show when={TERM_RE.test(props.id ?? "")} fallback={<span class={TERM_CLS}>{props.prefix ?? ""}{props.id}</span>}>
@@ -73,8 +66,6 @@ export const TermBadge = (props) => (
   </Show>
 );
 
-// A decision is two steps: pick an option, then Confirm sends it. Nothing is picked for the reader, the recommended one included.
-// The pick belongs to one question (ask): a new question on the same thread, or an option that is gone, starts unpicked.
 export function createPick(ask, choices, send) {
   const [picked, setPicked] = createSignal(null);
   const label = () => { const p = picked(); return p && p.ask === ask() && choices().some((c) => c.label === p.label) ? p.label : null; };
@@ -85,7 +76,6 @@ export function createPick(ask, choices, send) {
   };
 }
 
-// ARIA radio group: one Tab stop, the arrows move the pick (it sends nothing).
 const moveRadio = (e) => {
   const step = { ArrowDown: 1, ArrowRight: 1, ArrowUp: -1, ArrowLeft: -1 }[e.key];
   const all = [...e.currentTarget.querySelectorAll('[role="radio"]')], i = all.indexOf(document.activeElement);
@@ -95,7 +85,6 @@ const moveRadio = (e) => {
   next.focus(); next.click();
 };
 
-// A radio per option, the label always whole: "Recommended" sits at the line end when the label is short and wraps under it when long.
 export function DecisionOptions(props) {
   const tabStop = () => props.choices.find((c) => c.label === props.pick.label())?.label ?? props.choices[0].label;
   return (
@@ -116,7 +105,6 @@ export const ConfirmPick = (props) => (
   <button type="button" data-decision-confirm class="confirm" disabled={props.disabled || props.pick.label() == null} onClick={() => props.pick.confirm()}>Confirm</button>
 );
 
-// Show more / Show less for a folded body (one shape everywhere).
 export const ExpandToggle = (props) => (
   <button type="button" onClick={() => props.onToggle()} class="more-link w-fit gap-1 max-lg:min-h-9">
     <Show when={props.open} fallback={<>{props.label ?? "Show more"}{props.bytes ? " · " + props.bytes + "B" : ""}<ChevronDown class="size-3.5 shrink-0" /></>}>Show less<ChevronUp class="size-3.5 shrink-0" /></Show>
@@ -141,13 +129,9 @@ export function Body(props) {
   );
 }
 
-// A reply capsule whose draft survives a re-render (act.drafts keeps it per thread). Optimistic: the text clears on
-// submit and comes back only if the send fails.
 export function ReplyBox(props) {
   const [text, setText] = createSignal(untrack(() => props.act.drafts[props.thread] ?? ""));
   const change = (v) => { setText(v); props.act.drafts[props.thread] = v; };
-  // The draft in act.drafts stays until the send succeeds, so a card that leaves optimistically and comes back
-  // (a failed answer) still holds what was typed.
   const submit = async (ev) => {
     ev.preventDefault();
     const t = text();
@@ -157,9 +141,7 @@ export function ReplyBox(props) {
     if (ok) { if (props.act.drafts[props.thread] === t) delete props.act.drafts[props.thread]; }
     else setText(t);
   };
-  // The Enter that picks an IME candidate must not submit the form (Safari: keyCode 229 after compositionend).
   const enter = (ev) => { if (ev.key === "Enter" && composing(ev)) ev.preventDefault(); };
-  // Disabled only while this thread's own send is on its way: another thread's send never holds this box.
   return (
     <form class={cn("reply", props.class)} onSubmit={submit}>
       <input name="text" value={text()} onInput={(ev) => change(ev.currentTarget.value)} onKeyDown={enter} placeholder={props.placeholder ?? "Custom reply · Enter to send"} enterkeyhint="send" aria-label={"Reply to " + props.thread} autofocus={props.autofocus} />
@@ -176,5 +158,4 @@ export const Empty = (props) => (
   </div>
 );
 
-// An agent's light; `led` is a tone of the Code State Machine (panel.js).
 export const Dot = (props) => <span data-led={props.led} class={cn("dot", LED_COLOR[props.led], props.class)} />;

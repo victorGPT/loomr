@@ -1,5 +1,3 @@
-// Fake gpui-kit and gpui-base for node tests. Every builder method returns the element, so any
-// chain works; children and handlers are kept so tests can walk the tree and fire clicks.
 export const calls = [];
 const mk = (tag) => {
   const o = { tag, kids: [], _h: {}, _a: {} };
@@ -13,7 +11,7 @@ const mk = (tag) => {
         else if (k.startsWith("on_") || k === "hover") {
           if (k === "on_mouse_down" && a[0] === "right") t._h.on_mouse_down_right = a[a.length - 1];
           else t._h[k] = a[a.length - 1];
-          if (k === "on_action") t._h[`on_action:${a[0]}`] = a[a.length - 1];   // each action by its name too
+          if (k === "on_action") t._h[`on_action:${a[0]}`] = a[a.length - 1];
         }
         else if (k === "when") return a[0] ? a[1](p) : p;
         else if (k === "track_scroll") t.track = a[0];
@@ -26,7 +24,6 @@ const mk = (tag) => {
   return p;
 };
 export const div = () => mk("div");
-// Finds the first element (depth first) whose id is `id`.
 export function byId(el, id) {
   if (!el || typeof el !== "object") return null;
   if (el._a && el._a.id === id) return el;
@@ -47,7 +44,6 @@ export const InputState = {
 };
 export const made = { textarea: 0 };
 export const TextareaState = {
-  // The cursor: at the end after set_value, else where set_selected_range puts it.
   new: () => {
     made.textarea++; let v = "", r = { start: 0, end: 0 }; const h = {}, end = (n) => { r = { start: n, end: n }; };
     return { value: () => v, set_value: (x) => { v = x; end(v.length); }, replace: (x) => { v = v.slice(0, r.start) + x + v.slice(r.end); end(r.start + x.length); },
@@ -60,7 +56,6 @@ export const VirtualListScrollHandle = {
   new: () => ({ scroll_to_item: (i, s) => calls.push(["scroll_to_item", i, s]), scroll_to_bottom: () => calls.push(["bottom"]) }),
 };
 
-// All text in an element tree, for assertions.
 export function textOf(el) {
   if (el == null) return "";
   if (typeof el === "string" || typeof el === "number") return String(el);

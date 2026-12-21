@@ -1,9 +1,3 @@
-// R3, the layers: core/ is the pure kernel at the bottom; cli/, web/src/ and mods/ are shells above it that share it and never
-// each other's insides. So no shell code reaches into mods/ (what a mod and the web share lives in core/), core/ imports only
-// core/, and a mod imports only its own folder: Herdr loads no module from outside it, so a mod reads the kernel as its own
-// ./core/<f>.js, the copy install.sh makes of core/<f>.js. And a top-level function or constant is written once: two files
-// with the same name for the same body are one helper that drifted apart in waiting. The scans read code the way the bundler
-// does (Bun.Transpiler), so comments and strings do not count.
 import { test, expect } from "bun:test";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -13,7 +7,6 @@ const read = (f) => readFileSync(join(ROOT, f), "utf8");
 const scanners = { js: new Bun.Transpiler({ loader: "js" }), jsx: new Bun.Transpiler({ loader: "jsx" }) };
 const scanner = (path) => (path.endsWith(".jsx") ? scanners.jsx : scanners.js);
 
-// The product's modules: core/, cli/, web/src/, mods/, without what install.sh and Herdr generate in a mod (kit/, core/) or a build.
 function sources(dirs) {
   const out = [];
   const walk = (dir) => {
@@ -28,9 +21,6 @@ function sources(dirs) {
 }
 const PROD = ["core", "cli", "web/src", "mods"];
 
-// Every import of a module, static (import, export from) or dynamic (import(), require), as [kind, spec, where it lands]: a
-// relative one resolved from the repo root, a package or builtin as written. An import() whose target is not a literal throws,
-// since nothing could say where it goes.
 function importsOf(file, src) {
   const t = scanner(file), found = t.scanImports(src);
   const calls = (t.transformSync(src).match(/(?<![\w$.])import\s*\(/g) ?? []).length;
@@ -38,7 +28,6 @@ function importsOf(file, src) {
   return found.map((i) => [i.kind === "dynamic-import" || i.kind === "require-call" ? "dynamic" : "static", i.path, /^\.\.?\//.test(i.path) ? relative(ROOT, join(ROOT, dirname(file), i.path.replace(/[?#].*$/, ""))) : i.path]);
 }
 
-// What breaks the layers, one line each: "<file> -> <spec> (<kind>): <rule>".
 function violations(files, readFile) {
   const out = [];
   for (const f of files) for (const [kind, spec, to] of importsOf(f, readFile(f))) {
@@ -54,9 +43,7 @@ function violations(files, readFile) {
   return out.sort();
 }
 
-// --- verbatim copies ----------------------------------------------------------------------------------------------------
 const KW = new Set(["return", "typeof", "instanceof", "in", "of", "new", "delete", "void", "throw", "case", "do", "else", "yield", "await"]);
-// The bracket depth at each character of transpiled code, strings, templates, comments and regex literals skipped.
 function depths(src) {
   const d = new Int32Array(src.length + 1), tpl = [];
   let depth = 0, i = 0, prev = "";
@@ -90,7 +77,6 @@ function depths(src) {
   return d;
 }
 
-// A module's top-level symbols, [{name, text}]: each function, class and declarator.
 function symbols(path, src) {
   const code = scanner(path).transformSync(src), d = depths(code), out = [];
   const starts = [...code.matchAll(/^(?:export\s+)?(?:default\s+)?(?:async\s+)?(function\*?|class|const|let|var)\s/gm)].filter((m) => d[m.index] === 0).map((m) => ({ at: m.index, kind: m[1] }));
@@ -109,15 +95,12 @@ function symbols(path, src) {
   return out;
 }
 
-// Same-named top-level symbols of 40 bytes or more in two or more files whose bodies match once whitespace and export are
-// ignored: "name @ file file ...".
 function verbatimCopies(files, readFile) {
   const by = new Map(), norm = (t) => t.replace(/\/\/[^\n]*/g, "").replace(/\s+/g, " ").replace(/^export\s+/, "").trim();
   for (const f of files) for (const s of symbols(f, readFile(f))) if (s.text.length >= 40) (by.get(s.name) ?? by.set(s.name, []).get(s.name)).push({ file: f, body: norm(s.text) });
   return [...by].filter(([, v]) => new Set(v.map((s) => s.file)).size > 1 && new Set(v.map((s) => s.body)).size === 1).map(([name, v]) => name + " @ " + [...new Set(v.map((s) => s.file))].join(" ")).sort();
 }
 
-// --- the product -----------------------------------------------------------------------------------------------------------
 const files = sources(PROD);
 
 test("the layers hold: no shell imports mods/, core/ imports only core/, a mod only its own folder", () => {
@@ -139,8 +122,6 @@ test("no top-level helper is written twice: verbatim copies across the product a
   expect(verbatimCopies(files, read)).toEqual([]);
 });
 
-// The CLI and the server are two adapters over the shared domain operations of cli/commands.js: no product module but the
-// entry loads the CLI router, so the server can never route through argv again.
 test("no product module but cli/main.js imports cli/feed.js, and cli/commands.js loads neither adapter", () => {
   const into = (target) => files.filter((f) => importsOf(f, read(f)).some(([, , to]) => to === target)).sort();
   expect(into("cli/feed.js")).toEqual(["cli/main.js"]);
@@ -153,7 +134,6 @@ test("mods/loomr-flockbook is gone: its pure helpers are core/herd.js", () => {
   expect(existsSync(join(ROOT, "mods/loomr-flockbook"))).toBe(false);
 });
 
-// --- the scans themselves --------------------------------------------------------------------------------------------------
 test("the import scan sees static, re-exported, dynamic and required imports, and names each broken rule", () => {
   const fake = {
     "core/a.js": 'import { b } from "./b.js";\nimport fs from "node:fs";\nexport * from "../cli/c.js";',

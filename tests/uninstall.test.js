@@ -1,7 +1,3 @@
-// uninstall.sh against a real install.sh run in a throwaway HOME (a copy of this checkout as the source, so --purge-state
-// never reaches the real .state or bin): dry run changes nothing, uninstall removes every install artifact and the guard
-// hooks while user hooks, Flockbook's own mods/flockbook and every other user file stay byte-identical, a second run is a
-// no-op, and --purge-state brings HOME back to exactly the state before install.
 import { test, expect, beforeAll } from "bun:test";
 import { cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +10,6 @@ const REPO = join(import.meta.dir, "..");
 const j2 = (v) => JSON.stringify(v, null, 2) + "\n";
 const write = (p, text) => { mkdirSync(join(p, ".."), { recursive: true }); writeFileSync(p, text); };
 
-// Every entry under the given roots, symlinks not followed: path → D | L:target | F:content.
 function snapshot(home, roots = [".claude", ".codex", ".gemini", ".agents", ".config", ".local", "Library/LaunchAgents"]) {
   const out = {};
   const walk = (rel) => {
@@ -35,13 +30,11 @@ function sandbox() {
   const log = join(root, "launchctl.log"), stub = join(root, "launchctl");
   write(stub, "#!/bin/sh\necho \"$*\" >> " + JSON.stringify(log) + "\n");
   Bun.spawnSync(["chmod", "+x", stub]);
-  // No LOOMR_MOD_SRC and no ~/loomr-flockbook: install.sh must find the mod in its own checkout (mods/loomr).
   const env = { HOME: home, PATH: process.env.PATH, LOOMR_LAUNCHCTL: stub, FLOCKBOOK_RELEASE_URL: fakeRelease(join(root, "release")) };
   const sh = (script, ...args) => { const r = Bun.spawnSync(["sh", join(src, script), ...args], { env, cwd: root }); return { code: r.exitCode, out: r.stdout.toString() + r.stderr.toString() }; };
   return { root, src, home, herdr, mod, log, sh };
 }
 
-// The user's own world before loomr: hooks, a skill, Flockbook, another mod, layouts, keys, a PATH command, mod data.
 function seedUser(b) {
   write(join(b.home, ".claude/settings.json"), j2({ env: { A: "1" }, hooks: {
     PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "user-pre" }] }],
@@ -79,8 +72,6 @@ beforeAll(() => {
   outs.install1 = b.sh("install.sh");
   outs.install2 = b.sh("install.sh");
   outs.keys = Object.keys(JSON.parse(readFileSync(join(b.herdr, "keys.json"), "utf8")));
-  // What an older install left and Herdr / loomr produce after install: the marked loomr-flockbook copy and its keys,
-  // mod state, a launchd service, history.
   write(join(b.herdr, "mods/loomr-flockbook/.loomr-flockbook"), "built from " + b.herdr + "/mods/flockbook\n");
   write(join(b.herdr, "mods/loomr-flockbook/main.js"), "export default {};\n");
   const keys = JSON.parse(readFileSync(join(b.herdr, "keys.json"), "utf8"));
@@ -115,7 +106,6 @@ test("install prunes what an older install left: links into this checkout to wha
   const s = sandbox(), h = s.herdr;
   const old = [["layouts/glass.json", "layouts/glass.json"], ["themes/spec01.json", "themes/spec01.json"], ["mods/spec01-rail", "mods/spec01-rail"], ["mods/spec01-tabs", "mods/spec01-tabs"], ["mods/spec01-pane", "mods/spec01-pane"]];
   for (const [at, to] of old) { mkdirSync(join(h, at, ".."), { recursive: true }); symlinkSync(join(s.src, to), join(h, at)); }
-  // What git pull leaves of a deleted mod in an old checkout: the gitignored core/ and kit/ install.sh copied and Herdr's editor files.
   for (const m of ["spec01-rail", "spec01-tabs"]) for (const f of ["core/view.js", "kit/tokens.js", "kit/skins.js", "gpui-kit.d.ts", "jsconfig.json"]) write(join(s.src, "mods", m, f), "x\n");
   write(join(s.src, "mods/spec01-tabs/notes.md"), "mine\n");
   symlinkSync("/elsewhere/layouts/gone.json", join(h, "layouts/gone.json"));
@@ -129,20 +119,16 @@ test("install prunes what an older install left: links into this checkout to wha
   }
   expect(existsSync(join(h, "mods/loomr-flockbook"))).toBe(false);
   expect(r.out).toContain("pruned " + join(h, "mods/loomr-flockbook"));
-  // The checkout: the deleted mods' generated files go, an empty folder too; a file that is not generated stays, folder and all.
   expect(existsSync(join(s.src, "mods/spec01-rail"))).toBe(false);
   expect(readdirSync(join(s.src, "mods/spec01-tabs"))).toEqual(["notes.md"]);
-  // install.sh owns kit/'s .js files; Herdr may add its own (gpui-kit.d.ts) beside them in a real checkout.
   expect(readdirSync(join(s.src, "mods/spec01-panel/kit")).filter((f) => f.endsWith(".js")).sort()).toEqual(["skins.js", "tokens.js"]);
   expect(existsSync(join(s.src, "mods/spec01-kit/tokens.js"))).toBe(true);
-  // Herdr loads nothing from outside a mod's folder: each mod holds the kernel as its own ./core, byte for byte core/.
   const kernel = readdirSync(join(REPO, "core")).filter((f) => f.endsWith(".js")).sort();
   expect(kernel.length).toBeGreaterThan(0);
   for (const m of ["loomr", "spec01-panel"]) {
     expect([m, readdirSync(join(s.src, "mods", m, "core")).sort()]).toEqual([m, kernel]);
     for (const f of kernel) expect([m, f, readFileSync(join(s.src, "mods", m, "core", f), "utf8") === readFileSync(join(REPO, "core", f), "utf8")]).toEqual([m, f, true]);
   }
-  // A second run has nothing left to prune.
   const again = s.sh("install.sh");
   expect([again.code, again.out]).toEqual([0, expect.not.stringContaining("pruned")]);
   expect(readlinkSync(join(h, "layouts/gone.json"))).toBe("/elsewhere/layouts/gone.json");
@@ -185,11 +171,9 @@ test("uninstall removes every loomr artifact and guard hook; user hooks, mods/fl
   expect(now[".config/herdr-app/flockbook"]).toBeUndefined();
   expect(now["Library/LaunchAgents/com.local.loomr-serve.plist"]).toBeUndefined();
   expect(readFileSync(b.log, "utf8")).toMatch(/^bootout gui\/\d+\/com\.local\.loomr-serve\n$/);
-  // settings.json, keys.json: back to the user's bytes; every other user entry untouched.
   for (const [p, v] of Object.entries(baseline)) if (!p.endsWith("shared.json")) expect([p, now[p]]).toEqual([p, v]);
   expect(loomrHooks(b.home)).toEqual([]);
   expect(hooksOf(b.home)).toEqual({ PreToolUse: [{ matcher: "*", hooks: [{ type: "command", command: "user-pre" }] }], Stop: [{ hooks: [{ type: "command", command: "user-stop" }] }] });
-  // the active layout fell back to Flockbook; state is kept without --purge-state
   const shared = JSON.parse(readFileSync(join(b.herdr, "shared.json"), "utf8"));
   expect(shared.layout).toBe("flockbook");
   expect(shared["loomr.guarded"]).toEqual({ ids: ["t1"] });

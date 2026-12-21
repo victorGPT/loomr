@@ -1,16 +1,11 @@
-// Links in the chat (Resources P0): the helper's `links` on an assistant row become Markdown links, so TextView
-// draws them and opens them itself (http/https only). The helper decides where (each link's `block`, mdsplit.rs);
-// the mod only writes them. Synthetic texts; nothing here opens a URL.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { linkHref, linkedMarkdown, markdownView } from "../../mods/loomr/mdblocks.js";
 
-// The cases the helper and the mod share (xplat/flockbook-modfeed/tests/md_links.rs checks the helper's side).
 const CASES = JSON.parse(readFileSync(new URL("./data/md-links.json", import.meta.url), "utf8"));
 
-const u16 = (s) => s.length;   // JS strings count UTF-16 units, as the helper's offsets do
-// A link the helper judged plain text in the block at `block` (0: the text is one block).
+const u16 = (s) => s.length;
 const at = (text, target, res = "link", block = 0) => { const start = text.indexOf(target); return { start, end: start + u16(target), res, block }; };
 
 test("a bare URL becomes a link with the same visible text", () => {
@@ -93,9 +88,6 @@ test("markdownView: one block, and no links, stay as they were", () => {
   assert.equal(views(markdownView("r", t, T, 600))[0].text, t);
 });
 
-// The cases for where a link may be written (code spans, indented lines, quotes, CRLF, escapes; Resources P0 fix1–5)
-// are in md-links.json now.
-// Resources mod polish (hg-res-mod-parser): the helper says where a link is plain text; the mod no longer guesses.
 test("a link without `block` (an older helper, a cached row) stays text", () => {
   const t = "PR: https://github.com/o/r/pull/9 ok";
   const { block, ...l } = at(t, "https://github.com/o/r/pull/9", "pr");

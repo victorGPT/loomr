@@ -1,4 +1,3 @@
-// loomr apply: a whole plan becomes autonomous goals in one append, or nothing is written.
 import { test, expect } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -31,7 +30,6 @@ test("apply posts every step as a goal, with local needs turned into the new thr
     ["intent", "orchestrator", "lead", "t1", "app", b, "Step b", "do b", "L1", ["cli/b.js"], [a]],
     ["intent", "orchestrator", "lead", "t1", "app", c, "Step c", "do c", "L2", ["deploy/"], [b]],
   ]);
-  // the reconciler takes them as its own: only the first is ready
   const threads = foldThreads(events), autoState = foldAutoState(events);
   expect(planReconcile({ threads, autoState, liveTerminals: [], wipLimit: 9, repo: "app" })).toMatchObject({ action: "launch", thread: a });
   expect(threads.map((t) => t.needs_open)).toEqual([[], [a], [b]]);

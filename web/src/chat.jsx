@@ -15,15 +15,11 @@ import { createScroller } from "./scroll.js";
 import { formatQuotePayload, hhmm, messageQuote, selectionQuote } from "./quote.js";
 
 const AGENTS = ["claude", "agy"];
-// How long Stop reads "Stopping…" after hc took it, at most: the agent's status leaving working ends it sooner.
 const STOP_HOLD_MS = 8000;
 const ORCH_STALE = ["pulse", "Retrying"];
-// What the direct chat's link reads; its light, like a Herdr Lead's, is leadState's, the one the rail shows.
 const LINK_WORD = { open: "Connected", connecting: "Connecting", error: "Reconnecting", idle: "Offline" };
-// The composer grows with its text up to about five lines, then scrolls inside (keep in step with max-h on the textarea).
 const COMPOSER_MAX_PX = 132;
 
-// A message's Quote: one quiet icon in the gap under it, shown on hover (always on a touch screen), never moving the layout.
 const QuoteBtn = (props) => (
   <button type="button" data-quote-row={props.id} aria-label="Quote this message" title="Quote · Re this message in the composer" onClick={() => props.onQuote()}
     class="absolute right-0 -bottom-5 z-10 flex size-5 cursor-pointer items-center justify-center rounded-full text-dim opacity-0 transition-opacity after:absolute after:-inset-2 hover:bg-muted hover:text-foreground focus-visible:opacity-100 group-hover/msg:opacity-100 [@media(hover:none)]:opacity-50">
@@ -38,7 +34,6 @@ const Assistant = (props) => (
   </div>
 );
 
-// The Quote above the textarea: a soft paper strip, muted "Re", the time of a whole-message quote, the anchor, × to drop it.
 function QuoteChip(props) {
   const time = () => (props.quote.selected ? "" : hhmm(props.quote.ts));
   return (
@@ -54,7 +49,6 @@ function QuoteChip(props) {
   );
 }
 
-// Pending pictures above the text: a soft square each, × to drop it; while it uploads a thin bar fills, a failed one says why.
 function Attachments(props) {
   return (
     <Show when={props.items.length}>
@@ -75,8 +69,6 @@ function Attachments(props) {
 
 const pickImages = (list) => [...(list ?? [])].filter((f) => f && f.kind !== "string").map((f) => (typeof f.getAsFile === "function" ? f.getAsFile() : f)).filter((f) => f && /^image\//.test(f.type));
 
-// The "/" completions over the composer. mousedown is swallowed so a tap or click never blurs the textarea (the soft
-// keyboard stays up), and a touch can still scroll the list: only a finished tap clicks.
 const SlashMenu = (props) => (
   <div ref={props.ref} id="slash-menu" role="listbox" aria-label="Slash commands" data-slash-menu onMouseDown={(e) => e.preventDefault()}
     class="absolute inset-x-0 bottom-full z-40 mb-2 max-h-60 overflow-y-auto overscroll-contain rounded-2xl bg-sheet p-1 shadow-[var(--shadow-pop),0_0_0_1px_var(--hair)]">
@@ -93,7 +85,6 @@ const SlashMenu = (props) => (
   </div>
 );
 
-// Grow (or shrink) a textarea to its text, smoothly, up to max; past it the text scrolls inside.
 function fitHeight(el, max) {
   const from = el.offsetHeight;
   el.style.transition = "none";
@@ -107,15 +98,6 @@ function fitHeight(el, max) {
   el.style.height = to + "px";
 }
 
-// quote = {text, at}: merged into the draft once (never duplicated), then the caret lands at the end.
-// attach: pictures may go with the text (the ImagePlus button, paste, a drop through bind().addFiles); onSend(text, files).
-// anchor = {anchor, ts, selected}: the inline Quote chip; a send goes out as formatQuotePayload(anchor, text) and drops it
-// (back on a failed send); × or Esc in an empty textarea drops it too (onAnchor(null)). onSent fires as a send leaves.
-// slashRepo: "/" completes that repo's skills and commands, and the library's `prompts` (a pick expands to the whole text): arrows
-// move, Tab / Enter / tap pick, Esc closes until the text changes. onPrompts: the toolbar button that opens the library.
-// bind().insert(text) puts a prompt after the draft.
-// working: the agent is mid-turn. An empty composer then offers Stop (onStop, rejects with why; "Stopping…" until the agent
-// stops); a draft shows only Send. Not working: no Stop.
 export function Composer(props) {
   const label = () => props.label ?? "Ask Lead", placeholder = () => props.placeholder ?? "Ask Lead…";
   const [text, setText] = createSignal(""), [atts, setAtts] = createSignal([]), [note, setNote] = createSignal("");
@@ -144,7 +126,7 @@ export function Composer(props) {
     ta.value = r.text;
     ta.focus();
     ta.setSelectionRange(r.cursor, r.cursor);
-    setText(r.text); setCursor(r.cursor); setDismissed(true); // a text that ends in a "/word" of its own opens nothing
+    setText(r.text); setCursor(r.cursor); setDismissed(true);
   };
   const insert = (prompt) => {
     if (props.disabled) return;
@@ -153,7 +135,6 @@ export function Composer(props) {
     setText(next); setCursor(next.length); setDismissed(true);
     ta?.focus();
   };
-  // True when the open menu took the key; an IME composition keeps all of its own.
   const menuKey = (e) => {
     if (!matches().length || composing(e)) return false;
     if (e.key === "ArrowDown") move(1);
@@ -209,7 +190,6 @@ export function Composer(props) {
     try {
       const resent = await props.onStop();
       clearTimeout(stopTimer);
-      // A resent message puts the agent back to work: Stop is live again at once.
       if (resent) setStopping(false);
       else stopTimer = setTimeout(() => setStopping(false), STOP_HOLD_MS);
     } catch (err) { setStopping(false); setStopNote("Stop failed · " + err.message); }
@@ -263,7 +243,6 @@ export function Composer(props) {
   );
 }
 
-// A row's pictures: a soft rounded strip (wraps, never wider than its column); the "+N" tile opens the rest.
 function Pics(props) {
   const shown = () => props.pics.slice(0, PICS_SHOWN), more = () => props.pics.length - shown().length;
   const h = () => (props.small ? "h-16 max-sm:h-14" : "h-36 max-sm:h-28");
@@ -283,7 +262,6 @@ function Pics(props) {
     </div>
   );
 }
-// The row's drawable pictures, else its "N images" count (a picture the helper cannot read back, a remote terminal).
 function RowPics(props) {
   const pics = createMemo(() => picsOf(props.row)), n = () => imageCount(props.row);
   return (
@@ -293,7 +271,6 @@ function RowPics(props) {
   );
 }
 
-// The full-screen picture: object-contain on a dark scrim; × / Esc / a click beside it closes, ← → walk the row's pictures.
 function Lightbox(props) {
   const [i, setI] = createSignal(props.box.i ?? 0);
   const n = () => props.box.pics.length, p = () => props.box.pics[i()];
@@ -320,7 +297,6 @@ function Lightbox(props) {
   );
 }
 
-// Herdr's quiet chip: a run of <loomr>/<hc> notes and tool calls the lead handled without a reply; click for the breakdown.
 function Quiet(props) {
   const [open, setOpen] = createSignal(false);
   return (
@@ -340,8 +316,6 @@ function Quiet(props) {
   );
 }
 
-// The background updates a turn carried to the Lead (its Delta Digest): one muted line, folded until clicked. The wire
-// lists three and "+N more" past the cap, so the count reads through it.
 function Synced(props) {
   const [open, setOpen] = createSignal(false);
   const count = () => props.items.reduce((n, l) => n + Number(/^\+(\d+) more/.exec(l)?.[1] ?? 1), 0);
@@ -360,13 +334,8 @@ function Synced(props) {
   );
 }
 
-// The human's turn: its pictures right-aligned above the bubble (no bubble for a pictures-only send); the paths of
-// uploaded pictures it names are left out of the text, they show as the pictures. A send still on its way shows at once,
-// faded; one that failed stays, with Retry and ×: "Not delivered" when the server said so, "Not confirmed" when the feed never
-// echoed it (it may be in the agent's box).
 function Human(props) {
   const turn = createMemo(() => splitDeltaDigest(props.text));
-  // What the turn carried: the echoed row's digest line, or, before the echo, what the send answered with.
   const items = () => (turn().items.length ? turn().items : (props.synced ?? []).map((u) => [u.thread, u.kind, u.sha?.slice(0, 7)].filter(Boolean).join(" ")));
   const shown = createMemo(() => {
     const pics = props.row ? picsOf(props.row) : [], body = turn().body;
@@ -393,18 +362,12 @@ function Human(props) {
   );
 }
 
-// ── The Lead's card ───────────────────────────────────────────────────────────────────────────────────────────────
-// What the live lead waits for, drawn where its call sits in the conversation: a question (one at a time, picks, an own
-// answer, Back / Next / Send answer) or an approval (Allow once / Deny), in the Inbox card's grammar. Without the helper's
-// card yet, a pending question shows read-only; once answered here it says so until the agent moves on. Every outcome the
-// helper reports that is not "sent" stays on the card as a note.
 const MULTI_BOX = "radio rounded-[4px]!";
 function LeadCard(props) {
   const orch = props.orch, c = () => props.card ?? null, q = () => c()?.question ?? props.row?.question ?? { questions: [] };
   const request = createMemo(() => c()?.request ?? rowRequest(props.row) ?? "");
   const qs = () => q().questions ?? [], count = () => qs().length;
   const [picks, setPicks] = createSignal({}), [others, setOthers] = createSignal({}), [step, setStep] = createSignal(0);
-  // A new request is a new question: the picks typed for the last one go. (Effects here run on every read of the card.)
   let shown = request();
   createEffect(request, (rq) => { if (rq === shown) return; shown = rq; setPicks({}); setOthers({}); setStep(0); });
   const at = () => Math.min(step(), Math.max(0, count() - 1));
@@ -525,7 +488,6 @@ function LeadCard(props) {
   );
 }
 
-// A question or perm row of the lead's log: pending, the card (above); settled, one compact read-only line or two.
 function CardRow(props) {
   const r = () => props.r, pending = () => isPending(r());
   const sent = () => Boolean(props.orch.cardSent[rowRequest(r())]);
@@ -559,7 +521,6 @@ function CardRow(props) {
   );
 }
 
-// One modfeed row of the live lead, folded like the Flockbook Lead mode.
 function OrchRow(props) {
   const r = () => props.r;
   return (
@@ -587,8 +548,6 @@ const Hello = (props) => (
   </div>
 );
 
-// The selection Quote pill: a tiny paper button over (with a fine pointer) or under (touch, below the native callout) the
-// highlighted phrase, kept inside the chat column; null when nothing inside one message is selected.
 const PILL_W = 84, PILL_H = 28;
 function pillFor(section, viewport) {
   const sel = document.getSelection(), text = sel?.toString() ?? "";
@@ -612,16 +571,12 @@ export function Chat(props) {
   let section, viewEl, composer;
   const mode = createMemo(() => chatMode(orch)), herdr = () => mode() === "herdr";
   const off = () => !chat.repo || mode() === "loading", send = (...a) => (herdr() ? orch.send(...a) : chat.send(...a));
-  // A pinned prompt goes out alone, the draft, its pictures and its quote left where they are; or it joins the draft.
   const usePrompt = (p) => { if (!p.autoSend) return composer?.insert(p.text); scroller.toBottom(); send(p.text.trim()); };
   const orchName = createMemo(() => orchNames(orch.list));
-  // What the header says once (Lead, or Session with only plain sessions); null when both are live and each capsule says its own.
   const kind = createMemo(() => (herdr() ? sharedKind(orch.list) : "Lead"));
   const plain = () => herdr() && Boolean(orch.live) && !orch.live.orch, title = () => orchName()[orch.terminal] ?? orchKind(orch.live);
-  // Each conversation (project × live lead, or the local session) keeps its own reading position.
   const scroller = createScroller(() => "chat:" + (chat.repo || "") + ":" + (herdr() ? orch.terminal : mode()), { bottom: true });
   const cite = (q) => { if (!q) return; setAnchor(q); setPill(null); composer?.focus(); };
-  // A quote points at one conversation: switching lead, project or mode drops it.
   createEffect(() => [mode(), orch.terminal, chat.repo], () => { setAnchor(null); setPill(null); }, { defer: true });
   onSettled(() => {
     let raf = 0;
@@ -633,7 +588,6 @@ export function Chat(props) {
   });
   const names = createMemo(() => [...new Set([...props.repos.map((r) => r.repo), chat.repo].filter(Boolean))]);
   const rows = createMemo(() => (herdr() ? withPending(orch.rows, orch.pending) : []));
-  // The row the lead's card is drawn in; with none, the card (or its note) stands under the conversation.
   const cardRow = createMemo(() => cardRowId(rows(), orch.card));
   const cardHost = createMemo(() => cardRow() ?? (orch.card ? null : rows().filter((r) => r.k === "question" && isPending(r)).at(-1)?.id ?? null));
   const stale = () => herdr() && orchStale(orch, rows().length);
@@ -647,12 +601,9 @@ export function Chat(props) {
   const canAttach = () => herdr() && Boolean(chat.repo);
   const openPics = (pics, i) => setBox({ pics, i, at: Date.now() });
   const hasFiles = (e) => [...(e.dataTransfer?.types ?? [])].includes("Files");
-  // Desktop: pictures dropped anywhere on the chat go into the composer (live Herdr lead only).
   const onDragOver = (e) => { if (!canAttach() || !hasFiles(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; if (!drag()) setDrag(true); };
   const onDragLeave = (e) => { if (!e.currentTarget.contains(e.relatedTarget)) setDrag(false); };
   const onDrop = (e) => { if (!canAttach() || !hasFiles(e)) return; e.preventDefault(); setDrag(false); composer?.addFiles(e.dataTransfer.files); };
-  // The bar over the conversation. On a phone the first row already names the project (☰ opens the drawer), so this one only shows
-  // when it has something to do: 2+ live agents to switch, the local session's claude | agy + New, or a lost link to report.
   const lost = createMemo(() => stale() || (mode() === "local" && chat.link === "error"));
   const bar = createMemo(() => !props.phone || lost() || (herdr() ? orch.list.length > 1 : mode() === "local" && Boolean(chat.repo)));
   const faceOf = (t) => bareName(orchName()[t] ?? "", kind());
@@ -664,7 +615,6 @@ export function Chat(props) {
       <Show when={bar()}>
         <div data-chat-bar class="flex h-13 min-w-0 shrink-0 items-center gap-1 overflow-x-hidden px-3 lg:px-4">
           {props.lead}
-          {/* The rail picks the project; only while it is folded does the bar carry a picker. */}
           <Show when={props.picker}>
             <Select label="Project" value={chat.repo} onChange={(v) => chat.pick(v)} placeholder="Pick a project" options={names().map((n) => ({ value: n, label: props.label?.(n) ?? n }))}
               class="h-8 max-w-[40%] min-w-0 shrink bg-transparent px-2 text-[13.5px] font-[560] text-ink hover:bg-soft" />
@@ -674,8 +624,6 @@ export function Chat(props) {
           <div class="ml-1 flex min-w-0 flex-1 items-center justify-end gap-2.5">
             <Switch>
               <Match when={herdr()}>
-                {/* Live top-level Herdr agents of this repo, real Leads first: one soft capsule each, the picked one raised. 3+ of them on a
-                    phone scroll sideways inside this lane, up to the screen's edge unless the status sits there. */}
                 <div data-orch-lane class={cn("no-scrollbar flex min-w-0 flex-1 overflow-x-auto overscroll-x-contain", !lost() && "max-sm:-mr-3 max-sm:pr-3")}>
                   <div role="radiogroup" aria-label="Live agents" class="seg mr-auto shrink-0 whitespace-nowrap">
                     <For each={orch.list} keyed={(o) => o.terminal}>{(o) => (
@@ -749,7 +697,6 @@ export function Chat(props) {
             <Show when={chat.repo} keyed>{(_) => <ChatPending threads={props.threads} act={props.act} />}</Show>
           </div>
         </ScrollArea>
-        {/* Reading back up: the feed never pulls you down; this takes you to the latest. */}
         <Show when={scroller.away()}>
           <button type="button" data-jump-bottom aria-label="Jump to latest" title="Jump to latest" onClick={() => scroller.toBottom(true)}
             class="absolute right-4 bottom-3 z-20 flex size-9 cursor-pointer items-center justify-center rounded-full bg-sheet text-ink shadow-[var(--shadow-pop),0_0_0_1px_var(--hair)] transition-colors animate-in fade-in-0 zoom-in-90 duration-150 hover:bg-fill lg:right-8">

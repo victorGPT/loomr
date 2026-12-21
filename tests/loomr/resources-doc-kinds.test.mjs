@@ -1,5 +1,3 @@
-// Docs in 4 groups by the file's extension (owner 11-25): Markdown, Web pages, PDFs, Images; another kind of file
-// in "Other docs". The helper still says kind "doc".
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, reset } from "./stub/herdr.mjs";

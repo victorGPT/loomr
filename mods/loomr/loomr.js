@@ -1,4 +1,3 @@
-// Native Loomr integration: vertical sidebar tabs & tools, composer quote bridge, and local skills. Lead detection and names: leads.js.
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
 import { shared, setShared, spaces, openOverlay, exec, checking, run } from "herdr";
@@ -27,11 +26,6 @@ export function sideTools(t) {
     .when(shared(KEY_ON) === true && Boolean(cur), (el) => el.child(resourcesButton(t, cur, b)));
 }
 
-// A space's (the active one's) tabs and agents as a parent → child tree (HC `parent`): one row per tab (its lead agent)
-// and one per other agent of a tab, so a worker in its parent's tab shows under it too. Then every live terminal
-// whose parent chain leads to one of those rows but whose own tab is elsewhere (`ext`: a worker in a sibling
-// worktree's space, or a terminal with no tab), at any depth. A terminal in a settled tab of this space stays out.
-// `agentsOnly`: no shells.
 export function sideRows(space = activeSpace(), agentsOnly = false) {
   const nodes = [], { t, agentBy } = frame();
   const skip = (a, term) => agentsOnly && shellLike(a, term);
@@ -54,14 +48,9 @@ export function sideRows(space = activeSpace(), agentsOnly = false) {
   return treeRows(nodes);
 }
 
-// Lead mode, the web rail's switch: the sidebar shows only the workspaces with a live Lead, and in them only the Leads and
-// their workers. Off by default; shared() outlives a restart, and the peek window reads the same value. It changes what is
-// drawn and nothing else, so turning it off brings the whole directory back with its folds. (The setting "Quiet Lead chat",
-// `orchestrator_mode`, is another thing: it folds noise in a Lead's chat.)
 export const KEY_ORCH_MODE = "loomr.side.orchMode";
 export const orchMode = () => shared(KEY_ORCH_MODE) === true;
 export const toggleOrchMode = () => setShared(KEY_ORCH_MODE, !orchMode());
-// The workspaces with a live Lead: space id → its squads' rows (a Lead, then what runs under it, wherever its tab is).
 export function orchSpaces() {
   const { orch, agentBy } = frame(), at = new Set([...orch].map((id) => agentBy.get(id)?.tab)), out = new Map();
   for (const s of spaces()) {
@@ -72,27 +61,18 @@ export function orchSpaces() {
   return out;
 }
 
-// The workspaces somebody folded or opened against the default (pure.js spaceOpen), kept apart for Lead mode and the full
-// directory, so a fold in one never changes the other.
 export const KEY_SPACES = "loomr.side.spaces", KEY_LEAD_SPACES = "loomr.side.spaces.lead";
 const spacesKey = () => (orchMode() ? KEY_LEAD_SPACES : KEY_SPACES);
 export const isSpaceOpen = (space) => spaceOpen(shared(spacesKey()), space);
 export const setSpaceOpen = (space, open) => setShared(spacesKey(), pickSpace(shared(spacesKey()), space, open, spaces()));
 
-// Whether a row of sideRows waits for the human. A tab's status covers every agent in it, so a tab row answers for another
-// agent only when that one has no blocked row of its own.
 const rowBlocked = (r) => (r.agent?.status ?? r.term?.status) === "blocked"
   || (r.lead && r.tab.status === "blocked" && !tabAgents(r.tab.id).some((a) => a.status === "blocked"));
-// The keys of the blocked rows in `rows`.
 export const blockedKeys = (rows) => new Set(rows.filter(rowBlocked).map((r) => r.key));
 
-// The status a row of sideRows shows: its tab's for a tab row, else its agent's or terminal's own.
 const rowStatus = (r) => (r.lead ? r.tab.status : r.agent?.status ?? r.term?.status) ?? null;
-// A workspace's one status, from all its rows: Leads, sessions and workers, the `ext` ones too. A tab row's agent also
-// speaks for itself, so a tab status that lags behind never hides work.
 export const spaceStatus = (rows) => foldStatus(rows.flatMap((r) => [rowStatus(r), r.agent?.status]));
 
-// Subtrees hidden in the sidebar (row keys), shared by the docked sidebar and its peek window. Default: none.
 export const KEY_FOLDED = "loomr.side.folded";
 const folded = () => new Set(shared(KEY_FOLDED) ?? []);
 export function toggleFold(key) {
@@ -100,32 +80,23 @@ export function toggleFold(key) {
   s.has(key) ? s.delete(key) : s.add(key);
   setShared(KEY_FOLDED, [...s]);
 }
-// The one fold button of the sidebar, at the left of a workspace row and of every row with rows under it. It only folds:
-// the row under it never gets the click.
 export const foldButton = (t, id, open, tip, toggle) => div().id(id).size(SIDE_FOLD).flex_none().flex().items_center().justify_center()
   .rounded(SIDE_FOLD / 2).text_color(t.dim).tooltip(tip).hover((s) => s.bg(t.hover).text_color(t.foreground))
   .on_mouse_down("left", stop).on_click((_e, cx) => { cx?.stop_propagation?.(); toggle(); cx?.notify?.(); })
   .child(svg(icon(foldIcon(open))).size(12));
 
-// An ext row's click: that agent in its own space and tab; a terminal with no agent opens its terminal window.
 function openLinked(r) {
   if (r.agent) return showAgentAnywhere(r.agent);
   openTerminal({ address: r.term.address, name: agentTitle(null, r.term) });
 }
 
-// The rows under an open workspace, Leads with their workers first, then the plain sessions: `rows`, its sideRows, or in
-// Lead mode its squads alone (orchSpaces).
-// `names`: the sidebar's leadname.js, which writes a Lead's name in its row; a double click or the row's menu starts it.
 export function sideTabs(t, floating = false, space = activeSpace(), rows = sideRows(space), names = null) {
   const here = space?.active !== false, enter = () => { if (!here) run("space.select", { id: space.id }); };
   const all = rows, tabs = all.filter((r) => r.lead).map((r) => r.tab), cur = currentAgent();
   const split = new Set(all.filter((r) => !r.lead && !r.ext).map((r) => r.tab.id));
   const kidOn = Boolean(cur) && all.some((r) => !r.lead && !r.ext && r.agent.address === cur.address);
   const shown = foldTree(all, folded()), layout = sideLayout(shown), blocked = descendantCounts(all, rowBlocked);
-  const under = new Map(all.map((r, i) => [r.key, blocked[i]]));   // the blocked rows a fold of that row hides
-  // A child's tree prefix, inline before its mark: one slot per level, as tall as the row. A "│" or "├" slot's rail
-  // runs the whole row and on into the next, so consecutive children join with no gap; the bend of "├" / "└" ends at
-  // the mark in a rounded ╰. Lines only reach up across the gap between rows: a top row draws none, and none enters it.
+  const under = new Map(all.map((r, i) => [r.key, blocked[i]]));
   const slot = (id, l, k, h) => {
     const s = lineSlot(l, h);
     return div().id(`${id}-line-${k}`).relative().w(SIDE_LINE.w).h(h).mr(SIDE_LINE.mr).flex_none()
@@ -144,7 +115,6 @@ export function sideTabs(t, floating = false, space = activeSpace(), rows = side
     const alert = alertMark(id, (rowBlocked(r) ? 1 : 0) + (r.collapsed ? under.get(r.key) : 0), t);
     const on = here && !ext && tab.active && (lead ? !kidOn : cur?.address === a.address);
     const orch = isOrch(a);
-    // An ext row is named against this space: its worktree folder may be its own space's name, and tells it apart here.
     const label = lead && !orch && !r.depth ? sessionTitle(tab, a, termOf(a?.address)) : lead ? tabBase(tab, a) : !a ? agentTitle(null, r.term) : ext ? agentTitle(a, r.term, { space: space?.name ?? "" }) : agentBase(a);
     const engine = orch ? engineOf(a, termOf(a.address)) : null, tag = leadTag(a), writing = orch && names?.id === r.key;
     const rename = (cx) => names?.open(r.key, leadById(r.key), cx);
@@ -206,7 +176,6 @@ export function watchComposerQuote(composer, cx) {
   if (!checking() && cx?.timer?.every) cx.timer.every(80, (c) => applyComposerQuote(composer, c));
 }
 
-// Every local Skill for a folder, from `loomr skills`; [] when it is missing or fails.
 export async function skillList(cwd) {
   try {
     const r = await exec("loomr", ["skills", ...(cwd ? ["--cwd", cwd] : []), "--json"], { timeout: 3000 });

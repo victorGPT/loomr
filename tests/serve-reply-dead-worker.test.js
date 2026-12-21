@@ -6,10 +6,6 @@ import { readEvents, reduceThreads } from "../cli/ledger.js";
 import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 
-// Answering a BLOCKED thread from the web page when its worker terminal may be gone. The page and the CLI share one bus:
-// the answer goes into the log first, then `loomr reply` tells whoever can act on it, the live worker (one notice naming
-// the event) or else the repo's Lead, so a human's approval never waits on a dead worker. The hc mock lists t9 as live
-// while box.live is set and the Lead t1 while box.lead is set, answers every send with box.sendAnswer, and records every call.
 function fakeHc() {
   const calls = [];
   const box = { calls, live: true, lead: false, sendAnswer: { code: 0, stdout: "", stderr: "" } };

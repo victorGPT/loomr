@@ -23,7 +23,7 @@ test("leadsOf: Lead only when guarded or running a live worker; a lone or busy p
   expect(marks([{ terminal: "g", guarded: true }], [])).toEqual([["g", true]]);
   expect(marks([{ terminal: "a", guarded: false, status: "working" }, { terminal: "b", guarded: false }], [{ address: "a" }, { address: "b" }, { address: "w", agent: "claude-code", parent: "b" }]))
     .toEqual([["b", true], ["a", false]]);
-  expect(marks([{ terminal: "a" }], [{ address: "s", agent: "zsh", parent: "a" }])).toEqual([["a", false]]); // a shell is no worker
+  expect(marks([{ terminal: "a" }], [{ address: "s", agent: "zsh", parent: "a" }])).toEqual([["a", false]]);
   expect(marks([{ terminal: "a" }], [{ address: "s", agent: "zsh", parent: "a", thread: "X" }])).toEqual([["a", true]]);
   expect(marks([{ terminal: "a" }], [{ address: "a", agent: "codex", parent: "a" }])).toEqual([["a", false]]);
   expect(marks([{ terminal: "a" }], undefined)).toEqual([["a", false]]);
@@ -76,16 +76,12 @@ test("named Leads: the name is the label in the rail and the capsules, and only 
     const rail = spacesOf(list.map((x) => ({ address: x.terminal, agent: x.agent, repo: "alpha" })), list).get("alpha").orchs, caps = orchNames(leadsOf(list));
     return Object.fromEntries(rail.map((x) => [x.id, [x.name ?? null, x.tag ?? null, caps[x.id]]]));
   };
-  // a name sets one of two same-engine Leads apart: no numbers left
   expect(read([o("a", "antigravity", "Atlas"), o("b", "antigravity")])).toEqual({ a: ["Atlas", null, "Lead Atlas"], b: [null, null, "Lead · agy"] });
-  // one name on two engines reads the same; so does a name that is another one's engine
   expect(read([o("a", "antigravity", "Atlas"), o("b", "claude-code", "Atlas"), o("c", "claude-code")])).toEqual({ a: ["Atlas", "#1", "Lead Atlas #1"], b: ["Atlas", "#2", "Lead Atlas #2"], c: [null, null, "Lead · claude"] });
   expect(read([o("a", "antigravity"), o("b", "claude-code", "agy")])).toEqual({ a: [null, "#1", "Lead · agy #1"], b: ["agy", "#2", "Lead agy #2"] });
-  // the engine and the address stay in the tip
   const t = { address: "t1", agent: "antigravity", cwd: "/w" }, orchs = new Set(["t1"]);
   expect(rowLabel(t, { orchs, name: "Atlas" }).tip).toBe("Lead Atlas · agy · t1 · /w");
   expect(rowLabel(t, { orchs }).tip).toBe("Lead · t1 · /w");
-  // a plain session reads its custom name too
   const s = [{ terminal: "t2", repo: "alpha", agent: "codex", custom_name: "Scratch" }];
   expect(orchNames(leadsOf(s))).toEqual({ t2: "Scratch" });
   expect(spacesOf([{ address: "t2", agent: "codex", repo: "alpha" }], s).get("alpha").sessions[0].t.name).toBe("Scratch");
@@ -148,20 +144,20 @@ test("readSide / writeSide: the left column's fold survives a reload; unset or j
 });
 
 test("orchOnly: only workspaces with a live Lead, only the Leads and their workers; the full directory is left as it was", () => {
-  const terms = [...R, // alpha: Lead t237 with t9 > t8 and t6, sessions t2 and t4, shell t5
-    { address: "b1", agent: "claude-code", repo: "beta", thread: "BETA", status: "blocked" }, // a blocked worker, but no Lead
-    { address: "w", agent: "claude-code", parent: "t237", repo: "lib", thread: "X" }]; // lib only points at alpha's Lead
+  const terms = [...R,
+    { address: "b1", agent: "claude-code", repo: "beta", thread: "BETA", status: "blocked" },
+    { address: "w", agent: "claude-code", parent: "t237", repo: "lib", thread: "X" }];
   const full = spacesOf(terms, [{ terminal: "t237", repo: "alpha" }, { terminal: "t2", repo: "alpha" }, { terminal: "g", repo: "gamma", agent: "codex", guarded: true }]);
   const before = structuredClone(full), only = orchOnly(full);
   expect([...full.keys()].sort()).toEqual(["alpha", "beta", "gamma", "lib"]);
   expect([...only.keys()].sort()).toEqual(["alpha", "gamma"]);
   expect(only.get("alpha").orchs.map((o) => o.id)).toEqual(["t237"]);
   expect(ids(only.get("alpha").orchs[0].workers)).toEqual([["t9", 1], ["t8", 2], ["t6", 1], ["w", 1]]);
-  expect(only.get("gamma").orchs.map((o) => [o.id, o.workers.length])).toEqual([["g", 0]]); // a Lead without workers still shows
+  expect(only.get("gamma").orchs.map((o) => [o.id, o.workers.length])).toEqual([["g", 0]]);
   for (const s of only.values()) expect([s.sessions, s.away]).toEqual([[], []]);
   for (const id of ["t2", "t4", "t5", "b1"]) expect(placeOf(only, id)).toBeNull();
   expect(full).toEqual(before);
-  expect(orchOnly(spacesOf(terms, [])).size).toBe(0); // no Lead at all: the empty state
+  expect(orchOnly(spacesOf(terms, [])).size).toBe(0);
 });
 
 test("spaceOpen: a workspace with a live Lead, worker or session starts open, an empty one folded; the reader's choice wins and the default is not stored", () => {
@@ -176,7 +172,7 @@ test("spaceOpen: a workspace with a live Lead, worker or session starts open, an
   const opened = pickSpace(folded, "threads-only", true, undefined);
   expect([...opened]).toEqual([["led", false], ["threads-only", true]]);
   expect(spaceOpen(opened, "threads-only", undefined)).toBe(true);
-  expect([...folded]).toEqual([["led", false]]); // the old choice is left as it was
+  expect([...folded]).toEqual([["led", false]]);
 });
 
 test("needsOf / countNeeds: blocked threads and blocked agents by workspace, one waiting twice counts once; Lead mode's hidden ones", () => {
@@ -186,7 +182,7 @@ test("needsOf / countNeeds: blocked threads and blocked agents by workspace, one
   const all = spacesOf(terms, [{ terminal: "o", repo: "a" }]), needs = needsOf(all, new Map(threads.map((t) => [t.thread, t])));
   expect(Object.fromEntries([...needs].map(([r, k]) => [r, [...k].sort()]))).toEqual({ a: ["A1", "B1", "s1"], b: ["B1", "B2"], c: ["s2"] });
   expect(countNeeds(needs)).toBe(5);
-  expect(countNeeds(needs, orchOnly(all).keys())).toBe(2); // B2 and s2; B1's worker is on screen under its Lead
+  expect(countNeeds(needs, orchOnly(all).keys())).toBe(2);
   expect(countNeeds(needs, ["a", "b", "c"])).toBe(0);
   expect(countNeeds(needsOf(new Map(), new Map()))).toBe(0);
 });
@@ -219,10 +215,10 @@ test("rowLabel: human labels + engine; the raw address only in the tooltip", () 
   expect(at("t237")).toMatchObject({ label: "Lead", meta: "agy" });
   expect(at("t2")).toMatchObject({ label: "Lead", meta: "claude" });
   expect(at("t9")).toMatchObject({ label: "重做工作台", meta: "Worker · claude · WEB-UI" });
-  expect(at("t6")).toMatchObject({ label: "WEB-PERM", meta: "Worker · claude" }); // no title known: the thread name, not repeated
+  expect(at("t6")).toMatchObject({ label: "WEB-PERM", meta: "Worker · claude" });
   expect(at("t8")).toMatchObject({ label: "vite-dev", meta: "Session · node" });
   expect(at("t5")).toMatchObject({ label: "Shell", meta: "zsh" });
-  expect(at("t4")).toMatchObject({ label: "Session", meta: "claude" }); // a name that is just the address is no name
+  expect(at("t4")).toMatchObject({ label: "Session", meta: "claude" });
   for (const t of T) {
     const r = rowLabel(t, { threads, orchs });
     expect(r.label + " " + r.meta).not.toMatch(new RegExp("(^|[^A-Za-z0-9])" + t.address + "([^A-Za-z0-9]|$)"));
@@ -264,7 +260,6 @@ test("spacesOf: a workspace's label is the Herdr name its Leads (else sessions) 
   expect(orchOnly(s).get("roubao").workspace).toBe("Software factory");
 });
 
-// What each light means is core/view.js's to say; the .jsx modules bun test cannot load are read for the wiring.
 const webSrc = (p) => readFileSync(new URL("../web/src/" + p, import.meta.url), "utf8");
 const LIVE_NOT_WORKING = ["done", "idle", "unauthenticated", "starting", null, undefined];
 const look = (term, thread) => { const st = terminalState(term, thread); return [st.tone, LED_COLOR[st.tone], st.label]; };
@@ -302,7 +297,7 @@ test("the active Lead's rail LED and the Chat header share leadState: green only
 test("no web module keeps a copy of the LED colours or the status rules: every light is LED_COLOR of a panel.js state", () => {
   const src = Object.fromEntries(readdirSync(new URL("../web/src/", import.meta.url)).filter((f) => /\.jsx?$/.test(f)).map((f) => [f, webSrc(f)]));
   for (const [f, s] of Object.entries(src)) {
-    const code = s.replace(/^const TL_DOT = .*$/m, ""); // the Timeline's dot marks an event's kind, no agent's state
+    const code = s.replace(/^const TL_DOT = .*$/m, "");
     expect([f, code.match(/\b(?:blocked|working|busy|idle|done|unverified|offline): \[?["'](?:red|green|amber|hollow)|["'\x60](?:amber|green pulse|red pulse)\b/g)]).toEqual([f, null]);
     expect([f, code.match(/terminal_status|startsWith\("(?:BLOCKED|LIVE)|\bstatus === "working"/g)]).toEqual([f, null]);
   }

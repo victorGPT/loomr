@@ -1,6 +1,3 @@
-// Scroll position memory and bottom-sticking for a scroll viewport, kept across remounts and key changes (tab switches,
-// Lead capsules): a module Map holds {top, stick} per key. bottom=true (the chat): stick to the end while the reader is
-// near it, never pull them back once they scroll up; away() says they are up there (the ↓ pill).
 import { createEffect, createMemo, createSignal, onSettled } from "solid-js";
 
 const SAVED = new Map();
@@ -14,10 +11,6 @@ export function createScroller(key, { bottom = false } = {}) {
   const mark = () => { if (bottom) setAway(gap() >= NEAR && !stick); };
   const onScroll = () => {
     if (!el) return;
-    // Only the reader's own hand moving up lets go of the bottom: a scroll event that lands after the content grew again
-    // (our own jump to the end) or shrank (another conversation swapped in) never does. How far up
-    // they are is measured to the end they were at: what just landed (a message above the pending cards, the view shifting a
-    // few px with it) is not their move.
     const top = el.scrollTop, height = el.scrollHeight;
     if (target == null) {
       if (bottom) { if (top < lastTop - 1 && Date.now() - handAt < 1500) stick = gap() - Math.max(0, height - lastHeight) < NEAR; else if (gap() < NEAR) stick = true; }
@@ -27,14 +20,11 @@ export function createScroller(key, { bottom = false } = {}) {
     lastHeight = height;
     mark();
   };
-  // A position restored before its content has arrived: hold it until the content is tall enough (or a moment passes,
-  // or the reader takes over), then land on it.
   let raf = 0;
   const settle = () => {
     if (!el) return;
     if (target != null) {
       if (el.scrollHeight - el.clientHeight >= target - 1 || Date.now() > until) { el.scrollTop = target; target = null; save(); }
-      // Keep trying each frame while the content is still arriving.
       else if (!raf) raf = requestAnimationFrame(() => { raf = 0; settle(); });
     } else if (bottom && stick) el.scrollTop = el.scrollHeight;
     lastHeight = el.scrollHeight;
@@ -55,7 +45,6 @@ export function createScroller(key, { bottom = false } = {}) {
   onSettled(() => () => { cancelAnimationFrame(raf); ro?.disconnect(); save(); });
   return {
     away,
-    // The viewport (ref): its scroll, its size, the reader's own hand on it.
     viewport(node) {
       el = node;
       node.addEventListener("scroll", onScroll, { passive: true });
@@ -64,9 +53,7 @@ export function createScroller(key, { bottom = false } = {}) {
       ro.observe(node);
       if (cur != null) restore(cur);
     },
-    // The content inside it (ref): every growth (a new message, an image that loaded) re-settles.
     content(node) { ro ??= new ResizeObserver(() => settle()); ro.observe(node); },
-    // Stick again and go to the end (the reader's own send, the ↓ pill).
     toBottom(smooth = false) {
       if (!el) return;
       stick = true; target = null; setAway(false);

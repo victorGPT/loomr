@@ -8,12 +8,10 @@ import { REPO_RE } from "../cli/chat.js";
 import { gitRepoName, listLiveOrchestrators, terminalRepos, workspaceOf } from "../cli/terminals.js";
 import { handler, terminalsView } from "../cli/serve.js";
 
-// Herdr's workspace name is a label a person renames; the repo a terminal belongs to must not move with it.
 const ROUBAO = "/Users/victor/商务中心/roubao";
 const TERMS = [
   { address: "t2zq", agent: "antigravity", cwd: ROUBAO, where: "Software factory / 1", state: "live", status: "idle", turn: 40 },
   { address: "t31y", agent: "claude-code", cwd: ROUBAO, where: "软件工厂 / 5", state: "live", status: "idle", turn: 2 },
-  // A guarded Lead whose hc cwd is where its terminal opened, not where its marker says it works.
   { address: "t303", agent: "antigravity", cwd: ROUBAO, where: "loomr / 1", state: "live", status: "working", turn: 9 },
   { address: "t9", agent: "claude-code", cwd: "/w/roubao-R1", where: "Software factory / 1", parent: "t2zq", state: "live", status: "working", turn: 3 },
 ];
@@ -25,7 +23,7 @@ async function feed(terms = TERMS) {
   await run(["post", "--repo", "roubao", "--title", "Fix", "--thread", "R1"], { env, exec });
   await run(["dispatch", "R1", "--worker", "w", "--terminal", "t9", "--accept", "go"], { env, exec });
   await run(["post", "--repo", "loomr", "--title", "L", "--thread", "L1"], { env, exec });
-  setRole(file, "t303", true, { terminal: "t303", agent: "agy", cwd: "/Users/victor/loomr" }); // a marker with a cwd and no repo
+  setRole(file, "t303", true, { terminal: "t303", agent: "agy", cwd: "/Users/victor/loomr" });
   return { file, exec };
 }
 
@@ -48,10 +46,8 @@ test("AC2: a guarded Lead with a stale hc cwd takes its marker's repo, else its 
   const { terminals } = await terminalsView(file, { env: { FEED_FILE: file, FEED_LIVE: "" }, exec });
   expect(terminals.find((t) => t.address === "t303").repo).toBe("loomr");
   expect((await listLiveOrchestrators({ file, exec, env: {}, repo: "loomr" })).map((o) => o.terminal)).toEqual(["t303"]);
-  // `loomr lead` records the repo itself: it wins over both cwds.
   setRole(file, "t303", true, { terminal: "t303", agent: "agy", cwd: ROUBAO, repo: "loomr" });
   expect(terminalRepos({ file })(TERMS[2]).repo).toBe("loomr");
-  // A thread bound to a terminal still decides first.
   expect(terminalRepos({ file, threads: [{ thread: "X", repo: "lib", terminal: "hc:t303", updated: "1" }] })(TERMS[2])).toMatchObject({ repo: "lib", thread: "X" });
 });
 
@@ -68,7 +64,7 @@ test("folders: the deepest segment a thread uses, else the git checkout (a workt
   const at = (cwd, threads = []) => terminalRepos({ threads })({ address: "t1", cwd, where: "Renamed space / 1" }).repo;
   expect(at(join(root, "proj-T1/sub"))).toBe("proj");
   expect(at(join(root, "proj/web/src"), [{ thread: "W", repo: "web" }])).toBe("web");
-  expect(at("/x/商务中心")).toBe("Renamed-space"); // a folder name REPO_RE refuses falls through to the workspace
+  expect(at("/x/商务中心")).toBe("Renamed-space");
 });
 
 test("a child terminal with no repo of its own (no thread, marker, known repo or git checkout) takes its parent's", () => {
@@ -79,7 +75,7 @@ test("a child terminal with no repo of its own (no thread, marker, known repo or
   ];
   const id = terminalRepos({ threads: [{ thread: "T1", repo: "proj", terminal: "w1", updated: "1" }], terminals: terms });
   expect(id(terms[1])).toEqual({ repo: "proj", thread: null, workspace: "Renamed" });
-  expect([id(terms[2]).repo, id(terms[3]).repo]).toEqual(["web", null]); // a parent cycle ends; then the folder's own name
+  expect([id(terms[2]).repo, id(terms[3]).repo]).toEqual(["web", null]);
 });
 
 test("the workspace name decides only as a last resort, and never as a repo REPO_RE refuses", () => {

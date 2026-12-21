@@ -33,7 +33,6 @@ export function SyncState(props) {
   );
 }
 
-// A quiet switch with its word: ink when on, grey when off.
 const Toggle = (props) => (
   <button type="button" aria-pressed={props.on ? "true" : "false"} aria-label={props["aria-label"]} title={props.title} onClick={() => props.onToggle()}
     class={cn("inline-flex shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md px-1 py-0.5 text-[12px] text-ink-3 transition-colors hover:text-ink", props.class)}>
@@ -44,15 +43,12 @@ const Toggle = (props) => (
   </button>
 );
 
-// A Lead's name, written in place on the paper: no box, only a hairline drawn under it. Enter or leaving it saves, Esc does not;
-// onEnd(text | null, byKey). 16px on a phone, so iOS does not zoom the page in.
-const NAME_MAX = 32; // as in cli/guard.js
+const NAME_MAX = 32;
 function NameField(props) {
   let el, done = false;
   const end = (save, byKey) => { if (!done) { done = true; props.onEnd(save ? el.value : null, byKey); } };
   onSettled(() => {
     el.focus({ preventScroll: true }); el.select();
-    // On window, ahead of the phone drawer's own Esc; an Enter that only closes an IME's candidates is not ours.
     const key = (e) => {
       if (e.target !== el || e.isComposing || e.keyCode === 229 || (e.key !== "Enter" && e.key !== "Escape")) return;
       e.preventDefault(); e.stopPropagation();
@@ -75,7 +71,6 @@ function NameField(props) {
 export function Sidebar(props) {
   const tree = props.tree;
   const byId = createMemo(() => new Map((props.data?.threads ?? []).map((t) => [t.thread, t])));
-  // Read from the whole directory, so no fold and no Lead mode takes anything out of the count.
   const needs = createMemo(() => needsOf(tree.directory(), byId()));
   const buried = () => (tree.orchMode() ? countNeeds(needs(), tree.spaces().keys()) : 0);
   const orchIds = createMemo(() => new Set([...tree.spaces().values()].flatMap((s) => s.orchs.map((o) => o.id))));
@@ -88,8 +83,7 @@ export function Sidebar(props) {
 
   const Row = (p) => {
     const r = () => rowLabel(p.x.t, { threads: byId(), orchs: orchIds() }), id = () => p.x.t.address;
-    const bare = () => r().label === "Session"; // a nameless session shows its engine
-    // A top-level session keeps the fold column its Lead siblings have, empty; a worker sits in its Lead's branch.
+    const bare = () => r().label === "Session";
     const left = () => (p.base ? "12px" : "var(--row-x)"), deep = () => Math.max(0, Math.min(p.x.depth, 3) - p.base) * 12 + "px";
     return (
       <button type="button" data-terminal={id()} data-depth={p.x.depth} data-role={r().role} title={r().tip} aria-current={here(id())}
@@ -103,16 +97,13 @@ export function Sidebar(props) {
     );
   };
   const Rows = (p) => <For each={p.rows} keyed={(x) => x.t.address}>{(x) => <Row x={x()} repo={p.repo} base={p.base} />}</For>;
-  // A fold's badge only shows while it hides the blocked rows themselves.
   const Inside = (p) => <Bang n={p.shut ? waiting(p.rows) : 0} title="Blocked inside" />;
 
-  // The Lead row: the chevron on its left folds its workers, the rest of it opens the Chat; their count ends it. A double click, or the pencil that only a pointer, the
-  // keyboard or (on a touch screen) the row in use brings out, turns the name into a NameField.
   const Orch = (p) => {
     const id = () => p.o.id, active = () => tree.orchRow() === id(), key = () => foldKey.orch(id()), shut = () => tree.isShut(key());
     const led = () => (active() ? chatLed() : termLed(p.o.t));
     const engine = () => (p.o.local ? props.chat.agent : orchAgent(p.o.t.agent));
-    const [edit, setEdit] = createSignal(null); // { text, error } while the name is being written
+    const [edit, setEdit] = createSignal(null);
     const open = () => { tree.pickOrch(p.repo, p.o.local ? null : id()); props.onPicked?.(); };
     const main = () => cn("srow-main", !p.o.workers.length && "bare");
     let row;
@@ -310,14 +301,12 @@ function Step(props) {
 
 const Waiting = () => <div data-reading class="flex flex-col gap-2.5"><For each={[60, 90, 75]}>{(w) => <Skeleton class="h-3.5" style={{ width: w + "%" }} />}</For></div>;
 
-// props.thread pins a settled thread whose terminal is gone: its record only, read-only, never a live terminal that reuses the id.
 export function WorkerView(props) {
   let view;
   const threads = () => props.data?.threads ?? [];
   const offline = () => Boolean(props.thread);
   const live = createMemo(() => (offline() ? null : (props.data?.terminals ?? []).find((t) => t.address === props.id)));
   const term = createMemo(() => live() ?? { address: props.id });
-  // The thread, by the feed's row; a settled one the feed no longer carries comes with its own events.
   const named = () => (offline() ? props.thread : term().thread);
   const row = createMemo(() => threads().find((t) => t.thread === named()) ?? (offline() ? undefined : threads().find((t) => t.terminal === props.id)));
   const record = createMemo(() => { const id = row()?.thread ?? named(); return id ? props.act.history.get(id) : undefined; });
@@ -329,7 +318,6 @@ export function WorkerView(props) {
   const open = createMemo(() => (th() && isPending(th()) ? events().findLast((e) => e.kind === "blocked") : null));
   const st = createMemo(() => terminalState(live(), th())), goal = createMemo(() => (th() ? taskStatus(th()) : null));
   let seen = { id: null, n: 0 };
-  // Another worker opens at its goal, also once its events come; a new event on this one glides down to it.
   createEffect(() => [props.id, events().length], ([id, n]) => {
     if (view && seen.id !== id) view.scrollTop = 0;
     else if (view && seen.n && n > seen.n) view.scrollTo({ top: view.scrollHeight, behavior: "smooth" });

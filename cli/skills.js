@@ -1,4 +1,3 @@
-// `loomr skills`: every local Skill (SKILL.md) from the project and user skill dirs, one JSON list.
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 
@@ -7,7 +6,6 @@ const USER = [".agents/skills", ".claude/skills", ".gemini/config/skills", ".gem
 const one = (s, n = 120) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "…" : t; };
 const unquote = (v) => /^(["']).*\1$/s.test(v) ? v.slice(1, -1).replace(/\\(["\\])/g, "$1") : v;
 
-// name/description from the leading --- block. Handles quoted values, and > | block scalars with indented lines.
 export function frontmatter(text) {
   const m = /^---\r?\n([\s\S]*?)\r?\n---/.exec(text.replace(/^\uFEFF/, ""));
   const out = {};
@@ -27,9 +25,8 @@ export function frontmatter(text) {
   return out;
 }
 
-export const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };   // statSync follows symlinks
+export const isDir = (p) => { try { return statSync(p).isDirectory(); } catch { return false; } };
 
-// Project dirs first, then user dirs; the first name wins. Sorted by name.
 export function scanSkills({ cwd = null, home }) {
   const roots = [...(cwd ? PROJECT.map((d) => join(cwd, d)) : []), ...USER.map((d) => join(home, d))];
   const seen = new Map();

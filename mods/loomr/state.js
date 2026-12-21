@@ -1,4 +1,3 @@
-// Shared view state across layout blocks (stored in herdr shared()).
 import { agents, panes, focused, shared, setShared, run, spaces, openOverlay, closeOverlay, appHome, readTextFile, layout, window, settings } from "herdr";
 import { loadConfig } from "./config.js";
 
@@ -7,20 +6,17 @@ export const KEY_SCREEN = "loomr.screen";
 export const KEY_FIND = "loomr.find";
 export const KEY_REMOVE = "flockbook.helper.remove";
 
-// "box/t7" (or "hc:box/t7") → "box"; a local terminal → null. Only one level.
 export function machineOf(address) {
   const p = String(address ?? "").replace(/^hc:/, "").split("/");
   return p.length === 2 && p[0] && p[1] ? p[0] : null;
 }
 
-// Only "chat" and "tab" exist in the stack; any older saved screen ("settings", "needs", "overview") falls back to "chat".
 export const shownScreen = () => (shared(KEY_SCREEN) === "tab" ? "tab" : "chat");
 export function showScreen(child) {
   setShared(KEY_SCREEN, child);
   run("layout.select", { stack: "screen", child });
 }
 
-// Whether a view ("chat", "side") is on screen in the live layout tree; null when the layout has no block for it.
 const isView = (node, view) => node?.content?.mod === "loomr" && node.content.props?.view === view;
 const holds = (node, view) => Boolean(node && typeof node === "object" && (isView(node, view) || (node.children ?? []).some((c) => holds(c, view))));
 function onPath(node, view) {
@@ -90,7 +86,7 @@ export async function loadSidebar() {
     const text = await readTextFile(`${appHome()}/layouts/.state/loomr.json`);
     const v = text ? JSON.parse(text)?.nodes?.sidebar?.hidden : undefined;
     if (typeof v === "boolean") hidden = v;
-  } catch { /* no saved state: visible by default */ }
+  } catch { }
   if (shared(KEY_SIDEBAR) === undefined) setShared(KEY_SIDEBAR, !hidden);
 }
 
@@ -128,7 +124,6 @@ export function currentTerminal() {
 
 export const screenFor = (tab) => (tab && tabAgents(tab.id).length && (tab.panes ?? 1) <= 1 ? "chat" : "tab");
 
-// `focus`: the agent to focus in the tab (its lead, when the tab also holds child workers).
 export function showTab(tab, focus = null) {
   setShared(KEY_AGENT, null);
   run("tab.select", { id: tab.id });
@@ -138,7 +133,6 @@ export function showTab(tab, focus = null) {
 export function closeTab(id) { run("tab.close", { id }); }
 export const closeAgent = (a) => closeTab(a.tab);
 
-// `tab`: the agent's tab, selected first when it is not the shown one.
 export function showAgent(address, tab = null) {
   setShared(KEY_AGENT, address);
   if (tab && !tab.active) run("tab.select", { id: tab.id });
@@ -146,7 +140,6 @@ export function showAgent(address, tab = null) {
   showScreen("chat");
 }
 
-// An agent in any space (a worker whose tab sits in another space): its space and tab are selected first.
 export function showAgentAnywhere(a) {
   const sp = spaces().find((s) => (s.tabs ?? []).some((t) => t.id === a.tab)) ?? spaces().find((s) => s.id === a.space);
   setShared(KEY_AGENT, a.address);

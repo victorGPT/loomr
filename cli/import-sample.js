@@ -7,7 +7,6 @@ import { makeEvent, readEvents, reduceThreads, DEFAULT_FILE } from "./ledger.js"
 export const SAMPLE_SIZE = 25;
 const FENCE = /^```json#([a-z]+)-([a-z-]+)@\d+\n([\s\S]*?)\n```/;
 const TERMINAL = /^t[0-9a-z]+$/, AGENT = /(^|[:+])(cc|agy|cx)-[0-9a-z]/, MIRROR = /^(github:|board:client$)/;
-// Prefixes the board writes in Chinese, \u-escaped. SYSTEM_PREFIXES: stalled. TEXT_KINDS: report blocked, stuck, done, acceptance, root cause, progress, next step, dispatch brief, stalled.
 const SYSTEM_PREFIXES = ["retire:", "\u505c\u6ede\uff1a", "closed by "];
 const TEXT_KINDS = [["\u56de\u62a5\uff1a\u963b\u585e", "blocked"], ["\u5361\u70b9\uff1a", "blocked"], ["\u5df2\u5b8c\u6210\uff1a", "evidence"], ["\u9a8c\u6536", "evidence"], ["\u6839\u56e0", "evidence"], ["\u8fdb\u5c55\uff1a", "progress"], ["\u4e0b\u4e00\u6b65\uff1a", "progress"], ["\u6d3e\u53d1 brief\uff1a", "progress"], ["retire:", "progress"], ["\u505c\u6ede\uff1a", "progress"]];
 const ts = (v) => new Date(typeof v === "number" ? v : Date.parse(v)).toISOString();
@@ -17,7 +16,7 @@ function convertReply(reply, ctx) {
   const m = FENCE.exec(reply.text ?? ""), fence = m ? { kind: m[2], payload: JSON.parse(m[3]) } : null;
   const profile = reply.by?.profile || null;
   const base = { id: "b" + reply.id, ts: ts(reply.createdAt), thread: ctx.key, repo: ctx.repo, author: profile || reply.by?.principal || "unknown" };
-  const agentRole = (profile && ctx.dispatchers.has(profile)) || (reply.text ?? "").startsWith("\u7f16\u6392\u8005" /* orchestrator */) ? "orchestrator" : ctx.dispatched || ctx.claimants.size ? "worker" : "orchestrator";
+  const agentRole = (profile && ctx.dispatchers.has(profile)) || (reply.text ?? "").startsWith("\u7f16\u6392\u8005" ) ? "orchestrator" : ctx.dispatched || ctx.claimants.size ? "worker" : "orchestrator";
   const roleTerminal = (role) => (role === "orchestrator" ? ctx.orchestratorTerminal : role === "worker" ? ctx.terminal : null);
   if (fence) {
     const p = fence.payload;

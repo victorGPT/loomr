@@ -1,4 +1,3 @@
-// The left rail's state (folds, the one grey row), kept outside <Sidebar> so a closed drawer or a folded column forgets nothing.
 import { createEffect, createMemo, createSignal } from "solid-js";
 import { chatMode, orchKey } from "./orch.js";
 import { currentRow, foldKey, isShell, orchOnly, pickSpace, placeOf, readOrchMode, spaceOpen, spacesOf, writeOrchMode } from "./rail.js";
@@ -10,12 +9,9 @@ const withKey = (s, k) => (s.has(k) ? s : new Set(s).add(k));
 export function createTree({ feed, chat, orch, orchs, focus, setFocus, valid }) {
   const [shut, setShut] = createSignal(new Set());
   const [shells, setShells] = createSignal(false), [orchPicked, setOrchPicked] = createSignal(false);
-  // A live workspace starts open, an empty one folded; what the reader folds or opens is kept. Lead mode keeps its own choices, so
-  // turning it off finds the full directory as it was.
   const [orchMode, setOrchMode] = createSignal(readOrchMode(localStorage));
   const full = createSignal(new Map()), narrow = createSignal(new Map()), folds = () => (orchMode() ? narrow : full);
   const terms = () => feed.all()?.terminals ?? [];
-  // The Chat's own list is the fresher one for its project.
   const leads = createMemo(() => (orch.repo && orch.loaded ? [...(orchs() ?? []).filter((o) => o.repo !== orch.repo), ...orch.list] : orchs() ?? []));
   const talks = createMemo(() => new Set(leads().map((o) => o.terminal)));
   const all = createMemo(() => spacesOf(shells() && !orchMode() ? terms() : terms().filter((t) => !isShell(t)), leads()));
@@ -26,13 +22,9 @@ export function createTree({ feed, chat, orch, orchs, focus, setFocus, valid }) 
   const current = createMemo(() => currentRow({ focus: focus(), repo: feed.repo(), orchPicked: orchPicked(), orchRow: orchRow() }));
   const isOpen = (r) => spaceOpen(folds()[0](), r, all().get(r));
   const fold = ([, set], r, open) => set((picks) => pickSpace(picks, r, open, all().get(r)));
-  // The way to what is on screen is open in both modes.
   const expand = (r) => { fold(full, r, true); fold(narrow, r, true); };
 
-  // The Chat's workspace opens by itself (the first page too, whatever the scope); so does the path to a focused agent.
   createEffect(() => chat.repo, (r) => { if (r) expand(r); });
-  // A scope whose workspace leaves the Lead-mode rail (the mode turned on, or its last Lead gone) falls back to All Workspaces,
-  // so the Inbox never stays narrowed to a hidden one.
   createEffect(() => orchMode() && ready() && Boolean(feed.repo()) && !spaces().has(feed.repo()), (hidden) => { if (hidden) feed.setRepo(""); });
   createEffect(focus, (id) => {
     const at = id && placeOf(all(), id);
@@ -42,9 +34,7 @@ export function createTree({ feed, chat, orch, orchs, focus, setFocus, valid }) 
   });
 
   const scope = (r) => { feed.setRepo(r); setOrchPicked(false); setFocus(null); if (valid(r)) chat.pick(r); };
-  // Whatever is picked under a workspace takes the right column there, from All Workspaces too; only All itself widens it.
   const follows = (r) => valid(r) && feed.repo() !== r;
-  // Opens the Chat on one of its live agents (`id` null: the local session).
   const pickOrch = (r, id) => {
     if (follows(r)) feed.setRepo(r);
     setOrchPicked(true);
@@ -55,7 +45,6 @@ export function createTree({ feed, chat, orch, orchs, focus, setFocus, valid }) 
   };
   return {
     spaces, directory: all, repos, current, orchRow, shells, terms,
-    // What a repo is called on screen: the Herdr workspace name it sits in, else the repo itself. Every key stays the repo.
     label: (r) => all().get(r)?.workspace || r,
     toggleShells: () => setShells((s) => !s),
     orchMode, noOrch: () => orchMode() && ready() && !spaces().size,
@@ -66,11 +55,8 @@ export function createTree({ feed, chat, orch, orchs, focus, setFocus, valid }) 
     },
     isOpen, isShut: (k) => shut().has(k),
     toggleFold: (k) => setShut((s) => (s.has(k) ? without(s, k) : withKey(s, k))),
-    // The chevron only folds or unfolds; the name scopes the right column and the Chat to its workspace, and opens it.
     toggleSpace: (r) => fold(folds(), r, !isOpen(r)),
     scope: (r) => { if (r) expand(r); scope(r); },
-    // A plain top-level session talks in the Chat like a Lead does; any other agent opens its WorkerView. An agent of another
-    // workspace, or any agent under All Workspaces, takes the scope (and the Chat) to its workspace.
     pickAgent: (r, id) => {
       if (talks().has(id)) return pickOrch(r, id);
       if (follows(r)) scope(r);

@@ -99,7 +99,7 @@ test("a question with unread ones: Show all reads every question (card --all), t
   fake.exec = ((prev) => (cmd, args) => args.includes("--all") ? (acts.push(args), jl(header("card"), question, end)) : prev(cmd, args))(fake.exec);
   byId(el, "card-all")._h.on_click({}, cx); await cx.settle();
   assert.ok(acts.some((a) => a.includes("--all")));
-  await c.poll(cx, "t1", true, true);   // the screen still shows one question; the full card stays
+  await c.poll(cx, "t1", true, true);
   el = c.view("t1", T);
   assert.match(textOf(el), /question 1 of 2/);
   assert.ok(byId(el, "card-next"));
@@ -221,7 +221,6 @@ test("another agent after some keys went in: the card keeps the message, not 'No
 
 test("an approval already answered and still on screen: buttons off, 1 and 2 do nothing, it says so", async () => {
   const cx = fakeCx(); const c = new Cards();
-  // The key went out but the agent has not redrawn yet: the card comes back marked answered.
   fake.result = "unconfirmed"; fake.message = "no answer in time; the key may still arrive";
   await c.poll(cx, "t1", true);
   const exec0 = fake.exec; fake.exec = (cmd, args) => { const r = exec0(cmd, args); if (args[0] === "approve") cardNow = { ...approval, answered: true }; return r; };
@@ -264,8 +263,6 @@ test("another press was being handled at the same moment: it says press again, a
   assert.equal(acts.length, n + 2, "the second press goes to the sidecar");
 });
 
-// Issue #11, item 4: the sidecar's `blocked` (the rule `answer` refuses with) shows from the start: Send off, the
-// reason, and a button that opens the terminal.
 const LABELS = "The terminal's review screen could not show which options were picked (an option with a comma or a ● or → mark, or two options alike). Answer in the terminal.";
 const OWN = "Your own answer has a comma, a ● or → mark, or is the same as an option, so the terminal's review screen could not show it. Change it, or answer in the terminal.";
 
@@ -337,7 +334,7 @@ test("draftFor includes picks; pick() resets throttle e.at so poll updates block
   assert.ok(!calls[0].includes("--answers"));
   byId(c.view("t1", T), "card-q0-o0")._h.on_click({}, cx);
   assert.equal(c.entry("t1").at, 0, "pick() resets e.at = 0 on a question card");
-  await c.poll(cx, "t1", true); // non-forced poll runs immediately because e.at === 0
+  await c.poll(cx, "t1", true);
   assert.equal(calls.length, 2, "next poll reads card again with the new pick");
   const sentDraft = JSON.parse(calls[1][calls[1].indexOf("--answers") + 1]);
   assert.deepEqual(sentDraft, [{ picks: [0] }, { picks: [] }]);
@@ -350,7 +347,7 @@ test("review-screen stop: when act fails and poll drops card to null, a read-onl
     if (args[0] === "card") return jl(header("card"), cardNow ?? { type: "card" }, end);
     if (args[0] === "answer") {
       acts.push(args);
-      cardNow = null; // Claude moved to Review screen where card is null
+      cardNow = null;
       return jl(header("answer"), { type: "done", result: "changed", message: "Review screen did not match; finish in the terminal." }, end);
     }
     return jl(header(args[0]), end);
@@ -370,13 +367,11 @@ test("review-screen stop: when act fails and poll drops card to null, a read-onl
   assert.equal(c.key_down({ key: "1", modifiers: {} }, cx, "t1"), false, "digit keys disabled");
   assert.equal(c.key_down({ key: "enter", modifiers: {} }, cx, "t1"), false, "Enter disabled");
 
-  // Subsequent poll while still wanted retains the stop banner; opening terminal works
   await c.poll(cx, "t1", true, true);
   assert.notEqual(byId(c.view("t1", T), "card-note"), null);
   byId(c.view("t1", T), "card-terminal")._h.on_click({}, cx); await cx.settle();
   assert.equal(log.overlays.length, 1);
 
-  // Once agent is no longer wanted, banner clears
   await c.poll(cx, "t1", false);
   assert.equal(c.view("t1", T), null);
 });
@@ -453,7 +448,6 @@ test("Show all screen- card re-checks blocked on kept full question set without 
   assert.equal(alls, 1);
   assert.notEqual(byId(c.view("t1", T), "card-blocked"), null, "initial colliding labels block Send");
 
-  // Pick unique "No" (option 2) on Q1 and "A" (option 0) on Q2; non-forced poll updates blocked without --all.
   byId(c.view("t1", T), "card-q0-o2")._h.on_click({}, cx);
   byId(c.view("t1", T), "card-q1-o0")._h.on_click({}, cx);
   await c.poll(cx, "t1", true);
@@ -462,7 +456,6 @@ test("Show all screen- card re-checks blocked on kept full question set without 
   assert.equal(byId(el, "card-blocked"), null, "picking unique 'No' clears blocked on Show all card");
   assert.notEqual(byId(el, "card-answer")._h.on_click, undefined, "Send answer enables once blocked clears");
 
-  // Go back to Q1 and switch to colliding "Yes" (option 0): re-blocks without --all.
   byId(el, "card-back")._h.on_click({}, cx);
   byId(c.view("t1", T), "card-q0-o0")._h.on_click({}, cx);
   await c.poll(cx, "t1", true);
@@ -496,7 +489,6 @@ test("single-choice: picking an option then typing own answer sends picks: [] an
     "answersFor drops picked option on single-choice when other is non-empty, keeps multi-choice picks",
   );
 
-  // Flow test against a sidecar enforcing validate_answer_caps (!multi && picks + other > 1 => Picks collision).
   const singleCard = { type: "card", kind: "question", request: "screen-single-other", unread: 0, question: twoSingle };
   const drafts = [];
   const PICKS = "This selection looks the same as another choice on the review screen. Change a selection, or answer in the terminal.";
@@ -512,7 +504,6 @@ test("single-choice: picking an option then typing own answer sends picks: [] an
 
   const cx = fakeCx(); const c = new Cards(cx);
   await c.poll(cx, "t1", true);
-  // Pick option 0 on Q1, go back, type own answer "olive", then pick X on Q2 and send.
   byId(c.view("t1", T), "card-q0-o0")._h.on_click({}, cx);
   byId(c.view("t1", T), "card-back")._h.on_click({}, cx);
   c.view("t1", T);
@@ -538,13 +529,11 @@ test("single-choice UI: option renders unselected while own answer is non-empty,
   const cx = fakeCx(); const c = new Cards(cx);
   await c.poll(cx, "t1", true);
 
-  // Pick Q0 option 0 (single-choice), go back to Q0, confirm selected.
   byId(c.view("t1", T), "card-q0-o0")._h.on_click({}, cx);
   byId(c.view("t1", T), "card-back")._h.on_click({}, cx);
   let el = c.view("t1", T);
   assert.equal(byId(el, "card-q0-o0")._a.bg, "#selected");
 
-  // Type own answer -> option row must not render selected, Other row renders selected, e.picks keeps 0.
   c.others[0].set_value("olive"); c.others[0]._h.change({}, cx);
   el = c.view("t1", T);
   assert.equal(byId(el, "card-q0-o0")._a.bg, "#background", "old single-choice pick renders unselected while other is active");
@@ -552,13 +541,11 @@ test("single-choice UI: option renders unselected while own answer is non-empty,
   assert.equal(byId(el, "card-q0-other")._a.bg, "#selected");
   assert.ok(c.byAgent.get("t1").picks.get(0)?.has(0), "e.picks keeps the picked index");
 
-  // Clearing own answer restores the option row's selection from e.picks.
   c.others[0].set_value(""); c.others[0]._h.change({}, cx);
   el = c.view("t1", T);
   assert.equal(byId(el, "card-q0-o0")._a.bg, "#selected", "clearing other restores single-choice pick highlight");
   assert.equal(byId(el, "card-q0-other")._a.bg, "#background");
 
-  // Multi-choice Q1 still allows option + own answer simultaneously.
   byId(el, "card-next")._h.on_click({}, cx);
   byId(c.view("t1", T), "card-q1-o0")._h.on_click({}, cx);
   c.view("t1", T);

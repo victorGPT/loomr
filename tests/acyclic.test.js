@@ -1,6 +1,3 @@
-// The module graph of the product code (core/, cli/, web/src/, mods/) has no cycle, static or dynamic: each module sits strictly above
-// everything it loads, so none needs a lazy import() to dodge a load-time loop. And a module split out of a critical one stays
-// critical. The scan reads imports the way the bundler does (Bun.Transpiler.scanImports), so comments and strings do not count.
 import { test, expect } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
@@ -25,12 +22,8 @@ function sources(dirs) {
   return out;
 }
 
-// A mod imports the kernel as its own ./core/<f>.js, the copy install.sh makes of core/<f>.js: that edge lands on core/<f>.js.
 const kernel = (path) => path.replace(/^mods\/[^/]+\/core\/([^/]+\.js)$/, "core/$1");
 
-// path → the paths of the set it imports, statically or with import(); a module outside the set (a package, an HTML page) is no node.
-// Throws on an import() whose target is not a literal, since the graph could not see where it goes; it counts the import( of the
-// transpiled code, comments gone, so a string that spells one counts too and fails closed.
 function importGraph(files, read) {
   const known = new Set(files), graph = new Map();
   for (const f of files) {
@@ -42,7 +35,6 @@ function importGraph(files, read) {
   return graph;
 }
 
-// Tarjan: every strongly connected component with a cycle in it (two or more modules, or one that imports itself), sorted.
 function cycles(graph) {
   let next = 0;
   const index = new Map(), low = new Map(), stack = [], on = new Set(), out = [];
@@ -62,7 +54,6 @@ function cycles(graph) {
   return out.sort((a, b) => a[0].localeCompare(b[0]));
 }
 
-// The edges inside one component, "a -> b", for a diagnosis that names the loop.
 const inside = (graph, scc) => scc.flatMap((a) => (graph.get(a) ?? []).filter((b) => scc.includes(b)).map((b) => a + " -> " + b));
 
 test("the product code has no import cycle, static or dynamic", () => {
@@ -91,8 +82,6 @@ test("the scan sees static, re-exported and dynamic imports in .js and .jsx, and
   expect(() => importGraph(["cli/x.js"], () => 'const n = "./a.js"; export const m = () => import(n);')).toThrow("not a string literal");
 });
 
-// What the guard decides with, wherever it lives: a split of cli/guard.js that leaves one of these in a module outside
-// CRITICAL takes it out of the critical tier without a word.
 const GUARDED = ["markerOf", "validSession", "readMarker", "writeMarker", "isOrchestrator", "terminalMarkers", "NAME_MAX", "cleanName", "customNames", "nameTerminal", "guardedTerminals",
   "preToolUse", "verdict", "envelopeVerdict", "hook", "stopGate", "stopVerdict", "pseudoPromptVerdict", "breakerPath", "briefHook", "setRole", "install", "installAgent", "uninstall", "installPi", "uninstallPi"];
 test("every export the guard decides with is defined in a CRITICAL module", () => {

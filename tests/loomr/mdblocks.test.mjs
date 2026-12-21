@@ -62,7 +62,6 @@ test("table cells have a fixed width, so long text wraps inside the table; estim
   assert.ok(ws[1] < 100 && ws[0] > 500, "the short column stays narrow, the long one takes the rest");
   assert.ok(cells.some((c) => "text_right" in c._a), "right-aligned column");
   const short = markdownHeight("x\n| A | B |\n|---|--:|\n| a | 1 |", 602);
-  // The long cell is drawn on 4 lines of 22 px (word wrap at its width), the short one on 1.
   assert.ok(markdownHeight(text, 602) >= short + 3 * 22, "a wrapped row is guessed taller");
 });
 
@@ -73,15 +72,12 @@ test("column widths follow the content: short columns keep their size, the space
   assert.equal(ws.reduce((a, b) => a + b, 0), 998);
   assert.ok(ws[0] < 140 && ws[1] < 100, `short columns narrow: ${ws}`);
   assert.ok(ws[2] > ws[3] && ws[2] > 500, `the long column is widest: ${ws}`);
-  // All fit: every column grows in proportion, nothing is cut.
   const fit = colWidths(1000, [["a", "bbbbbbbb"]], 2);
   assert.equal(fit[0] + fit[1], 998);
   assert.ok(fit[1] > fit[0]);
-  // Narrow table: no column under 64.
   assert.ok(colWidths(200, rows, 4).every((w) => w >= 64));
 });
 
-// What a reader sees in the code box's TextView: markdown escapes and hard breaks undone.
 const shown = (md) => md.replace(/\\\n/g, "\n").replace(/\\([!-/:-@[-`{-~])/g, "$1");
 const nodes = (el) => { const all = []; (function walk(n) { if (!n) return; all.push(n); (n.kids ?? []).forEach(walk); })(el); return all; };
 
@@ -121,17 +117,14 @@ test("codeBlockAt finds the code box under a point: several boxes, a box at the 
   const W = 700;
   const before = "Intro line.\n\n";
   const text = `${before}\`\`\`sh\n  first\n\`\`\`\nMiddle words here.\n\n\`\`\`\nsecond\n\tline\n\`\`\`\nEnd.`;
-  const top1 = markdownHeight(before + "x", W) - markdownHeight("x", W) + 6;   // under the prose, past the margin
+  const top1 = markdownHeight(before + "x", W) - markdownHeight("x", W) + 6;
   assert.equal(codeBlockAt(text, W, top1 + 10), "  first");
   assert.equal(codeBlockAt(text, W, 2), null, "on the prose above");
   const total = markdownHeight(text, W);
-  // The second box ends above "End." (one line + the end pad).
   const endH = markdownHeight("End.", W);
   assert.equal(codeBlockAt(text, W, total - endH - 10), "second\n\tline");
   assert.equal(codeBlockAt(text, W, total - 5), null, "on the last line");
-  // Between the boxes: the middle paragraph.
   assert.equal(codeBlockAt(text, W, top1 + 6 + 19 + 21 + 8), null);
-  // A text that is only a box: top edge and bottom edge.
   const only = "```\na\r\nb\n```";
   assert.equal(codeBlockAt(only, W, 7), "a\nb");
   assert.equal(codeBlockAt(only, W, markdownHeight(only, W) - 7), "a\nb");
@@ -148,7 +141,6 @@ test("text view ids stay the same when the message grows a code box (a redraw ke
   assert.equal(new Set(grown).size, grown.length, "ids are unique in the message");
 });
 
-// As in the TUI and Web Chat: TextView draws a soft line break as a space, so the view writes each one as a hard break.
 test("every newline of a reply is a line break, and a • line keeps its indent", () => {
   const T = new Proxy({}, { get: (_t, k) => `#${k}` });
   const drawn = (text) => nodes(markdownView("r", text, T, 600)).filter((n) => n.tag === "md").map((n) => n._a.text);

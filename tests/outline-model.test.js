@@ -8,12 +8,10 @@ import {
 import * as model from "../web/src/outline-model.js";
 
 const SENT = { repo: "alpha", terminal: "t10", sentAt: "2026-12-16T01:00:00.000Z", mode: "now" };
-// An outline from "id:text" lines, two spaces per level; "+" after the id for a folded node, "!" for one sent to a Lead.
 const outline = (src) => src.trim().split("\n").map((line) => {
   const depth = /^ */.exec(line)[0].length / 2, [, id, marks, text] = /^ *(\w+)([+!]*):(.*)$/.exec(line);
   return blank(id, depth, { text, collapsed: marks.includes("+"), promoted: marks.includes("!") ? SENT : null });
 });
-// The same notation back, to compare whole outlines at a glance.
 const show = (nodes) => nodes.map((n) => "  ".repeat(n.depth) + n.id + (n.collapsed ? "+" : "") + (n.promoted ? "!" : "") + ":" + n.text).join("\n");
 const ids = (rows) => rows.map((r) => r.node.id + "@" + r.depth).join(" ");
 
@@ -25,7 +23,6 @@ a:Plan the week
   e:Review
 f:Groceries
 `);
-// b went out with its subtree; e is still active.
 const SENT_TREE = outline(`
 a:Plan the week
   b+!:Ship the outline
@@ -180,9 +177,8 @@ describe("merge (Backspace at the start)", () => {
   test("a sent node neither joins the line above nor takes the line below's text", () => {
     expect(merge(SENT_TREE, "b")).toBeNull();
     expect(merge(SENT_TREE, "c", { rootId: null })).toBeNull();
-    expect(merge(SENT_TREE, "e")).toBeNull(); // e's visible row above is the folded, sent b
+    expect(merge(SENT_TREE, "e")).toBeNull();
     expect(merge(outline("a!:Sent\nb:typed"), "b")).toBeNull();
-    // An empty leaf right under a sent line just goes; the caret lands at the end of the sent line.
     const r = merge(outline("a!:Sent\nb:"), "b");
     expect(show(r.nodes)).toBe("a!:Sent");
     expect(r.focus).toEqual({ id: "a", caret: "end" });
@@ -309,8 +305,8 @@ describe("sync", () => {
     const out = adoptMarks(local, [{ id: "a", text: "what was sent", depth: 0, collapsed: true, promoted: SENT }, { id: "b", text: "kid", depth: 1, promoted: SENT }, { id: "c", text: "server", depth: 0 }]);
     expect(out[0]).toMatchObject({ text: "what was sent", promoted: SENT, queued: null, collapsed: true });
     expect(out[1]).toMatchObject({ text: "kid", promoted: SENT, collapsed: false });
-    expect(out[2]).toMatchObject({ text: "mine", promoted: null }); // an active node's text stays this tab's
-    expect(adoptMarks(out, [{ id: "a", text: "what was sent", promoted: SENT, collapsed: false }])).toBe(out); // folding a sent node later is the page's
+    expect(out[2]).toMatchObject({ text: "mine", promoted: null });
+    expect(adoptMarks(out, [{ id: "a", text: "what was sent", promoted: SENT, collapsed: false }])).toBe(out);
     expect(adoptMarks(local, [{ id: "c", promoted: null }])).toBe(local);
   });
   test("server nodes get every field; a save sends structure and text, never the server's marks", () => {
@@ -359,7 +355,6 @@ describe("undo and redo", () => {
   test("a step back keeps the queue and sent marks, and a sent node's text, the server holds", () => {
     let h = createHistory();
     h = record(h, { nodes: TREE, focus: null }, { at: 0 });
-    // Since the step: f was typed into and then sent (by the idle pull, say).
     const after = TREE.map((n) => (n.id === "f" ? { ...n, text: "Shop", promoted: SENT } : n));
     const u = undo(h, { nodes: after, focus: null });
     expect(u.nodes[5]).toMatchObject({ text: "Shop", promoted: SENT });

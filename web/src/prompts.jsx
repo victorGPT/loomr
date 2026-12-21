@@ -1,5 +1,3 @@
-// The prompt library on the page: the pinned ones as one-tap buttons over the Chat composer, and the manager that lists,
-// writes, pins and deletes them. store is createPrompts() of data.js.
 import { For, Show, createMemo, createSignal, onSettled, untrack } from "solid-js";
 import { ArrowUp, X } from "./icons.jsx";
 import { Input, Modal, ScrollArea, cn } from "./ui.jsx";
@@ -12,8 +10,6 @@ export const PromptsIcon = (p) => (
   </svg>
 );
 
-// The pinned prompts, one row that scrolls sideways; nothing at all without one. An arrow marks those a tap sends at once.
-// mousedown is swallowed so a tap never blurs the composer (the soft keyboard stays up); a double tap counts once.
 export function PinnedPrompts(props) {
   const pinned = createMemo(() => props.prompts.filter((p) => p.pin));
   return (
@@ -46,8 +42,6 @@ const Toggle = (props) => (
   </button>
 );
 
-// Create or edit one prompt. The slug follows the label until it is typed by hand (cleared, it follows again); one that still
-// follows is left to the server, which keeps it clear of the list as it is by then.
 function PromptForm(props) {
   const from = untrack(() => props.prompt), start = { id: from?.id ?? null, label: from?.label ?? "", text: from?.text ?? "", pin: from?.pin ?? true, autoSend: from?.autoSend ?? false };
   const [draft, setDraft] = createSignal(start), [busy, setBusy] = createSignal(false), [error, setError] = createSignal("");
@@ -94,7 +88,6 @@ function PromptForm(props) {
   );
 }
 
-// One prompt of the list. Delete asks once, in place.
 function PromptRow(props) {
   const p = () => props.prompt, [sure, setSure] = createSignal(false);
   return (
@@ -114,14 +107,11 @@ function PromptRow(props) {
   );
 }
 
-// The manager: the list, or the form over it (editing = { prompt }, prompt null for a new one). Esc, the scrim and Cancel leave the
-// form for the list; one with changes in it warns first and goes the second time.
 function Manager(props) {
   const store = props.store;
   const [editing, setEditing] = createSignal(null), [dirty, setDirty] = createSignal(false), [warned, setWarned] = createSignal(false);
   const [busy, setBusy] = createSignal(false), [error, setError] = createSignal("");
   let box;
-  // What had the focus is gone with the row or the form: it goes back to the list's first control.
   const refocus = () => setTimeout(() => box?.querySelector("[data-prompt-new]")?.focus({ preventScroll: true }));
   const edit = (prompt) => { setDirty(false); setWarned(false); setError(""); setEditing({ prompt }); };
   const back = () => { setEditing(null); refocus(); };

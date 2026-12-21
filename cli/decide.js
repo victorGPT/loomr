@@ -1,9 +1,3 @@
-// Optional decision model: a closed-set classifier that answers yes/no, choice and score questions in one cheap call.
-// Off unless decision.provider (config file) or LOOMR_DECISION_PROVIDER names a provider and what it needs is set (an API
-// key, and a base URL where there is no default; a self-hosted jev-omni or a custom endpoint may run keyless). Every
-// failure (off, no key, network, timeout, non-2xx, a malformed answer) comes back as {ok: false, fallback: true, reason},
-// never as a throw, so a caller without a decision model works exactly as before: the agent decides itself.
-// This module imports only the pure kernel (core/); a new provider is one more entry in PROVIDERS.
 import { isObj } from "../core/view.js";
 
 export const DEFAULT_TIMEOUT_MS = 2000;
@@ -16,10 +10,6 @@ export const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + "…" : s);
 class Fallback extends Error {}
 const off = (reason) => ({ ok: false, fallback: true, reason });
 
-// Questions use the Gemini Decisions shape, loomr's own: {id: {type, instructions, criteria}}.
-//   noul: criteria optional, {true_description, false_description} · choice: {option: description} (2+)
-//   score: [lowest, ..., highest] (2+)
-// null when they are usable, else what is wrong.
 export function checkQuestions(questions) {
   if (!isObj(questions)) return "questions must be an object of {id: {type, instructions, criteria}}";
   const ids = Object.keys(questions);
@@ -36,9 +26,6 @@ export function checkQuestions(questions) {
   return null;
 }
 
-// One answer per question, the same shape for every provider: {type, value, confidence, probabilities}.
-//   noul: value true|false, probabilities {yes, no} · choice: value the option, probabilities {option: p}
-//   score: value the probability-weighted level index (0 = lowest), probabilities {"0": p, ...}
 function normalize(raw, questions) {
   if (!isObj(raw) || !isObj(raw.answers)) throw new Fallback("malformed response: no answers object");
   const out = {};
@@ -71,20 +58,12 @@ async function postJson(fetchFn, url, headers, body, signal) {
   try { return await res.json(); } catch { throw new Fallback("response is not JSON"); }
 }
 
-// The wire formats. decisions and systemone take {model, input, questions} and answer {answers}; openai-chat is an
-// OpenAI-compatible chat completion asked to reply with that same {answers} JSON. All three meet the same normalize.
 export const API_FORMATS = ["decisions", "systemone", "openai-chat"];
 const LEAF = { decisions: "decisions", systemone: "systemone", "openai-chat": "chat/completions" };
 export const HTTP_URL = /^https?:\/\/[^\s/?#]+(\/[^\s?#]*)?$/i;
 const formatOfUrl = (url) => API_FORMATS.find((f) => url.endsWith("/" + LEAF[f])) ?? null;
-// A base URL that already names an endpoint is used as it is; one ending in a version (/v1, /v1beta) takes the
-// format's path; any other takes /v1/ and the path.
 const endpointOf = (base, format) => (formatOfUrl(base) ? base : base + (/\/v\d+[a-z0-9]*$/i.test(base) ? "/" : "/v1/") + LEAF[format]);
 
-// One entry per provider. keyEnv: the variable holding the credential; keyOptional: a request may go without one.
-// baseEnv beats decision.base_url, which beats defaultBase. format: the one wire format it speaks, or null when the
-// base URL or decision.api_format picks it. path: the fixed endpoint under the base; without one, endpointOf decides.
-// ownKey: decision.api_key_env renames keyEnv and decision.api_key may hold the key itself.
 export const PROVIDERS = {
   "gemini-decision-2": {
     about: "Google Gemini Decisions API: POST {base}/v1beta/decisions with x-goog-api-key",
@@ -107,14 +86,8 @@ export const PROVIDERS = {
 };
 export const PROVIDER_NAMES = Object.keys(PROVIDERS);
 
-// A key written in the config file (custom's decision.api_key) stays out of the settings object: it is filed here,
-// against that object, for decide to read.
 const INLINE_KEYS = new WeakMap();
 
-// Which provider is on, and why not. file is the parsed config file ({} when there is none), from names it.
-// {active, provider, from, keyEnv, keySet, model, base_url, api_format, light_model, heavy_model, reason}. The key
-// itself never appears: keySet only says whether there is one. The file's model, base_url, api_format, api_key and
-// api_key_env belong to the provider it names, so they are ignored when the environment picks another one.
 export function decisionSettings(env = {}, file = {}, from = "config") {
   const d = isObj(file?.decision) ? file.decision : {}, byEnv = text(env.LOOMR_DECISION_PROVIDER), named = text(d.provider);
   const provider = byEnv ?? named, base = {
@@ -145,7 +118,6 @@ export function decisionSettings(env = {}, file = {}, from = "config") {
   return on;
 }
 
-// openai-chat: the questions and the exact answer shape go in the prompt; the reply's message content is the raw answers.
 const CHAT_SYSTEM = "You answer closed-set questions about an input. The user message is JSON: {input, questions}; each question is " +
   "{type, instructions, criteria}. Reply with one JSON object and nothing else: {\"answers\": {\"<question id>\": <answer>}}, one answer for " +
   "every question id. noul: {\"type\": \"noul\", \"noul\": <probability of yes, 0..1>, \"confidence\": <0..1>}. choice: {\"type\": \"choice\", " +
@@ -162,7 +134,6 @@ function chatAnswers(res) {
   try { return JSON.parse(json); } catch { throw new Fallback("malformed response: message content is not JSON"); }
 }
 
-// Posts the questions the way settings say; the provider's raw {answers}.
 async function ask(s, { input, questions, key, fetch, signal }) {
   const p = PROVIDERS[s.provider], url = p.path ? s.base_url + p.path : endpointOf(s.base_url, s.api_format);
   const auth = !key ? {} : p.auth ? p.auth(key) : { Authorization: "Bearer " + key };
@@ -170,8 +141,6 @@ async function ask(s, { input, questions, key, fetch, signal }) {
   return chatAnswers(await postJson(fetch, url, auth, chatRequest(s.model, input, questions), signal));
 }
 
-// {ok: true, fallback: false, provider, model, answers} or {ok: false, fallback: true, reason}. Never throws, and gives
-// up after timeoutMs even if a fetch ignores its abort signal.
 export async function decide({ input, questions }, { env = {}, settings = decisionSettings(env), fetch = globalThis.fetch, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   if (!settings.active) return off(settings.reason);
   const problem = checkQuestions(questions);
@@ -188,8 +157,6 @@ export async function decide({ input, questions }, { env = {}, settings = decisi
   } finally { clearTimeout(timer); }
 }
 
-// The Stop guard's one question: is a lead halting its work until a human answers? Its last message is the input,
-// its tail when long, since a wait is said last.
 export const WAITING_TIMEOUT_MS = 4000;
 const WAITING_INPUT = 4000;
 export const WAITING_QUESTION = {
@@ -202,7 +169,6 @@ export const WAITING_QUESTION = {
     false_description: "Anything else: an answer to a question, a progress or completion report, or waiting on live workers, CI or another process",
   },
 };
-// {waiting: boolean}, or null when no decision model answered (off, no input, timeout, error): the caller lets the lead stop.
 export async function checkWaitingForHuman(said, { env = {}, settings = decisionSettings(env), timeoutMs = WAITING_TIMEOUT_MS, fetchImpl = globalThis.fetch } = {}) {
   const input = typeof said === "string" ? said.trim().slice(-WAITING_INPUT) : "";
   if (!settings.active || !input) return null;
@@ -210,14 +176,11 @@ export async function checkWaitingForHuman(said, { env = {}, settings = decision
   return r.ok ? { waiting: r.answers.waiting.value } : null;
 }
 
-// What the router and the tier classifier show the model about a task.
 const taskInput = ({ title, body, owns }) => {
   const paths = Array.isArray(owns) ? owns.filter(text).join(", ") : text(owns);
   return clip(["Title: " + (title ?? ""), paths ? "Owns: " + paths : "", body ? "Body:\n" + body : ""].filter(Boolean).join("\n\n"), MAX_INPUT);
 };
 
-// The --launch router: light or heavy worker model for a task. null, and no request at all, unless a provider is
-// active and both tiers are set; null on any failure, so the caller keeps its own model.
 export const ROUTE_QUESTION = {
   type: "choice",
   instructions: "Which worker model tier fits this software task? Light: a small, well-scoped change. Heavy: complex work that needs deep reasoning.",
@@ -234,8 +197,6 @@ export async function routeModel({ title, body }, { env = {}, settings = decisio
   return { tier, model: settings[tier + "_model"], provider: r.provider, confidence };
 }
 
-// The autonomous delivery tier of a goal, for a caller that lets the decision model set --tier. null, after no request,
-// when no provider is active; null on any failure, so the caller keeps its own tier.
 export const TIER_QUESTION = {
   type: "choice",
   instructions: "Which autonomous delivery tier fits this software goal? Pick the lightest one that is safe.",
@@ -253,9 +214,6 @@ export async function classifyTier({ title, body, owns }, { env = {}, settings =
   return { tier, confidence, provider: r.provider, model: r.model };
 }
 
-// loomr decide's arguments: --input <text>|-, then --q <question> repeated, each optionally followed by
-// --choice <a,b,...> or --score <lowest,...,highest>; or --questions-json <json>|- for full control. --json.
-// {input, questions, json, help} or {error}. input "-" and questionsJson "-" mean stdin, for the caller to read.
 export function parseDecideArgs(args) {
   const res = { input: null, questions: null, questionsJson: null, json: false, help: false }, qs = [];
   const err = (error) => ({ error });

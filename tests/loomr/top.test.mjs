@@ -27,7 +27,6 @@ test("BAR_H is 0 and sidebar lists one vertical row per tab of the shown space",
   assert.ok(byId(el, "side-tab-tb-t1") && byId(el, "side-tab-tb-t2") && byId(el, "side-tab-tb-t3") && byId(el, "side-tab-tb-sh"));
   assert.equal(byId(el, "side-tab-tb-gone"), null, "a settled tab is omitted");
   assert.match(textOf(byId(el, "side-tab-tb-t1")), /api/);
-  // Unnamed regular sessions: engine · short address, never a bare tab number or a generic app name.
   assert.equal(textOf(byId(el, "side-tab-tb-t2")), "claude · t2");
   assert.equal(textOf(byId(el, "side-tab-tb-t3")), "codex · t3 !", "it waits for the human");
   assert.equal(textOf(byId(el, "side-tab-tb-sh")), "shell · tab 4");

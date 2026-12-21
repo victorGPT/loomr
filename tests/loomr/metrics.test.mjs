@@ -1,4 +1,3 @@
-// The derived row sizes keep the numbers the drawing and the estimate used before they were shared.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CHIP_ROW, bubbleWidth, bubbleTextWidth, ROW_PAD_Y, BUBBLE_PAD_Y } from "../../mods/loomr/metrics.js";

@@ -1,5 +1,3 @@
-// The title bar of the terminal window (terminal.js openTerminal): the agent's name and Close.
-// The bar drags the window; Esc goes to the terminal, so Close is the way out.
 import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { props, closeOverlay, setShared } from "herdr";
@@ -12,8 +10,6 @@ export class TermBar {
   render(_cx) {
     const t = theme();
     const p = props() ?? {};
-    // A title bar: the agent's name with a terminal chip on the left, the close key and a round
-    // close button on the right. Presses elsewhere drag the window.
     return h_flex().size_full().pl(12).pr(10).gap(10).items_center()
       .child(div().size(24).flex_none().rounded(7).flex().items_center().justify_center().bg(t.raised)
         .child(svg(icon("terminal")).size(13).text_color(t.muted)))

@@ -1,10 +1,7 @@
-// Auto-ratchet, the git side: the fix history and the changed files evaluateRatchet (core/ratchet.js) weighs, read through an
-// injected exec. Best effort: any failure reads as no history.
 import { DAY_MS, WINDOW_DAYS, evaluateRatchet, isFix } from "../core/ratchet.js";
 
 const lines = (s) => String(s ?? "").split("\n").map((l) => l.trim()).filter(Boolean);
 
-// Fix commits (subject fix|hotfix|revert, no merges) in dir over the window: [{ref, ts, subject, files}].
 export async function fixHistory(dir, { exec, now = Date.now(), windowDays = WINDOW_DAYS } = {}) {
   const since = new Date(now - windowDays * DAY_MS).toISOString();
   const r = await Promise.resolve().then(() => exec(["git", "-C", dir, "-c", "core.quotepath=false", "log", "--no-merges", "--since=" + since, "--format=%x1e%H%x1f%cI%x1f%s", "--name-only"])).catch(() => null);
@@ -15,13 +12,11 @@ export async function fixHistory(dir, { exec, now = Date.now(), windowDays = WIN
   });
 }
 
-// The paths one commit changed against its first parent (a merge: everything it brought in).
 export async function filesOf(dir, head, { exec } = {}) {
   const r = await Promise.resolve().then(() => exec(["git", "-C", dir, "-c", "core.quotepath=false", "diff-tree", "-r", "-m", "--first-parent", "--root", "--no-commit-id", "--name-only", head])).catch(() => null);
   return r?.code === 0 ? [...new Set(lines(r.stdout))] : [];
 }
 
-// Everything evaluateRatchet needs for one thread, from the feed and, when dir is set, from git in dir.
 export async function inspectRatchet({ thread, snapshots = [], events = [], dir = null, files = null, exec, now = Date.now(), windowDays = WINDOW_DAYS }) {
   let fileHistory = [], changedFiles = files ?? [], allThreads = snapshots;
   if (dir) {

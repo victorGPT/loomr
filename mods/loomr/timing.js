@@ -1,6 +1,3 @@
-// Render and poll timing for performance checks. Off unless the file <app home>/flockbook/timing
-// exists (only a test home has it). Once a second it writes one line per measured name to the
-// app's log: how many times, the average and the slowest, in ms.
 import { appHome, readTextFile } from "herdr";
 
 let on = false;
@@ -13,7 +10,6 @@ export async function loadTiming() {
   return on;
 }
 
-// Adds one sample. `extra`: a number summed per second (rows drawn, bytes read).
 export function record(name, ms, extra = 0) {
   if (!on) return;
   const s = stats.get(name) ?? { n: 0, sum: 0, max: 0, extra: 0 };

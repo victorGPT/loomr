@@ -126,7 +126,7 @@ test("envelope gate: inside an hc terminal a bare hc send exits 2 for workers an
     expect([c, worker.code]).toEqual([c, 2]);
     expect(worker.err).toBe('blocked: hc send between agents must start with <hc> or <loomr> (or pass --from). Retry with "<hc> ..."');
     expect((await cli(b, ["guard"], bash(c, { agent_id: "sub1" }), hcEnv)).code).toBe(2);
-    expect((await cli(b, ["guard"], bash(c))).code).toBe(0); // not an hc terminal: untouched
+    expect((await cli(b, ["guard"], bash(c))).code).toBe(0);
   }
   for (const c of envelopedSends) expect([c, (await cli(b, ["guard"], bash(c), hcEnv)).code]).toEqual([c, 0]);
   await cli(b, ["guard", "on", "--session", "t7"]);
@@ -135,7 +135,7 @@ test("envelope gate: inside an hc terminal a bare hc send exits 2 for workers an
     expect([c, orch.code, orch.err]).toEqual([c, 2, 'blocked: hc send between agents must start with <hc> or <loomr> (or pass --from). Retry with "<hc> ..."']);
   }
   for (const c of envelopedSends) expect([c, (await cli(b, ["guard"], bash(c), hcEnv)).code]).toEqual([c, 0]);
-  expect((await cli(b, ["guard"], bash("echo x > cli/a.js"), hcEnv)).err).toContain("loomr post"); // the write guard still applies after it
+  expect((await cli(b, ["guard"], bash("echo x > cli/a.js"), hcEnv)).err).toContain("loomr post");
 });
 
 test("install registers PreToolUse + Stop + SessionStart(compact|clear) once each, keeps other hooks, replaces older loomr guard entries", async () => {
@@ -160,7 +160,6 @@ test("install registers PreToolUse + Stop + SessionStart(compact|clear) once eac
   const fresh = join(b.home, "new/settings.json");
   expect(install(fresh, "x/loomr")).toBe(true);
   expect(Object.values(JSON.parse(readFileSync(fresh, "utf8")).hooks).map((e) => e.length)).toEqual([1, 1, 1]);
-  // the CLI path: the binary is written as $HOME/..., rerun is a no-op
   expect((await cli(b, ["guard", "install"])).out).toBe("installed PreToolUse+Stop+SessionStart loomr guard in " + path + "\n");
   expect((await cli(b, ["guard", "install"])).out).toBe("ok     PreToolUse+Stop+SessionStart loomr guard in " + path + "\n");
   const cliHooks = JSON.parse(readFileSync(path, "utf8")).hooks;
@@ -182,9 +181,9 @@ test("asksHuman: asking phrases trip, plain progress/completion reports do not",
 test("stop: non-lead, worker, subagent and stop_hook_active all pass", async () => {
   const b = box();
   const ask = asks[0];
-  expect((await cli(b, ["guard", "stop"], stop(b, ask))).code).toBe(0); // nobody armed
+  expect((await cli(b, ["guard", "stop"], stop(b, ask))).code).toBe(0);
   await cli(b, ["guard", "on", "--session", "S1"]);
-  expect((await cli(b, ["guard", "stop"], stop(b, ask, { session_id: "W9" }))).code).toBe(0); // worker session
+  expect((await cli(b, ["guard", "stop"], stop(b, ask, { session_id: "W9" }))).code).toBe(0);
   expect((await cli(b, ["guard", "stop"], stop(b, ask, { agent_id: "a1", agent_type: "Explore" }))).code).toBe(0);
   expect((await cli(b, ["guard", "stop"], stop(b, ask, { stop_hook_active: true }))).code).toBe(0);
   expect((await cli(b, ["guard", "stop"], "not json")).code).toBe(0);
@@ -207,20 +206,19 @@ test("stop: a fresh blocked card that is still blocked lets the lead stop; stale
   await cli(b, ["guard", "on", "--session", "S1"]);
   const msg = stop(b, "\u5df2\u6302\u5f85\u51b3\uff0c\u7b49\u4f60\u62cd\u677f\uff1aA \u8fd8\u662f B\u3002");
   await cli(b, ["post", "--repo", "r", "--title", "t", "--thread", "T1"]);
-  expect((await cli(b, ["guard", "stop"], msg)).code).toBe(2); // thread exists, nothing blocked
+  expect((await cli(b, ["guard", "stop"], msg)).code).toBe(2);
   expect((await cli(b, ["reply", "T1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "A", "--option", "B", "--recommend", "A", "pick"])).code).toBe(0);
   expect((await cli(b, ["guard", "stop"], msg)).code).toBe(0);
-  const later = Date.now() + 11 * 60 * 1000; // the card is older than the 10-minute window
+  const later = Date.now() + 11 * 60 * 1000;
   const env = { HOME: b.home, FEED_FILE: b.feed };
   await expect(run(["guard", "stop"], { env, stdin: () => msg, now: later })).rejects.toMatchObject({ exit: 2 });
-  await cli(b, ["reply", "T1", "--kind", "decision", "--role", "human", "A"]); // answered → no longer blocked
+  await cli(b, ["reply", "T1", "--kind", "decision", "--role", "human", "A"]);
   expect((await cli(b, ["guard", "stop"], msg)).code).toBe(2);
 });
 
 const continues = ["Step B is merged. Should I continue to step C?", "Want me to proceed with D?", "B is verified. Ready for step C.", "Shall I move on to the next step?", "Let me know if you want me to continue.", "Would you like me to go ahead with phase 2?",
   "B \u5df2\u5408\u5e76\uff0c\u8981\u4e0d\u8981\u7ee7\u7eed\u63a8\u8fdb\uff1f", "\u662f\u5426\u7ee7\u7eed\u63a8\u8fdb C", "\u63a5\u4e0b\u6765\u8981\u4e0d\u8981\u505a D\uff1f", "\u8981\u6211\u7ee7\u7eed\u5417", "B \u5b8c\u6210\u4e86\uff0c\u9700\u8981\u6211\u73b0\u5728\u5f00\u59cb\u4e0b\u4e00\u6b65\u5417\uff1f", "\u53ef\u4ee5\u7ee7\u7eed\u63a8\u8fdb\u5230\u6b65\u9aa4 C \u5417\uff1f"];
 const summaries = ["Pipeline done: A, B, C and D are verified, main is green.", "Worker launched on step C; CI continues.", "B is verified, so I dispatched C and will continue with D once it lands.", "\u8fdb\u5c55\uff1aC \u5df2\u6d3e\u53d1\uff0c\u7ee7\u7eed\u76ef CI\u3002", "A\u3001B\u3001C\u3001D \u5168\u90e8\u9a8c\u6536\u901a\u8fc7\uff0c\u6d41\u6c34\u7ebf\u5df2\u5230\u7ec8\u6001\u3002"];
-// The lead of repo "proj" (b.repo's name), and the plan a -> b -> c with c at L2.
 async function pipeline() {
   const b = box();
   await cli(b, ["guard", "on", "--session", "S1"]);
@@ -230,7 +228,7 @@ async function pipeline() {
   const said = async (msg, now = Date.now()) => (await stopVerdict(stop(b, msg), b.feed, {}, now))?.reason ?? null;
   return { b, goal, verify, said, cli: (...a) => cli(b, a) };
 }
-const LATER = () => Date.now() + 11 * 60 * 1000; // past the window in which any blocked card lets the lead stop
+const LATER = () => Date.now() + 11 * 60 * 1000;
 
 test("asksToContinue: leave to go on is caught in English and Chinese, reports and other questions are not", () => {
   for (const m of continues) expect([m, asksToContinue(m)]).toEqual([m, true]);
@@ -247,17 +245,17 @@ test("stop: asking whether to go on is refused while a goal is ready or running"
   for (const m of summaries) expect([m, await p.said(m)]).toEqual([m, null]);
   const r = await cli(p.b, ["guard", "stop"], stop(p.b, continues[0]));
   expect([r.code, r.err]).toEqual([2, PIPELINE_REASON]);
-  expect((await cli(p.b, ["guard", "stop"], stop(p.b, continues[0], { stop_hook_active: true }))).code).toBe(0); // one nudge, no loop
-  await p.cli("dispatch", "A", "--worker", "w", "--terminal", "w1", "--accept", "go"); // ready, then running
+  expect((await cli(p.b, ["guard", "stop"], stop(p.b, continues[0], { stop_hook_active: true }))).code).toBe(0);
+  await p.cli("dispatch", "A", "--worker", "w", "--terminal", "w1", "--accept", "go");
   expect(await p.said(continues[0])).toBe(PIPELINE_REASON);
   expect(await pseudoPromptVerdict(continues[0], p.b.feed, "elsewhere")).toBeNull();
-  await p.verify("A", "a".repeat(40)); // A done: B is the ready one
+  await p.verify("A", "a".repeat(40));
   expect(await p.said(continues[0])).toBe(PIPELINE_REASON);
 });
 
 test("stop: at E = 0, or with only an L2 approval left, asking to go on is allowed; any other question still needs its card", async () => {
   const p = await pipeline();
-  await p.verify("A", "a".repeat(40)); await p.verify("B", "b".repeat(40)); // C is L2: a human starts it
+  await p.verify("A", "a".repeat(40)); await p.verify("B", "b".repeat(40));
   for (const m of [...continues, ...summaries]) expect([m, await p.said(m)]).toEqual([m, null]);
   await p.verify("C", "c".repeat(40));
   for (const m of [...continues, ...summaries]) expect([m, await p.said(m)]).toEqual([m, null]);
@@ -268,7 +266,7 @@ test("stop: at E = 0, or with only an L2 approval left, asking to go on is allow
 test("stop: a hold, a pause and a blocked card are real barriers, however old; what they do not hold up still moves", async () => {
   const held = await pipeline();
   await held.cli("auto", "hold", "A", "--reason", "kernel refused it");
-  expect(await held.said(continues[0], LATER())).toBeNull(); // B waits for A, C for B
+  expect(await held.said(continues[0], LATER())).toBeNull();
   await held.goal("X");
   expect(await held.said(continues[0], LATER())).toBe(PIPELINE_REASON);
   await held.cli("auto", "pause", "--repo", "proj", "--reason", "freeze");
@@ -277,28 +275,27 @@ test("stop: a hold, a pause and a blocked card are real barriers, however old; w
   const asked = await pipeline(), card = (t) => ["reply", t, "--role", "lead", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "A", "--option", "B", "drop the table?"];
   await asked.cli(...card("A"));
   for (const now of [Date.now(), LATER()]) for (const m of continues) expect([m, await asked.said(m, now)]).toEqual([m, null]);
-  await asked.cli("reply", "A", "--kind", "decision", "--role", "human", "B"); // answered: it moves again
+  await asked.cli("reply", "A", "--kind", "decision", "--role", "human", "B");
   expect(await asked.said(continues[0])).toBe(PIPELINE_REASON);
 
-  const l2 = await pipeline(); // a card on an L2 goal nobody started holds up only that goal
+  const l2 = await pipeline();
   await l2.cli(...card("C"));
-  expect(await l2.said(continues[0])).toBeNull(); // just posted
+  expect(await l2.said(continues[0])).toBeNull();
   expect(await l2.said(continues[0], LATER())).toBe(PIPELINE_REASON);
 });
 
 test("stop: the plan is the one of the lead's own repo; with no autonomous goal there the Inbox rule stands", async () => {
   const p = await pipeline();
-  expect(await stopVerdict(stop(p.b, continues[0], { session_id: "W9" }), p.b.feed, {}, Date.now())).toBeNull(); // not a lead
+  expect(await stopVerdict(stop(p.b, continues[0], { session_id: "W9" }), p.b.feed, {}, Date.now())).toBeNull();
   const other = join(p.b.home, "other");
   mkdirSync(join(other, ".git"), { recursive: true });
   const from = async (cwd, msg) => (await stopVerdict(stop(p.b, msg, { cwd }), p.b.feed, {}, Date.now()))?.reason ?? null;
   expect(await from(other, continues[0])).toBe(STOP_REASON);
   expect(await from(other, "B is verified. Ready for step C.")).toBeNull();
-  writeFileSync(markerOf(p.b.feed, "S1"), JSON.stringify({ repo: "proj", terminal: null, cwd: other })); // loomr lead records the repo
+  writeFileSync(markerOf(p.b.feed, "S1"), JSON.stringify({ repo: "proj", terminal: null, cwd: other }));
   expect(await from(other, continues[0])).toBe(PIPELINE_REASON);
 });
 
-// The momentum gate. The lead of repo "proj" (b.repo's name) with one thread T1; its decision model is a stub that counts calls.
 const SOFT_WAIT = "\u4fdd\u6301\u5f85\u547d\uff0c\u7b49\u5f85\u4f60\u7684\u660e\u786e\u6307\u4ee4\u518d\u52a8\u3002";
 const WAIT_ON_WORKERS = "C is dispatched to a worker; CI is running and I will verify it when the evidence lands.";
 const model = (answer) => {
@@ -354,19 +351,19 @@ test("momentum S5: fresh unanswered worker evidence on the lead's repo blocks at
   expect([r.code, r.err]).toEqual([2, evidenceReason(["T1"])]);
   expect(r.err).toContain("loomr verify");
   expect(await stopGate(JSON.stringify({ conversationId: "S1", cwd: p.b.repo }), p.b.feed, p.env, Date.now(), "agy")).toMatchObject({ layer: "L1_STRUCTURE", agy: true });
-  expect((await cli(p.b, ["guard", "stop"], stop(p.b, "Done.", { stop_hook_active: true }))).code).toBe(0); // one nudge, no loop
-  expect(await p.gate("Done.", m, Date.now() + EVIDENCE_WINDOW_MS + 60_000)).toEqual(["PURE_CHAT", true]); // ancient history
+  expect((await cli(p.b, ["guard", "stop"], stop(p.b, "Done.", { stop_hook_active: true }))).code).toBe(0);
+  expect(await p.gate("Done.", m, Date.now() + EVIDENCE_WINDOW_MS + 60_000)).toEqual(["PURE_CHAT", true]);
 });
 
 test("momentum L1: a verify naming the head, a lead's rework reply or decision, a new dispatch or a blocked card answers evidence; other repos, retired threads and autonomous goals never owe", async () => {
   const m = model(false);
   const verified = await momentum();
   await verified.evidence("a".repeat(40));
-  await verified.verify("b".repeat(40)); // another head answers nothing
+  await verified.verify("b".repeat(40));
   expect(await verified.gate("Done.", m)).toEqual(["L1_STRUCTURE", false]);
   await verified.verify("a".repeat(40));
   expect((await verified.gate("Done.", m))[0]).not.toBe("L1_STRUCTURE");
-  await verified.evidence("c".repeat(40)); // a newer delivery owes again
+  await verified.evidence("c".repeat(40));
   expect(await verified.gate("Done.", m)).toEqual(["L1_STRUCTURE", false]);
   for (const answer of [["reply", "T1", "--kind", "reply", "--role", "lead", "redo the migration"], ["reply", "T1", "--kind", "decision", "--role", "human", "B"], ["dispatch", "T1", "--worker", "w", "--terminal", "w2", "--accept", "go"], ["reply", "T1", "--kind", "blocked", "--blocked-kind", "needs_input", "which db?"]]) {
     const p = await momentum();
@@ -376,14 +373,14 @@ test("momentum L1: a verify naming the head, a lead's rework reply or decision, 
   }
   const p = await momentum();
   await p.evidence("a".repeat(40));
-  await p.cli("reply", "T1", "--kind", "progress", "--role", "lead", "looking"); // a note answers nothing
+  await p.cli("reply", "T1", "--kind", "progress", "--role", "lead", "looking");
   expect(await p.gate("Done.", m)).toEqual(["L1_STRUCTURE", false]);
   await p.cli("withdraw", "T1", "dropped");
   expect((await p.gate("Done.", m))[0]).not.toBe("L1_STRUCTURE");
   await p.cli("post", "--repo", "elsewhere", "--title", "X", "--thread", "X1");
   await p.evidence("d".repeat(40), "X1");
   await p.cli("post", "--repo", "proj", "--title", "G", "--thread", "G1", "--tier", "L0", "--owns", "src/");
-  await p.evidence("e".repeat(40), "G1"); // the reconciler takes an autonomous goal's evidence
+  await p.evidence("e".repeat(40), "G1");
   expect((await p.gate("Done.", m))[0]).not.toBe("L1_STRUCTURE");
 });
 
@@ -391,17 +388,17 @@ test("momentum S1 + S6: a declarative soft wait after a recent verify, with no I
   const p = await momentum(), m = model(true);
   await p.evidence("a".repeat(40));
   await p.verify("a".repeat(40));
-  expect(asksHuman(SOFT_WAIT) || asksToContinue(SOFT_WAIT)).toBe(false); // no keyword catches it
+  expect(asksHuman(SOFT_WAIT) || asksToContinue(SOFT_WAIT)).toBe(false);
   expect(await p.gate(SOFT_WAIT, m)).toEqual(["L2_SEMANTIC", false]);
   expect(m.calls.length).toBe(1);
   expect(m.calls[0].body.input).toBe(SOFT_WAIT);
   const v = await stopVerdict(stop(p.b, SOFT_WAIT), p.b.feed, p.env, Date.now(), null, { fetch: model(true).fetch });
-  expect(v).toBeNull(); // the breaker already holds this cursor
-  expect(readdirSync(join(dirname(p.b.feed), BREAKER_DIR))).toEqual(["proj%40t1.json"]); // one file per lead
+  expect(v).toBeNull();
+  expect(readdirSync(join(dirname(p.b.feed), BREAKER_DIR))).toEqual(["proj%40t1.json"]);
   expect(JSON.parse(readFileSync(breakerPath(p.b.feed, "proj@t1"), "utf8")).cursor).toBe((await readEvents(p.b.feed)).at(-1).id);
   expect(await p.gate(SOFT_WAIT, m)).toEqual(["CIRCUIT_BREAKER", true]);
   expect(m.calls.length).toBe(1);
-  await p.cli("reply", "T1", "--kind", "progress", "--role", "lead", "still here"); // the ledger moved: L2 may ask again, once
+  await p.cli("reply", "T1", "--kind", "progress", "--role", "lead", "still here");
   expect(await p.gate(SOFT_WAIT, m)).toEqual(["L2_SEMANTIC", false]);
   expect(await p.gate(SOFT_WAIT, m)).toEqual(["CIRCUIT_BREAKER", true]);
   expect(m.calls.length).toBe(2);
@@ -414,8 +411,6 @@ test("momentum S1 + S6: a declarative soft wait after a recent verify, with no I
 
 test("G2: the Stop gate's owed evidence agrees with foldThreads' verified: a verified thread is never owed, an unverified one owes until answered", async () => {
   const m = model(false);
-  // The audit's counterexample: AC2's evidence lands after the verify of AC1 on the same commit. That verify predates it, so the
-  // board reads STALE (unverified) and the gate owes the evidence too, until the lead verifies again.
   const same = await momentum(), sha = "1111111a" + "0".repeat(32);
   await same.evidence(sha);
   await same.verify(sha);
@@ -427,7 +422,6 @@ test("G2: the Stop gate's owed evidence agrees with foldThreads' verified: a ver
   const t2 = foldThreads(await readEvents(same.b.feed)).find((x) => x.thread === "T1");
   expect([t2.status, t2.verified]).toEqual(["VERIFIED:1111111", true]);
   expect((await same.gate("Done.", m))[0]).not.toBe("L1_STRUCTURE");
-  // A failed verify leaves the thread unverified, so the evidence is still owed: rework goes back to the worker.
   const red = await momentum();
   await red.evidence("a".repeat(40));
   await red.cli("verify", "--repo", "proj", "--head", "a".repeat(40), "--cmd", "t", "--exit", "1");
@@ -494,22 +488,22 @@ test("momentum S2: an open blocked card on the lead's repo lets it stop, however
   expect(await p.gate(SOFT_WAIT, m)).toEqual(["INBOX_PRESENT", true]);
   expect(await p.gate(SOFT_WAIT, m, Date.now() + 11 * 60 * 1000)).toEqual(["INBOX_PRESENT", true]);
   expect(m.calls.length).toBe(0);
-  await p.cli("reply", "T1", "--kind", "decision", "--role", "human", "A"); // answered: the card is gone
+  await p.cli("reply", "T1", "--kind", "decision", "--role", "human", "A");
   expect(await p.gate(SOFT_WAIT, m)).toEqual(["L2_SEMANTIC", false]);
 });
 
 test("momentum S3: talk with no recent state change by this lead passes at 0 ms with no model call", async () => {
   const m = model(true);
   const quiet = await momentum();
-  expect(await quiet.gate(SOFT_WAIT, m, Date.now() + 11 * 60 * 1000)).toEqual(["PURE_CHAT", true]); // its post is old
+  expect(await quiet.gate(SOFT_WAIT, m, Date.now() + 11 * 60 * 1000)).toEqual(["PURE_CHAT", true]);
   const fresh = box();
   await cli(fresh, ["guard", "on", "--session", "S1"]);
   expect((await stopGate(stop(fresh, "The fold is a reduce over the log."), fresh.feed, {}, Date.now(), null, { fetch: m.fetch })).layer).toBe("PURE_CHAT");
   const other = box();
   await cli(other, ["guard", "on", "--session", "S1"]);
-  await cli(other, ["post", "--repo", "proj", "--title", "T", "--thread", "T1"], "", { FEED_TERMINAL: "t2" }); // another lead's work
+  await cli(other, ["post", "--repo", "proj", "--title", "T", "--thread", "T1"], "", { FEED_TERMINAL: "t2" });
   await cli(other, ["verify", "--repo", "proj", "--head", "a".repeat(40), "--cmd", "t", "--exit", "0"], "", { FEED_TERMINAL: "t2" });
-  await cli(other, ["reply", "T1", "--kind", "progress", "--role", "lead", "note"]); // this lead's note is no transition
+  await cli(other, ["reply", "T1", "--kind", "progress", "--role", "lead", "note"]);
   expect((await stopGate(stop(other, SOFT_WAIT), other.feed, {}, Date.now(), null, { fetch: m.fetch })).layer).toBe("PURE_CHAT");
   expect(m.calls.length).toBe(0);
 });
@@ -529,23 +523,19 @@ test("momentum S7: no decision model, a timeout, an error or a bad status fails 
   expect(await p.gate(SOFT_WAIT, model("hang"), Date.now(), { timeoutMs: 30 })).toEqual(["FAIL_OPEN", true]);
   expect(await p.gate(SOFT_WAIT, model("error"))).toEqual(["FAIL_OPEN", true]);
   expect(await p.gate(SOFT_WAIT, model("500"))).toEqual(["FAIL_OPEN", true]);
-  expect((await cli(p.b, ["guard", "stop"], stop(p.b, SOFT_WAIT))).code).toBe(0); // the CLI with no model configured
+  expect((await cli(p.b, ["guard", "stop"], stop(p.b, SOFT_WAIT))).code).toBe(0);
   expect(existsSync(join(dirname(p.b.feed), BREAKER_DIR))).toBe(false);
 });
 
-// The hook runs before every tool call, so it must stay fast: 15 ms, held by LOOMR_BENCH=1 bun test tests/guard.test.js on an
-// idle machine. Beside the rest of the suite the wall clock measures the other files too, so there the ceiling only catches a
-// pass path that got several times slower.
 const PASS_MS = process.env.LOOMR_BENCH === "1" ? 15 : 80;
 test("compiled binary: the non-lead pass path lets the call through, its median under " + PASS_MS + "ms", async () => {
   const b = box();
   const bin = join(b.home, "loomr");
-  // cwd: with a read-only bun (Homebrew), --compile leaves a clone of bun in its cwd.
   const built = Bun.spawnSync(["bun", "build", "--compile", "--minify", "--bytecode", join(import.meta.dir, "../cli/main.js"), "--outfile", bin], { cwd: b.home });
   expect(built.exitCode).toBe(0);
   const input = Buffer.from(call(b, ...edits(b)[0]));
   const env = { HOME: b.home, FEED_FILE: b.feed, PATH: process.env.PATH };
-  for (let i = 0; i < 3; i++) Bun.spawnSync([bin, "guard"], { stdin: input, env }); // warm the page cache after the fresh build
+  for (let i = 0; i < 3; i++) Bun.spawnSync([bin, "guard"], { stdin: input, env });
   const times = [];
   for (let i = 0; i < 25; i++) {
     const t0 = performance.now();
@@ -588,7 +578,7 @@ const start = (b, extra = {}) => JSON.stringify({ session_id: "S1", cwd: b.repo,
 
 test("brief hook: non-lead, worker, subagent and junk input print nothing and exit 0", async () => {
   const b = box();
-  expect(await cli(b, ["guard", "brief"], start(b))).toEqual({ code: 0, out: "", err: "" }); // nobody armed
+  expect(await cli(b, ["guard", "brief"], start(b))).toEqual({ code: 0, out: "", err: "" });
   await cli(b, ["guard", "on", "--session", "S1"]);
   for (const input of [start(b, { session_id: "W9" }), start(b, { agent_id: "a1" }), "not json"]) {
     expect([input, await cli(b, ["guard", "brief"], input)]).toEqual([input, { code: 0, out: "", err: "" }]);
@@ -619,8 +609,8 @@ test("brief hook on /clear: the terminal's old lead marker moves to the new sess
   expect((await run(["guard", "on"], { env, stdin: () => "" })).out).toBe("lead OLD\n");
   const fresh = start(b, { session_id: "NEW", source: "clear" });
   const other = { HOME: b.home, FEED_FILE: b.feed, HC_TERMINAL_ID: "t999" };
-  expect((await run(["guard", "brief"], { env: other, stdin: () => fresh })).out).toBe(""); // another terminal inherits nothing
-  expect((await run(["guard", "brief"], { env: { ...other, HC_TERMINAL_ID: "t237" }, stdin: () => start(b, { session_id: "NEW" }) })).out).toBe(""); // compact keeps ids, no handoff
+  expect((await run(["guard", "brief"], { env: other, stdin: () => fresh })).out).toBe("");
+  expect((await run(["guard", "brief"], { env: { ...other, HC_TERMINAL_ID: "t237" }, stdin: () => start(b, { session_id: "NEW" }) })).out).toBe("");
   const r = await run(["guard", "brief"], { env: { ...other, HC_TERMINAL_ID: "t237" }, stdin: () => fresh });
   expect(JSON.parse(r.out).hookSpecificOutput.additionalContext).toContain("L0 brief");
   expect(isOrchestrator(b.feed, "NEW")).toBe(true);
@@ -637,7 +627,7 @@ test("a custom name outlives guard on, /clear and guard off, and never arms or d
   expect(hook(call(b, tool, ti, { session_id: "OLD" }), b.feed, b.home, { HC_TERMINAL_ID: "t237" })).toBeNull();
   await guard(["on"]);
   nameTerminal(b.feed, "hc:t237", "Nova");
-  await guard(["on"]); // again, as the skill does on every start
+  await guard(["on"]);
   expect([isOrchestrator(b.feed, "OLD"), names()]).toEqual([true, { t237: "Nova" }]);
   await guard(["brief"], { CLAUDE_CODE_SESSION_ID: "" }, start(b, { session_id: "NEW", source: "clear" }));
   expect([isOrchestrator(b.feed, "NEW"), names()]).toEqual([true, { t237: "Nova" }]);
@@ -645,13 +635,11 @@ test("a custom name outlives guard on, /clear and guard off, and never arms or d
   expect([[...guardedTerminals(b.feed)], names()]).toEqual([[], { t237: "Nova" }]);
   nameTerminal(b.feed, "t237", "");
   expect([existsSync(markerOf(b.feed, "t237")), names()]).toEqual([false, {}]);
-  // a marker that does not parse still guards, and naming its terminal keeps it so
   writeFileSync(markerOf(b.feed, "t5"), "junk");
   nameTerminal(b.feed, "t5", "Odd");
   expect([isOrchestrator(b.feed, "t5"), names()]).toEqual([true, { t5: "Odd" }]);
 });
 
-// AGY and Codex payloads as agy 1.5.30 and codex-cli 0.172.0 send them.
 const agy = (b, name, args, extra = {}) => JSON.stringify({ toolCall: { id: "c1", name, args }, conversationId: "A1", rootConversationId: "A1", cwd: b.repo, hookEventName: "PreToolUse", workspacePaths: [b.repo], ...extra });
 const codex = (b, tool_name, command, extra = {}) => JSON.stringify({ session_id: "X1", turn_id: "u1", cwd: b.repo, hook_event_name: "PreToolUse", model: "m", permission_mode: "default", tool_name, tool_input: { command }, tool_use_id: "c1", ...extra });
 const patch = (...lines) => ["*** Begin Patch", ...lines, "*** End Patch"].join("\n");
@@ -673,7 +661,6 @@ test("AGY: an armed lead's edit_file, write_file and shell writes are denied by 
     expect([n, r.code, said.decision]).toEqual([n, 0, "deny"]);
     expect(said.reason).toContain("loomr post");
   }
-  // an AGY subagent shares the terminal and is held too; another terminal, or none, is not
   expect((await check(agy(b, ...agyEdits(b)[0], { conversationId: "A2" }))).out).toContain("deny");
   for (const env of [{ HC_TERMINAL_ID: "t43" }, {}]) expect((await check(agy(b, ...agyEdits(b)[0]), env)).out).toBe("");
   const ok = [...duties, "hc send t1 rebase onto main"].map((CommandLine) => ["run_command", { CommandLine }]);
@@ -688,14 +675,13 @@ test("AGY: an armed lead's ask_question is denied and sent to the Loomr Inbox (a
   const ask = agy(b, "ask_question", { questions: [{ question: "Ship A or B?", options: ["A", "B"] }] });
   const check = (input, env = at) => cli(b, ["guard", "check", "--agent", "agy"], input, env);
   expect(AGENT_HOOKS.agy.matcher.split("|")).toContain("ask_question");
-  expect(await check(ask)).toEqual({ code: 0, out: "", err: "" }); // not armed: AGY asks as it likes
+  expect(await check(ask)).toEqual({ code: 0, out: "", err: "" });
   await cli(b, ["guard", "on"], "", at);
   const r = await check(ask), said = JSON.parse(r.out);
   expect([r.code, said.decision, said.reason]).toEqual([0, "deny", ASK_QUESTION_REASON]);
   for (const part of ["flockbook-modfeed", "loomr reply <T> --kind blocked --blocked-kind awaiting_approval", "--option", "--recommend", "loomr post"]) expect(ASK_QUESTION_REASON).toContain(part);
   expect(preToolUse(ask, b.feed, b.home, at, "agy")).toEqual({ reason: ASK_QUESTION_REASON, agy: true });
-  expect((await check(ask, { HC_TERMINAL_ID: "t43" })).out).toBe(""); // another terminal's AGY is not this lead
-  // Only AGY's tool of that name: a Claude or Codex call named ask_question is no AGY picker.
+  expect((await check(ask, { HC_TERMINAL_ID: "t43" })).out).toBe("");
   expect(preToolUse(call(b, "ask_question", {}), b.feed, b.home, at)).toBeNull();
   await cli(b, ["guard", "off"], "", at);
   expect((await check(ask)).out).toBe("");
@@ -712,7 +698,6 @@ test("Codex: an armed lead's apply_patch and shell writes exit 2 with the reason
     expect(r.err).toContain("loomr post");
   }
   expect((await check(codex(b, ...codexEdits[0]), { HC_TERMINAL_ID: "t43" })).code).toBe(0);
-  // patch text is data: a doc whose content names a patch header, or a command that only quotes one, edits no code
   for (const [n, c] of [...duties.map((d) => ["Bash", d]), ["Bash", "hc send t1 rebase onto main"], ["apply_patch", patch("*** Update File: PLAN.md", "@@", "+*** Add File: src/b.js")], ["Bash", "loomr post --body - <<'EOF'\n" + patch("*** Add File: src/b.js", "+x") + "\nEOF"], ["apply_patch", undefined]])
     expect([c, (await check(codex(b, n, c))).code]).toEqual([c, 0]);
 });
@@ -722,7 +707,6 @@ test("Codex's shared background server: its env names another terminal, so only 
   await cli(b, ["guard", "on"], "", at);
   expect(preToolUse(input, b.feed, b.home, at, "codex", () => false)?.agy).toBe(false);
   expect(preToolUse(input, b.feed, b.home, at, "codex", () => true)).toBeNull();
-  // the real process tree: a program called codex runs the hook, as the server or as the terminal's own process
   const fake = join(b.home, "codex"), env = { ...at, PATH: process.env.PATH, HOME: b.home, FEED_FILE: b.feed };
   writeFileSync(fake, '#!/bin/sh\nsh -c \'"$0" "$@"; exit $?\' "$BUN" "$FEED" guard --agent codex\nexit $?\n');
   chmodSync(fake, 0o755);
@@ -733,7 +717,6 @@ test("Codex's shared background server: its env names another terminal, so only 
   expect(under("app-server", "--listen", "unix://")).toBe(2);
 });
 
-// AGY 1.6.0's Stop hook: camelCase input that names a JSONL transcript; its last PLANNER_RESPONSE is what the lead said.
 const agySteps = (said) => [
   { step_index: 0, source: "USER_EXPLICIT", type: "USER_INPUT", status: "DONE", content: "<USER_REQUEST>\nship the plan\n</USER_REQUEST>" },
   { step_index: 1, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "Checking the plan.", tool_calls: [{ name: "run_command", args: { CommandLine: "loomr auto status" } }] },
@@ -744,19 +727,17 @@ const jsonl = (path, lines) => { mkdirSync(dirname(path), { recursive: true }); 
 const agyStop = (b, said, extra = {}) => JSON.stringify({ conversationId: "A1", rootConversationId: "A1", cwd: b.repo, workspacePaths: [b.repo], hookEventName: "Stop", executionNum: 0,
   terminationReason: "NO_TOOL_CALL", fullyIdle: true, continuationActive: false, transcriptPath: jsonl(join(b.home, "agy-logs", "transcript.jsonl"), agySteps(said)), ...extra });
 const goOn = (reason) => ({ code: 0, out: JSON.stringify({ decision: "continue", reason }) + "\n", err: "" });
-const STOPS = [["guard", "stop", "--agent", "agy"], ["guard", "stop"]]; // the payload's camelCase keys name AGY too
+const STOPS = [["guard", "stop", "--agent", "agy"], ["guard", "stop"]];
 
 test("lastAssistantText: AGY's last PLANNER_RESPONSE or the last role=assistant line, from the file's tail; \"\" when there is none", () => {
   const b = box(), at = (name, lines) => lastAssistantText(jsonl(join(b.home, "t", name), lines));
   expect(at("agy.jsonl", agySteps("Should I continue to step C?"))).toBe("Should I continue to step C?");
   expect(at("role.jsonl", [{ role: "user", content: "go" }, { role: "assistant", content: "First." }, { role: "tool", content: "x" }, { role: "assistant", content: [{ type: "text", text: "A or B?" }, { type: "tool_use", name: "x" }, "\u7b49\u4f60\u62cd\u677f"] }])).toBe("A or B?\n\u7b49\u4f60\u62cd\u677f");
   expect(at("message.jsonl", [{ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "Your call." }] } }, "not json", ""])).toBe("Your call.");
-  // a user turn after the last reply, a reply with tool calls only, no reply: nothing was said this turn
   expect(at("user-last.jsonl", [...agySteps("Should I continue?"), { source: "USER_EXPLICIT", type: "USER_INPUT", content: "yes" }])).toBe("");
   expect(at("tools-only.jsonl", [{ source: "MODEL", type: "PLANNER_RESPONSE", content: "Should I continue?" }, { source: "MODEL", type: "PLANNER_RESPONSE", tool_calls: [{ name: "x" }] }])).toBe("");
   expect(at("empty.jsonl", [])).toBe("");
   for (const missing of [join(b.home, "nope.jsonl"), b.home, ""]) expect(lastAssistantText(missing)).toBe("");
-  // only the tail is read: a step that starts before the last TRANSCRIPT_TAIL bytes is never parsed, the reply after it is
   const big = { source: "MODEL", type: "PLANNER_RESPONSE", content: "Should I continue? " + "x".repeat(TRANSCRIPT_TAIL) };
   expect(at("big-first.jsonl", [big, { source: "MODEL", type: "GENERIC", content: "ok" }, { source: "MODEL", type: "PLANNER_RESPONSE", content: "Done." }])).toBe("Done.");
   expect(at("big-last.jsonl", [{ source: "MODEL", type: "PLANNER_RESPONSE", content: "Done." }, big])).toBe("");
@@ -764,13 +745,11 @@ test("lastAssistantText: AGY's last PLANNER_RESPONSE or the last role=assistant 
 
 test("AGY stop: an armed lead that asks in chat with no Inbox card is sent on by {decision: continue} on stdout, exit 0; reports stop", async () => {
   const b = box(), at = { HC_TERMINAL_ID: "t42" };
-  for (const args of STOPS) expect(await cli(b, args, agyStop(b, asks[0]), at)).toEqual({ code: 0, out: "", err: "" }); // nobody armed
+  for (const args of STOPS) expect(await cli(b, args, agyStop(b, asks[0]), at)).toEqual({ code: 0, out: "", err: "" });
   await cli(b, ["guard", "on"], "", at);
   for (const args of STOPS) for (const m of asks) expect([m, await cli(b, args, agyStop(b, m), at)]).toEqual([m, goOn(STOP_REASON)]);
   for (const m of reports) expect([m, await cli(b, STOPS[0], agyStop(b, m), at)]).toEqual([m, { code: 0, out: "", err: "" }]);
-  // Claude's payload in the same armed terminal keeps exit 2 with the reason on stderr and nothing on stdout
   expect(await cli(b, ["guard", "stop"], stop(b, asks[0]), at)).toEqual({ code: 2, out: "", err: STOP_REASON });
-  // armed by the conversation's own id, or its root's, with no terminal at all
   const c = box();
   await cli(c, ["guard", "on", "--session", "R1"]);
   expect(await cli(c, STOPS[0], agyStop(c, asks[0], { conversationId: "A9", rootConversationId: "R1" }))).toEqual(goOn(STOP_REASON));
@@ -784,7 +763,7 @@ test("AGY stop: asking to go on mid-plan while an E > 0 goal moves is sent on wi
   await cli(p.b, ["guard", "on"], "", at);
   for (const m of continues) expect([m, await cli(p.b, STOPS[0], agyStop(p.b, m), at)]).toEqual([m, goOn(PIPELINE_REASON)]);
   for (const m of summaries) expect([m, (await cli(p.b, STOPS[0], agyStop(p.b, m), at)).out]).toEqual([m, ""]);
-  await p.verify("A", "a".repeat(40)); await p.verify("B", "b".repeat(40)); // only the L2 goal is left: a human starts it
+  await p.verify("A", "a".repeat(40)); await p.verify("B", "b".repeat(40));
   for (const m of continues) expect([m, (await cli(p.b, STOPS[0], agyStop(p.b, m), at)).out]).toEqual([m, ""]);
   expect(await cli(p.b, STOPS[0], agyStop(p.b, asks[0]), at)).toEqual(goOn(STOP_REASON));
 });
@@ -794,13 +773,13 @@ test("AGY stop: continuationActive, a stop it did not choose, another lead, a fr
   await cli(p.b, ["guard", "on"], "", at);
   const said = (msg, extra = {}, env = at) => cli(p.b, STOPS[0], agyStop(p.b, msg, extra), env);
   for (const msg of [asks[0], continues[0]]) {
-    expect(await said(msg, { continuationActive: true, executionNum: 1 })).toEqual(none); // one nudge per turn, no loop
+    expect(await said(msg, { continuationActive: true, executionNum: 1 })).toEqual(none);
     for (const terminationReason of ["USER_CANCELED", "ERROR", "MAX_INVOCATIONS", "MAX_FORCED_INVOCATIONS", "MAX_TOKEN_BUDGET_EXCEEDED", "TERMINAL_STEP_TYPE"]) expect([terminationReason, await said(msg, { terminationReason })]).toEqual([terminationReason, none]);
-    for (const env of [{ HC_TERMINAL_ID: "t43" }, {}]) expect(await said(msg, {}, env)).toEqual(none); // not an armed lead
+    for (const env of [{ HC_TERMINAL_ID: "t43" }, {}]) expect(await said(msg, {}, env)).toEqual(none);
     expect(await said(msg, { transcriptPath: join(p.b.home, "missing.jsonl") })).toEqual(none);
     expect(await said(msg, { transcriptPath: undefined })).toEqual(none);
   }
-  expect(await said(asks[0], { terminationReason: undefined })).toEqual(goOn(STOP_REASON)); // a payload without the field is a normal end
+  expect(await said(asks[0], { terminationReason: undefined })).toEqual(goOn(STOP_REASON));
   for (const junk of ["", "{", "null", "[]", "{}", '{"continuationActive":false}']) expect(await cli(p.b, STOPS[0], junk, at)).toEqual(none);
   await p.cli("reply", "A", "--role", "lead", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "A", "--option", "B", "drop the table?");
   for (const msg of [asks[0], continues[0]]) expect(await said(msg)).toEqual(none);
@@ -821,7 +800,6 @@ test("guard install/uninstall: AGY's and Codex's hooks come and go, the user's o
   expect(first.out).toContain("installed PreToolUse loomr guard in " + cx + "\n");
   expect(first.out).toContain("only after you trust it");
   const entry = (a) => ({ matcher: AGENT_HOOKS[a].matcher, hooks: [{ type: "command", command: bin + " guard --agent " + a, timeout: 5 }] });
-  // AGY's Stop list is flat: handlers with no matcher group
   const agyStopHook = { type: "command", command: bin + " guard stop --agent agy", timeout: 5 };
   expect(JSON.parse(readFileSync(ag, "utf8"))).toEqual({ ...JSON.parse(agUser), "loomr-guard": { PreToolUse: [entry("agy")], Stop: [agyStopHook] } });
   expect(JSON.parse(readFileSync(cx, "utf8")).hooks).toEqual({ PreToolUse: [{ matcher: "Bash", ...mine("user-codex") }, entry("codex")], Stop: [mine("user-stop")] });
@@ -830,7 +808,6 @@ test("guard install/uninstall: AGY's and Codex's hooks come and go, the user's o
   const again = await cli(b, ["guard", "install"]);
   expect(again.out).not.toMatch(/installed|trust/);
   expect(texts()).toEqual(installed);
-  // an older entry is renewed where it stands: the user hook after it keeps its index, hence its trust
   const old = join(b.home, "old.json"), after = { matcher: "x", ...mine("later") };
   writeFileSync(old, j({ hooks: { PreToolUse: [{ matcher: "Bash", ...mine("/old/loomr guard --agent codex") }, after] } }));
   expect(installAgent(old, bin, "codex")).toBe(true);
@@ -886,7 +863,6 @@ test("Pi: an armed lead's edit, write and bash writes to repo code exit 2; reads
   const ok = [...duties.map((command) => ["bash", { command }]), ["read", { path: "cli/a.js" }], ["write", { path: "PLAN.md" }], ["write", { path: "/tmp/elsewhere/a.js" }], ["write", { path: "~/scratch/tool.py" }], ["edit", {}]];
   for (const [n, ti] of ok) expect([ti, await check(pi(b, n, ti))]).toEqual([ti, { code: 0, out: "", err: "" }]);
   for (const env of [{ HC_TERMINAL_ID: "t43" }, {}]) expect((await check(pi(b, ...piEdits(b)[0]), env)).code).toBe(0);
-  // outside a terminal the session id keys the guard, as loomr lead --agent pi sets it up
   await cli(b, ["guard", "on", "--session", "P1"]);
   expect((await check(pi(b, ...piEdits(b)[0]), {})).code).toBe(2);
 });
@@ -920,7 +896,7 @@ test("guard install/uninstall: Pi's extension comes and goes alone, --dry-run wr
   expect(text).toContain(piBin);
   expect(text).not.toContain(b.home);
   expect((await cli(b, ["guard", "install"])).out).toContain("ok     Pi extension loomr guard in " + ours + "\n");
-  expect(installPi(ours, "/new/loomr")).toBe(true); // an older one is renewed
+  expect(installPi(ours, "/new/loomr")).toBe(true);
   expect(readFileSync(ours, "utf8")).toBe(text.replace(piBin, '"/new/loomr"'));
   expect((await cli(b, ["guard", "uninstall", "--dry-run"])).out).toContain("would  remove " + ours + "\n");
   expect(existsSync(ours)).toBe(true);
@@ -932,7 +908,6 @@ test("guard install/uninstall: Pi's extension comes and goes alone, --dry-run wr
   expect([r.code, r.err.includes("refuse: " + ours + " is not loomr's, left untouched")]).toEqual([1, true]);
   expect((await cli(b, ["guard", "uninstall"])).code).toBe(0);
   expect(readFileSync(ours, "utf8")).toBe("// my own\n");
-  // PI_CODING_AGENT_DIR moves it, ~ included, as Pi reads it
   mkdirSync(join(b.home, "pi2"));
   await cli(b, ["guard", "install"], "", { PI_CODING_AGENT_DIR: "~/pi2" });
   expect(existsSync(join(b.home, "pi2/extensions/loomr-guard.ts"))).toBe(true);
@@ -944,22 +919,19 @@ test("guard install writes $HOME, not the home path: an old absolute entry is re
   const b = box(), abs = b.home + "/.local/bin/loomr", rel = "$HOME/.local/bin/loomr";
   const cc = join(b.home, ".claude/settings.json"), ag = join(b.home, ".gemini/config/hooks.json"), cx = join(b.home, ".codex/hooks.json"), pi = join(b.home, ".pi/agent/extensions/loomr-guard.ts");
   for (const d of [".gemini/config", ".codex", ".pi/agent/extensions"]) mkdirSync(join(b.home, d), { recursive: true });
-  const old = () => { install(cc, abs); installAgent(ag, abs, "agy"); installAgent(cx, abs, "codex"); installPi(pi, abs); }; // an install from before
+  const old = () => { install(cc, abs); installAgent(ag, abs, "agy"); installAgent(cx, abs, "codex"); installPi(pi, abs); };
   const texts = () => [cc, ag, cx, pi].map((p) => readFileSync(p, "utf8"));
   old();
   const before = texts();
   for (const t of before) expect(t).toContain(b.home);
   await cli(b, ["guard", "install"]);
   const after = texts();
-  // the same files, entry for entry: only the path changed
   for (const i of [0, 1, 2]) expect(after[i]).toBe(before[i].replaceAll(abs, rel));
   expect(after[3]).toBe(before[3].replace(JSON.stringify(abs), '(process.env.HOME || homedir()) + "/.local/bin/loomr"'));
   for (const t of after) expect(t).not.toContain(b.home);
   expect((await cli(b, ["guard", "install"])).out).not.toMatch(/installed/);
-  // uninstall takes the $HOME form ...
   await cli(b, ["guard", "uninstall"]);
   expect([JSON.parse(readFileSync(cc, "utf8")), existsSync(ag), existsSync(cx), existsSync(pi)]).toEqual([{}, false, false, false]);
-  // ... and the old absolute form
   old();
   await cli(b, ["guard", "uninstall"]);
   expect([JSON.parse(readFileSync(cc, "utf8")), existsSync(ag), existsSync(cx), existsSync(pi)]).toEqual([{}, false, false, false]);
@@ -973,7 +945,6 @@ test("guard install --dry-run writes no Claude, AGY or Codex file either", async
   for (const p of [".claude/settings.json", ".gemini/config/hooks.json", ".codex/hooks.json"]) expect([p, existsSync(join(b.home, p))]).toEqual([p, false]);
 });
 
-// The installed extension itself, on a stand-in for Pi's event bus, with the real loomr behind it in a clean environment.
 async function piHost(b, terminal) {
   mkdirSync(join(b.home, ".pi/agent"), { recursive: true });
   mkdirSync(join(b.home, ".local/bin"), { recursive: true });
@@ -983,7 +954,7 @@ async function piHost(b, terminal) {
   await cli(b, ["guard", "install"]);
   const on = {}, ctx = { cwd: b.repo, sessionManager: { getSessionId: () => "P1" } };
   const home = process.env.HOME;
-  process.env.HOME = b.home; // the extension reads it once, as it loads
+  process.env.HOME = b.home;
   const ext = await import(join(b.home, ".pi/agent/extensions/loomr-guard.ts")).finally(() => { process.env.HOME = home; });
   ext.default({ on: (name, fn) => { on[name] = fn; } });
   const settle = (text, extra = {}) => on.agent_before_settle({ entries: [{ type: "custom", customType: "x" }], continue: false, outcome: "completed", context: { contextMessages: [{ role: "assistant", content: [{ type: "text", text: "older" }] }, { role: "assistant", content: [{ type: "thinking", thinking: "t" }, { type: "text", text }] }, { role: "user", content: "u" }] }, ...extra }, ctx);
@@ -1003,7 +974,7 @@ test("Pi extension: a lead's repo edits and any bare hc send are blocked with th
 
 test("Pi extension: a lead that asks in chat goes on once with the Stop reason, then settles; a new prompt starts over", async () => {
   const b = box(), h = await piHost(b, null), ask = asks[0];
-  expect(await h.settle(ask)).toBeUndefined(); // no lead
+  expect(await h.settle(ask)).toBeUndefined();
   await cli(b, ["guard", "on", "--session", "P1"]);
   const on = { entries: [{ type: "custom", customType: "x" }, { type: "custom_message", customType: "loomr-stop-guard", content: expect.stringContaining("--kind blocked"), display: false }], continue: true };
   expect(await h.settle(reports[0])).toBeUndefined();
@@ -1012,14 +983,14 @@ test("Pi extension: a lead that asks in chat goes on once with the Stop reason, 
   expect(await h.settle(ask)).toEqual(on);
   expect(await h.settle(ask)).toBeUndefined();
   expect(await h.settle(ask)).toEqual(on);
-  await h.run(); // the run before ended without settling, say by Escape
+  await h.run();
   expect(await h.settle(ask)).toEqual(on);
 }, 30000);
 
 test("Pi extension: after a compaction or /new the lead's runs carry a fresh L0 brief; a startup and a worker get none", async () => {
   const b = box(), h = await piHost(b, null);
   h.compact();
-  expect(await h.run()).toBeUndefined(); // no lead
+  expect(await h.run()).toBeUndefined();
   await cli(b, ["guard", "on", "--session", "P1"]);
   await cli(b, ["post", "--repo", "proj", "--title", "Mine", "--thread", "P1"]);
   h.start("startup");
@@ -1029,7 +1000,7 @@ test("Pi extension: after a compaction or /new the lead's runs carry a fresh L0 
   expect(first.systemPrompt).toStartWith("BASE\n\nloomr L0 brief");
   expect(first.systemPrompt).toContain("  P1 cursor:");
   await cli(b, ["post", "--repo", "proj", "--title", "More", "--thread", "P2"]);
-  expect(await h.run()).toEqual(first); // every run until the next reload, the same text
+  expect(await h.run()).toEqual(first);
   h.start("new");
   expect((await h.run()).systemPrompt).toContain("  P2 cursor:");
 }, 30000);
@@ -1066,7 +1037,7 @@ test("preToolUse refuses a bulk copy into brain/ to every agent, armed or not", 
   expect(preToolUse(call(b, "bash", { command }), b.feed, b.home)).toEqual(deny(false));
   const inBrain = JSON.stringify({ toolCall: { name: "run_command", args: { CommandLine: "cp -r /repo/x .", Cwd: join(b.home, ".gemini/antigravity-cli/brain/id1") } } });
   expect(preToolUse(inBrain, b.feed, b.home, {}, "agy")).toEqual(deny(true));
-  await cli(b, ["guard", "on", "--session", "another-lead"]); // the CLI skips the hook on a machine that never had a lead
+  await cli(b, ["guard", "on", "--session", "another-lead"]);
   const r = await cli(b, ["guard"], call(b, "Bash", { command }));
   expect([r.code, r.err]).toEqual([2, BRAIN_WATCH_REASON]);
 });

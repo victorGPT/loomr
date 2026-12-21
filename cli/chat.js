@@ -1,9 +1,6 @@
-// loomr chat: lazily started per-repo lead over stream-json; human turns persist & stream, ipc stays silent.
 import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 
 export const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
-// Static protocol first, repo last: the system prompt is byte-identical across restarts and --resume, and shares its
-// longest prefix across repos. The volatile L0 brief never enters it: it rides once in the first turn's <context>.
 export const ROLE = (repo) => `You are the Loomr lead. You do not edit repo code: split work into threads, dispatch workers with loomr, accept on evidence; the lead skill is the protocol. The L0 brief in a <context> block is a map, not a task: answer the user's message first, in their language. This session is the Loomr lead for repo ${repo}.`;
 
 export const AGENTS = {

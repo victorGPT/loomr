@@ -1,5 +1,3 @@
-// Right-click menus: a popup at the pointer with one row per item. The items are data (a command
-// and its arguments, or one of the mod's own actions) because the popup is another copy of the mod.
 import { div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { props, run, openOverlay, closeOverlay, agents, shared, setShared } from "herdr";
@@ -12,9 +10,6 @@ import { notify } from "herdr";
 
 const ROW_H = 28, PAD = 6, WIDTH = 220;
 
-// Item: { label, cmd?, args?, act?, danger?, sep? }. `sep`: a gap above it.
-// `at`: where to open; "pointer" by default. A view in an overlay window passes the press's own
-// position, as Herdr's pointer is not updated while the pointer is over an overlay.
 export function openMenu(items, at = "pointer") {
   const list = items.filter(Boolean);
   if (!list.length) return null;
@@ -23,7 +18,6 @@ export function openMenu(items, at = "pointer") {
     width: WIDTH, height: PAD * 2 + list.length * ROW_H + seps * 9 + 2 });
 }
 
-// The mod's own actions, by name.
 export function act(item) {
   if (item.cmd) return run(item.cmd, item.args ?? {});
   const a = item.args ?? {};
@@ -33,24 +27,17 @@ export function act(item) {
     case "chat": return showScreen("chat");
     case "open-agent": return showAgent(a.address);
     case "open-tab": return openTab(a.space, { id: a.tab });
-    // The chat shows a card that asks before anything is removed.
     case "remove-helper": setShared(KEY_REMOVE, a.machine); return showScreen("chat");
     case "settings": return showSettings();
-    case "copy": return null;   // handled in the view: the clipboard needs cx
+    case "copy": return null;
     case "rename-lead": setShared(KEY_LEAD_RENAME, { id: a.id, at: Date.now() }); return null;
-    // A chat picture at full size (chat.js rowMenu): the chat view opens it (takeOpenPicture).
     case "open-picture": setShared(KEY_OPEN_PIC, { log: a.log, pic: a.pic, at: Date.now() }); return null;
-    // Quote a chat message (chat.js rowMenu): the chat view puts it on its composer (takeChatQuote).
     case "quote": setShared(KEY_CHAT_QUOTE, { address: a.address, anchor: a.anchor, ts: a.ts ?? null, selected: Boolean(a.selected), at: Date.now() }); return null;
   }
   return null;
 }
 
-// "Open picture" asks the chat view: this popup is another copy of the mod, and it ends when the popup
-// closes, before the helper and `open` answer (the owner's check: nothing opened, no notice either).
 export const KEY_OPEN_PIC = "flockbook.picture.open";
-// Called by the chat view on each tick with the last ask it took. Opens a new ask once and resolves nothing;
-// returns the ask's time (the view keeps it), or null when there is none. An old ask (kept over a restart) does nothing.
 export function takeOpenPicture(seen, open = openPicture) {
   const o = shared(KEY_OPEN_PIC);
   if (!o?.at || o.at === seen) return null;
@@ -61,10 +48,7 @@ export function takeOpenPicture(seen, open = openPicture) {
   return o.at;
 }
 
-// "Quote" asks the chat view the same way: this popup ends when it closes, and the composer is the chat's.
 export const KEY_CHAT_QUOTE = "loomr.chat.quote";
-// Called by the chat view on each tick: the new ask once ({ address, anchor, ts, selected, at }), else null.
-// An old ask (kept over a restart) is dropped.
 export function takeChatQuote() {
   const q = shared(KEY_CHAT_QUOTE);
   if (!q?.at) return null;
@@ -72,10 +56,8 @@ export function takeChatQuote() {
   return Date.now() - q.at < 10000 && q.address && q.anchor ? q : null;
 }
 
-// "Rename Lead…" asks the sidebar the same way: its row turns into the field (leadname.js).
 export const KEY_LEAD_RENAME = "loomr.lead.rename";
 export const renameItem = (id) => ({ label: "Rename Lead…", act: "rename-lead", args: { id } });
-// Called by the sidebar on each tick: the Lead to rename once, else null. An old ask is dropped.
 export function takeLeadRename() {
   const q = shared(KEY_LEAD_RENAME);
   if (!q?.at) return null;
@@ -83,11 +65,10 @@ export function takeLeadRename() {
   return Date.now() - q.at < 10000 && q.id ? q.id : null;
 }
 
-// The items for a tab pill or an Overview card. `lead`: the Lead a sidebar row stands for; its own name is what the row shows.
 export function tabItems(tab, { lead = null, agent = null, spaceId = null, list = [] } = {}) {
   const i = list.findIndex((x) => x.id === tab.id);
   const machine = machineOf(agent?.address);
-  const shown = tab.active && !spaceId;   // the bar's shown tab: the screen and split items apply
+  const shown = tab.active && !spaceId;
   return [
     spaceId && !tab.active ? { label: "Open", act: "open-tab", args: { space: spaceId, tab: tab.id } } : null,
     lead ? renameItem(lead) : { label: "Rename…", cmd: "tab.rename", args: { id: tab.id } },
@@ -97,7 +78,6 @@ export function tabItems(tab, { lead = null, agent = null, spaceId = null, list 
     shown && agent ? (shownScreen() === "tab" ? { label: "Show chat", act: "chat" } : { label: "Show panes", act: "panes" }) : null,
     shown ? { label: "Split right", cmd: "pane.split", args: { direction: "right" } } : null,
     shown ? { label: "Split down", cmd: "pane.split", args: { direction: "down" } } : null,
-    // Never: nothing runs there, and nothing is removed from here either; the line says where to change that.
     machine ? (setting("remote_helper") !== "never"
       ? { label: `Remove helper from ${machine}…`, act: "remove-helper", args: { machine }, sep: true }
       : { label: "Remove helper: choose Ask in Flockbook settings first…", act: "settings", sep: true }) : null,

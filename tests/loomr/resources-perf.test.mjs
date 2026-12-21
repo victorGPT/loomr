@@ -1,5 +1,3 @@
-// Resources with a long conversation (hg-res-perf, owner 11-25: 761 items, "超級卡"): a cache per agent in memory,
-// a small flockbook.res.data, at most ROW_LIMIT rows a group ("Show N more"), groups that fold.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, log, reset } from "./stub/herdr.mjs";
@@ -13,7 +11,6 @@ const jl = (...lines) => ({ code: 0, stdout: lines.map((l) => JSON.stringify(l))
 const header = (cmd) => ({ type: "header", protocol: 1, sidecar: "0.1.0", cmd });
 const end = (cursor, full) => ({ type: "end", ok: true, ms: 1, cursor, full });
 
-// The owner's conversation: 761 items (436 docs, 40 artifacts, 60 PRs, 75 commands, 150 links).
 export const KINDS = [["doc", 436], ["artifact", 40], ["pr", 60], ["cmd", 75], ["link", 150]];
 export function long(prefix = "") {
   const out = []; let n = 0;
@@ -24,7 +21,6 @@ export function long(prefix = "") {
   return out;
 }
 
-// A helper with the command. `lists[t]`: that agent's items; a --since ask gets `delta[t]` (default none).
 function helper(lists, delta = {}) {
   const asked = [];
   fake.exec = (_cmd, args) => {
@@ -101,7 +97,6 @@ test("the same full answer again (the window opened) writes nothing; a new item 
 });
 
 test("after a restart (the cache is empty) the first ask is a full read, also with a cursor left in shared", async () => {
-  // What a restart leaves: the small value, or a trial build's big one with items.
   fake.shared[R.KEY_DATA] = { terminal: "t1", cursor: "c-old", count: 3, at: 1, items: [{ id: "stale", kind: "link", last_ts: 1 }] };
   const asked = helper({ t1: long().slice(0, 4) });
   assert.equal(R.dataFor("t1"), null, "the old items in shared are not shown");
@@ -114,7 +109,6 @@ test("after a restart (the cache is empty) the first ask is a full read, also wi
 test("the cache keeps the last CACHE_MAX agents asked about (one asked about again is kept)", async () => {
   helper(Object.fromEntries(Array.from({ length: R.CACHE_MAX + 1 }, (_, i) => [`t${i}`, long(`x${i}`).slice(0, 2)])));
   for (let i = 0; i < R.CACHE_MAX; i++) { showAgent(`t${i}`); await R.pollResources(fakeCx(), true); }
-  // t0 again: now the newest.
   showAgent("t0"); await R.pollResources(fakeCx(), true);
   showAgent(`t${R.CACHE_MAX}`); await R.pollResources(fakeCx(), true);
   assert.equal(R.dataFor("t0")?.items.length, 2, "asked about again: kept");
@@ -126,7 +120,7 @@ test("the cache keeps the last CACHE_MAX agents asked about (one asked about aga
 test("the open window, back to an agent: its list at once, then a full read (a doc written meanwhile is there now) (Codex R1)", async () => {
   const doc = { type: "res", id: "d", kind: "doc", target: "/home/u/p/plan.md", title: "plan.md", detail: "~/p", row: "r-d", first_ts: 5, last_ts: 5, mentions: 1, exists: false };
   const lists = { t1: [doc], t2: long("b").slice(0, 2) };
-  const asked = helper(lists);   // a --since ask gets nothing: the log did not change
+  const asked = helper(lists);
   fake.props = { view: "resources", overlay: "o7" };
   fake.shared[R.KEY_OPEN] = "o7"; fake.shared[R.KEY_RUN] = R.RUN;
   const cx = fakeCx();
@@ -134,7 +128,6 @@ test("the open window, back to an agent: its list at once, then a full read (a d
   await cx.settle();
   assert.equal(R.dataFor("t1").items[0].exists, false);
   showAgent("t2"); v.tick(cx); await cx.settle();
-  // The file is written now.
   lists.t1 = [{ ...doc, exists: true }];
   showAgent("t1"); v.tick(cx);
   assert.equal(R.dataFor("t1")?.items.length, 1, "shown at once");
@@ -150,16 +143,15 @@ test("a full read asked while a delta runs is done after it, not dropped (Codex 
   await R.pollResources(fakeCx(), true);
   lists.t1 = lists.t1.map((i) => ({ ...i, title: `${i.title} new` }));
   const cx = fakeCx();
-  const delta = R.pollResources(cx, true);           // the bar's ask, running
-  const full = R.pollResources(cx, true, true);      // the window opens now
+  const delta = R.pollResources(cx, true);
+  const full = R.pollResources(cx, true, true);
   await Promise.all([delta, full]); await cx.settle();
   assert.deepEqual(asked.map((a) => a.includes("--since")), [false, true, false], "the full one after the delta");
   assert.match(R.dataFor("t1").items[0].title, / new$/);
-  // Also when the delta ends early (the helper failed): the full one still runs after it.
   const was = fake.exec; let n = 0;
   fake.exec = (c, args) => (args[0] === "resources" && n++ === 0 ? jl(header("resources"), { type: "error", code: "read", message: "x" }, { type: "end", ok: false, ms: 1 }) : was(c, args));
   lists.t1 = lists.t1.map((i) => ({ ...i, title: "again" }));
-  R.forgetCache();   // nothing to keep: the failed ask returns early
+  R.forgetCache();
   const d2 = R.pollResources(cx, true), f2 = R.pollResources(cx, true, true);
   await Promise.all([d2, f2]);
   assert.equal(R.dataFor("t1").items[0].title, "again");
@@ -190,8 +182,6 @@ test("at most ROW_LIMIT rows a group, then a Show N more row; a click shows the 
   el = v.render(fakeCx());
   assert.equal(rowsIn(byId(el, "res-group-markdown")).length, 436);
   assert.equal(byId(el, "res-more-markdown"), null);
-  // Showing the rest does not change the window's size (one height); opened again for another reason (a wider
-  // window), the new one keeps the group shown.
   fake.shared[R.KEY_FRAME] = R.placeNow();
   assert.equal(R.placeNow(["markdown"]).height, R.placeNow().height);
   const n = log.overlays.length;
@@ -232,21 +222,16 @@ test("a group folds: a click on its title, a chevron, the count stays, kept for 
   fake.shared[R.KEY_COLLAPSED] = [];
   byId(w.render(fakeCx()), "res-group-head-github")._h.on_click(null, fakeCx());
   assert.deepEqual(fake.shared[R.KEY_COLLAPSED], ["github"]);
-  // A new window (a restart: shared is persisted): still folded; another agent too.
   showAgent("t2");
   R.putData({ terminal: "t2", cursor: "c", items: long().filter((i) => i.kind === "pr").slice(0, 2).map(({ type: _t, ...r }) => r), at: 1 });
   const other = new R.ResourcesView(fakeCx()).render(fakeCx());
   assert.equal(rowsIn(byId(other, "res-group-github")).length, 0, "folded for another agent too");
-  // A click again unfolds.
   byId(other, "res-group-head-github")._h.on_click(null, fakeCx());
   assert.deepEqual(fake.shared[R.KEY_COLLAPSED], []);
 });
 
 const count = (el) => (!el || typeof el !== "object" ? 0 : 1 + (el.kids ?? []).reduce((a, k) => a + count(k), 0));
 
-// Measured on an Apple M2 (16 GB), node 26.13, load about 5: before this change one render of the 761 items made
-// 6117 elements and took about 4.3 ms here (the stub's elements; Herdr's are dearer); now 1239 elements, about 0.7 ms.
-// The element count is the guard: a wall-clock limit fails under load (20.6 ms at load 11, lead 11-25).
 test("761 items: one render makes a bounded tree", (t) => {
   const v = open(long());
   assert.ok(count(v.render(fakeCx())) < 1500, `${count(v.render(fakeCx()))} elements`);

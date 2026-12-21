@@ -1,4 +1,3 @@
-// Resolves the app's built-in modules to the fakes, and a mod's ./core/<file> to the repo's core/<file> (mod-core.mjs).
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { modCore } from "./mod-core.mjs";
 

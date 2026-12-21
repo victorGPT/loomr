@@ -1,4 +1,3 @@
-// A plain object: not null, not an array.
 export const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
 export const STREAM_LIMIT = 40, POST_LIMIT = 120, POST_CHARS = 240, SUMMARY_CHARS = 130, RECEIPT_MS = 3000, HISTORY_PAGE = 10, HISTORY_STEP = 20;
@@ -12,7 +11,6 @@ export const stateDir = (h) => `${h}/loomr/.state`;
 export const firstLine = (s) => String(s ?? "").trim().split("\n")[0];
 export const oneLine = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
 
-// Code-point-safe cut: returns { done, cut } where done=true means s fits in max code points, else cut is byte index of max-1 code points.
 function cpCut(s, max) {
   if (s.length <= max) return { done: true, cut: s.length };
   let i = 0, n = 0, cut = 0;
@@ -29,10 +27,6 @@ export function clip(text, max) {
   return done ? s : s.slice(0, cut) + "…";
 }
 
-// The Inbox: a thread that asks the human. A passing verify makes the questions asked before it obsolete: the delivery passed,
-// so the Inbox, the Chat lane, every count and the panel leave such a card out. A question raised after the verify is new and
-// asks as usual. The old one stays in the log (only a human closes an approval question there, and the reconciler still ships
-// only an approved head). A tie or a missing timestamp keeps the card: never hide a question on a guess.
 export const isObsoleteAsk = (t) => isVerified(t) && parseMs(t.blocked_at) > 0 && parseMs(t.blocked_at) < parseMs(t.verify?.ts);
 export const isPending = (t) => t.status.startsWith("BLOCKED") && !isObsoleteAsk(t);
 export const isLive = (t) => t.status.startsWith("LIVE");
@@ -52,7 +46,6 @@ export function scopeRepo(space, repos = []) {
 export const shownRepo = (mode, space, repos) => (mode === "project" ? scopeRepo(space, repos) : null);
 export const inScope = (threads, repo) => (repo ? threads.filter((t) => t.repo === repo) : threads);
 export const offScopeBlocked = (threads, repo) => (repo ? threads.reduce((n, t) => n + (t.repo !== repo && isPending(t) ? 1 : 0), 0) : 0);
-// Every project the feed holds, finished ones too: a workspace whose threads are all verified still has its own scope.
 export const threadRepos = (threads) => [...new Set(threads.map((t) => t.repo).filter(Boolean))].sort();
 export const defaultScope = (space, threads) => scopeRepo(space, threadRepos(threads));
 export function scopeChips(threads, picked = null) {
@@ -65,34 +58,22 @@ export function scopeChips(threads, picked = null) {
 
 export const receiptOf = (ok, text, now) => ({ ok, text, until: now + RECEIPT_MS });
 export const liveReceipt = (r, now) => (r && now < r.until ? r : null);
-// The Code State Machine: every light and status word of the web page and the Herdr panel comes from here, so two surfaces
-// showing one agent cannot disagree. A state is { label, tone }, and LED_COLOR names the light of a tone. Tone done has no
-// light: a verified thread shows its ✓.
 export const LED_COLOR = Object.freeze({ blocked: "red", working: "green", unverified: "amber", idle: "amber", offline: "hollow" });
-// What a runtime status means. Only an explicit "working" is work: a null, unauthenticated or unknown status is idle.
 const toneOf = (status) => (status === "blocked" || status === "error" ? "blocked" : status === "working" ? "working" : "idle");
 
-// A terminal shows one of four states.
 export const TERMINAL_STATES = Object.freeze({
   blocked: Object.freeze({ label: "Blocked", tone: "blocked" }),
   working: Object.freeze({ label: "Working", tone: "working" }),
   idle: Object.freeze({ label: "Idle", tone: "idle" }),
   offline: Object.freeze({ label: "Offline", tone: "offline" }),
 });
-// `term`: a live terminal with its runtime `status`, or null when it is gone; `thread`: the one it runs, whose open ask blocks it.
 export const terminalState = (term, thread = null) => TERMINAL_STATES[!term ? "offline" : thread && isPending(thread) ? "blocked" : toneOf(term.status)];
-// The Lead the Chat talks to: a Herdr terminal (mode "herdr"), else the direct session, whose link stands in for a status.
 export const leadState = ({ mode, status = null, waiting = false, link = "idle" }) => {
   if (mode === "herdr") return terminalState({ status });
   if (mode === "loading") return TERMINAL_STATES.idle;
   return TERMINAL_STATES[waiting ? "working" : link === "error" ? "blocked" : link === "idle" ? "offline" : "idle"];
 };
 
-// A thread shows one of three states, all derived by loomr, none kept by an agent:
-// Live: a worker is working on it right now (Liveness): its terminal_status is "working", nothing less. A runtime that reports
-//   no status (rex, FEED_LIVE) never makes a thread Live.
-// Verified: a passing verify in the repo names its evidence head, or every child is verified (Attestation). Evidence alone never is.
-// Unverified: neither. A retired thread has no state: it is hidden.
 export const STATES = Object.freeze({
   live: Object.freeze({ label: "Live", tone: "working" }),
   unverified: Object.freeze({ label: "Unverified", tone: "unverified" }),
@@ -101,29 +82,23 @@ export const STATES = Object.freeze({
 export const isWorking = (t) => t?.terminal_status === "working";
 export const isVerified = (t) => t?.verified === true;
 export const threadState = (t) => (isWorking(t) ? "live" : isVerified(t) ? "verified" : "unverified");
-// Blocked is no state but a flag over one: the thread asks you (Inbox), or its terminal is stuck on a prompt (permission, trust) or an error.
 export const terminalBlocked = (t) => toneOf(t?.terminal_status) === "blocked";
 export const terminalAlert = (t) => (t.terminal_status === "error" ? "Terminal error: @" + (t.terminal ?? "?") : "Terminal blocked: @" + (t.terminal ?? "?") + " waits on a prompt");
-// The badge: a flag outranks the state, so an ask reads loud, never a calm Live; terminal marks where to look.
 export function taskStatus(t) {
   if (isPending(t)) return { label: "Blocked", tone: "blocked" };
   if (terminalBlocked(t)) return { label: "Blocked", tone: "blocked", terminal: true };
   return STATES[threadState(t)];
 }
-// The badge a Threads card shows: the snooze countdown while snoozed, else the thread's own. Web and Herdr both draw from this.
 export function cardStatus(c, group, now) {
   const grp = group ?? c.group ?? null;
   if (grp === "snoozed" && c.snoozedUntil) return { label: snoozeLeft(c.snoozedUntil, now), tone: "offline" };
   return taskStatus(c.thread);
 }
-// A verified or retired thread's terminal is spent: show @terminal only while it may still be live (a runtime status says so).
 const SETTLED_RE = /^(VERIFIED|WITHDRAWN|SUPERSEDED)/;
 export function rowTerminal(t, e = null) {
   const term = t?.terminal || (e?.role === "worker" ? e.terminal : null);
   return term && !(SETTLED_RE.test(String(t?.status ?? "")) && !t?.terminal_status) ? term : null;
 }
-// Who ran a thread whose terminal is gone, for a quiet label: "@terminal", else the worker's name, else null. Only a worker's own
-// events count: any other event carries the Lead's or the human's terminal.
 export function pastWorker(t, e = null, events = []) {
   if (!events.length && t?.past_worker) return t.past_worker;
   const by = events.findLast((x) => x.role === "worker") ?? (e?.role === "worker" ? e : null), term = t?.terminal || by?.terminal;
@@ -131,10 +106,8 @@ export function pastWorker(t, e = null, events = []) {
   const name = t?.worker || (by ? handleOf(by) : null);
   return name && name !== "?" ? name : null;
 }
-// Only Live (and Inbox hits in search) show full cards; every other Threads group is one title row until clicked.
 export const COMPACT_GROUPS = new Set(["unverified", "verified", "snoozed"]);
 export const isCompactGroup = (g) => COMPACT_GROUPS.has(g);
-// One collapsed row: the title, a status dot or the verified ✓ (label as its tooltip) and a time: the snooze countdown while snoozed, else age.
 export function compactRow(c, group, now) {
   const t = c.thread, grp = group ?? c.group ?? null, st = cardStatus(c, grp, now);
   return { title: t.title ?? t.thread, label: st.label, tone: st.tone, time: grp === "snoozed" && c.snoozedUntil ? st.label : age(t.updated, now), mark: st.mark ?? null };
@@ -156,7 +129,6 @@ export const openTarget = (url, home) => { const u = String(url ?? ""); return h
 
 export const streamOf = (threads) => threads.filter((t) => !t.retired).sort((a, b) => (a.updated < b.updated ? 1 : a.updated > b.updated ? -1 : 0)).slice(0, STREAM_LIMIT);
 
-// The threads a panel draws events for: the stream, then each extra (an expanded card) the stream left out. `loomr view` reads these.
 export function viewedThreads(threads, extra = []) {
   const want = streamOf(threads);
   if (extra.length) {
@@ -166,8 +138,6 @@ export function viewedThreads(threads, extra = []) {
   return want;
 }
 const parsed = (r) => { if (r.code !== 0) throw new Error(firstLine(r.stderr || r.stdout) || "feed exit " + r.code); return JSON.parse(r.stdout); };
-// One feed process a refresh, whatever the number of threads. A thread whose update stamp did not move keeps its cached
-// entry, the same object, so what renders from it is not redone.
 export async function loadFeed(feed, cache = new Map(), extra = []) {
   const view = parsed(await feed(["view", "--json", ...(extra.length ? ["--threads", extra.join(",")] : [])]));
   const byId = new Map(view.threads.map((t) => [t.thread, t]));
@@ -180,8 +150,6 @@ export async function loadFeed(feed, cache = new Map(), extra = []) {
 
 const MD_HINT = /[`~#>\-*+[_]/;
 const MARKDOWN = [[/^\s{0,3}(```|~~~).*$/gm, ""], [/^\s{0,3}#{1,6}\s.*$/gm, ""], [/^\s{0,3}>\s?/gm, ""], [/^\s*[-*+]\s+/gm, ""], [/!?\[([^\]]*)\]\([^)]*\)/g, "$1"], [/\*\*|__|~~|`/g, ""]];
-// A cache that drops what was used longest ago: never over `entries`, nor (when told how to weigh one) over `bytes`. A value
-// heavier than the whole budget is not kept at all.
 export function lru({ entries, bytes = Infinity, weigh = () => 0, onDrop = () => {} }) {
   const kept = new Map();
   let held = 0;
@@ -199,7 +167,6 @@ export function lru({ entries, bytes = Infinity, weigh = () => 0, onDrop = () =>
     delete: (k) => { if (kept.has(k)) drop(k); },
   };
 }
-// What a string costs: two bytes a unit at most.
 const PLAIN_CACHE = lru({ entries: 4096, bytes: 2 ** 21, weigh: (raw, out) => 2 * (raw.length + out.length) });
 export function plain(text) {
   if (!text) return "";
@@ -296,7 +263,6 @@ export function latestEventOf(list) {
   for (let i = list.length - 1; i >= 0; i--) if (!isNoiseEvent(list[i])) return list[i];
   return list[list.length - 1];
 }
-// The line a card shows for an event: a compact one (compactEvent) carries it ready, a full one is summed up here.
 export const eventSummary = (e) => (!e ? { text: "", clipped: false } : e.summary !== undefined ? { text: e.summary, clipped: Boolean(e.clipped) } : summaryOf(eventBodyText(e), SUMMARY_CHARS));
 export function historySlice(events, limit = HISTORY_PAGE) {
   const total = events?.length ?? 0;
@@ -337,7 +303,6 @@ export function streamCards(threads, events, query = "") {
   const active = threads.filter((t) => !t.retired).sort((a, b) => (a.updated < b.updated ? 1 : a.updated > b.updated ? -1 : 0));
   const out = [];
   for (const t of active) {
-    // A compact row stands for its events: `latest`, their count, and `hit`, the older one a search found (compactThread).
     const own = eventsFor(events, t.thread), list = own.length ? own : t.latest ? [t.latest] : [];
     const latest = latestEventOf(list), count = own.length || t.event_count || t.events || 0;
     if (!words.length) {
@@ -449,13 +414,9 @@ function artifactsOf(t, list) {
   return all.length ? pinArtifacts(all, 3) : [];
 }
 
-// --- Compact rows: what the web page holds of a thread at rest --------------------------------------------------------------
-// /api/state carries no events. A row says what its card shows folded or at rest; GET /api/thread/:id brings the events when the
-// reader opens its history or its WorkerView. It says nothing about liveness either: withLive() lays that over it.
 const ROW_TEXT = 120;
 const present = (o) => { for (const k of Object.keys(o)) if (o[k] == null || (Array.isArray(o[k]) && !o[k].length)) delete o[k]; return o; };
 const refOf = (e) => (e.body_ref ? { bytes: e.body_ref.bytes } : null);
-// `cut`: the command or the summary is not whole here, so nobody copies half a command.
 function compactEvidence(ev) {
   if (!ev) return null;
   const cmd = ev.cmd && clip(ev.cmd, ROW_TEXT), summary = ev.summary && clip(plain(ev.summary), ROW_TEXT);
@@ -467,10 +428,7 @@ export function compactEvent(e) {
   const { text, clipped } = eventSummary(e);
   return present({ id: e.id, kind: e.kind, role: e.role, author: e.author, terminal: e.terminal, ts: e.ts, summary: text, clipped: clipped || null, body_ref: refOf(e), evidence: compactEvidence(e.evidence) });
 }
-// A verified thread that asks nothing is settled: past the newest few, the page reads those on demand. One with a new question
-// is not: it must reach the Inbox however old its verify is.
 export const isSettled = (t) => isVerified(t) && !isPending(t);
-// `ask`: the open question itself; the latest event may be a later progress. `hit`: an event a search matched, when not the latest.
 export function compactThread(t, list = [], hit = null) {
   const latest = compactEvent(latestEventOf(list)), shown = latest?.evidence && evidenceUrl(latest.evidence);
   const ask = isPending(t) ? list.findLast((e) => e.kind === "blocked" && e.role !== "system") : null;
@@ -481,16 +439,11 @@ export function compactThread(t, list = [], hit = null) {
     artifacts: artifactsOf(t, list).filter((a) => a.url !== shown).slice(0, 2).map((a) => present({ url: a.url, label: a.label || null })), past_worker: t.terminal ? null : pastWorker(t, null, list), latest, hit: compactEvent(hit),
   });
 }
-// `live`: terminal id -> runtime status (null: live, with none), for the live terminals threads own. The rule is threadStatus's
-// (cli/feed.js): an ask outranks a live terminal, which outranks the rest. A row no live terminal owns stays the same object.
 export const withLive = (threads, live) => threads.map((t) => (!t.terminal || !Object.hasOwn(live, t.terminal) ? t
   : { ...t, status: isPending(t) ? t.status : "LIVE:" + t.terminal, terminal_status: live[t.terminal] }));
-// When a thread last moved: its newest event, or the verify that settled it.
 export const activityMs = (t) => Math.max(parseMs(t.updated), isVerified(t) && t.verify?.exit === 0 ? parseMs(t.verify.ts) : 0);
 export const byActivity = (a, b) => activityMs(b) - activityMs(a) || (a.updated < b.updated ? 1 : a.updated > b.updated ? -1 : 0);
 
-// The Threads tab: Inbox (blocked, unless snoozed) and Snoozed, then one group per state. Live keeps the feed's newest-first
-// order; Unverified and Verified go by their latest activity (a verify counts), newest first.
 export function deliverableGroups(threads, events, { now, snoozed = {}, query = "" }) {
   const out = { needsYou: [], snoozed: [], live: [], unverified: [], verified: [] };
   for (const c of streamCards(threads, events, query)) {
@@ -508,16 +461,11 @@ export function deliverableGroups(threads, events, { now, snoozed = {}, query = 
   const total = Object.values(out).reduce((n, l) => n + l.length, 0);
   return { ...out, total, query: String(query ?? "").trim() };
 }
-// How many Unverified rows show before the "+N older" row: every one active in the last 48h, and at least GROUP_ROWS.
-// Items come newest first, so the fresh ones are a prefix.
 export function freshCount(items, now) {
   let n = 0;
   while (n < items.length && now - items[n].actMs <= FRESH_WINDOW_MS) n++;
   return Math.min(items.length, Math.max(GROUP_ROWS, n));
 }
-// A human's answer is one `loomr reply --role human`: the log is the bus, and that command alone carries the answer to the
-// thread's live worker (one notice naming the event) or, with no live worker, to the repo's Lead. Nothing is typed into a
-// terminal first, so nothing reaches the worker twice. workerLive: the reply reports the worker's terminal as notified.
 export const replyArgs = (t, text) => ["reply", t.thread, "--kind", "reply", "--role", "human", text];
 export async function deliverReply(feed, thread, text) {
   const body = String(text ?? "").trim();

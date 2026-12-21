@@ -68,7 +68,6 @@ async function rig(rows) {
   const pad = v.columnPad();
   const find = (el) => el.kids.find((k) => String(k?._a?.id ?? "").startsWith("copy-code-")) ?? null;
   const tops = () => { let t = 0; return lastList._args.sizes.map((h) => (t += h) - h); };
-  // The pointer at the middle of box `n` of row `i` (list px).
   const over = (i, n, extra = {}) => {
     const b = v.codeBoxesOf(rows[i])[n], y = tops()[i] + (b.top + b.bottom) / 2 - off;
     draw()._h.on_mouse_move({ position: { x: 0, y: 0 }, local_position: { x: pad + b.left + 20, y }, ...extra }, cx);

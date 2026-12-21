@@ -1,13 +1,3 @@
-// Autonomous delivery: a level-triggered reconciler. It keeps no state: every tick folds the feed, compares it with the live
-// terminals, and takes at most one step toward "every ready goal is verified". Run it as often as you like, from anywhere; a
-// crash between two writes leaves a state the next tick continues from.
-// energyOf says how far a goal is from done: 4 open, 3 candidate, 2 proven, 1 delivered, 0 verified. Not every step lowers it:
-// a launch, a reaped terminal or a refused gate spends an attempt instead, and a goal with none left is held. How a repo checks,
-// delivers and probes is its own .loomr/contract.json, read from its main; a repo without one gets no such step.
-// Tiers, set on the intent: L0 launches one model, L1 several at once and the first proven one wins, L2 never launches and
-// waits for a human. An L0 goal that already failed once launches as L1. A branch is delivered only with a proof from cli/kernel.js,
-// and, once the goal asked a human for approval, only at the head that human approved.
-// Two callers: loomr auto tick takes one step in the repo it runs in; serve ticks every repo with an unfinished goal.
 import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
@@ -23,19 +13,14 @@ import { contractCommand } from "../core/contract.js";
 import { verifyCandidate } from "./kernel.js";
 import { RUNTIMES, makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 
-export const BREAKER = 2; // consecutive failed deliveries or probes that stop a repo
+export const BREAKER = 2;
 const AUTHOR = "loomr-auto", BASE = "main", MAIN = "refs/heads/" + BASE;
-// The gates a worker can satisfy by changing its branch. git, contract and decision are the system's or a human's to settle.
 const BOUNCE_GATES = new Set(["policy", "owns", "goodhart", "manifold", "check", "rebase"]);
 const TAIL_LINES = 80, TAIL_BYTES = 8000;
 const ALIVE = new Set(["running", "candidate", "proven", "delivered"]);
-const CONTRACTED = new Set(["launch", "verify_proof", "ship", "probe"]); // the steps that need the repo's contract
+const CONTRACTED = new Set(["launch", "verify_proof", "ship", "probe"]);
 const has = (goal, status) => Boolean(goal?.attempts?.some((a) => a.status === status));
-// Done: shipped by a tick, or verified by more than the deliver command's own word. While a probe is still to pass, a verify
-// that command wrote does not count, nor does a verify of the head a proven attempt holds: that is the deliver command's word
-// (or a crash after it), and the tick that ships it again, a no-op once main holds the head, writes auto_ship_ok.
 export const confirmed = (thread, goal) => has(goal, "shipped") || (Boolean(thread?.verified) && !has(goal, "delivered") && !goal?.attempts?.some((a) => a.status === "proven" && sameHead(a.proof?.head, thread.verify?.head)));
-// How far a goal is from done. 0 verified, 1 delivered but its probe has not passed, 2 proven, 3 a candidate commit, 4 open.
 export function energyOf(thread, autoEntry, contract) {
   if (confirmed(thread, autoEntry)) return 0;
   if (has(autoEntry, "delivered")) return contract && !contract.probe ? 0 : 1;
@@ -43,15 +28,8 @@ export function energyOf(thread, autoEntry, contract) {
 }
 const aliveOf = (goal) => goal.attempts.filter((a) => ALIVE.has(a.status));
 const bare = (t) => String(t ?? "").replace(/^hc:/, "");
-// An L2 goal nobody has started. While it is BLOCKED, the question is the planned one ("may this start?"), not a worker's.
 const unstartedL2 = (goal) => goal?.tier === "L2" && goal.attempts.every((a) => a.retired);
 
-// --- Projection ----------------------------------------------------------------------------------------------------------
-// {threads: Map id → goal, repos: Map repo → {paused, consecFailures}}. A goal is a thread whose intent carries a tier; no
-// other thread is ever touched. Attempt status: running → candidate (passing evidence) → proven (kernel proof) → delivered (only
-// when the contract has a probe) → shipped, or failed (its terminal died), rejected (a gate), cancelled (another attempt won).
-// A bounce (attempt_bounce: a fixable gate refused it while its worker was live) puts a candidate or proven attempt back to
-// running, once per attempt: bounces counts them, bounce is the last {gate, reason, head}. retired: from before a resume.
 export function foldAutoState(events) {
   const threads = new Map(), repos = new Map();
   const repoOf = (r) => { if (!repos.has(r)) repos.set(r, { paused: null, consecFailures: 0 }); return repos.get(r); };
@@ -72,22 +50,18 @@ export function foldAutoState(events) {
     const named = e.attempt && goal.attempts.find((a) => a.id === e.attempt);
     if (e.kind === "dispatch") {
       const t = e.assignee.terminal;
-      // A second dispatch to the same terminal goes on with that worker: one attempt, not two.
       for (const a of goal.attempts) if (t && a.terminal === t && ALIVE.has(a.status)) a.status = "cancelled";
       goal.attempts.push({ id: e.attempt ?? e.id, status: "running", branch: e.branch ?? null, worker: e.assignee.worker, terminal: t, runtime: t ? e.assignee.runtime ?? runtimeOf(t) : null, worktree: e.assignee.worktree ?? null, evidence: null, proof: null, reason: null, bounces: 0, bounce: null, retired: false, seq });
       goal.parked = false;
     } else if (e.kind === "evidence" && Number.isInteger(e.evidence?.exit)) {
-      // Whose: the attempt it names, else the one in its terminal, else the latest.
       const a = e.attempt ? named : goal.attempts.findLast((x) => e.terminal && bare(x.terminal) === bare(e.terminal)) ?? goal.attempts.at(-1);
       if (!a || a.status === "cancelled" || a.status === "shipped") continue;
-      // Delivered already: only a new commit after a failed probe (which left a reason) is another candidate.
       if (a.status === "delivered" && !(a.reason && e.evidence.exit === 0 && !sameHead(e.evidence.head, a.proof.head))) continue;
       a.evidence = { head: e.evidence.head, cmd: e.evidence.cmd, exit: e.evidence.exit, ts: e.ts };
       if (e.evidence.exit === 0) { if (a.status !== "proven") Object.assign(a, { status: "candidate", reason: null, retired: false, seq }); }
       else if (ALIVE.has(a.status)) Object.assign(a, { status: "running", proof: null });
     } else if (e.kind === "attempt_fail") {
       const end = { status: e.gate ? "rejected" : "failed", gate: e.gate ?? null, reason: e.body };
-      // One that never got a dispatch: its launch failed.
       if (named) Object.assign(named, end); else goal.attempts.push({ id: e.attempt ?? e.id, branch: null, worker: null, terminal: null, runtime: null, worktree: null, evidence: null, proof: null, bounces: 0, bounce: null, retired: false, seq, ...end });
     } else if (e.kind === "attempt_bounce") {
       if (named && (named.status === "candidate" || named.status === "proven")) Object.assign(named, { status: "running", proof: null, bounces: named.bounces + 1, bounce: { gate: e.gate, reason: e.body, head: e.evidence?.head ?? null } });
@@ -99,8 +73,6 @@ export function foldAutoState(events) {
     else if (e.kind === "auto_hold") goal.held = { reason: e.body, ts: e.ts };
     else if (e.kind === "auto_resume") {
       Object.assign(goal, { held: null, parked: false });
-      // A fresh start: dead attempts no longer count, and a proof is earned again, since its branch may have been fixed. What was
-      // delivered stays so: its probe runs again.
       for (const a of goal.attempts) { if (a.status === "proven") Object.assign(a, { status: "candidate", proof: null }); if (!ALIVE.has(a.status)) a.retired = true; }
     } else if (e.kind === "blocked" && unstartedL2(goal)) goal.parked = true;
   }
@@ -110,9 +82,6 @@ export function foldAutoState(events) {
 const approvalReason = (head, approved) => approved ? "approval stale: branch head " + head.slice(0, 7) + " differs from approved snapshot " + approved.slice(0, 7) : "approval needed: no human approved branch head " + head.slice(0, 7);
 export const resolvePortfolio = (config, tier) => config?.[tier.toLowerCase()] ?? AUTO_DEFAULTS[tier.toLowerCase()] ?? [];
 
-// --- Planner -------------------------------------------------------------------------------------------------------------
-// Why a repo stands still, or null: a human's pause, the breaker, or the Andon cord: any BLOCKED thread, except an L2 goal
-// nobody has started. That one was always going to wait for a human, so it holds up only itself and what needs it.
 export function stopReason(repo, threads, autoState) {
   const r = autoState.repos.get(repo), stuck = threads.find((t) => t.repo === repo && !t.retired && t.blocked_kind && !unstartedL2(autoState.threads.get(t.thread)));
   return r?.paused ? "paused" + (r.paused.reason ? ": " + oneLine(r.paused.reason) : "")
@@ -120,7 +89,6 @@ export function stopReason(repo, threads, autoState) {
     : stuck ? "blocked: " + stuck.thread + " waits for an answer" : null;
 }
 
-// The goals of repo (null: of every repo) that may move now, oldest first: open, not held, in a repo that is not stopped.
 function movable({ threads, autoState, repo }) {
   const byId = new Map(threads.map((t) => [t.thread, t])), stops = new Map(), stop = (r) => { if (!stops.has(r)) stops.set(r, stopReason(r, threads, autoState)); return stops.get(r); };
   return [...autoState.threads.values()].filter((g) => { const t = byId.get(g.thread); return t && (!repo || g.repo === repo) && !t.retired && !confirmed(t, g) && !g.held && !stop(g.repo); })
@@ -128,9 +96,6 @@ function movable({ threads, autoState, repo }) {
 }
 const provenOf = (goal) => goal.attempts.filter((a) => a.status === "proven").sort((a, b) => a.seq - b.seq)[0];
 
-// Pure: which proofs commute. provenItems: [{changedFiles, ...}], oldest first. {batch, serial} splits them, order kept: batch
-// is the largest set whose changes are pairwise disjoint (areClosuresDisjoint), the older items on a tie, so each proof in it
-// holds whatever else of it lands first; a serial item has to be checked again on top of what landed before it.
 export function orthogonalBatch(provenItems, closures = DEFAULT_CLOSURES) {
   const largest = ([first, ...rest]) => {
     if (!first) return [];
@@ -140,17 +105,12 @@ export function orthogonalBatch(provenItems, closures = DEFAULT_CLOSURES) {
   const batch = largest(provenItems);
   return { batch, serial: provenItems.filter((x) => !batch.includes(x)) };
 }
-// The same split over the goals of one repo that wait for their ship, as thread ids; null with none. A fact for the reader: the
-// planner still ships one goal at a time. Only Loomr's closures are known, so elsewhere no two goals are said to commute.
 function orthogonalGoals(goals, repo) {
   const items = goals.filter((g) => g.repo === repo && g.tier !== "L2" && provenOf(g)).map((g) => ({ thread: g.thread, changedFiles: provenOf(g).proof.changedFiles }));
   const { batch, serial } = orthogonalBatch(items, repo === "loomr" ? DEFAULT_CLOSURES : {}), ids = (list) => list.map((x) => x.thread);
   return items.length ? { batch: ids(batch), serial: ids(serial) } : null;
 }
 
-// Pure: the one next step, {action, thread?, ...}. thread and attempt are ids. liveTerminals: Set, Map or array of terminal
-// ids; null means the runtime did not answer, and then nothing is declared dead and nothing launches. A ship step carries
-// orthogonal_batch when other goals wait to ship too.
 export function planReconcile({ threads, autoState, liveTerminals, wipLimit = 2, repo = null, config }) {
   const byId = new Map(threads.map((t) => [t.thread, t])), live = liveTerminals === null ? null : liveTerminals instanceof Map ? liveTerminals : new Set(liveTerminals ?? []);
   const goals = movable({ threads, autoState, repo }), auto = goals.filter((g) => g.tier !== "L2");
@@ -158,7 +118,6 @@ export function planReconcile({ threads, autoState, liveTerminals, wipLimit = 2,
   for (const g of auto) {
     const dead = live && g.attempts.find((a) => a.status === "running" && a.terminal && !live.has(a.terminal));
     if (dead) return { action: "reap_dead_attempt", thread: g.thread, attempt: dead.id };
-    // Every attempt is over and nobody wrote the hold: a tick died between the two events.
     const round = g.attempts.filter((a) => !a.retired);
     if (round.length && !aliveOf(g).length) return { action: "hold_exhausted", thread: g.thread };
   }
@@ -169,8 +128,6 @@ export function planReconcile({ threads, autoState, liveTerminals, wipLimit = 2,
   for (const g of auto) {
     const won = provenOf(g);
     if (!won) continue;
-    // A goal that asked for approval ships only the exact commit a human approved. A proof for any other one, or a question
-    // nobody approved (turned down, or approved before any head was known), is code nobody approved: it is asked again instead.
     const t = byId.get(g.thread), approved = t?.approval?.head ?? null;
     if ((t?.approval_asked || t?.approval) && approved !== won.proof.head) return { action: "stale_approval", thread: g.thread, attempt: won.id, proof: won.proof, reason: approvalReason(won.proof.head, approved) };
     const split = orthogonalGoals(goals, g.repo);
@@ -183,12 +140,10 @@ export function planReconcile({ threads, autoState, liveTerminals, wipLimit = 2,
   const running = (r) => auto.filter((g) => g.repo === r && aliveOf(g).length).length;
   for (const g of goals) {
     const t = byId.get(g.thread);
-    // A need withdrawn with no successor is never met: the goal would wait for ever, so it is held, which tells the Lead.
     const orphan = Object.entries(t.needs_retired ?? {}).find(([id, successor]) => !successor && !confirmed(byId.get(id), autoState.threads.get(id)))?.[0];
     if (orphan && !g.attempts.some((a) => !a.retired)) return { action: "hold", thread: g.thread, reason: "needs retired thread " + orphan + " with no successor" };
     if (g.parked || t.blocked_kind || t.shell || g.attempts.some((a) => !a.retired) || running(g.repo) >= wipLimit || !(t.needs ?? []).every((id) => confirmed(byId.get(id), autoState.threads.get(id)))) continue;
     if (g.tier === "L2") return { action: "park_l2", thread: g.thread };
-    // One model already got stuck here: the same one alone would sit in the same local optimum, so several race instead.
     const stuck = g.tier === "L0" && (t.dead_ends?.length > 0 || has(g, "failed") || has(g, "rejected"));
     if (live) return { action: "launch", thread: g.thread, models: resolvePortfolio(config, stuck ? "L1" : g.tier), ...(stuck ? { phase: "L0->L1" } : {}) };
   }
@@ -196,14 +151,8 @@ export function planReconcile({ threads, autoState, liveTerminals, wipLimit = 2,
   return { action: "noop", ...(why ? { reason: why } : live ? {} : { reason: "the runtime did not list its terminals" }) };
 }
 
-// --- Default effects, each one injectable --------------------------------------------------------------------------------
-// How a worker and a check are confined: "off" when LOOMR_NO_SANDBOX=1 opts out, else the host's sandbox, or null when it
-// has none. null runs nothing: a worker or a check that cannot be confined fails closed.
 export const confinement = (env, sandbox = detectSandbox(env)) => (env.LOOMR_NO_SANDBOX === "1" ? "off" : sandbox);
 
-// One worker for one attempt, in its own private clone (cli/launch.js ensureClone) and on its own branch, under the OS sandbox:
-// it writes its clone, its tmp dir and its outbox, and the feed is read-only to it, so its replies go through the outbox and
-// the next tick posts them as this attempt. FEED_ATTEMPT makes a reply name the attempt.
 export async function launchAttempt({ file, repoDir, thread, threads, attempt, agent, model, effort = null, env, exec, sandbox = confinement(env) }) {
   if (!sandbox) throw new Error("no sandbox on this host: a worker runs confined or not at all (LOOMR_NO_SANDBOX=1 opts out)");
   const { AGENTS, slugOf, nameOf, firstPrompt, relatedThreads, ensureClone, dropClone } = await import("./launch.js");
@@ -220,13 +169,10 @@ export async function launchAttempt({ file, repoDir, thread, threads, attempt, a
   } catch (e) { if (clone.created) dropClone(clone.dir); throw e; }
 }
 export const closeAttempt = ({ attempt, env, exec }) => (attempt.terminal ? makeRuntime(attempt.runtime, { env, exec }).close(attempt.terminal) : { ok: true });
-// What the contract's commands are told. The check runs a worker's code, so FEED_FILE is taken out of its environment.
 const contractVars = ({ repo, file, thread, branch, head }) => ({ FEED_FILE: file ? resolve(file) : null, LOOMR_REPO: repo, LOOMR_THREAD: thread, LOOMR_BRANCH: branch, LOOMR_HEAD: head });
 export const shipCommand = ({ repoDir, contract, ...job }) => contractCommand(repoDir, contract.deliver, contractVars(job));
 export const shipBranch = ({ repoDir, contract, exec, ...job }) => runContract(repoDir, contract.deliver, contractVars(job), exec);
 
-// Set of the live terminals on every runtime these attempts use, or null when one of them does not answer: an outage must
-// not read as "every worker died".
 async function liveOf(autoState, env, exec) {
   if (env.FEED_LIVE !== undefined) return new Set(env.FEED_LIVE.split(",").map((t) => t.trim()).filter(Boolean));
   const names = new Set([...autoState.threads.values()].flatMap((g) => g.attempts.filter((a) => a.status === "running" && a.terminal).map((a) => a.runtime))), out = new Set();
@@ -240,9 +186,6 @@ async function liveOf(autoState, env, exec) {
   return out;
 }
 
-// Best effort, like every notice: the hold itself is in the feed. Only a hold (high-entropy: the goal stopped and needs a
-// person) interrupts a Lead, with the digest of what shipped meanwhile in front. A routine ship or verify writes its event and
-// tells nobody: the Lead reads it in its next digest (cli/notify-queue.js buildDeltaDigest), so a batch that finishes never wakes it.
 async function notifyLead({ file, env, exec, t, text }) {
   if (env.LOOM_NO_NOTIFY === "1") return null;
   try {
@@ -256,20 +199,13 @@ async function notifyLead({ file, env, exec, t, text }) {
   } catch { return null; }
 }
 
-// The main checkout behind dir: worktrees are cut from it, and ship refuses to run anywhere else.
 async function mainCheckout(dir, exec) {
   const r = await exec(["git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"]).catch(() => null), common = r?.code === 0 ? String(r.stdout).trim() : "";
   return common.endsWith("/.git") ? dirname(common) : dir;
 }
 
-// --- Tick ----------------------------------------------------------------------------------------------------------------
 class Moved extends Error {}
 
-// One step. {action: "busy"} when another tick holds the lock; with dryRun, the plan alone, and nothing is written. handoffFn:
-// takes a ship step over instead of running it here. With neither repo nor repoDir: a sweep, one step in every repo.
-// sandbox: what confines workers and checks (confinement), the host's own by default.
-// The outboxes are drained first. They are the workers' to fill, so nothing in them may stop a tick: a drain that fails is
-// reported as drain_error on the step, and the tick goes on.
 export async function runReconcileTick(opts = {}) {
   const drainError = opts.dryRun ? null : await drainOutboxes(opts.file ?? DEFAULT_FILE).then(() => null, (e) => String(e?.message ?? e));
   const step = await tickOnce(opts);
@@ -282,7 +218,6 @@ async function tickOnce({ file = DEFAULT_FILE, repo = null, repoDir = null, dryR
   if (!repo) throw new Exit(2, dir + " names no repo");
   const config = readAutoSettings(env);
   const load = async () => { const events = await readEvents(file); return { events, threads: foldThreads(events), autoState: foldAutoState(events) }; };
-  // The feed is read before the terminals: an attempt it knows had its terminal by then, so a missing one is really gone.
   const plan = async () => { const s = await load(); return { ...s, step: planReconcile({ ...s, liveTerminals: await liveOf(s.autoState, env, exec), wipLimit: config.wip, repo, config }) }; };
   if (dryRun) return { ...(await plan()).step, dryRun: true };
 
@@ -303,7 +238,6 @@ async function tickOnce({ file = DEFAULT_FILE, repo = null, repoDir = null, dryR
     const t = threads.find((x) => x.thread === step.thread), goal = autoState.threads.get(step.thread), attempt = goal.attempts.find((a) => a.id === step.attempt);
     const ctx = { file, env, exec, t, goal, attempt, load, dir, repo, threads, contract, decideFn, shipFn, launchFn, cancelFn, sandbox: confinement(env, sandbox) };
     const stamp = async (fields) => makeEvent({ author: AUTHOR, role: "system", terminal: env.FEED_TERMINAL || env.HC_TERMINAL_ID || null, thread: t.thread, repo: t.repo, ...(await externalize(file, fields)) });
-    // writeAll: every event build(events) returns, in one append, or none of them. write: one event.
     ctx.writeAll = async (build) => appendEvents(file, async (events) => Promise.all((await build(events)).map(stamp)));
     ctx.write = async (build) => (await ctx.writeAll(async (events) => [typeof build === "function" ? await build(events) : build]))[0];
     try { return { ...step, ...(await STEPS[step.action](ctx, step)) }; }
@@ -311,17 +245,12 @@ async function tickOnce({ file = DEFAULT_FILE, repo = null, repoDir = null, dryR
   } finally { closeSync(fd); }
 }
 
-// Confined workers' replies, posted before the log is folded. Each draft's file name is its idempotency key, so a drain that
-// crashed between append and unlink, or two ticks at once, post it once.
 export async function drainOutboxes(file) {
   const root = outboxRoot(file);
   if (!existsSync(root)) return null;
   return drainOutbox(root, { append: async (fields) => (await appendEvent(file, fields.idempotency_key, async () => makeEvent(await externalize(file, fields)))).event });
 }
 
-// {action: "sweep", steps: [{repo, ...step}], workspaces}. One repo's failure never costs another its step: they are thrown
-// together, last. The workspace phase goes first (tickWorkspaces; workspace: its test seams), so a Lead it starts is there for
-// the goals.
 async function sweep({ file, dryRun, env, exec, handoffFn = handoffShip, workspace = {}, ...effects }) {
   const failed = [];
   const workspaces = await tickWorkspaces({ ...workspace, file, dryRun, env, exec }).catch((e) => { failed.push("workspaces: " + (e?.message ?? e)); return null; });
@@ -339,10 +268,6 @@ async function sweep({ file, dryRun, env, exec, handoffFn = handoffShip, workspa
   return { action: "sweep", steps, ...(workspaces?.steps?.length ? { workspaces: workspaces.steps } : {}) };
 }
 
-// A folder inside a checkout of the repo, or null. First the checkouts its attempts were cloned from, newest first, then the
-// worktrees its threads ran in, then where a live terminal sits, then ~/<repo>. An attempt's own clone, or a folder in it,
-// is never one: its .git, its contract and its hooks are its worker's. Where it came from is read off the path the tick
-// recorded, <checkout>-<slug>, never off the clone.
 async function findCheckout({ repo, threads, autoState, env, exec, root = null }) {
   const [{ gitRepoName, hcTerminals }, { slugOf }] = await Promise.all([import("./terminals.js"), import("./launch.js")]);
   const real = (p) => { try { return realpathSync(p); } catch { return p; } };
@@ -354,32 +279,21 @@ async function findCheckout({ repo, threads, autoState, env, exec, root = null }
   return cut.find(here) ?? trees.find(here) ?? (await hcTerminals(exec)).map((t) => t.cwd).find(here) ?? [...(workspaceRootOr(env, root) ? [join(workspaceRootOr(env, root), repo)] : []), join(env.HOME || homedir(), repo)].find(here) ?? null;
 }
 
-// --- Workspaces --------------------------------------------------------------------------------------------------------------
-// The phase core/workspace.js folds, acted on: a slug a human confirmed is nucleated, a dormant Lead a bot's proposal waits on is
-// woken, or the human is asked first. Like the goals, nothing is kept here: each tick folds the log, looks at the disk and the
-// live Leads, and redoes only what is missing, so a crash between any two steps leaves a state the next tick finishes. One tick
-// at a time (workspace.lock beside the log). A refusal (a folder that is not ours to touch, a Lead that would not start) is a
-// workspace_hold on the proposal's card, until the human confirms again.
 const WS_AUTHOR = "loomr-workspace";
-// Whether a Lead runs in repo: a lead marker of that repo on a live terminal, or the terminal startLead names for it.
 export async function liveLead({ file, repo, env, exec }) {
   const live = await makeRuntime("hc", { env, exec }).liveStatus(), alive = (t) => live.has(t) || live.has("hc:" + t) || live.has(t.replace(/^hc:/, ""));
   return live.has(leadName(repo)) || terminalMarkers(file).some((m) => m.terminal && (m.repo ?? basename(m.cwd ?? "")) === repo && alive(m.terminal));
 }
 const leadName = (repo) => "lead-" + repo;
-// The default start: loomr lead in its own hc terminal, named for the repo, so a second tick sees it at once.
 export const startLead = ({ dir, repo, thread, env, exec }) => makeRuntime("hc", { env, exec }).launch({ cwd: dir, argv: [...selfArgv(), "lead"], label: thread, name: leadName(repo) });
 const workspaceRootOr = (env, root) => { if (root) return root; try { return readWorkspaceRoot(env); } catch { return null; } };
 const lstatOf = (p) => { try { return lstatSync(p); } catch (e) { if (e.code === "ENOENT") return null; throw e; } };
 
-// {action: "workspaces", steps: [{action, slug, thread, ...outcome}]}. onStep(name, step) runs after each nucleation step:
-// mkdir, git, lead, scope; a test throws from it to crash the tick there.
 export async function tickWorkspaces({ file = DEFAULT_FILE, env = process.env, exec = spawnExec, dryRun = false, now = () => Date.now(), startLeadFn = startLead, leadsLive = liveLead, onStep = () => {}, root = null } = {}) {
   const events = await readEvents(file), at = new Date(now()).toISOString();
   let roster = [];
   try { roster = readBots(env); } catch {}
   const known = knownRepos(events, roster.flatMap((b) => b.repos));
-  // Liveness only where it decides something: an approved slug, or one with a wake request.
   const first = foldWorkspaces(events, { knownRepos: known, liveOrchs: [], now: at }), live = [];
   for (const w of first.values()) if ((w.state === "S2" || w.state === "S5") && (w.state === "S2" || w.wakes.some((r) => !r.done && !r.expired)) && (await leadsLive({ file, repo: w.slug, env, exec }))) live.push(w.slug);
   const workspaces = foldWorkspaces(events, { knownRepos: known, liveOrchs: live, now: at }), trust = new Map();
@@ -401,9 +315,6 @@ export async function tickWorkspaces({ file = DEFAULT_FILE, env = process.env, e
   } finally { closeSync(fd); }
 }
 
-// The four steps, each done only when missing: the folder, its git, its Lead, the bot's scope; then workspace_ready, once (its
-// idempotency key is the proposal's). The folder is made only right under root, never through a link, and never in one that
-// holds anything but a git repo: such a folder is held, untouched.
 async function nucleate(step, { file, env, exec, root, startLeadFn, leadsLive, onStep, hold, write }) {
   const { slug } = step, dir = join(root, slug);
   if (!isValidWorkspaceSlug(slug)) return hold(step, "create", "refused: " + JSON.stringify(slug) + " is not a workspace slug");
@@ -437,7 +348,6 @@ async function nucleate(step, { file, env, exec, root, startLeadFn, leadsLive, o
   return { dir, ready: true };
 }
 
-// A dormant Lead woken for a proposal: started in the workspace's folder, or the repo's checkout, unless one runs by now.
 async function wake(step, { file, env, exec, root, startLeadFn, leadsLive, hold, write, events }) {
   let dir = step.dir;
   if (!dir) {
@@ -453,13 +363,8 @@ async function wake(step, { file, env, exec, root, startLeadFn, leadsLive, hold,
   return { dir, woken: true };
 }
 
-// What starts this same loomr: the compiled binary alone, or bun with cli/main.js. import.meta cannot tell them apart, since
-// the binary keeps the source paths it was built from.
 export const selfArgv = () => [process.execPath, ...(Bun.main.startsWith("/$bunfs/") ? [] : [join(import.meta.dir, "main.js")])];
 
-// Shipping Loomr itself restarts serve, and launchd then ends serve's whole process group: a ship inside serve would be cut
-// off before it is recorded, and started again by the next serve, for ever. So it runs as its own loomr auto tick in its own
-// session, which takes the lock, outlives the restart and writes the outcome. Until then every other tick answers busy.
 function handoffShip({ file, repo, repoDir, env }) {
   Bun.spawn([...selfArgv(), "auto", "tick", "--repo", repo, "--repo-dir", repoDir], { cwd: repoDir, env: { ...env, FEED_FILE: resolve(file) }, detached: true, stdio: ["ignore", "inherit", "inherit"] }).unref();
 }
@@ -467,7 +372,6 @@ function handoffShip({ file, repo, repoDir, env }) {
 const STEPS = {
   async reap_dead_attempt(c) {
     await c.write((events) => {
-      // Its evidence may have landed after the plan read the feed. The terminal is gone, so this read is final.
       if (foldAutoState(events).threads.get(c.t.thread).attempts.find((a) => a.id === c.attempt.id)?.status !== "running") throw new Moved(c.attempt.id + " moved on");
       return { kind: "attempt_fail", attempt: c.attempt.id, body: "terminal " + c.attempt.terminal + " ended without passing evidence" };
     });
@@ -478,13 +382,8 @@ const STEPS = {
   async ship(c, { proof }) {
     const synced = await syncBranch(c, proof.branch);
     if (synced) return failAttempt(c, synced);
-    // The proof is for one commit. A branch that moved since goes back to the kernel instead of into main.
     const tip = await c.exec(["git", "-C", c.dir, "rev-parse", "--verify", "--quiet", "refs/heads/" + proof.branch]).catch(() => null);
     if (tip?.code === 0 && tip.stdout.trim() && tip.stdout.trim() !== proof.head) return { action: "verify_proof", proof: undefined, ...(await STEPS.verify_proof(c)) };
-    // A proof is a line in the log, and anyone who can write the log can write one; main may also have moved since it was
-    // earned. So every ship judges the branch again, on top of main as it is now, and ships only the verdict the proof states.
-    // The one exception: main holds the head already (a crash after the merge), so nothing new reaches main and the deliver,
-    // a no-op by contract, runs again.
     if ((await isAncestor(c, proof.head, MAIN)) !== true) {
       const v = await judge(c, { branch: proof.branch, skipBrake: true });
       if (!v.ok) return v.gate === "rebase" ? reject(c, v) : failAttempt(c, v);
@@ -492,16 +391,14 @@ const STEPS = {
         : !sameFiles(v.proof.changedFiles, proof.changedFiles) ? "changed files " + v.proof.changedFiles.join(", ") + ", not " + [proof.changedFiles].flat().join(", ") : null;
       if (drift) return failAttempt(c, { gate: "proof", reason: "the proof does not match the kernel's verdict: " + drift });
     }
-    await restoreHead(c, proof); // the deliver command may verify the thread itself
+    await restoreHead(c, proof);
     const r = await Promise.resolve().then(() => c.shipFn({ ...jobOf(c, proof), repoDir: c.dir, contract: c.contract, proof, env: c.env, exec: c.exec })).catch((e) => ({ ok: false, note: String(e?.message ?? e) }));
     if (!r?.ok) return red(c, "ship of " + proof.branch + " is RED: " + (r?.note || "no reason given"));
     if (!c.contract.probe) return confirm(c, proof, c.contract.deliver);
-    // Until this is written the attempt stays proven, so after a crash the next tick delivers again, and that is a no-op.
     await c.write({ kind: "auto_delivered", attempt: c.attempt.id, evidence: { cmd: c.contract.deliver, exit: 0, head: proof.head, summary: null }, body: "delivered " + proof.branch + " at " + proof.head.slice(0, 7) + ", not probed yet" });
     return { ok: true, delivered: true };
   },
   async probe(c, { proof }) {
-    // A contract that lost its probe since the delivery has nothing left to ask.
     const { probe, deliver } = c.contract, r = probe ? await runContract(c.dir, probe, contractVars(jobOf(c, proof)), c.exec) : { ok: true };
     return r.ok ? confirm(c, proof, probe ?? deliver) : red(c, "probe of " + proof.branch + " is RED: " + r.note);
   },
@@ -533,8 +430,6 @@ const STEPS = {
     }
     return { launched, failed, ...(launched.length ? {} : await settle(c)) };
   },
-  // The proven head is not the approved one: the question goes back to the human, pinned to the new head, and the goal is held, so
-  // only a human who saw it resumes it. An answer that came in since the plan, or a question already open, leaves it alone.
   async stale_approval(c, { proof, reason }) {
     await c.write((events) => {
       const t = foldThreads(events).find((x) => x.thread === c.t.thread);
@@ -546,7 +441,6 @@ const STEPS = {
   },
   async park_l2(c) {
     await c.write((events) => {
-      // Dispatched since the plan: a question now would read as its worker's, and stop the repo.
       if (!unstartedL2(foldAutoState(events).threads.get(c.t.thread))) throw new Moved(c.t.thread + " was dispatched");
       return { kind: "blocked", role: LEAD_ROLE, blocked_kind: "awaiting_approval", options: ["Approve", "Not now"].map((label) => ({ label, recommended: false })), body: "L2 goal, ready to start: " + c.t.title + "\nL2 never launches by itself. Approve it and the Lead dispatches it: loomr dispatch " + c.t.thread + " --launch" };
     });
@@ -556,9 +450,6 @@ const STEPS = {
 
 const jobOf = (c, proof) => ({ repo: c.repo, file: c.file, thread: c.t.thread, branch: proof.branch, head: proof.head });
 
-// The verdict on one branch, as it stands now: it must contain main's tip, pass the kernel, then pass the contract's check.
-// {ok: true, proof} or {ok: false, gate, reason, branch, head, output?}. skipBrake: the decision model already spoke when the
-// proof was earned, and a judge that only confirms it must not turn on a model's mood.
 async function judge(c, { branch, skipBrake = false }) {
   const [head, main] = await Promise.all([revParse(c.dir, "refs/heads/" + branch, c.exec), revParse(c.dir, MAIN, c.exec)]), at = { branch, head };
   if (!head || !main) return { ok: false, gate: "git", reason: (head ? MAIN : "refs/heads/" + branch) + " names no commit", ...at };
@@ -577,14 +468,12 @@ async function judge(c, { branch, skipBrake = false }) {
   return v.ok ? v : { ...at, ...v };
 }
 const revParse = async (dir, ref, exec) => { const r = await exec(["git", "-C", dir, "rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}"]).catch(() => null); return r?.code === 0 ? String(r.stdout).trim() || null : null; };
-// true, false, or null when git cannot tell (a ref it does not know).
 async function isAncestor(c, older, newer) {
   const r = await c.exec(["git", "-C", c.dir, "merge-base", "--is-ancestor", "--end-of-options", older, newer]).catch(() => null);
   return r?.code === 0 ? true : r?.code === 1 ? false : null;
 }
 const sameFiles = (a, b) => Array.isArray(a) && Array.isArray(b) && a.length === b.length && [...a].sort().every((f, i) => f === [...b].sort()[i]);
 
-// The last TAIL_LINES lines of a command's output, and of those at most the last TAIL_BYTES bytes, cut at a character.
 export function outputTail(text) {
   const lines = String(text ?? "").replace(/\n+$/, "").split("\n").slice(-TAIL_LINES).join("\n"), bytes = new TextEncoder().encode(lines);
   if (bytes.length <= TAIL_BYTES) return lines;
@@ -593,10 +482,6 @@ export function outputTail(text) {
   return new TextDecoder().decode(bytes.subarray(from));
 }
 
-// The contract's check, in the branch's own checkout. It must hold exactly the commit the proof is for: an uncommitted file
-// there could be what makes the check pass. A failure keeps the tail of what the check printed, for the worker. Everything run
-// there is confined like the worker: the check runs the worker's code, and the checkout's .git is the worker's, so a hook,
-// filter or fsmonitor in it would otherwise run as the reconciler.
 async function checkCandidate(c, v) {
   const { branch, head } = v.proof, dir = c.attempt.worktree, no = (reason, more = {}) => ({ ok: false, gate: "check", reason, ...more });
   if (!dir || !existsSync(dir)) return no("no worktree of " + branch + " to run it in");
@@ -615,9 +500,6 @@ async function checkCandidate(c, v) {
   } finally { if (tmp) rmSync(tmp, { recursive: true, force: true }); }
 }
 
-// The runner of cli/kernel.js's gate 3b, main's tests on a branch's code: a shared clone of the branch's commit with main's
-// version of each file in restore put back, where the test files in files run confined like the check (they run the worker's
-// code), and are then removed with the clone. main's node_modules is linked in, since a clone has none. null with no sandbox.
 export function baseTestRunner({ repoDir, exec = spawnExec, sandbox, env = process.env }) {
   if (!sandbox) return null;
   return async ({ base, head, restore, files }) => {
@@ -636,10 +518,6 @@ export function baseTestRunner({ repoDir, exec = spawnExec, sandbox, env = proce
   };
 }
 
-// A private clone keeps its branch in its own .git. Before any verdict on it, main takes a copy of that one ref, so the kernel,
-// the check and ship read its exact tip. A fetch only reads the clone's objects, and runs no hook of either repo. The branch
-// is wt/<slug> as ensureClone names it: the ledger's word never makes this overwrite main or any other ref. null when it
-// synced, or when the attempt has no clone (any more): main's copy is then the branch.
 const CLONE_BRANCH = /^wt\/[a-z0-9]+(-[a-z0-9]+)*$/;
 async function syncBranch(c, branch) {
   const dir = c.attempt.worktree;
@@ -649,8 +527,6 @@ async function syncBranch(c, branch) {
   return r.code === 0 ? null : { ok: false, gate: "git", reason: "fetching " + branch + " from " + dir + " failed: " + (oneLine(String(r.stderr || r.stdout || "")) || "exited " + r.code), branch };
 }
 
-// A gate refused the attempt. A gate its worker can satisfy goes back to that worker once, while its terminal lives: it has
-// the whole context, so it fixes the branch faster than a new attempt would. Otherwise the attempt ends.
 async function reject(c, v) {
   const to = BOUNCE_GATES.has(v.gate) && c.attempt.bounces < 1 ? await bounce(c, v) : null;
   return to ? { ok: false, gate: v.gate, reason: v.reason, bounced: to } : failAttempt(c, v);
@@ -659,7 +535,6 @@ async function failAttempt(c, { gate, reason }) {
   await c.write({ kind: "attempt_fail", attempt: c.attempt.id, gate, body: gate + " gate: " + reason });
   return { ok: false, gate, reason, ...(await settle(c)) };
 }
-// The terminal it went to, or null: no terminal, a dead one, or a send it did not take. Only a delivered message is recorded.
 async function bounce(c, v) {
   const { id, terminal, runtime } = c.attempt;
   if (!terminal || !RUNTIMES[runtime]) return null;
@@ -674,8 +549,6 @@ async function bounce(c, v) {
   return terminal;
 }
 
-// The end of a goal: the verify its dependents wait for, unless the deliver command wrote it, and auto_ship_ok, in one append.
-// A crash before it leaves the attempt proven or delivered, so the next tick ships (a no-op once main holds the head) or probes again.
 async function confirm(c, proof, cmd) {
   const cancelled = await cancelSiblings(c);
   await restoreHead(c, proof);
@@ -691,11 +564,9 @@ async function red(c, reason) {
   return { ok: false, ...(await hold(c, reason)), circuit: open ? "open" : "closed" };
 }
 const threadOf = async (c) => (await c.load()).threads.find((x) => x.thread === c.t.thread);
-// A losing attempt's later evidence may have moved the thread's head; the proof puts the winner's back before a verify.
 async function restoreHead(c, proof) { if (!sameHead((await threadOf(c)).evidence_head, proof.head)) await writeProof(c, proof); }
 const writeProof = (c, proof) => c.write({ kind: "proof", attempt: c.attempt.id, proof, evidence: { cmd: "loomr kernel", exit: 0, head: proof.head, summary: proof.tier + " tier, " + proof.changedFiles.length + " files inside OWNS, tests intact, check passed" }, body: "kernel proof for " + proof.branch + " at " + proof.head.slice(0, 7) });
 
-// Cancel-on-Win: every other attempt still going loses its terminal. Its worktree stays until someone retires it.
 async function cancelSiblings(c) {
   const out = [];
   for (const a of aliveOf((await c.load()).autoState.threads.get(c.t.thread)).filter((x) => x.id !== c.attempt.id)) {
@@ -710,13 +581,11 @@ async function hold(c, reason) {
   await c.write({ kind: "auto_hold", body: reason });
   return { held: reason, notified: await notifyLead({ file: c.file, env: c.env, exec: c.exec, t: c.t, text: "held: " + clip(oneLine(reason), 200) }) };
 }
-// After an attempt ended: the goal lives on while another attempt does, and is held once none is left.
 async function settle(c) {
   const goal = (await c.load()).autoState.threads.get(c.t.thread), left = aliveOf(goal).map((a) => a.id);
   if (left.length || goal.held) return { alive: left };
   return { alive: [], ...(await hold(c, "every attempt failed: " + goal.attempts.filter((a) => !a.retired).map((a) => a.id + " " + oneLine(a.reason)).join("; "))) };
 }
-// Best effort: closes the winner's terminal and removes its merged worktree and branch. Git refuses whatever is unmerged.
 async function retireWinner(c) {
   try {
     const { retireOne } = await import("./retire.js"), a = c.attempt;
@@ -726,11 +595,7 @@ async function retireWinner(c) {
   } catch { return null; }
 }
 
-// --- Status --------------------------------------------------------------------------------------------------------------
 const openGoals = (threads, autoState) => { const byId = new Map(threads.map((t) => [t.thread, t])); return [...autoState.threads.values()].filter((g) => { const t = byId.get(g.thread); return !t.retired && !confirmed(t, g); }); };
-// [{repo, stopped, paused, consecFailures, contract, wip, limit, next, orthogonal_batch, goals}] for one repo, or every repo with
-// a goal. Each goal has its energy; a verified one is listed at 0. contract: {ok, ...} as main has it, or null with no open goal
-// or no checkout. orthogonal_batch: {batch, serial} over the goals that wait to ship, or null.
 export async function autoStatus({ file = DEFAULT_FILE, repo = null, env = process.env, exec = spawnExec } = {}) {
   const config = readAutoSettings(env), events = await readEvents(file), threads = foldThreads(events), autoState = foldAutoState(events), liveTerminals = await liveOf(autoState, env, exec);
   const byId = new Map(threads.map((t) => [t.thread, t])), open = new Set(openGoals(threads, autoState)), goals = [...autoState.threads.values()].filter((g) => !byId.get(g.thread).retired);

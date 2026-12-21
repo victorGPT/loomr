@@ -1,7 +1,3 @@
-// The sandbox the bot contract tests run on: a feed with the shapes real history has, written with the ledger's own makeEvent
-// so every line passes checkEvent. Cards: A, B, D awaiting approval in app (D is asked again at a new head with reask), C in
-// docs-site; E tripped the rework breaker; F asks a question; G was superseded by G2; I asks in infra, outside the bot's
-// scope; J asks about a head that has since passed verify (obsolete); K asked, then was withdrawn.
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -41,7 +37,6 @@ function events({ reask }) {
   return all;
 }
 export const dump = (list) => list.map((e) => JSON.stringify(e)).join("\n") + "\n";
-// A fresh sandbox: the feed, and a config whose roster is bot "grok" (scope app, docs-site) and bot "rival" (scope app).
 export function sandbox({ reask = true } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "bot-")), file = join(dir, "feed-v2.jsonl"), config = join(dir, "config.json");
   writeFileSync(file, dump(events({ reask })));

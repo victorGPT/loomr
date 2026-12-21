@@ -1,8 +1,3 @@
-// The P0 counterexamples of the control-plane audit, replayed against the real code and closed. A: approval (R-d, R-a, R-b,
-// F-b): only a human's answer closes an approval question, a refusal approves nothing, and a goal that asked ships only the head
-// a human approved. B: the Goodhart gate (K-b): main's own tests run on the branch's code, so no rewrite of them disarms them.
-// C: the outbox (C-a.5, C-a.5e): nothing a worker puts in its outbox stops a tick. G: a verify (F-d, F-h) vouches for one
-// commit and only for evidence written before it. Every repo is a temp one, the hc is fake, and nothing touches the real feed.
 import { test, expect } from "bun:test";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,7 +9,6 @@ import { detectSandbox, drainOutbox, outboxRoot, prepareOutbox, writeOutboxDraft
 import { checkGoodhart, verifyCandidate } from "../cli/kernel.js";
 import { baseTestRunner, foldAutoState, runReconcileTick } from "../cli/reconciler.js";
 
-// --- rig: the repo "app" with main checked out, a fake hc, and a check and deliver of its own --------------------------------------
 const HARNESS = '#!/usr/bin/env bash\necho "$*" >> "$(dirname "$0")/../../ship.log"\ngit -C "$(dirname "$0")/.." -c user.name=t -c user.email=t@t merge -q --no-edit "$3"\n';
 const CONTRACT = { version: 1, critical: ["scripts/harness.sh"], check: "test -d src", deliver: './scripts/harness.sh ship --merge "$LOOMR_BRANCH"', probe: null };
 function rig() {
@@ -39,7 +33,6 @@ function rig() {
   const tick = () => runReconcileTick({ file, repoDir: dir, env, exec });
   const thread = async (t) => foldThreads(await readEvents(file)).find((x) => x.thread === t);
   const attempt = async (t, n = 1) => foldAutoState(await readEvents(file)).threads.get(t).attempts[n - 1];
-  // A confined worker: its replies go as drafts to its outbox, and the next tick posts them.
   const worker = async (t, args, n = 1) => {
     const a = await attempt(t, n);
     return cli(["reply", t, ...args], { LOOMR_OUTBOX: join(outboxRoot(file), t.toLowerCase() + "-" + a.id), FEED_THREAD: t, FEED_ATTEMPT: a.id, FEED_AUTHOR: a.worker, FEED_TERMINAL: a.terminal });
@@ -52,7 +45,6 @@ function rig() {
 const goal = async (r, id) => { await r.cli(["post", "--repo", "app", "--title", "Goal " + id, "--thread", id, "--owns", "src/,tests/", "--auto"]); expect(await r.tick()).toMatchObject({ action: "launch", thread: id }); };
 const STOPPED = (t) => ({ action: "noop", reason: "blocked: " + t + " waits for an answer" });
 
-// --- A: approval -----------------------------------------------------------------------------------------------------------------
 test("R-d: a worker's own reply under its approval question leaves it open, and nothing ships until a human approves", async () => {
   const r = rig();
   await goal(r, "G");
@@ -62,7 +54,6 @@ test("R-d: a worker's own reply under its approval question leaves it open, and 
   expect(await r.tick()).toEqual(STOPPED("G"));
   await r.worker("G", ["--kind", "reply", "one more detail: it also renames the invoices table"]);
   expect(await r.tick()).toEqual(STOPPED("G"));
-  // the lead cannot answer it either, by a reply, a decision or a dispatch
   await r.cli(["reply", "G", "--kind", "reply", "--role", "lead", "looks fine"]);
   await r.cli(["reply", "G", "--kind", "decision", "--role", "lead", "go"]);
   expect(await r.thread("G")).toMatchObject({ status: "BLOCKED:awaiting_approval", blocked_head: h1, approval: null });
@@ -82,20 +73,16 @@ test("R-a and R-b: a human's Not now approves nothing, a worker cannot answer th
   await r.worker("G", ["--kind", "blocked", "--blocked-kind", "awaiting_approval", "approve?"]);
   await r.tick();
   await r.human("G", "Approve");
-  // the worker commits again: the proof moves to h2, which nobody approved, so it is asked again and held
   const h2 = await r.work("G", "src/g2.js");
   expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: true, proof: { head: h2 } });
   expect(await r.tick()).toMatchObject({ action: "stale_approval", reason: "approval stale: branch head " + h2.slice(0, 7) + " differs from approved snapshot " + h1.slice(0, 7) });
-  // R-b: the worker answers the system's question for the human
   await r.worker("G", ["--kind", "reply", "LGTM, approved"]);
   await r.tick();
   expect(await r.thread("G")).toMatchObject({ status: "BLOCKED:awaiting_approval", blocked_head: h2, approval: null });
   expect(await r.tick()).toEqual(STOPPED("G"));
-  // R-a: the human picks the system's own "Not now"
   await r.human("G", "Not now");
   expect(await r.thread("G")).toMatchObject({ blocked_kind: null, approval: null, approval_asked: true });
   expect((await readEvents(r.file)).at(-1).approval_of).toBeUndefined();
-  // still held; a resume without an approval earns the proof again, and the planner asks again and waits
   expect((await r.tick()).action).toBe("noop");
   await r.cli(["auto", "resume", "G"]);
   expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: true, proof: { head: h2 } });
@@ -139,7 +126,6 @@ test("a hand-written approval_of that names another question, or another head, a
   expect(await r.tick()).toMatchObject({ action: "stale_approval", reason: expect.stringMatching(/^approval needed/) });
 });
 
-// --- B: the Goodhart gate --------------------------------------------------------------------------------------------------------
 const SUITE = [
   'import { describe, test, expect } from "bun:test";', 'import { add } from "../src/add.js";', "",
   'describe("add", () => {', '  test("adds", () => {', "    expect(add(1, 2)).toBe(3);", "  });", '  test("zero", () => {', "    expect(add(0, 5)).toBe(5);", "  });", "});", "",
@@ -153,7 +139,6 @@ function kernelRepo(edits, base = {}) {
   put({ "src/add.js": "export const add = (a, b) => a + b;\n", "tests/add.test.js": SUITE, "tests/helpers.js": "export const twice = (f) => [f(), f()];\n", ".loomr/contract.json": JSON.stringify(CONTRACT), ...base });
   git("checkout", "-q", "-b", "wt/t"); put(edits); git("checkout", "-q", "main");
   const diff = git("diff", "main", "wt/t", "--", "tests/");
-  // The runner the reconciler uses, under the host's sandbox when it has one.
   const verify = (more = {}) => verifyCandidate({ repoDir: dir, branch: "wt/t", thread: { title: "T", owns: ["*"] }, env: {}, manifold: false, runTests: baseTestRunner({ repoDir: dir, sandbox: detectSandbox(process.env) ?? "off" }), ...more });
   return { dir, diff, verify };
 }
@@ -169,7 +154,7 @@ const DISARMS = {
 for (const [name, suite] of Object.entries(DISARMS)) test("K-b: main's tests run on the branch's code, so " + name + " gets no proof", async () => {
   const edits = suite === null ? { "src/add.js": BROKEN, "tests/helpers.js": "export const twice = () => [];\n", "tests/add.test.js": SUITE.replace('import { add } from "../src/add.js";', 'import { add } from "../src/add.js";\nimport "./helpers.js";') } : { "src/add.js": BROKEN, "tests/add.test.js": suite };
   const c = kernelRepo(edits);
-  if (suite !== null) expect(checkGoodhart(c.diff)).toMatchObject({ ok: true }); // the counts alone let it through
+  if (suite !== null) expect(checkGoodhart(c.diff)).toMatchObject({ ok: true });
   const v = await c.verify();
   expect(v).toMatchObject({ ok: false, gate: "goodhart" });
   expect(v.reason).toMatch(/^main's tests fail on wt\/t: tests\/add\.test\.js\./);
@@ -190,7 +175,6 @@ test("K-b fails closed: with no runner, or a test the runner cannot run, a chang
   expect(await py.verify()).toMatchObject({ ok: false, gate: "tests", reason: expect.stringContaining("only JS/TS tests run here") });
 });
 
-// --- C: the outbox ---------------------------------------------------------------------------------------------------------------
 const META = { thread: "T1", attempt: "a1", author: "claude-T1", repo: "proj", role: "worker" };
 test("C-a.5: a directory, or a dir nobody may read, in a worker's outbox is refused and removed, and the drafts beside it still post", async () => {
   const root = join(realpathSync(mkdtempSync(join(tmpdir(), "p0-outbox-"))), "outbox"), box = prepareOutbox(root, "a1", META), posted = [];
@@ -214,7 +198,6 @@ test("C-a.5e: a worker's mkdir in its outbox stops no tick, in its repo or anoth
   expect(step.drain_error).toBeUndefined();
   expect(existsSync(join(box, "zzz.json"))).toBe(false);
   expect((await readEvents(r.file)).some((e) => e.body === "beside the dir")).toBe(true);
-  // the root itself unreadable: the drain fails, the tick still plans and steps
   const root = outboxRoot(r.file);
   chmodSync(root, 0o000);
   try {
@@ -224,7 +207,6 @@ test("C-a.5e: a worker's mkdir in its outbox stops no tick, in its repo or anoth
   } finally { chmodSync(root, 0o700); }
 });
 
-// --- G: what a verify vouches for --------------------------------------------------------------------------------------------------
 const A1 = "abcdefa111" + "1".repeat(30), A2 = "abcdefa222" + "2".repeat(30);
 async function feedLog() {
   const file = join(mkdtempSync(join(tmpdir(), "p0-feed-")), "feed-v2.jsonl"), env = { FEED_FILE: file, FEED_AUTHOR: "lead", LOOM_NO_NOTIFY: "1", FEED_LIVE: "" };
@@ -239,11 +221,9 @@ test("F-d: an abbreviation of two commits verifies neither, and verify refuses t
   const f = await feedLog();
   await f.evidence("T1", A1); await f.evidence("T2", A2);
   expect(await f.cli("verify", "--repo", "proj", "--head", "abcdefa", "--cmd", "check", "--exit", "0")).toMatchObject({ code: 2, err: expect.stringContaining("ambiguous") });
-  // one already in the log, written before the refusal existed
   appendFileSync(f.file, JSON.stringify(makeEvent({ kind: "verify", role: "system", author: "ci", repo: "proj", thread: null, evidence: { cmd: "check", exit: 0, head: "abcdefa", summary: null } })) + "\n");
   let t = await f.threads();
   expect([t.T1.verified, t.T2.verified]).toEqual([false, false]);
-  // an abbreviation of one commit is written as that commit
   expect((await f.cli("verify", "--repo", "proj", "--head", "abcdefa111", "--cmd", "check", "--exit", "0")).code).toBe(0);
   expect((await readEvents(f.file)).at(-1).evidence.head).toBe(A1);
   t = await f.threads();
@@ -255,12 +235,10 @@ test("F-h: a verify vouches only for the evidence written before it, on its own 
   await f.evidence("T1", A1);
   await f.cli("verify", "--thread", "T1", "--cmd", "check", "--exit", "0");
   expect((await f.threads()).T1).toMatchObject({ verified: true, status: "VERIFIED:abcdefa" });
-  // another thread claims the verified commit after the fact, in full or abbreviated
   await f.evidence("T2", A1.slice(0, 7));
   expect((await f.threads()).T2).toMatchObject({ verified: false, status: "STALE" });
   await f.evidence("T2", A1);
   expect((await f.threads()).T2.verified).toBe(false);
-  // new evidence on T1 is a new claim: it waits for a verify of its own
   await f.evidence("T1", A1);
   expect((await f.threads()).T1.verified).toBe(false);
   await f.cli("verify", "--thread", "T1", "--cmd", "check", "--exit", "0");

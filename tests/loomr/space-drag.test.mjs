@@ -1,4 +1,3 @@
-// Drag a workspace row in the sidebar up or down to change the order (space.move), like a tab in the top bar.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, log, reset } from "./stub/herdr.mjs";
@@ -14,7 +13,6 @@ beforeEach(() => {
     space("sp3", { index: 3, name: "docs", active: false }), space("sp4", { index: 4, name: "web", active: false })];
 });
 
-// Rows 34 px high, 1 px apart, from y 200.
 const Y = { sp1: 200, sp2: 235, sp3: 270, sp4: 305 };
 const at = (id, dy) => ({ button: "left", click_count: 1, modifiers: {}, position: { x: 60, y: Y[id] + dy },
   local_position: { x: 50, y: dy }, bounds: { x: 8, y: Y[id], width: 244, height: 34 } });

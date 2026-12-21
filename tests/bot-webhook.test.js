@@ -1,14 +1,3 @@
-// The outbound bot webhook (core/bot-spike.js, cli/bot.js webhookTick, serve's tick), held to the seven invariants of the
-// stage-one report, section 3.4. I1 no miss: every key that lives W + tick reaches a 2xx before it closes. I2 no echo: what a
-// bot wrote itself, a reply or a proposal of its own, never wakes it. I3 bounded latency: the first POST of a new key is due
-// no later than W + tick after it appeared. I4 crash-safe at least once: a crash before the POST, or after the 2xx and before
-// the commit, sends the same spike_id again, and delivered never runs ahead of a 2xx. I5 isolation: another repo, another
-// bot, a revoke. I6 no leak: no path, terminal or liveness in a payload, and the secret and the URL's path nowhere but their
-// 0600 file. I7 nothing blocks: a hanging peer, a redirect, a rate limit, a refusal.
-// The DST drives the real webhookBotTick (cli/bot.js) over an in-memory log written with the ledger's own makeEvent, a
-// virtual clock, a mulberry32 PRNG and a fake peer, with crashes injected around the POST. Every failure names its seed:
-//   LOOMR_WEBHOOK_DST_SEED=<seed> LOOMR_WEBHOOK_DST_ROUNDS=1 bun test tests/bot-webhook.test.js -t DST
-// Longer runs: LOOMR_WEBHOOK_DST_ROUNDS (default 2000), LOOMR_WEBHOOK_DST_STEPS (24), LOOMR_WEBHOOK_DST_SEED (1).
 import { test, expect } from "bun:test";
 import { chmodSync, existsSync, readFileSync, readdirSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createHash, createHmac } from "node:crypto";
@@ -25,39 +14,29 @@ import { sandbox, GROK, CARD, TOKEN } from "./bot-fixture.js";
 
 const sha = (s) => createHash("sha256").update(s).digest("hex");
 const hmac = (k, d) => createHmac("sha256", k).update(d).digest("hex");
-// G7's patterns (cli/bot.js scrub): none may match what leaves.
 const LEAKS = [/\bLIVE:\S+/, /(?:~|\/(?:Users|home|private|tmp|var|opt|Volumes|root|mnt|srv|workspace))\/[^\s"'\x60()<>[\]{},;]*/, /@?\b(?:hc:)?t\d[0-9a-z]{2,4}\b|\bblock:[\w-]+/];
 const leaks = (text) => LEAKS.filter((re) => re.test(text)).map(String);
 const SECRET = "whsec_" + "k7".repeat(16), HOOK_PATH = "/hooks/p4th-" + "q".repeat(24);
 
-// --- the pure core -----------------------------------------------------------------------------------------------------
 test("planSpike: armed by foreign news only, fires the diff at due, disarms when it healed, forgets what left, keeps the bot's own", () => {
   const s0 = K.initSpike(["a"]), W = 10_000;
-  // A key the bot raised itself is delivered as is (its proposal is no news to it), with or without foreign news beside it.
   expect(K.planSpike(s0, { keys: ["a", "ws1"], foreign: false, own: ["ws1"], now: 0, windowMs: W })).toEqual({ state: { ...s0, delivered: ["a", "ws1"], seen: ["a", "ws1"] }, fire: null });
-  // A new key no one wrote (the clock moved it) waits, unarmed, for the next news: never dropped as delivered.
   const quiet = K.planSpike(s0, { keys: ["a", "x"], foreign: false, now: 0, windowMs: W });
   expect([quiet.state.delivered, quiet.state.due]).toEqual([["a"], null]);
   expect(K.planSpike(quiet.state, { keys: ["a", "x"], foreign: 5, now: 5, windowMs: 0 }).fire).toEqual(["x"]);
-  // Foreign news with a new key arms the window from the news' own time; due, it fires the new keys only, sorted.
   const armed = K.planSpike(s0, { keys: ["c", "a", "b"], foreign: 500, now: 1000, windowMs: W });
   expect([armed.state.due, armed.fire]).toEqual([10_500, null]);
   expect(K.planSpike(armed.state, { keys: ["c", "a", "b"], foreign: false, now: 10_499, windowMs: W }).fire).toBeNull();
   const due = K.planSpike(armed.state, { keys: ["c", "a", "b"], foreign: false, now: 10_500, windowMs: W });
   expect(due.fire).toEqual(["b", "c"]);
-  // Foreign news with nothing new arms nothing.
   expect(K.planSpike(s0, { keys: ["a"], foreign: true, now: 5, windowMs: W }).state.due).toBeNull();
-  // Healed inside the window: disarmed with no POST.
   const healed = K.planSpike(armed.state, { keys: ["a"], foreign: true, now: 11_000, windowMs: W });
   expect([healed.fire, healed.state.due]).toEqual([null, null]);
-  // A key that left is forgotten, so the same key back (a breaker that trips again) is news again.
   const gone = K.planSpike(K.initSpike(["a", "t3"]), { keys: ["a"], foreign: true, now: 0, windowMs: 0 });
   expect(gone.state.delivered).toEqual(["a"]);
   expect(K.planSpike(gone.state, { keys: ["a", "t3"], foreign: true, now: 1, windowMs: 0 }).fire).toEqual(["t3"]);
-  // Own and foreign in one look: the bot's own is delivered, the rest fire.
   const mixed = K.planSpike(s0, { keys: ["a", "ask", "ws9"], foreign: 0, own: ["ws9"], now: 0, windowMs: 0 });
   expect([mixed.fire, mixed.state.delivered]).toEqual([["ask"], ["a", "ws9"]]);
-  // A key seen before but never delivered (a refused POST) stays undelivered: the next foreign news re-arms it.
   const parked = K.failSpike(due.state, { now: 10_500, retryable: false });
   expect([parked.due, parked.next_retry_at]).toEqual([null, null]);
   expect(K.planSpike(parked, { keys: ["a", "b", "c"], foreign: false, now: 20_000, windowMs: W }).state.delivered).toEqual(["a"]);
@@ -67,7 +46,6 @@ test("planSpike: armed by foreign news only, fires the diff at due, disarms when
 test("commitSpike, failSpike and the backoff: only a 2xx delivers; a retryable failure backs off 5s, 15s, 45s, 120s, then 300s", () => {
   const armed = { ...K.initSpike(["a"]), seen: ["a", "b"], due: 100 };
   expect(K.commitSpike(armed, ["a", "b"])).toEqual({ delivered: ["a", "b"], seen: ["a", "b"], due: null, backoff_ms: 0, next_retry_at: null, failures: 0 });
-  // What a later look found undelivered keeps the wake armed.
   expect(K.commitSpike({ ...armed, seen: ["a", "b", "c"] }, ["a", "b"]).due).toBe(100);
   let s = armed;
   const waits = [];
@@ -122,9 +100,8 @@ test("one attention set: the inbox lists exactly what the webhook's keys name (a
   const ids = (prefix) => keys.filter((k) => k.startsWith(prefix)).map((k) => k.split("|")[1]);
   expect(inbox.cards.map((c) => c.card_id).sort()).toEqual(ids("ask|").sort());
   expect(inbox.attention.map((c) => c.card_id)).toEqual(ids("trip|"));
-  expect(inbox.cards.map((c) => c.card_id)).toEqual([CARD.D, CARD.F, CARD.C, CARD.B, CARD.A]); // newest ask first, as before
+  expect(inbox.cards.map((c) => c.card_id)).toEqual([CARD.D, CARD.F, CARD.C, CARD.B, CARD.A]);
   expect(ids("trip|")).toEqual([CARD.E]);
-  // A proposal of a new workspace joins both, under the same key.
   const ws = makeEngine({ file: s.file, principal: { ...GROK, allow_new_repos: true }, env: { LOOM_NO_NOTIFY: "1" } });
   const p = await ws("propose", { repo: "fresh-repo", title: "make fresh-repo", body: "b", idempotency_key: "p1" });
   const after = webhookPlan({ events: await readEvents(s.file), principal: GROK, state: null, now: Date.now() }).keys.filter((k) => k.startsWith("ws|"));
@@ -132,7 +109,6 @@ test("one attention set: the inbox lists exactly what the webhook's keys name (a
   expect(after).toEqual([expect.stringMatching(/^ws\|fresh-repo\|e/)]);
 });
 
-// --- DST ---------------------------------------------------------------------------------------------------------------
 const num = (k, d) => { const v = process.env[k]; if (v === undefined || v === "") return d; const n = Number(v); if (!Number.isFinite(n) || n < 0) throw new Error(k + " must be a number, got " + v); return n; };
 const ROUNDS = num("LOOMR_WEBHOOK_DST_ROUNDS", 2000), STEPS = num("LOOMR_WEBHOOK_DST_STEPS", 24), SEED0 = num("LOOMR_WEBHOOK_DST_SEED", 1);
 const TICK = 1000, WINDOWS = [0, 1000, 2500, 10_000], HEAL_MS = 400_000;
@@ -151,7 +127,7 @@ async function simulate(seed) {
   let clean = chance(0.4), now = Date.UTC(2026, 11, 20, 8), n = 0, events = [], cardN = 0, wsN = 0;
   const revokeStep = chance(0.3) ? Math.floor(rnd() * STEPS) : -1;
   let pcrash = clean ? 0 : 0.08;
-  const strict = clean; // a round with no faults holds I1 and I3 to the letter; a faulty one, I1 after the heal
+  const strict = clean;
   const bad = (kind, detail) => viol.push({ kind, at: now, detail });
   const bots = PRINCIPALS.map((p) => {
     const b = { p, active: true, val: null, calls: 0, crash: null, crashCommit: false, version: -1, forced: true, inited: false, attempts: [], acked: new Map(), sig: new Map(),
@@ -207,7 +183,6 @@ async function simulate(seed) {
   });
   const roster = () => bots.filter((b) => b.active).map((b) => b.p);
   const isOwn = (b, e) => e.role === "bot" && e.author === "bot:" + b.p.id;
-  // The oracle: the keys after every append, each with when it appeared and whether the bot's own write made it.
   const observe = (e) => {
     for (const b of bots) {
       if (!b.active) continue;
@@ -218,7 +193,7 @@ async function simulate(seed) {
         const sig = kind === "ask" ? "ask|" + a + "|" + revOf({ blocked_event_id: c, blocked_head: d || null }) : kind === "trip" || kind === "msg" ? k : "ws|" + a + "|" + events.find((x) => x.id === c)?.thread;
         b.sig.set(sig, k);
         const ep = b.episodes.get(k);
-        if (ep && !ep.gone) { ep.closedAt = null; continue; } // back before any tick saw it gone: the same episode
+        if (ep && !ep.gone) { ep.closedAt = null; continue; }
         if (ep) check(b, k, ep);
         const own = isOwn(b, e);
         if (own) { b.own.add(k); stat.absorbed++; }
@@ -229,7 +204,6 @@ async function simulate(seed) {
       b.last = keys;
     }
   };
-  // I1 and I3 for one episode of a key, once it is over (or at the end).
   const check = (b, k, ep, end = now) => {
     if (ep.own || ep.init || ep.checked) return;
     ep.checked = true;
@@ -250,8 +224,6 @@ async function simulate(seed) {
       const sent = b.attempts.length;
       try {
         await webhookBotTick({ events, principal: b.p, roster: roster(), hook: b.hook, store: b.store, now, post: b.post }); b.forced = false; b.version = events.length; b.inited = true;
-        // I7: a 429, a 5xx, a timeout, a network error or a 400 rate limit keeps the wake armed and backs off; any other refusal
-        // (a redirect included) disarms it.
         const a = b.attempts.length > sent ? b.attempts[b.attempts.length - 1] : null, o = a?.outcome;
         if (a && !(typeof o === "number" && o < 300)) {
           const retry = ["timeout", "net", "ratelimit", 429, 500, 503].includes(o);
@@ -259,7 +231,6 @@ async function simulate(seed) {
         }
       }
       catch (e) { if (!(e instanceof Crash)) throw e; stat.crashes++; b.forced = true; }
-      // I4: delivered is what a 2xx carried, or what the bot made itself.
       for (const k of b.val?.delivered ?? []) if (!b.acked.has(k) && !b.own.has(k) && !b.episodes.get(k)?.init) bad("I4 delivered ahead of a 2xx", b.p.id + " " + k);
     }
     for (const b of bots) for (const ep of b.episodes.values()) if (ep.closedAt !== null) ep.gone = true;
@@ -286,7 +257,7 @@ async function simulate(seed) {
     }
     if (r < 0.62) { const t = card(); append({ kind: "evidence", ...worker, thread: t.thread, repo: t.repo, body: "done" + pick(NOISE), evidence: { cmd: "check", exit: 0, head: H(), summary: "ok" } }); append({ kind: "reply", ...lead, thread: t.thread, repo: t.repo, body: "again" }); return; }
     if (r < 0.66) { const t = pick(cards.filter((x) => x.evidence_head).concat([null])); if (t) append({ kind: "verify", role: "system", author: "loomr", terminal: null, thread: null, repo: t.repo, body: "verify", evidence: { cmd: "check", exit: 0, head: t.evidence_head, summary: "GREEN" } }); return; }
-    if (r < 0.74) { // a bot answers: a choice closes a question; a relay leaves an approval asking
+    if (r < 0.74) {
       const id = pick(["grok", "rival"]), mine = PRINCIPALS.find((x) => x.id === id), t = pick(asking.filter((x) => mine.repos.includes(x.repo)).concat([null]));
       if (!t || !bots.find((b) => b.p.id === id).active) return;
       append({ kind: "reply", ...bot(id), thread: t.thread, repo: t.repo, body: t.blocked_kind === "needs_input" ? "choice: btree" : "relay approve rev=" + revOf(t) });
@@ -294,18 +265,17 @@ async function simulate(seed) {
     }
     if (r < 0.80) { const slug = "ws-" + ++wsN; append({ kind: "intent", ...bot("grok"), thread: "tw" + wsN, repo: slug, title: "make " + slug, body: "b", needs: [], workspace: { op: "create" } }); return; }
     if (r < 0.85) { const p = pick(pendingWs().concat([null])); if (p) append({ kind: "reply", ...human, thread: p.thread, repo: p.repo, body: "ruled", workspace: { verdict: pick(["confirm", "decline"]), of: p.id } }); return; }
-    if (r < 0.91) { const t = card(); append({ kind: "reply", ...lead, thread: t.thread, repo: t.repo, body: "for the bot" + pick(NOISE), to_bot: true }); return; } // the Lead to the bots
+    if (r < 0.91) { const t = card(); append({ kind: "reply", ...lead, thread: t.thread, repo: t.repo, body: "for the bot" + pick(NOISE), to_bot: true }); return; }
     const t = card(); append({ kind: "progress", ...pick([worker, lead]), thread: t.thread, repo: t.repo, body: "working" + pick(NOISE) });
   };
 
-  await tick(); // the first look: both bindings start on an empty log
+  await tick();
   for (let step = 0; step < STEPS; step++) {
     if (step === revokeStep) { const r = bots[1]; r.active = false; r.revokedAt = now; r.val = null; }
     const burst = chance(0.2) ? 2 + Math.floor(rnd() * 4) : 1;
-    for (let i = 0; i < burst; i++) { await advance(1 + Math.floor(rnd() * 3)); act(); } // the clock never skips a tick
+    for (let i = 0; i < burst; i++) { await advance(1 + Math.floor(rnd() * 3)); act(); }
     await advance(chance(0.55) ? 10 + Math.floor(rnd() * 1500) : 1000 + Math.floor(rnd() * 14_000));
   }
-  // Heal: the peer answers 2xx from now on and nothing crashes; one foreign write re-arms what a refusal parked.
   clean = true; pcrash = 0;
   bots.forEach((b) => { b.crashCommit = false; });
   const healSteps = HEAL_MS / TICK;
@@ -323,10 +293,8 @@ async function simulate(seed) {
   for (const b of bots) {
     for (const [k, ep] of b.episodes) check(b, k, ep, now);
     if (!b.active) { if (b.attempts.some((a) => a.t > b.revokedAt)) bad("I5 POST after revoke", b.p.id); continue; }
-    // I1, eventually: everything still waiting (and not the bot's own) reached a 2xx, and nothing is left armed.
     for (const k of b.last) if (!b.own.has(k) && !b.episodes.get(k).init && (!b.acked.has(k) || !b.val.delivered.includes(k))) bad("I1 never delivered", b.p.id + " " + k);
     if (b.val.due !== null) bad("I1 still armed after the heal", b.p.id + " due " + b.val.due);
-    // I4: a resend after a crash carries the same spike_id: one id per key set, across every attempt.
     const ids = new Map();
     for (const a of b.attempts) { const key = a.keys.join(","); if (ids.has(key) && ids.get(key) !== a.spike_id) bad("I4 two ids for one key set", key); ids.set(key, a.spike_id); }
   }
@@ -342,16 +310,12 @@ test("DST: " + ROUNDS + " seeded rounds of asks, answers, trips, verifies, propo
   }
   console.log("webhook DST " + JSON.stringify({ rounds: ROUNDS, ...total }));
   expect(failures).toEqual([]);
-  // The run reached what it claims to: wakes, 2xx, crashes and resends, retries, keys the bots made themselves.
   if (ROUNDS >= 200) for (const k of ["fires", "acks", "crashes", "resent", "absorbed", "retries", "messages"]) expect([k, total[k] > 0]).toEqual([k, true]);
 }, ROUNDS * STEPS <= 2000 * 24 ? 120_000 : 3_600_000);
 
-// --- the CLI, the 0600 file and the real wire -----------------------------------------------------------------------------
 const envOf = (s) => ({ FEED_FILE: s.file, LOOMR_CONFIG: s.config, HOME: s.dir, PATH: "", LOOM_NO_NOTIFY: "1" });
-// loomr bot ... as the shell runs it; a refusal comes back as {code, err} instead of a throw.
 const loomr = async (env, args, deps = {}) => { try { return { err: "", ...(await run(["bot", ...args], { env, ...deps })) }; } catch (e) { return { code: e.exit ?? 1, out: "", err: e.message }; } };
 const setHook = (env, id, url, ...extra) => loomr(env, ["webhook", "set", id, "--url", url, "--secret-stdin", "--window", "0", ...extra], { stdin: async () => SECRET + "\n" });
-// A peer on loopback: it keeps every request's raw body and headers, and answers as answer() says.
 function peer(answer = () => new Response("ok")) {
   const hits = [];
   const srv = Bun.serve({ hostname: "127.0.0.1", port: 0, async fetch(req) {
@@ -362,7 +326,6 @@ function peer(answer = () => new Response("ok")) {
   return { hits, host: "127.0.0.1:" + srv.port, url: "http://127.0.0.1:" + srv.port + HOOK_PATH, stop: () => srv.stop(true) };
 }
 let seq = 0;
-// A new question in repo, asked by a worker on a fresh card: news to every bot whose scope holds repo.
 async function newAsk(s, repo, text = "Which store? LIVE:t3k7 at /Users/dev/app-wt") {
   const thread = "tmxq" + ++seq + "ask", base = { author: "claude", terminal: "t3k7", thread, repo };
   await appendEvent(s.file, null, () => makeEvent({ kind: "intent", role: "orchestrator", author: "victor", terminal: "t2zq", thread, repo, title: "Store for " + repo, body: "pick one" }));
@@ -393,19 +356,16 @@ test("I6: webhook set keeps the secret in a 0600 file under a 0700 dir; ls, set,
     expect(ls.find((b) => b.id === "rival").webhook).toBeUndefined();
     const lsText = (await loomr(env, ["ls"])).out;
     expect(lsText).toContain("webhook " + rx.host + " hmac-sha256");
-    // test: one signed loomr.test event, answered with the status and the host.
     const t = await loomr(env, ["webhook", "test", "grok"]);
     expect([t.code, t.out]).toEqual([0, "webhook test grok -> " + rx.host + ": HTTP 200 ok\n"]);
     const hit = rx.hits[0];
     expect([hit.path, hit.body.event, hit.body.bot, hit.headers["x-hub-signature-256"], hit.headers["idempotency-key"]]).toEqual([HOOK_PATH, "loomr.test", "grok", "sha256=" + hmac(SECRET, hit.raw), hit.body.spike_id]);
-    // Wider than 0600 is refused, never read: ls says so, test fails, the tick posts nothing.
     chmodSync(p, 0o644);
     expect(JSON.parse((await loomr(env, ["ls", "--json"])).out).bots.find((b) => b.id === "grok").webhook.error).toMatch(/mode 0644.*refused/);
     expect((await loomr(env, ["webhook", "test", "grok"])).err).toMatch(/mode 0644.*refused/);
     const r = await tick(s);
     expect([r.results.find((x) => x.id === "grok").error, rx.hits.length]).toEqual([expect.stringMatching(/mode 0644.*refused/), 1]);
     chmodSync(p, 0o600);
-    // A symlink in its place is refused too: the file is opened with O_NOFOLLOW.
     const other = join(s.dir, "elsewhere.json");
     writeFileSync(other, readFileSync(p), { mode: 0o600 });
     const { rmSync } = await import("node:fs");
@@ -413,11 +373,9 @@ test("I6: webhook set keeps the secret in a 0600 file under a 0700 dir; ls, set,
     expect((await loomr(env, ["webhook", "test", "grok"])).err).toMatch(/webhook file of bot grok/);
     rmSync(p);
     expect((await setHook(env, "grok", rx.url)).code).toBe(0);
-    // Nothing that left (output, errors, the ledger, the config, the delivery state) holds the secret or the URL's path.
     const said = [set.out, lsText, t.out, JSON.stringify(ls), ...r.results.map((x) => x.error ?? "")].join("\n");
     expect([said.includes(SECRET), said.includes(HOOK_PATH)]).toEqual([false, false]);
     for (const [f, text] of scan(s.dir)) if (f !== p && f !== other) expect([f, text.includes(SECRET), text.includes(HOOK_PATH)]).toEqual([f, false, false]);
-    // clear drops it; revoke drops the bot's webhook and its delivery state with it.
     expect(JSON.parse((await loomr(env, ["webhook", "clear", "grok", "--json"])).out)).toEqual(expect.objectContaining({ cleared: true }));
     expect(existsSync(p)).toBe(false);
     expect((await setHook(env, "grok", rx.url)).code).toBe(0);
@@ -433,7 +391,6 @@ test("I7: the first binding replays nothing; news is pushed once, signed over th
     const s = sandbox(), env = envOf(s), rx = peer();
     try {
       await setHook(env, "grok", rx.url, "--auth", auth);
-      // The sandbox already asks five questions and trips a breaker: the first tick learns them and posts nothing.
       expect((await tick(s)).results).toEqual([{ id: "grok", init: true }]);
       expect((await tick(s)).results).toEqual([{ id: "grok" }]);
       expect(rx.hits).toEqual([]);
@@ -450,7 +407,6 @@ test("I7: the first binding replays nothing; news is pushed once, signed over th
       expect([body.event, body.bot, body.new.map((i) => i.card_id), body.allowed_next]).toEqual(["loomr.attention", "grok", [card], [{ verb: "inbox", args: {} }]]);
       expect(body.counts).toEqual({ asking: 6, attention: 1, pending_workspaces: 0 });
       expect([leaks(raw), raw.includes(SECRET), raw.includes(HOOK_PATH)]).toEqual([[], false, false]);
-      // Delivered: the next ticks post nothing until there is news again.
       await tick(s); await tick(s);
       expect(rx.hits.length).toBe(1);
     } finally { rx.stop(); }
@@ -462,14 +418,12 @@ test("I2 + I5: the bot's own answer and its own proposal wake nothing; a repo ou
   try {
     await setHook(env, "grok", rg.url); await setHook(env, "rival", rr.url);
     await tick(s);
-    // grok answers the question on F and proposes a workspace: its own doing, no POST to anyone.
     const grok = makeEngine({ file: s.file, principal: { ...GROK, allow_new_repos: true }, env: { LOOM_NO_NOTIFY: "1" } });
     const f = (await grok("card", { card_id: CARD.F })).card;
     await grok("answer", { card_id: CARD.F, rev: f.ask.rev, decision: "choose", choice: f.ask.options[0].label, idempotency_key: "a1" });
     await grok("propose", { repo: "fresh-repo", title: "make fresh-repo", body: "b", idempotency_key: "p1" });
     await tick(s); await tick(s);
     expect([rg.hits.length, rr.hits.length]).toEqual([0, 0]);
-    // infra is no one's; docs-site is grok's alone; app is both's.
     await newAsk(s, "infra"); await tick(s);
     expect([rg.hits.length, rr.hits.length]).toEqual([0, 0]);
     const docs = await newAsk(s, "docs-site"); await tick(s);
@@ -482,7 +436,6 @@ test("I2 + I5: the bot's own answer and its own proposal wake nothing; a repo ou
 
 test("Bot <-> Lead: a bot's answer wakes the Lead only; a lead's plain reply pushes nothing; --to-bot pushes one scrubbed lead_message, once, in scope only", async () => {
   const s = sandbox(), env = envOf(s), rg = peer(), rr = peer(), sent = [];
-  // app's guarded Lead is t99, and t2zq dispatched every card; t3k6 is the live worker that asks on card F.
   setRole(s.file, "lead-app", true, { ts: new Date().toISOString(), terminal: "t99", repo: "app" });
   const live = ["t99", "t2zq", "t3k6"];
   const exec = async (cmd) => {
@@ -490,18 +443,15 @@ test("Bot <-> Lead: a bot's answer wakes the Lead only; a lead's plain reply pus
     return { code: 0, stderr: "", stdout: cmd[1] === "send" ? "" : JSON.stringify({ terminals: live.map((address) => ({ address, state: "live", status: "idle", agent: "claude" })) }) };
   };
   const loud = { ...env, LOOM_NO_NOTIFY: "0" };
-  // The Lead (the dispatcher's terminal: no --role needed) replies on a card, as the shell runs it; a refusal is {code}.
   const lead = async (...args) => { try { return { code: 0, ...(await run(["reply", ...args], { env: { ...loud, FEED_TERMINAL: "t2zq", FEED_AUTHOR: "victor" }, exec })) }; } catch (e) { return { code: e.exit ?? 1, err: e.message }; } };
   const msgs = (rx) => rx.hits.map((h) => h.body.new.filter((i) => i.kind === "lead_message").map((i) => i.body));
   try {
-    // A message to the bots from before the binding: the first tick takes it as delivered and never replays it.
     expect((await lead(CARD.A, "--to-bot", "old news")).code).toBe(0);
     await setHook(env, "grok", rg.url); await setHook(env, "rival", rr.url);
     await tick(s); await tick(s);
     expect([rg.hits.length, rr.hits.length]).toEqual([0, 0]);
     const call = makeEngine({ file: s.file, principal: GROK, env: loud, exec }), inbox0 = await call("inbox", {});
 
-    // 1. The bot answers the worker's needs_input on F: only the Lead hears of it, never the worker's terminal.
     sent.length = 0;
     const f = (await call("card", { card_id: CARD.F })).card;
     expect((await call("answer", { card_id: CARD.F, rev: f.ask.rev, decision: "choose", choice: "gin", idempotency_key: "q1" })).state).toBe("answered");
@@ -509,14 +459,12 @@ test("Bot <-> Lead: a bot's answer wakes the Lead only; a lead's plain reply pus
     expect(sent.filter((t) => t === "t3k6")).toEqual([]);
     expect(sent.every((t) => t === "t99" || t === "t2zq")).toBe(true);
 
-    // 2. A lead's plain reply reaches its worker as before, and pushes nothing to any bot.
     sent.length = 0;
     expect((await lead(CARD.F, "plain words for the worker")).code).toBe(0);
     expect(sent).toEqual(["t3k6"]);
     await tick(s); await tick(s);
     expect([rg.hits.length, rr.hits.length]).toEqual([0, 0]);
 
-    // 3. --to-bot: written with to_bot, told to no terminal, pushed once to each bot whose scope holds app, scrubbed.
     sent.length = 0;
     const r = await lead(CARD.F, "--to-bot", "Use gin; LIVE:t3k6 at /Users/dev/app-wt");
     expect([r.code, r.event.to_bot, r.event.role, r.event.kind, sent]).toEqual([0, true, "orchestrator", "reply", []]);
@@ -527,19 +475,15 @@ test("Bot <-> Lead: a bot's answer wakes the Lead only; a lead's plain reply pus
     expect([rg.hits[0].body.event, leaks(rg.hits[0].raw)]).toEqual(["loomr.attention", []]);
     await tick(s); await tick(s);
     expect([rg.hits.length, rr.hits.length]).toEqual([1, 1]);
-    // Scope: docs-site is grok's alone; infra is no one's.
     expect((await lead(CARD.C, "--to-bot", "changelog is next")).code).toBe(0);
     expect((await lead(CARD.I, "--to-bot", "infra words")).code).toBe(0);
     await tick(s); await tick(s);
     expect([msgs(rg), msgs(rr)]).toEqual([[["Use gin; working at [path]"], ["changelog is next"]], [["Use gin; working at [path]"]]]);
-    // The inbox lists what waits on the human, never a lead's message.
     expect(await call("inbox", {})).toEqual({ ...inbox0, cards: inbox0.cards.filter((c) => c.card_id !== CARD.F), allowed_next: expect.any(Array) });
 
-    // A message to the bots is no rework: on E, whose breaker tripped, a plain reply is refused and --to-bot is not.
     expect((await lead(CARD.E, "again")).code).toBe(2);
     expect((await lead(CARD.E, "--to-bot", "E needs a human ruling")).code).toBe(0);
     expect(reworkRoundsOf(await readEvents(s.file), CARD.E).rounds).toBe(3);
-    // --to-bot is a lead's reply only.
     for (const args of [[CARD.F, "--role", "worker", "--to-bot", "x"], [CARD.F, "--role", "human", "--to-bot", "x"], [CARD.F, "--kind", "progress", "--to-bot", "x"], [CARD.F, "--kind", "decision", "--to-bot", "x"]])
       expect([args.join(" "), (await lead(...args)).code]).toEqual([args.join(" "), 2]);
     await expect(run(["ls", "--to-bot"], { env })).rejects.toMatchObject({ exit: 2 });
@@ -557,14 +501,11 @@ test("I4: a crash before the POST loses nothing; a crash after the 2xx resends t
     await setHook(env, "grok", rx.url);
     await crashTick(0);
     const card = await newAsk(s, "app"), before = base.read("grok");
-    // Crash on the look itself: nothing written, nothing sent.
     expect(await crashTick(1)).toEqual({ crashed: "crash" });
     expect([rx.hits.length, base.read("grok")]).toEqual([0, before]);
-    // Crash after the 2xx, before the commit: the peer has it, delivered does not.
     expect(await crashTick(2)).toEqual({ crashed: "crash" });
     expect(rx.hits.length).toBe(1);
     expect(base.read("grok").delivered.some((k) => k.includes(card))).toBe(false);
-    // The resend is the same delivery to a peer that dedups on Idempotency-Key.
     expect((await crashTick(0)).results[0].status).toBe(200);
     expect(rx.hits.map((h) => h.headers["idempotency-key"])).toEqual([rx.hits[0].body.spike_id, rx.hits[0].body.spike_id]);
     expect(base.read("grok").delivered.some((k) => k.includes(card))).toBe(true);
@@ -586,8 +527,7 @@ test("I7: a 302 is not followed and not retried; a 400 rate limit backs off 5s a
     expect([r1.status, r1.error, other.hits.length]).toEqual([302, rx.host + ": HTTP 302, not retried", 0]);
     expect(base(s).due).toBeNull();
     await tick(s, { now: Date.now() + 60_000 });
-    expect(rx.hits.length).toBe(1); // parked until the next news
-    // Cursor Automations answers a rate limit with a 400: retried with backoff, the same spike_id.
+    expect(rx.hits.length).toBe(1);
     answer = (hit, n) => (n === 2 ? new Response('{"error":"Automation run rate limit exceeded"}', { status: 400 }) : new Response("ok"));
     await newAsk(s, "app");
     const t0 = Date.now(), r2 = (await tick(s, { now: t0 })).results[0];
@@ -597,7 +537,6 @@ test("I7: a 302 is not followed and not retried; a 400 rate limit backs off 5s a
     expect(rx.hits.length).toBe(2);
     expect((await tick(s, { now: t0 + 5000 })).results[0].status).toBe(200);
     expect([rx.hits.length, rx.hits[2].headers["idempotency-key"]]).toEqual([3, rx.hits[1].headers["idempotency-key"]]);
-    // The retry carried both pieces of news: the parked one and the new one.
     expect(rx.hits[2].body.new.length).toBe(2);
     answer = () => new Response('{"error":"invalid payload"}', { status: 400 });
     await newAsk(s, "app");
@@ -636,7 +575,7 @@ test("I7: a peer that hangs holds up neither /api nor /v1 of a running serve; th
   const srv = serve({ host: "127.0.0.1", port: 0, env, exec: async () => ({ code: 0, stdout: '{"terminals":[]}', stderr: "" }), chat: { watch: () => {}, close: async () => {} },
     nudgeEveryMs: 0, notifyFlushMs: 0, outlineFlushMs: 0, autoTickMs: 0, webhookMs: 50, webhook: (o) => webhookTick({ ...o, timeoutMs: 1500 }) });
   try {
-    await Bun.sleep(200); // the first tick binds
+    await Bun.sleep(200);
     await newAsk(s, "app");
     while (!rx.hits.length) await Bun.sleep(10);
     const at = "http://127.0.0.1:" + srv.port;

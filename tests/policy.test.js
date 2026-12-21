@@ -1,5 +1,3 @@
-// cli/policy.js: the static tier is a pure function of the paths, and the optional decision model can only raise
-// standard to critical. Every model here is a mock, so no request leaves the machine.
 import { test, expect } from "bun:test";
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -48,7 +46,6 @@ test("matchesCritical: exact paths, dir/**, *, **, a/**/b.js, ?, ./ normalized, 
     ["infra", "infra/a/b.tf", true], ["infra", "infrared/a", false], ["infra", "infra", true],
   ];
   for (const [p, f, want] of cases) expect([p, f, matchesCritical(f, [p])]).toEqual([p, f, want]);
-  // a bare folder is covered whole by matchesCritical only; coversPath alone keeps it exact
   expect([coversPath("infra", "infra/a"), coversPath("*", "a/b/c"), coversPath("", "a")]).toEqual([false, true, false]);
   expect(criticalFiles(["cli/guard.js", "cli/feed.js", "./install.sh"])).toEqual(["cli/guard.js", "./install.sh"]);
   expect(criticalFiles(["migrations/1.sql", "migrations-doc/a.md"], ["migrations/**"])).toEqual(["migrations/1.sql"]);

@@ -1,4 +1,3 @@
-// The one block parser (blocks.js) that the drawing and the row height estimate share: fences as in CommonMark.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { splitBlocks } from "../../mods/loomr/blocks.js";
@@ -16,10 +15,10 @@ test("an opening fence may have more words after the language", () => {
 });
 
 test("a closing fence is the same character, as long or longer, with nothing after it", () => {
-  assert.deepEqual(codes("```\na\n```py\nb\n```"), [["", "a\n```py\nb"]]);   // "```py" inside does not close
-  assert.deepEqual(codes("~~~\na\n```\nb\n~~~"), [["", "a\n```\nb"]]);        // a backtick line inside ~~~
-  assert.deepEqual(codes("````\na\n```\nb\n````"), [["", "a\n```\nb"]]);      // a shorter fence inside a longer one
-  assert.deepEqual(codes("```\na\n`````"), [["", "a"]]);                       // a longer one closes
+  assert.deepEqual(codes("```\na\n```py\nb\n```"), [["", "a\n```py\nb"]]);
+  assert.deepEqual(codes("~~~\na\n```\nb\n~~~"), [["", "a\n```\nb"]]);
+  assert.deepEqual(codes("````\na\n```\nb\n````"), [["", "a\n```\nb"]]);
+  assert.deepEqual(codes("```\na\n`````"), [["", "a"]]);
 });
 
 test("a backtick fence's info has no backtick: ```a``` on one line is inline code, not a box", () => {

@@ -3,7 +3,6 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import * as R from "../../mods/loomr/resources.js";
 
-// The shared Resources vectors (tests/loomr/data/vectors.json): the Mac app puts a row in the same group.
 const v = JSON.parse(readFileSync(new URL("./data/vectors.json", import.meta.url), "utf8"));
 
 test("each kind and target goes to the group the shared vectors give", () => {

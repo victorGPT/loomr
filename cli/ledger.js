@@ -1,12 +1,6 @@
-// The ledger: the event schema, the append-only JSONL log (flock, idempotency, blobs beside it) and the pure fold of its
-// events into thread snapshots with their status. A leaf: it imports no other cli/ module (tests/feed-cli.test.js holds that).
 import { openSync, closeSync, readSync, writeSync, ftruncateSync, readFileSync, statSync, mkdirSync, existsSync, writeFileSync, renameSync } from "node:fs";
 import { pinArtifacts, clip, oneLine, isLive, isReady, isStale, isObj } from "../core/view.js";
 
-// The lead's role is stored as "orchestrator", the value every log already holds and every older reader knows (one it does not
-// know makes it drop the whole event). "lead" is the name people use: taken wherever a role is given or read, and shown.
-// "bot": an external chat bot over the /v1 contract (cli/bot.js), never through the CLI. A reader older than it drops a bot's
-// events, which are relays and proposals only: losing one approves nothing.
 export const ROLES = ["orchestrator", "worker", "human", "system", "bot"], LEAD_ROLE = "orchestrator";
 export const storedRole = (r) => (r === "lead" ? LEAD_ROLE : r);
 export const shownRole = (r) => (r === LEAD_ROLE ? "lead" : r);
@@ -16,32 +10,16 @@ export const KINDS = ["intent", "dispatch", "progress", "evidence", "decision", 
 export const RETIRE_KINDS = ["withdraw", "supersede"];
 export const BLOCKED_KINDS = ["needs_input", "awaiting_approval"];
 export const FIELDS = ["id", "ts", "thread", "parent_thread", "needs", "repo", "author", "role", "terminal", "kind", "blocked_kind", "idempotency_key", "title", "body", "body_ref", "evidence", "assignee", "successor", "options"];
-// Optional keys: present only on the events that carry them. dead_ends: failed paths, on replies. The rest belong to autonomous
-// delivery (cli/reconciler.js folds them): tier and owns on an intent; attempt (which try of the goal) on the events about
-// one, with its branch on the dispatch and the refusing gate on its attempt_fail or attempt_bounce (sent back to its live
-// worker once); proof, what cli/kernel.js vouched for.
-// Versioned approval: blocked_head, the commit a blocked question is about; approval_of and approved_head, on a human reply, the
-// blocked event it answered and that event's head. An approval binds to that one snapshot: a newer question or head voids it.
-// rethink: on a lead's reply, decision or dispatch, the root cause and new approach that reset the rework breaker (core/ratchet.js).
-// to_bot: true on a lead's reply addressed to the external bots of its repo (loomr reply --to-bot): their webhook pushes it
-// (core/bot-spike.js leadMessagesOf); it wakes no worker and is no rework.
 export const OPTIONAL_FIELDS = ["dead_ends", "tier", "owns", "attempt", "branch", "gate", "proof", "blocked_head", "approval_of", "approved_head", "rethink", "workspace", "to_bot"], AUTO_TIERS = ["L0", "L1", "L2"];
 export const INLINE_BYTES = 1024, IDLE_MS = 3600e3;
 export const DEFAULT_FILE = process.env.HOME + "/loomr/.state/feed-v2.jsonl";
 
-// What a bot may write: an answer (reply, decision) or a proposal (intent), as "bot:<id>", from no terminal.
 const BOT_KINDS = new Set(["reply", "decision", "intent"]), BOT_AUTHOR = /^bot:[a-z0-9][a-z0-9_-]{0,31}$/;
 const ROLE_SET = new Set(ROLES), KIND_SET = new Set(KINDS), RETIRE_SET = new Set(RETIRE_KINDS), BLOCKED_SET = new Set(BLOCKED_KINDS);
-// Only these answer a blocked question; progress (a note), evidence and intent leave it in the Inbox. A passing verify of the
-// evidence head written after the blocked also clears it (finalizeFold). An awaiting_approval question is a human's alone: only a
-// human's reply, or the thread's retirement, closes it (closesQuestion).
 const UNBLOCK_SET = new Set(["reply", "decision", "dispatch", "withdraw", "supersede"]);
-// A human answer that turns an approval question down: "Not now", "no", "deny", "reject", "cancel", "do not merge"... It closes
-// the question and approves nothing. Every other human answer to it approves the question and its head.
 const REFUSAL = /^(?:no|nope|nah|not|never|deny|denied|declined?|reject(?:ed)?|refused?|cancel(?:l?ed)?|abort(?:ed)?|stop|hold|wait|later|don'?t|do\s+not)\b/i;
 export const refusesApproval = (body) => REFUSAL.test(String(body ?? "").replace(/^[\s"'`*_>(\[-]+/, ""));
 const FIELD_SET = new Set([...FIELDS, ...OPTIONAL_FIELDS]);
-// About a repo, not a thread. And the facts only the reconciler may state: a worker's CLI has no way to write them.
 const REPO_KINDS = new Set(["auto_pause", "auto_unpause"]), SYSTEM_KINDS = new Set(["attempt_fail", "attempt_bounce", "attempt_cancel", "proof", "auto_delivered", "auto_ship_fail", "auto_ship_ok", "workspace_hold", "workspace_ready"]);
 const ISO_FAST = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,6})?Z$/;
 const SHA64 = /^[0-9a-f]{64}$/, LINK = /https?:\/\/[^\s"'<>()[\]{}\uff0c\u3002\u3001\uff1b\uff01\uff1f]+/i;
@@ -56,7 +34,6 @@ const isText = (v) => typeof v === "string" && v.length > 0;
 const isTextOrNull = (v) => v === null || typeof v === "string";
 const isIntOrNull = (v) => v === null || Number.isInteger(v);
 
-// Zero-allocation object shape check: exact required keys + allowed optional keys.
 function checkKeys(o, req, opt, msg) {
   if (!isObj(o)) fail(msg);
   let n = 0;
@@ -67,8 +44,6 @@ const EV_REQ = new Set(["cmd", "exit", "head", "summary"]), EV_OPT = new Set(["u
 const AS_REQ = new Set(["worker", "terminal"]), AS_OPT = new Set(["runtime", "worktree"]);
 const BR_REQ = new Set(["sha256", "bytes"]), OPT_REQ = new Set(["label", "recommended"]);
 const WS_STEP = new Set(["op", "of", "dir"]), WS_VERDICT = new Set(["verdict", "of"]);
-// The workspace phase (core/workspace.js): a bot's proposal of a new workspace, a human's ruling on a proposal, and the
-// reconciler's hold and ready. Only a human rules: a bot's confirm, or a workspace_ready from anyone but the system, is refused.
 function checkWorkspace(e) {
   const ws = e.workspace;
   if (e.kind === "workspace_hold" || e.kind === "workspace_ready") {
@@ -93,10 +68,8 @@ export function checkEvent(e) {
   if (!isText(e.repo)) fail("repo required");
   if (!isText(e.author)) fail("author required");
   if (REPO_KINDS.has(e.kind) ? e.thread !== null : e.kind !== "verify" && !isText(e.thread)) fail(e.kind + (REPO_KINDS.has(e.kind) ? " is about a repo and takes no thread" : " needs a thread"));
-  // A verify is repo-wide (thread null: every thread whose evidence head it names) or bound to one thread.
   if (e.kind === "verify" && e.thread !== null && !isText(e.thread)) fail("a verify's thread is null or a thread id");
   if (SYSTEM_KINDS.has(e.kind) && e.role !== "system") fail(e.kind + " is written by the system only");
-  // G1: a bot never approves, and never states what only a human, the Lead or the reconciler may.
   if (e.role === "bot") {
     if (!BOT_KINDS.has(e.kind)) fail("a bot writes reply, decision or intent only, not " + e.kind);
     if (!BOT_AUTHOR.test(e.author) || e.terminal !== null) fail("a bot writes as bot:<id>, from no terminal");
@@ -240,11 +213,7 @@ async function flock() {
   return libc.symbols.flock;
 }
 export async function lockExclusive(fd) { if ((await flock())(fd, 2) !== 0) fail("flock failed"); }
-// LOCK_EX | LOCK_NB: false at once when another open file holds it. The lock goes with the descriptor, so a crash frees it.
 export const tryLock = async (fd) => (await flock())(fd, 2 | 4) === 0;
-// The writers of each feed in this process, one at a time. flock blocks the thread: a second writer here that reached it while
-// the first awaited its build would block the very loop the first needs to finish, and the process would hang (serve takes
-// concurrent writes: the page's, and a bot's resent message). Across processes flock alone orders them.
 const writers = new Map();
 async function oneWriter(path, fn) {
   const prev = writers.get(path) ?? null;
@@ -254,7 +223,6 @@ async function oneWriter(path, fn) {
   try { if (prev) await prev; return await fn(); }
   finally { done(); if (writers.get(path) === mine) writers.delete(path); }
 }
-// Appends every event that build(events) returns, or none: one lock, one write, and a write cut short is taken back.
 export const appendEvents = (path, build) => oneWriter(path, () => appendLocked(path, build));
 async function appendLocked(path, build) {
   mkdirSync(dirname(path), { recursive: true });
@@ -270,10 +238,6 @@ async function appendLocked(path, build) {
     return added;
   } finally { closeSync(fd); }
 }
-// One event, or none when its idempotency key is in the log already. scope: whose key it is (a bot principal, "bot:grok"): the
-// log keeps it as scope + ":" + key, so one principal's key never answers for another's, and build sees that stored key as
-// its argument. same(existing): whether the logged event is this same request. A key reused for a different one is a
-// conflict ({conflict: true}, nothing written), never a duplicate that swallows the new request in silence.
 export async function appendEvent(path, idempotencyKey, build, { scope = null, same = null } = {}) {
   const key = idempotencyKey && scope ? scope + ":" + idempotencyKey : idempotencyKey;
   let existing = null;
@@ -287,8 +251,6 @@ export async function appendEvent(path, idempotencyKey, build, { scope = null, s
 
 export const shortHead = (h) => (h ?? "").slice(0, 7);
 export const sameHead = (a, b) => Boolean(a && b) && (a.startsWith(b) || b.startsWith(a)) && Math.min(a.length, b.length) >= 7;
-// The heads in known that short abbreviates, one per commit: a head and its own abbreviation are one commit, two heads that
-// part after the prefix are two. More than one means short names nobody for sure.
 export function expansions(short, known) {
   const longer = [...new Set(known)].filter((h) => h && h.length > short.length && h.startsWith(short)).sort((a, b) => b.length - a.length);
   return longer.filter((h, i) => !longer.slice(0, i).some((x) => x.startsWith(h)));
@@ -305,8 +267,6 @@ export function artifactOf(e) {
   return url ? { url, label: clip(oneLine(ev.summary).replace(url, "") || e.body, 80), thread: e.thread, ts: e.ts, explicit: "url" in ev } : null;
 }
 
-// The runtime a stored terminal id names when its dispatch did not say: a rex block is "block:<id>", every other id is hc's.
-// cli/runtime.js runtimeOf(id, "auto") draws the same line (tests/feed-cli.test.js holds the two together).
 export const terminalRuntime = (id) => (id.startsWith("block:") ? "rex" : "hc");
 
 const blankThread = (thread, e) => ({
@@ -315,13 +275,10 @@ const blankThread = (thread, e) => ({
   blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_at: null, blocked_event_id: null, blocked_head: null, approval: null, approval_asked: false, dispatched_at: null, delivered_at: null, terminal_status: null, evidence_head: null, verified: false, verify: null, retired: null, needs_retired: {}, artifacts: [], dead_ends: [],
 });
 
-// Whether e closes t's open question, and whether it approves it. An approval is a human's reply that names the question it
-// answers (approval_of, approved_head: written under the feed's lock) and does not turn it down; nothing else records one.
 const closesQuestion = (t, e) => t.blocked_kind !== "awaiting_approval" || RETIRE_SET.has(e.kind) || ((e.kind === "reply" || e.kind === "decision") && e.role === "human");
 const approves = (t, e) => e.kind === "reply" && e.role === "human" && t.blocked_kind === "awaiting_approval" && Boolean(t.blocked_event_id) && e.approval_of === t.blocked_event_id
   && (e.approved_head ?? null) === t.blocked_head && !refusesApproval(e.body);
 
-// The newest verify per scope (one thread, or "" for repo-wide) and 7-char head.
 const shortKey = (thread, head) => (thread ?? "") + "\0" + head.slice(0, 7);
 
 function foldOne(state, e) {
@@ -340,13 +297,10 @@ function foldOne(state, e) {
   const k = e.kind;
   if (k === "intent") { t.title = e.title; t.repo = e.repo; t.parent_thread = e.parent_thread; t.needs = e.needs; t.tier = e.tier ?? null; t.author = e.author; t.created = e.ts; }
   else if (k === "dispatch") { const a = e.assignee; t.worker = a.worker; t.terminal = a.terminal; t.dispatched_at = e.ts; t.runtime = a.terminal ? a.runtime ?? terminalRuntime(a.terminal) : null; if (a.worktree !== undefined) t.worktree = a.worktree; if (e.terminal != null) t.dispatcher_terminal = e.terminal; if (e.attempt) state.seats.set(e.thread + "\0" + e.attempt, { worker: t.worker, terminal: t.terminal, runtime: t.runtime, worktree: a.worktree ?? null }); }
-  // Several models may race on one goal. The proven one's seat is the thread's from here on, so a retire reclaims the winner's.
   else if (k === "proof") Object.assign(t, state.seats.get(e.thread + "\0" + e.attempt));
   else if (k === "reparent") t.parent_thread = e.parent_thread;
   else if (RETIRE_SET.has(k)) t.retired = { event: e.id, ts: e.ts, successor: e.successor };
   if (e.role !== "system") {
-    // approval: the last awaiting_approval a human approved, bound to that question and its head. A newer question voids it.
-    // approval_asked: the thread ever asked for one, so the reconciler ships it only at a head a human approved.
     if (k === "blocked") {
       Object.assign(t, { blocked_kind: e.blocked_kind, blocked_reason: e.body, blocked_options: e.options, blocked_at: e.ts, blocked_event_id: e.id, blocked_head: e.blocked_head ?? null, approval: null });
       if (e.blocked_kind === "awaiting_approval") t.approval_asked = true;
@@ -355,7 +309,6 @@ function foldOne(state, e) {
       if (approves(t, e)) t.approval = { event_id: t.blocked_event_id, head: t.blocked_head, reply_id: e.id, ts: e.ts, author: e.author };
       unblock(t);
     }
-    // Delivered: the worker's latest evidence with no dispatch or human reply after it.
     if (k === "evidence" && e.role === "worker") t.delivered_at = e.ts;
     else if (k === "dispatch" || (k === "reply" && e.role === "human")) t.delivered_at = null;
   }
@@ -374,8 +327,6 @@ function finalizeFold(state) {
     const t = { ...raw, children: [], needs_open: [], needs_retired: {}, verify: null, verified: false, shell: false };
     byId.set(t.thread, t); indexById.set(t.thread, baseSnaps.length); baseSnaps.push(t);
   }
-  // A verify vouches for one commit, and only for the evidence written before it. Heads of two lengths match by prefix only when
-  // the shorter one abbreviates no other head the repo knows (expansions).
   const known = new Map(), knownOf = (repo) => {
     if (!known.has(repo)) known.set(repo, [...baseSnaps.filter((x) => x.repo === repo).map((x) => x.evidence_head), ...(state.verifies.get(repo)?.list ?? []).map((v) => v.head)].filter(Boolean));
     return known.get(repo);
@@ -384,7 +335,6 @@ function finalizeFold(state) {
   for (const t of baseSnaps) {
     const own = state.verifies.get(t.repo);
     if (own) {
-      // A verify bound to another thread never vouches for this one.
       const mine = (v) => !v.thread || v.thread === t.thread;
       let hit = null;
       if (t.evidence_head && t.evidence_head.length >= 7) {
@@ -394,7 +344,6 @@ function finalizeFold(state) {
       }
       t.verify = hit || own.list[own.list.length - 1] || null;
       t.verified = Boolean(hit && hit.exit === 0 && state.seq.get(hit) > (state.evidenceSeq.get(t.thread) ?? 0));
-      // A passing verify answers a question asked before it, except a request for approval: that one waits for a human.
       if (t.verified && t.blocked_kind && t.blocked_kind !== "awaiting_approval" && state.seq.get(t.verify) > state.seq.get(state.threads.get(t.thread))) unblock(t);
     }
     if (t.parent_thread) byId.get(t.parent_thread)?.children.push(t.thread);
@@ -470,7 +419,6 @@ export function threadStatus(t, live) {
   return (t.evidence_head && t.verify) || t.terminal ? "STALE" : "OPEN";
 }
 
-// live: terminal ids (array or Set), or a Map id → runtime status (hc: working|idle|done|blocked|…, rex: null).
 export function withStatus(snapshots, live = []) {
   const set = live instanceof Set || live instanceof Map ? live : live.length ? new Set(live) : EMPTY_SET;
   const stamp = (t, s) => { t.status = threadStatus(t, s); t.terminal_status = s instanceof Map && t.terminal ? s.get(t.terminal) ?? null : null; };
@@ -499,7 +447,6 @@ export function withStatus(snapshots, live = []) {
 export const reduceThreads = (events, live = []) => withStatus(foldThreads(events), live);
 
 export const parseDuration = (s) => { const m = /^([1-9]\d*)([mhd])$/.exec(s ?? ""); return m ? Number(m[1]) * { m: 60e3, h: 3600e3, d: 86400e3 }[m[2]] : null; };
-// Idle OPEN/STALE threads, minus every one a kept thread still hangs on as its parent or in its needs.
 export function pruneCandidates(snapshots, { repo = null, olderThan, now = Date.now() }) {
   const picked = new Set(snapshots.filter((t) => !t.retired && (!repo || t.repo === repo) && (t.status === "OPEN" || t.status === "STALE") && now - Date.parse(t.updated) > olderThan).map((t) => t.thread));
   for (let changed = true; changed;) {
@@ -526,8 +473,6 @@ export function fmtElapsed(ms) {
   return m < 1 ? "<1m" : m < 60 ? m + "m" : Math.floor(m / 60) + "h" + (m % 60 ? (m % 60) + "m" : "");
 }
 export const repoOfCwd = (cwd, repos) => (cwd ?? "").split("/").reverse().find((s) => repos.has(s)) ?? null;
-// Why a human answer pinned to forEvent (a blocked event id) or forHead (its head) no longer fits the thread t, or null. A thread
-// that asks nothing now is stale too: the question was answered, withdrawn or replaced.
 export function staleApproval(t, forEvent = null, forHead = null) {
   if (forEvent && t.blocked_event_id !== forEvent) return "approval stale: " + t.thread + (t.blocked_event_id ? " now asks " + t.blocked_event_id : " asks nothing now") + ", not " + forEvent;
   if (forHead && !sameHead(t.blocked_head, forHead)) return "approval stale: " + t.thread + " asks about " + (t.blocked_head ? shortHead(t.blocked_head) : "no head") + ", not " + shortHead(forHead);

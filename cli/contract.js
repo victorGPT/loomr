@@ -1,14 +1,8 @@
-// The delivery contract of a repo, .loomr/contract.json: the one place that says which paths need a human, how a branch is
-// checked, how it is delivered and how the result is probed. Nothing here guesses: a repo without the file is not delivered.
-// The contract that counts is the one on main. A branch can edit its own copy, and that copy is never read.
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { spawnExec } from "./runtime.js";
 import { CONTRACT_PATH, contractCommand, parseContract } from "../core/contract.js";
 
-// --- Trusted read ----------------------------------------------------------------------------------------------------------
-// The contract as ref has it, whatever is checked out. The working tree counts only in a repo without a single commit, where
-// there is no branch to trust yet. Never throws.
 export async function loadContract(repoDir, { ref = "main", exec = spawnExec } = {}) {
   const no = (error, missing = false) => ({ ok: false, missing, error }), absent = () => no("missing " + CONTRACT_PATH + " \u2014 run loomr init", true);
   const git = (...args) => exec(["git", "-C", repoDir, ...args]);
@@ -29,8 +23,6 @@ export async function loadContract(repoDir, { ref = "main", exec = spawnExec } =
   } catch (e) { return no("cannot read " + CONTRACT_PATH + ": " + String(e?.message ?? e)); }
 }
 
-// --- Running its commands ------------------------------------------------------------------------------------------------------
-// {ok, note}: note is what a failed command said, its start and its end.
 export async function runContract(dir, command, vars, exec = spawnExec) {
   const r = await Promise.resolve().then(() => exec(contractCommand(dir, command, vars))).catch((e) => ({ code: 127, stdout: "", stderr: String(e?.message ?? e) }));
   if (r.code === 0) return { ok: true, note: null };
@@ -38,13 +30,8 @@ export async function runContract(dir, command, vars, exec = spawnExec) {
   return { ok: false, note: said.length > 400 ? said.slice(0, 200) + " \u2026 " + said.slice(-200) : said || "exited " + r.code };
 }
 
-// --- loomr init ----------------------------------------------------------------------------------------------------------------
-// By default a merge of the proven commit into a checked-out main, undone on a conflict. It never pushes, and a second run
-// is a no-op, as every deliver command must be: after a crash the reconciler runs it again.
-// Every git call runs with hooks and fsmonitor off: a branch that wrote either into a shared .git must not run code in main.
 const MERGE = `git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }; [ "$(git symbolic-ref --short HEAD)" = main ] || { echo 'main is not checked out' >&2; exit 1; }; git merge --no-edit "$LOOMR_HEAD" || { git merge --abort; exit 1; }`;
 const NO_CHECK = "echo 'set the check command in " + CONTRACT_PATH + "' >&2; exit 1";
-// What a check is defined by: a branch that may edit one of these can make its own check pass.
 const GATES = ["scripts/harness.sh", "install.sh", "Makefile", "package.json", "bunfig.toml", "pyproject.toml", "pytest.ini", "setup.cfg", "tox.ini", "Cargo.toml", "go.mod", ".gitlab-ci.yml", ".github/workflows/", ".circleci/"];
 
 function jsChecks(has, read) {
@@ -57,7 +44,6 @@ function jsChecks(has, read) {
   return steps.length ? [install, ...steps].filter(Boolean) : [];
 }
 
-// A contract for the stack found in repoDir. With no check to be found, the check it writes fails until a person sets one.
 export function detectContract(repoDir) {
   const has = (p) => existsSync(join(repoDir, p)), read = (p) => { try { return readFileSync(join(repoDir, p), "utf8"); } catch { return ""; } };
   const critical = [...GATES.filter(has), CONTRACT_PATH], harness = read("scripts/harness.sh"), checks = [];
@@ -75,7 +61,6 @@ export function detectContract(repoDir) {
   return { version: 1, critical, check: checks.join(" && ") || NO_CHECK, deliver: ships ? entry + ' ship --merge "$LOOMR_BRANCH"' + (/--retire\b/.test(harness) ? " --retire" : "") : MERGE, probe: null };
 }
 
-// {ok: true, path, contract, unchecked} or {ok: false, error}. unchecked: no check command was found.
 export function initContract(repoDir, { force = false } = {}) {
   const path = join(resolve(repoDir), CONTRACT_PATH);
   if (existsSync(path) && !force) return { ok: false, error: path + " exists; --force overwrites it" };

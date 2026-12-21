@@ -52,7 +52,6 @@ test("empty query, no hits and limit", () => {
   expect(search(docs, "alpha", { now: NOW, limit: 1 })).toHaveLength(1);
 });
 
-// CLI level: runs the real command against a temp log.
 const tempFile = () => join(mkdtempSync(join(tmpdir(), "feed-search-")), "feed-v2.jsonl");
 async function feed(file, args, { author = "orch", input = "" } = {}) {
   const env = { FEED_FILE: file, FEED_AUTHOR: author, FEED_TERMINAL: "t1", FEED_LIVE: "" };

@@ -11,10 +11,9 @@ const BLOCKED = { awaiting_approval: "Approval", needs_input: "Needs input" };
 const KIND_TONE = { blocked: "font-[560] text-ink", evidence: "font-[560] text-ink", decision: "font-[560] text-ink" };
 const TL_DOT = { blocked: "red", decision: "ink", evidence: "ink" };
 const GROUP_STEP = 25;
-const SEARCH_ROWS = 50; // what a search reads at first
+const SEARCH_ROWS = 50;
 const OPTS_SHOWN = 4;
 
-// Quote answers on itself: "Quoted" for a moment, in the room both words share, so nothing beside it moves.
 const QUOTED_MS = 1200;
 function QuoteButton(props) {
   const [done, setDone] = createSignal(false);
@@ -36,7 +35,6 @@ function QuoteButton(props) {
     </button>
   );
 }
-// A settled thread's head carries the same quiet ✓ as its folded row, in place of the dot.
 export const VerifiedMark = (props) => <span data-verified-mark data-task-status={props.status} title={props.title} class="w-1.5 shrink-0 text-center text-[11.5px] leading-none text-ink-3">{props.mark}</span>;
 const Kick = (props) => (
   <div class={cn("kick", props.class)}>
@@ -61,8 +59,6 @@ function useOverflow() {
 }
 
 const isSnoozed = (map, t, now) => (map[t.thread] ?? 0) > now;
-// What the Inbox shows: blocked threads, and the workspace questions (cli/serve.js row.workspace: create a bot's new workspace,
-// or wake a dormant Lead), minus the snoozed ones and the ones just answered (optimistic, until the feed agrees).
 const withWorkspaces = (threads) => { const blocked = pendingOf(threads), ids = new Set(blocked.map((t) => t.thread)); return [...blocked, ...threads.filter((t) => t.workspace && !ids.has(t.thread))]; };
 export const livePending = (threads, snoozed, now, answered) => withWorkspaces(threads).filter((t) => !isSnoozed(snoozed, t, now) && !answered?.has(t.thread));
 
@@ -83,9 +79,6 @@ export function Pending(props) {
   );
 }
 
-// The same cards inside the Chat flow, for the chat's own project only, after its latest message; nothing at all when none waits.
-// Two or more sit side by side in one snapping lane (swipe, trackpad, or the pager under it), so they never take more height
-// than one card: each keeps its own, on one bottom line, so the pager and the card actions stay where they are. The card being read stays put when another one comes or goes; an answered one gives its place to the next.
 export function ChatPending(props) {
   const shown = createMemo(() => livePending(props.threads, props.act.snoozed, Date.now(), props.act.answered));
   const ids = createMemo(() => shown().map((t) => t.thread).join(" "));
@@ -106,8 +99,6 @@ export function ChatPending(props) {
     read();
   };
   createEffect(ids, (list) => { if (list) keep(); });
-  // Safari does not snap again when the lane's width changes (a turned phone, a dragged window), and may report a scroll at the
-  // new width first: that one says nothing about which card is being read.
   let width = 0;
   const ro = new ResizeObserver(() => { const w = track?.clientWidth; if (w && w !== width) { width = w; keep(); } });
   const onScroll = () => { if (track.clientWidth === width) read(); };
@@ -131,7 +122,6 @@ export function ChatPending(props) {
   );
 }
 
-// up: opens above its button, inside the card (the Chat lane clips what hangs below one).
 function SnoozeMenu(props) {
   const [open, setOpen] = createSignal(false);
   let box;
@@ -158,8 +148,6 @@ function SnoozeMenu(props) {
   );
 }
 
-// A bot's relayed ruling on this approval (cli/bot.js): nothing is approved until you confirm it here. Confirm writes the ruling
-// as yours, pinned to the question the bot saw (a changed question is refused); Decline closes the ask approving nothing.
 const RELAY_SAYS = { approve: "approve", reject: "reject", dismiss: "dismiss as obsolete" };
 function RelayTicket(props) {
   const r = () => props.t.relay, by = () => r().by ?? "a bot";
@@ -179,9 +167,6 @@ function RelayTicket(props) {
   );
 }
 
-// A bot's workspace question (core/workspace.js): create a new workspace it proposed, or wake the dormant Lead of a repo for its
-// proposal. Nothing is made, and no Lead starts, before Confirm; the ruling names the rev the card shows, so one on a question
-// that was ruled on, declined or has lapsed since is refused (409) and the reload shows what stands now.
 const WS_SAYS = { create: "create a new workspace", wake: "wake the dormant Lead of" };
 function WorkspaceCard(props) {
   const w = () => props.t.workspace, busy = () => props.act.busy || props.act.sending?.(props.t.thread);
@@ -209,7 +194,6 @@ function WorkspaceCard(props) {
 }
 const AnyPending = (props) => (props.t.workspace && !props.t.blocked_kind ? <WorkspaceCard t={props.t} act={props.act} chat={props.chat} /> : <PendingCard t={props.t} act={props.act} chat={props.chat} />);
 
-// chat: a slide of the Chat lane. Its own attribute keeps it apart from its Inbox twin on a desk, where both are on screen.
 function PendingCard(props) {
   const ask = () => props.t.ask;
   const answer = (text) => props.act.answer(props.t, text);
@@ -269,7 +253,6 @@ function PendingCard(props) {
   );
 }
 
-// tools=false (Threads cards): the link itself opens; no Copy / Open buttons beside it.
 function Pin(props) {
   const href = () => hrefOf(props.a.url);
   return (
@@ -291,7 +274,6 @@ function Pin(props) {
   );
 }
 
-// A row's evidence may be cut short (`cut`): it copies nothing, the whole of it is in the thread's events.
 export function Evidence(props) {
   const url = () => evidenceUrl(props.ev);
   return (
@@ -317,9 +299,6 @@ export function Evidence(props) {
 const SEARCH_ORDER = [["needsYou", "Inbox"], ["live", "Live"], ["unverified", "Unverified"], ["verified", "Verified"], ["snoozed", "Snoozed"]];
 const FOLDED = [["verified", "Verified"], ["snoozed", "Snoozed"]];
 
-// The Threads tab: Herdr's deliverableGroups projection, one group per state. Live and Unverified open (Unverified up to its fresh rows,
-// then one "+N older" row); Verified and Snoozed fold to a header row, 5 rows at a time until Show more. The feed holds the newest
-// Verified rows only: older ones, and what a search finds in any event, come from the server as they are asked for.
 export function Deliverables(props) {
   const [limits, setLimits] = createSignal({});
   createEffect(() => [props.repo, props.q], () => { setLimits({}); }, { defer: true });
@@ -330,14 +309,12 @@ export function Deliverables(props) {
     const want = limits().verified ?? GROUP_ROWS;
     return props.act.groups.has("verified") && Math.min(want, props.verified) > held().length ? { group: "verified", repo: props.repo, want } : null;
   });
-  // Until a first search answers, the rows at hand are searched; a snooze that ends changes the map, so no clock is read here.
   const groups = createMemo(() => {
     const found = pages.found(), by = { now: Date.now(), snoozed: props.act.snoozed };
     if (searching()) return found ? deliverableGroups(found.rows, {}, by) : deliverableGroups(props.threads, {}, { ...by, query: props.q });
     const here = new Set(props.threads.map((t) => t.thread));
     return deliverableGroups([...props.threads, ...(found?.rows ?? []).filter((t) => !here.has(t.thread))], {}, by);
   });
-  // How many each group has, which for Verified is more than it holds. A settled thread whose terminal works again counts as Live.
   const count = (key) => {
     const n = groups()[key].length, found = pages.found();
     if (key !== "verified") return n;
@@ -408,7 +385,6 @@ function Group(props) {
   );
 }
 
-// Every Threads group but Live: one line (title, status dot, time) until clicked; a click opens the full card in place.
 function CompactRow(props) {
   const r = () => compactRow(props.c, props.group, Date.now());
   return (
@@ -457,7 +433,6 @@ function FullCard(props) {
   const full = () => (e() ? props.act.bodies[e().id] : undefined);
   const canExpandBody = () => Boolean(e() && (e().body_ref || sum().clipped || full() != null));
   const hist = () => (open() && props.events.length ? historySlice(props.events, histLimit()) : null);
-  // An open history reads the thread's events, and again when the thread moved (or the events fell out of the kept ones).
   createEffect(() => (open() ? JSON.stringify([t().thread, stampOf(t()), Boolean(props.act.history.get(t().thread))]) : ""), (want) => { if (want) props.act.history.load(...JSON.parse(want)); });
   const needs = () => (t().needs ? "needs " + t().needs.map((n) => n + (t().needs_open?.includes(n) ? "✗" : "✓")).join(",") : "");
   const toggleHistory = () => { if (open()) setHistLimit(HISTORY_PAGE); props.act.toggle(t().thread); };
@@ -513,7 +488,6 @@ function FullCard(props) {
       <div data-card-foot class="foot mt-2">
         <Show when={term()}><TermBadge id={term()} prefix="@" onPeek={props.act.peek} /></Show>
         <Show when={past()}>
-          {/* A gone terminal has nothing to peek. On a desk its @id opens this thread's own record in the middle column; on a phone it stays a label. */}
           <Show when={props.act.wide && past().startsWith("@")} fallback={<span data-past-worker title={past() + " · no longer live"} class="min-w-0 truncate font-mono text-[12px] text-ink-3">{past()}</span>}>
             <button type="button" data-past-worker title={past() + " · no longer live"} onClick={() => props.act.past(t().thread, past().slice(1))}
               class="min-w-0 cursor-pointer truncate rounded font-mono text-[12px] text-ink-3 transition-colors hover:text-ink">{past()}</button>

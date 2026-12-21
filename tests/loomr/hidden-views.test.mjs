@@ -1,5 +1,3 @@
-// A view that is not on screen asks the helper nothing: another screen of the stack, a stack of
-// another layout that holds these views, or the window down. Shown again, it catches up at once.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, log, reset } from "./stub/herdr.mjs";
@@ -18,12 +16,10 @@ const end = { type: "end", ok: true };
 const fb = (id, view) => ({ id, type: "block", content: { mod: "loomr", props: { view } } });
 const blank = (id) => ({ id, type: "block", content: { mod: "other", props: { view: "blank" } } });
 
-// This mod's own layout: sidebar + screen stack ("chat" and "tab").
 const own = (active, sidebarHidden = false) => ({ id: "root", type: "row", children: [
   { id: "sidebar", type: "column", hidden: sidebarHidden, children: [fb("side", "side")] },
   { id: "work", type: "column", children: [
     { id: "screen", type: "stack", active, children: [fb("chat", "chat"), { id: "tab", type: "column", children: [] }] }] }] });
-// Another layout that holds the chat in a stack of its own ("view"), beside a blank stack. No sidebar.
 const other = (view, deck = "desktop", hidden = false) => ({ id: "root", type: "row", children: [
   { id: "deck", type: "stack", active: deck, children: [
     { id: "desktop", type: "column", hidden, children: [

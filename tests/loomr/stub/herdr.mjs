@@ -1,4 +1,3 @@
-// Fake "herdr" module. Tests set the live data in `fake` and read what the mod asked for in `log`.
 export const fake = { places: {}, spaces: [], agents: [], panes: [], terminals: [], focused: null, shared: {}, home: "/home/test", appHome: "/home/test/.config/herdr-app", exec: null,
   layout: null, window: { platform: "macos", titlebar: "none", buttons: false, maximized: false, fullscreen: false, active: true }, settings: { zoom: 1 } };
 export const log = { run: [], exec: [], notify: [], shared: [], overlays: [], shown: [], order: [], writes: [] };
@@ -29,12 +28,9 @@ export const exec = async (cmd, args = [], opts) => {
 };
 export const hc = (args) => exec("hc", args);
 export const readTextFile = async (p) => (fake.readText ? fake.readText(p) : null);
-// Records each write; fake.writeText may reject it (a stale snapshot) or keep it for readText.
 export const writeTextFile = async (p, text, expected) => { log.writes.push([p, text, expected]); return fake.writeText ? fake.writeText(p, text, expected) : null; };
 export const pickFolder = async () => null;
 export const playSound = () => null;
-// A window with a `key` opens where that key's window was (Herdr remembers it, and a same-key open replaces the open
-// one in its place): log.shown has where each one really is.
 export const openOverlay = (spec) => {
   log.overlays.push(spec);
   const at = spec.key && fake.places[spec.key] ? fake.places[spec.key] : spec.at;

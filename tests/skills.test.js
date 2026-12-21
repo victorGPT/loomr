@@ -17,7 +17,7 @@ test("loomr skills --json: every dir, frontmatter forms, project-first dedupe, s
   skill(join(home, ".gemini/config/skills"), "nameless", "---\ndescription: " + "长".repeat(300) + "\n---\n");
   skill(join(home, ".gemini/antigravity-cli/skills"), "ag", "---\nname: ag\n---\n");
   skill(join(home, ".gemini/antigravity-cli/builtin/skills"), "bi", "---\nname: bi\n---\n");
-  skill(join(home, ".claude/skills"), "no-md-dir/inner", "");   // dir without SKILL.md at its level
+  skill(join(home, ".claude/skills"), "no-md-dir/inner", "");
   skill(ext, "linked", "---\nname: linked\ndescription: via symlink\n---\n");
   symlinkSync(join(ext, "linked"), join(home, ".agents/skills/linked"));
   skill(join(cwd, ".claude/skills"), "tdd", "---\nname: tdd\ndescription: project wins\n---\n");

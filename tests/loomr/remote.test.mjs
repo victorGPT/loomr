@@ -1,4 +1,3 @@
-// Terminals on another machine (`box/t7`): the helper there, asked for before it is put there.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, log, reset } from "./stub/herdr.mjs";
@@ -137,7 +136,6 @@ test("a remote tab's menu offers Remove helper; the chat asks before it removes"
   byId(el, "helper-remove")._h.on_click({}, cx); await cx.settle();
   assert.deepEqual(calls.find((a) => a[0] === "helper"), ["helper", "remove", "--machine", "box", "--cache", "/home/test/.config/herdr-app/flockbook/cache.json", "--home", "/home/test/.config/herdr-app"]);
   assert.equal(fake.shared[KEY_REMOVE], null);
-  // Cancel: nothing is removed.
   calls.length = 0; act(item); await v.tick(cx); await cx.settle();
   byId(v.render(cx), "helper-keep")._h.on_click({}, cx); await cx.settle();
   assert.equal(fake.shared[KEY_REMOVE], null);

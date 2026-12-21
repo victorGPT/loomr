@@ -1,4 +1,3 @@
-// The chat's find bar with a fake helper: ⌘F, a search, a jump into a part not loaded, Esc back.
 import { test, beforeEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, reset } from "./stub/herdr.mjs";
@@ -59,13 +58,10 @@ test("⌘F opens the bar; a search counts and marks; Enter jumps into an older p
   v.findBar.typedAt = 0; keyTimer(cx).f(cx); await cx.settle();
   const s = asked.find((a) => a[0] === "search");
   assert.equal(arg(s, "--q"), "Find"); assert.equal(arg(s, "--before"), null);
-  // The newest match is shown, in its row, and marked.
-  // All read: counted from the top, so the newest of 2 is 2.
   assert.match(textOf(v.render(cx)), /2 \/ 2/);
   assert.deepEqual(v.findBar.marks("a1"), [{ start: 4, end: 8, current: true }]);
   assert.deepEqual(calls.at(-1), ["scroll_to_item", 1, "center"]);
   assert.equal(v.follow, false);
-  // Enter: the older match, in a part not loaded: a jump window.
   v.findBar.input._h.submit({}, cx); await cx.settle();
   assert.equal(arg(asked.find((a) => arg(a, "--before") === "3000"), "--path"), P);
   assert.ok(v.feed().win);
@@ -73,10 +69,8 @@ test("⌘F opens the bar; a search counts and marks; Enter jumps into an older p
   assert.deepEqual(calls.at(-1), ["scroll_to_item", 0, "center"]);
   const shown = textOf(v.render(cx));
   assert.match(shown, /1 \/ 2/); assert.match(shown, /Showing an older part of the conversation/); assert.match(shown, /Back to newest/);
-  // The cards and the poll still see the live rows.
   v.lastPoll = 0; await v.poll(cx);
   assert.deepEqual(v.feed().rows.map((r) => r.id), ["o1"], "the window stays while the tail is read");
-  // Esc: the bar goes, the window closes, the chat is at the newest again.
   v.findBar.close(cx);
   assert.equal(v.findBar.on, false); assert.equal(v.feed().win, null); assert.equal(v.follow, true);
   assert.deepEqual(v.feed().rows.map((r) => r.id), ["u1", "a1"]);
@@ -181,20 +175,16 @@ test("a match low in a reply taller than the chat: the row is split so the match
   const row1 = v.feed().rows[1], h = v.height(row1);
   const view = v.scroll.viewport_size?.()?.height || (fake.shared[KEY_WIN_H] ?? 800) - 120;
   assert.ok(h > 2 * view, `the reply is taller than the chat (${h} vs ${view})`);
-  // The second part of the split row goes to the top; the match is about half a screen under it.
   assert.deepEqual(calls.at(-1), ["scroll_to_item", 2, "top"]);
   const y = textY(row1, v.colWidth(), at, 1, 1) - v.split.cut;
   assert.ok(y > 0 && y < view, `the match is on screen (${y} in ${view})`);
   assert.ok(Math.abs(y - view / 2) < 40, `and near the middle (${y})`);
-  // Two list items for the row, their heights add up to the row's; other rows keep their index after it.
   const items = v.items(v.feed().rows);
   assert.deepEqual(items.map((it) => it.key), ["u1", "a1", "a1~part2", "u2"]);
   assert.equal(items[1].h + items[2].h, h);
   assert.equal(v.itemAt(2), 3); assert.equal(v.rowAt(3), 2); assert.equal(v.rowAt(2), 1);
-  // Marked, in the second part too (it draws the row again).
   assert.deepEqual(v.findBar.marks("a1"), [{ start: at, end: at + 9, current: true }]);
   assert.match(textOf(v.render(cx)), /1 \/ 1/);
-  // Esc joins the row again.
   v.findBar.close(cx);
   assert.equal(v.split, null);
   assert.equal(v.items(v.feed().rows).length, 3);
@@ -222,12 +212,10 @@ test("a tall reply as the last row, two matches in it: each step cuts it again, 
   const row1 = v.feed().rows[1];
   const view = (fake.shared[KEY_WIN_H] ?? 800) - 120;
   const near = (at) => textY(row1, v.colWidth(), at, 1, 1) - v.split.cut;
-  // The newest match is the lower one; item 2 is the second part, past the old item count.
   assert.deepEqual(calls.at(-1), ["scroll_to_item", 2, "top"]);
   assert.ok(Math.abs(near(at1) - view / 2) < 40);
   const cut1 = v.split.cut;
   assert.equal(textOf(v.render(cx)).includes("2 / 2"), true);
-  // ↓ (older): the upper match; the same row is cut again, higher up.
   v.findBar.input._h.submit({}, cx); await cx.settle();
   assert.deepEqual(calls.at(-1), ["scroll_to_item", 2, "top"]);
   assert.ok(v.split.cut < cut1);
@@ -237,7 +225,6 @@ test("a tall reply as the last row, two matches in it: each step cuts it again, 
   assert.equal(v.findBar.marks("a1").find((m) => m.current).start, at2);
 });
 
-// A tall reply with one long paragraph (one source line) and the match in an inline code path deep inside it.
 function tallParagraph(asked, q) {
   const words = Array.from({ length: 600 }, (_, i) => (i === 520 ? "`hg-ops-" + q + "-32/run.sh`" : "word" + i)).join(" ");
   const text = "Notes:\n\n" + words + "\n\nDone.";
@@ -268,12 +255,10 @@ test("a match in inline code deep in one long paragraph: measured to the match, 
   await openAndFind(cx, v, "test");
   const row1 = v.feed().rows[1], view = (fake.shared[KEY_WIN_H] ?? 800) - 120;
   assert.ok(v.height(row1) > 2 * view);
-  // The paragraph starts near the row's top: measured from there the match would be off screen, far below.
   assert.ok(textY(row1, v.colWidth(), at, 1, 1) > 1.5 * view, "the match's line is far below the paragraph's start");
   assert.deepEqual(calls.at(-1), ["scroll_to_item", 2, "top"]);
   const y = textY(row1, v.colWidth(), at, 1, 1) - v.split.cut;
   assert.ok(Math.abs(y - view / 2) < 40, `near the middle (${y})`);
-  // The second part draws the row's text with the mark on the match.
   const md = [];
   const walk = (e) => { if (!e || typeof e !== "object") return; if (e.tag === "md") md.push(e); (e.kids || []).forEach(walk); };
   for (const it of lastListItems(v, cx)) walk(it);
@@ -302,13 +287,11 @@ test("↑ goes up the chat (older), ↓ down (newer)", async () => {
 });
 
 test("the find bar sits at the top of the Resources column; Resources starts under it; a narrow chat keeps it in the column", async () => {
-  // Wide: a column right of the reading column, as wide as the Resources window.
   const col = findColumn(1400), p = placement(1400, 900, 0, 0, 1400, 150);
   assert.deepEqual([col.right + col.width, col.width, col.y], [p.right, p.width, p.at.y]);
   const under = placement(1400, 900, 0, 0, 1400, 150, true);
   assert.equal(under.at.y, p.at.y + 32 + 12);
   assert.equal(under.at.y + under.height, p.at.y + p.height, "the same bottom");
-  // Narrow or no room right of the column: no column, Resources does not move.
   assert.equal(findColumn(1000), null);
   assert.equal(placement(1000, 900, 0, 0, 1000, 150, true).at.y, placement(1000, 900, 0, 0, 1000, 150).at.y);
   const asked = []; helper(asked);

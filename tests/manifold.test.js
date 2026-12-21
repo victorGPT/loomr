@@ -1,12 +1,9 @@
-// core/manifold.js: what a numstat says about a change, the repo's usual shape, and which changes fall outside it.
 import { test, expect } from "bun:test";
 import { fitManifold, isTestFile, modZ, parseNumstat, scoreAnomaly } from "../core/manifold.js";
 
 const row = (path, added = 10, deleted = 0) => added + "\t" + deleted + "\t" + path;
 const change = (...rows) => parseNumstat(rows.join("\n"));
-// n files over the given number of directories, every third one a test.
 const spread = (n, lines, dirs = 3) => change(...Array.from({ length: n }, (_, i) => row("d" + (i % dirs) + "/f" + i + (i % 3 === 2 ? ".test.js" : ".js"), lines)));
-// Commits shaped like this repo's: median 5 files (MAD 2), about 280 lines (MAD of log1p near 0.9), 3 directories (MAD 1).
 const USUAL = [[2, 30, 1], [3, 35, 2], [3, 40, 2], [4, 45, 3], [5, 55, 3], [5, 60, 3], [5, 56, 3], [6, 70, 4], [7, 80, 4], [8, 90, 4], [9, 100, 5], [3, 20, 2]].map((s) => spread(...s));
 const BASELINE = fitManifold(USUAL);
 
@@ -49,7 +46,6 @@ test("modZ is 0.6745 * (x - median) / MAD, and finite when the MAD is 0", () => 
 });
 
 test("a blast radius far outside the usual is an anomaly on each axis alone", () => {
-  // 5 files +- 2: 15 files score 3.37 and pass, 16 score 3.71 and do not
   expect(scoreAnomaly(spread(15, 20), BASELINE)).toMatchObject({ ok: true, reasons: [] });
   expect(scoreAnomaly(spread(16, 20), BASELINE)).toMatchObject({ ok: false, reasons: ["files: 16 against a usual 5 (z 3.7 > 3.5)"] });
   expect(scoreAnomaly(spread(12, 5, 12), BASELINE).reasons).toEqual([expect.stringMatching(/^directories: 12 against a usual 3 /)]);
@@ -72,11 +68,11 @@ test("untested production code and a massive rewrite are anomalies with or witho
     expect(scoreAnomaly(change(row("src/a.js", 100, 50)), b).reasons).toEqual(["untested_prod: 150 production lines changed and no test line (limit 150)"]);
     expect(scoreAnomaly(change(row("src/a.js", 149)), b).ok).toBe(true);
     expect(scoreAnomaly(change(row("src/a.js", 150), row("tests/a.test.js", 1)), b).ok).toBe(true);
-    expect(scoreAnomaly(change(row("README.md", 300), row("docs/a.md", 100)), b).ok).toBe(true); // prose needs no test
+    expect(scoreAnomaly(change(row("README.md", 300), row("docs/a.md", 100)), b).ok).toBe(true);
     expect(scoreAnomaly(change(row("src/a.js", 700, 300), row("tests/a.test.js", 500)), b).reasons).toEqual(["massive_rewrite: 1500 lines changed (limit 1500)"]);
     expect(scoreAnomaly(change(row("src/a.js", 699, 300), row("tests/a.test.js", 500)), b).ok).toBe(true);
   }
-  expect(scoreAnomaly(spread(60, 1, 60), null).ok).toBe(true); // a young repo has no usual to compare with
+  expect(scoreAnomaly(spread(60, 1, 60), null).ok).toBe(true);
 });
 
 test("the limits are the caller's to set, and the metrics are always reported", () => {

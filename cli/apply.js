@@ -1,5 +1,3 @@
-// loomr apply: an approved multi-step plan becomes autonomous goals, one intent per step, in one append. The whole plan is
-// checked first, and a plan with any fault posts nothing. A step's id is local to the plan; needs go into the log as thread ids.
 import { AUTO_TIERS, Exit, LEAD_ROLE, appendEvents, externalize, foldThreads, makeEvent, newEventId, readEvents } from "./ledger.js";
 import { oneLine } from "../core/view.js";
 import { parseOwns } from "./kernel.js";
@@ -9,7 +7,6 @@ const refuse = (why) => { throw new Exit(2, "plan refused: " + why); };
 const isObject = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
 const isText = (x) => typeof x === "string" && x.trim() !== "";
 const isTexts = (x) => Array.isArray(x) && x.every(isText);
-// A misspelled key would silently drop a dependency or a scope, so an unknown one is a fault.
 const onlyKeys = (o, keys, what) => { for (const k of Object.keys(o)) if (!keys.has(k)) refuse(what + " has an unknown key: " + k); };
 
 function parseStep(step, at) {
@@ -27,7 +24,6 @@ function parseStep(step, at) {
   return { id, title, body, tier, owns: paths, needs: [...new Set(needs)] };
 }
 
-// The steps with every need before what needs it, otherwise in the plan's own order.
 function inOrder(steps) {
   const left = new Map(steps.map((s) => [s.id, s])), out = [], waits = (s) => s.needs.find((id) => left.has(id));
   while (left.size) {
@@ -43,7 +39,6 @@ function inOrder(steps) {
   return out;
 }
 
-// Everything that can be judged without the log: {repo, steps}, the steps in the order they are posted.
 export function parsePlan(text, repoFlag = null) {
   let plan;
   try { plan = JSON.parse(text); } catch (e) { refuse("not valid JSON: " + e.message); }
@@ -57,7 +52,6 @@ export function parsePlan(text, repoFlag = null) {
   return { repo, steps: inOrder(steps) };
 }
 
-// [{alias, thread, tier, needs, owns}]: each step with its thread id and its needs as thread ids. idFor(step, taken) names a thread.
 function bind(steps, events, idFor) {
   const known = new Set(foldThreads(events).map((t) => t.thread)), taken = new Set(known), threads = new Map();
   for (const s of steps) { const id = idFor(s, taken); taken.add(id); threads.set(s.id, id); }
@@ -67,10 +61,8 @@ function bind(steps, events, idFor) {
   };
   return steps.map((s) => ({ alias: s.id, thread: threads.get(s.id), tier: s.tier, needs: s.needs.map((ref) => refer(s, ref)), owns: s.owns }));
 }
-// An id holds a millisecond and two random hex digits, too few for a batch made within one millisecond: count on until one is free.
 const freshId = (now) => (_, taken) => { for (let at = now; ; at++) { const id = "t" + newEventId(at).slice(1, 11); if (!taken.has(id)) return id; } };
 
-// {ok, repo, created}; with dryRun {ok, repo, dryRun, planned}, where <id> stands for the thread a step would get.
 export async function applyPlan({ text, repo: repoFlag = null, file, author, terminal = null, now = Date.now(), dryRun = false }) {
   const { repo, steps } = parsePlan(text, repoFlag);
   if (dryRun) return { ok: true, repo, dryRun: true, planned: bind(steps, await readEvents(file), (s) => "<" + s.id + ">") };

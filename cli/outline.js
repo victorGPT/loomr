@@ -1,12 +1,3 @@
-// loomr outline: one outline per workspace, a Markdown file at <feed dir>/outlines/<repo>.md, and the pull queue that hands
-// an item to a repo's Lead. A plain note is never sent: only an explicit promote (now) or an item the human queued, pulled by
-// serve when the target repo has room (no BLOCKED thread, no working worker, an idle Lead). An item goes to its own
-// workspace's Lead unless the human names another repo; the outline it came from keeps the strikethrough.
-// Each outline line is a Markdown list item; what Markdown cannot say (id, collapsed, queued, promoted) rides in a trailing
-// <!-- loomr:{...} --> comment, so the file stays clean in any editor and a hand-written line still parses.
-// The strikethrough is code-owned: only a delivery here (promoteOutlineNode, flushOutlineQueue) sets promoted, on the item and
-// every node under it, and a save from the page can never forge, clear or rewrite it (a sent node is a read-only tombstone).
-// Nothing here throws to a caller: every failure comes back as { ok: false, code, error }.
 import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { readEvents, foldThreads, withStatus, liveCandidates, lockExclusive, DEFAULT_FILE } from "./ledger.js";
@@ -31,20 +22,15 @@ const failed = (e) => ({ ok: false, code: e instanceof OutlineError ? e.code : 5
 const isIso = (v) => typeof v === "string" && ISO_RE.test(v) && !Number.isNaN(Date.parse(v));
 const bare = (a) => String(a ?? "").replace(/^hc:/, "");
 
-// ── File and lock ─────────────────────────────────────────────────────────────────────────────────────────────────
-// A repo name is the file's stem, so REPO_RE (no slash, no leading dot) is the whole path-traversal guard.
 const checkRepo = (repo, what = "repo") => (typeof repo === "string" && REPO_RE.test(repo) ? repo : no(400, what + " must match " + REPO_RE.source));
 export const outlinesDir = (file = DEFAULT_FILE) => dirname(file) + "/outlines";
 export const outlinePath = (file, repo) => outlinesDir(file) + "/" + checkRepo(repo) + ".md";
 const lockPath = (file) => outlinesDir(file) + "/.lock";
-// The repos with an outline on disk: every outlines/<repo>.md whose stem is a repo name, sorted.
 export function outlineRepos(file = DEFAULT_FILE) {
   let names;
   try { names = readdirSync(outlinesDir(file)); } catch (e) { if (e?.code === "ENOENT" || e?.code === "ENOTDIR") return []; throw e; }
   return names.filter((n) => n.endsWith(".md")).map((n) => n.slice(0, -3)).filter((r) => REPO_RE.test(r)).sort();
 }
-// The workspace a command run in cwd works on: a git checkout's main repo (a worktree counts as the repo it was cut from),
-// else the directory's own name; null when that is no repo name.
 export async function cwdRepo(cwd, exec = spawnExec) {
   const r = await Promise.resolve().then(() => exec(["git", "-C", cwd, "rev-parse", "--path-format=absolute", "--git-common-dir", "--show-toplevel"])).catch(() => null);
   const [common = "", top = ""] = r?.code === 0 ? String(r.stdout).trim().split("\n").map((s) => s.trim()) : [];
@@ -54,8 +40,6 @@ export async function cwdRepo(cwd, exec = spawnExec) {
 const revOf = (text) => (text === null ? "0" : Bun.hash(text).toString(36));
 const readText = (path) => { try { return readFileSync(path, "utf8"); } catch (e) { if (e?.code === "ENOENT") return null; throw e; } };
 
-// Every write to an outline holds this lock, one for the outlines folder: one chain per process (flock is per open file, so a
-// second fd in the same process would wait on itself), and flock on outlines/.lock across processes (serve, the CLI).
 const CHAINS = new Map();
 export async function withOutlineLock(file, fn) {
   const path = lockPath(file), prev = CHAINS.get(path) ?? Promise.resolve();
@@ -76,9 +60,6 @@ export async function withOutlineLock(file, fn) {
   }
 }
 
-// ── Nodes ─────────────────────────────────────────────────────────────────────────────────────────────────────────
-// A node: { id, text, depth, collapsed, queued: null|{repo, queuedAt, includeAncestors},
-// promoted: null|{repo, terminal, sentAt, mode: "now"|"idle"} }.
 const randomId = () => "n" + Date.now().toString(36) + [...crypto.getRandomValues(new Uint8Array(3))].map((b) => (b % 36).toString(36)).join("");
 const derivedId = (i, text) => "n" + Bun.hash(i + "\0" + text).toString(36).slice(-10);
 
@@ -94,8 +75,6 @@ function cleanPromoted(p, at) {
 }
 const oneLineText = (t) => String(t).replace(/\s*[\r\n]+\s*/g, " ").trim();
 
-// A node from the file's comment, where a field that does not check is dropped (a hand edit never loses the line), or from
-// the page or the CLI, checked whole. The page's queued and promoted are never read: those marks are the server's.
 function cleanNode(raw, at, { lenient = false, marks = lenient } = {}) {
   if (!isObj(raw)) no(400, at + " must be an object");
   const field = (fn, fb) => { try { return fn(); } catch (e) { if (lenient) return fb; throw e; } };
@@ -108,8 +87,6 @@ function cleanNode(raw, at, { lenient = false, marks = lenient } = {}) {
   return { id, text, depth, collapsed, queued, promoted };
 }
 
-// The outline's invariants: depth steps down by any amount but up by at most one (the first node sits at 0), and every
-// node has an id no other node has (a missing or repeated one gets a fresh one).
 function settle(nodes, idOf) {
   const seen = new Set();
   let prev = -1;
@@ -123,7 +100,6 @@ function settle(nodes, idOf) {
   });
 }
 
-// The page's nodes, checked: structure, text and folds only (queued and promoted come back null, for the server to fill).
 export function normalizeNodes(input) {
   if (!Array.isArray(input)) no(400, "nodes must be an array");
   if (input.length > NODES_MAX) no(400, "at most " + NODES_MAX + " nodes");
@@ -131,7 +107,6 @@ export function normalizeNodes(input) {
 }
 const blankOutline = (nodes) => nodes.every((n) => !n.text);
 
-// ── Markdown ──────────────────────────────────────────────────────────────────────────────────────────────────────
 const metaOf = (n) => {
   const m = { id: n.id };
   if (n.collapsed) m.collapsed = true;
@@ -145,9 +120,6 @@ export function formatOutline(nodes) {
   return nodes.map((n) => "  ".repeat(n.depth) + "- " + n.text + (n.text ? " " : "") + metaOf(n)).join("\n") + "\n";
 }
 
-// Our own lines and hand-written Markdown alike: "-", "*" or "+" items (a tab counts as 2 spaces); any other non-blank line
-// is a plain item too, so nothing typed is lost. Nesting follows the indentation. A line without our comment gets an id
-// from its place and text: the same file reads back with the same ids.
 export function parseOutline(text) {
   const raw = [], stack = [];
   for (const line of String(text ?? "").split(/\r?\n/)) {
@@ -169,13 +141,10 @@ export function parseOutline(text) {
   return settle(raw.map((r, i) => cleanNode(r, "line " + (i + 1), { lenient: true })), (n, i) => derivedId(i, n.text));
 }
 
-// ── Read and write ────────────────────────────────────────────────────────────────────────────────────────────────
-// A repo's outline, { nodes, rev }: no file reads as an empty outline (rev "0"), and reading never creates one.
 export function readOutline(file, repo) {
   const text = readText(outlinePath(file, repo));
   return { nodes: text === null ? [] : parseOutline(text), rev: revOf(text) };
 }
-// Writes a repo's outline atomically (temp file, then rename); an outline with no text in any node is no file at all.
 export function writeOutline(file, repo, nodes) {
   const path = outlinePath(file, repo);
   if (blankOutline(nodes)) { try { unlinkSync(path); } catch (e) { if (e?.code !== "ENOENT") throw e; } return { nodes: [], rev: "0" }; }
@@ -186,15 +155,10 @@ export function writeOutline(file, repo, nodes) {
   return { nodes, rev: revOf(text) };
 }
 
-// GET /api/outline?repo=: { ok, repo, nodes, rev }.
 export function outlineView(file, repo) {
   try { return { ok: true, repo: checkRepo(repo), ...readOutline(file, repo) }; } catch (e) { return failed(e); }
 }
 
-// POST /api/outline/save. Write once, read many for the server's marks: the page edits, reorders, indents and deletes, but
-// for every node the disk holds under the same id the server puts back its queued and promoted marks, and a promoted
-// node's text, whatever the page sent. A node the page made new carries neither mark. So a stale tab can neither undo a
-// background pull nor forge or rewrite a sent item; it can still delete any row, a sent one too.
 export async function saveOutline({ file = DEFAULT_FILE, repo, nodes } = {}) {
   try {
     checkRepo(repo);
@@ -211,8 +175,6 @@ export async function saveOutline({ file = DEFAULT_FILE, repo, nodes } = {}) {
   } catch (e) { return failed(e); }
 }
 
-// Appends one root node to a repo's outline (the CLI's outline add), queued for that repo's Lead when asked. Never a
-// promoted mark.
 export async function addOutline({ file = DEFAULT_FILE, repo, text, queue = false, now = Date.now() } = {}) {
   try {
     checkRepo(repo);
@@ -229,10 +191,6 @@ export async function addOutline({ file = DEFAULT_FILE, repo, text, queue = fals
   } catch (e) { return failed(e); }
 }
 
-// ── Context packing ───────────────────────────────────────────────────────────────────────────────────────────────
-// The item, every node under it (folded ones too) and, with includeAncestors, the path of parents above it, never its
-// siblings or the rest of the outline; framed so the Lead clarifies lazily before any work is dispatched. A node under it
-// that went out before says so. null: no such node, or nothing in it to send.
 export const CLARIFY = [
   "It is a raw intent, not a spec. Clarify lazily before any work starts:",
   "1. Inspect the repo's current state (code, open threads, recent commits) to ground the item.",
@@ -259,9 +217,6 @@ export function packOutlineContext(nodes, nodeId, { includeAncestors = true } = 
   ].join("\n");
 }
 
-// ── Handoff ───────────────────────────────────────────────────────────────────────────────────────────────────────
-// Where a promote goes: the named terminal when it is a live Lead of the repo, else the repo's first Lead (guarded first),
-// else the web Chat when serve has one, else a 409.
 async function pickLead({ file, env, exec, repo, terminal, terminals, chat }) {
   const leads = await listLiveOrchestrators({ file, env, exec, repo, terminals });
   if (terminal) return leads.find((o) => o.terminal === bare(terminal)) ?? no(409, "terminal " + bare(terminal) + " is not a live lead for repo " + repo);
@@ -273,13 +228,10 @@ async function deliver({ target, repo, text, env, exec, terminals, chat }) {
   }
   const r = await sendToOrch({ terminal: target.terminal, text, env, exec, terminals });
   if (r.ok) return { ok: true, via: "lead", terminal: target.terminal };
-  // The text reached the terminal but the agent did not start on it: a resend would give it twice, so the claim stands.
   if (r.kind === "not_started") return { ok: true, via: "lead", terminal: target.terminal, note: r.error };
   return { ok: false, code: r.code ?? 502, error: r.error, ...(r.kind ? { kind: r.kind } : {}) };
 }
 
-// The strikethrough a delivery writes: promoted on the item and every node under it that does not carry one yet (a node sent
-// before keeps its own), queued cleared on all of them, the item folded. Parents and siblings are left as they are.
 export function strike(nodes, nodeId, mark) {
   const i = nodes.findIndex((n) => n.id === nodeId);
   if (i < 0) return nodes;
@@ -287,9 +239,6 @@ export function strike(nodes, nodeId, mark) {
   return nodes.map((n, k) => (k < i || k >= end ? n : { ...n, queued: null, promoted: n.promoted ?? mark, ...(k === i ? { collapsed: true } : {}) }));
 }
 
-// At most once: the claim (the strike) is written under the lock before anything is sent, and only a send that surely did not
-// happen takes it back, so no strikethrough stands for a failed send. A second promote, a tick or a restart sees the claim
-// and sends nothing. repo: the outline the item is in; to: the repo whose Lead it goes to.
 async function claimAndSend({ file, repo, to, nodeId, check, mark, pack, target, env, exec, terminals, chat }) {
   const got = await withOutlineLock(file, () => {
     const cur = readOutline(file, repo), n = cur.nodes.find((x) => x.id === nodeId);
@@ -316,9 +265,6 @@ async function claimAndSend({ file, repo, to, nodeId, check, mark, pack, target,
   return { ok: true, repo, node: cur.nodes.find((x) => x.id === nodeId) ?? null, nodes: cur.nodes, rev: cur.rev, delivered: { repo: to, terminal: sent.terminal, via: sent.via, ...(sent.note ? { note: sent.note } : {}) } };
 }
 
-// POST /api/outline/promote. repo names the outline the node is in; the item goes to targetRepo's Lead, by default that same
-// repo's. mode now: hand it over at once (strictly idempotent: a sent node is never sent again); queue: mark it for the idle
-// pull; cancel_queue: unmark it.
 export async function promoteOutlineNode({ file = DEFAULT_FILE, repo, nodeId, targetRepo = null, terminal = null, includeAncestors = true, mode = "now", env = process.env, exec = spawnExec, terminals = null, chat = null, now = () => Date.now() } = {}) {
   try {
     checkRepo(repo);
@@ -349,9 +295,6 @@ export async function promoteOutlineNode({ file = DEFAULT_FILE, repo, nodeId, ta
   } catch (e) { return failed(e); }
 }
 
-// ── Idle pull ─────────────────────────────────────────────────────────────────────────────────────────────────────
-// Every queued, unpromoted node across every repo's outline, oldest queuedAt first ({ repo: its outline, index, node }; the
-// node's queued.repo is where it goes); and, per target repo, when the last idle pull to it went.
 export function queuedNodes(file) {
   const queue = [], lastIdle = new Map();
   for (const repo of outlineRepos(file)) {
@@ -364,9 +307,6 @@ export function queuedNodes(file) {
   return { queue, lastIdle };
 }
 
-// Why a repo cannot take a pulled item now (the WIP limit), or null when it can: no BLOCKED thread (the human's decisions
-// are the bottleneck), no LIVE worker that is working, and a live Lead that is neither working nor blocked. For settleMs
-// after an idle pull the repo waits, so a Lead whose status has not turned to working yet is not handed a second item.
 export function wipGate({ repo, threads, leads, lastIdle = null, now = Date.now(), settleMs = OUTLINE_SETTLE_MS }) {
   const mine = threads.filter((t) => t.repo === repo && !t.retired);
   const blocked = mine.filter((t) => t.status.startsWith("BLOCKED")).length;
@@ -380,9 +320,6 @@ export function wipGate({ repo, threads, leads, lastIdle = null, now = Date.now(
   return null;
 }
 
-// One tick of the idle pull over every repo's outline: per target repo with queued nodes, at most one (FIFO across all the
-// outlines) goes to its Lead when wipGate lets it. { pulled: [{repo, outline, nodeId, terminal, ok, error?}],
-// waiting: [{repo, reason}] }, repo the target. Never throws.
 export async function flushOutlineQueue({ file = DEFAULT_FILE, env = process.env, exec = spawnExec, now = Date.now(), terminals = null, settleMs = OUTLINE_SETTLE_MS } = {}) {
   const pulled = [], waiting = [];
   try {

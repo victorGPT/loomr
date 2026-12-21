@@ -6,7 +6,6 @@ import { textOf } from "./stub/ui.mjs";
 import { fakeCx } from "./fake-cx.mjs";
 import { fake } from "./stub/herdr.mjs";
 
-// The layout install.sh links: the loomr mod's sidebar and chat, plus the spec01-panel thread panel on the right.
 const layout = JSON.parse(readFileSync(new URL("../../layouts/loomr.json", import.meta.url)));
 function blocks(n, out = []) { if (n.type === "block") out.push(n); (n.children || []).forEach((c) => blocks(c, out)); return out; }
 

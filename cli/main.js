@@ -1,5 +1,3 @@
-// The loomr entry and the only top-level dispatcher: `serve` starts the server (cli/serve.js), every other command goes to the
-// router (cli/feed.js). The two share cli/commands.js and never import each other.
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
 import { run as route, parseArgv, USAGE } from "./feed.js";

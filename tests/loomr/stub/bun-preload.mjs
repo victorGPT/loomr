@@ -1,6 +1,3 @@
-// Bun test preload: maps gpui-kit, gpui-base and herdr to the local test stubs, and a mod's ./core/<file> to the repo's
-// core/<file>: install.sh copies core/ into each mod (Herdr loads nothing from outside a mod's folder), the tests read the
-// source itself.
 import { plugin } from "bun";
 import { mock } from "bun:test";
 import { fileURLToPath } from "node:url";

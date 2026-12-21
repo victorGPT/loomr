@@ -1,4 +1,3 @@
-// Fake herdr data: one space with three agents, as agents() and spaces() describe them.
 const program = (key, name) => ({ key, name, icon: `icons/${key}.svg`, tint: true, tile: null, color: null, shell: false, agent: true });
 export function agent(address, status, extra = {}) {
   return { address, pane: `p-${address}`, space: "sp1", space_name: "app", tab: `tb-${address}`, tab_index: 1, tab_name: "1",

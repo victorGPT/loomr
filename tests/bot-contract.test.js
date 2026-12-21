@@ -1,6 +1,3 @@
-// The bot contract (core/bot-contract.js) holds to its lock and to itself: the export is the one the lock pins, each tool's
-// schema takes what it declares and refuses the rest, each declared precondition is reachable as its declared error code from
-// the engine (cli/bot.js), and nothing the engine or the /v1 transport says is outside the closed catalog.
 import { test, expect } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -16,7 +13,6 @@ test("the lock pins the export: a SPEC change bumps core/bot-contract.lock.json 
   const snap = contractSnapshot();
   expect([LOCK.name, LOCK.version]).toEqual([SPEC.name, SPEC.version]);
   expect(sha256(JSON.stringify(snap))).toBe(LOCK.sha256);
-  // The export is plain data and the same on every call: what the lock hashes is all a client sees.
   expect(JSON.parse(JSON.stringify(snap))).toEqual(contractSnapshot());
 });
 
@@ -39,7 +35,6 @@ test("five verbs, eleven error codes, one error shape; every export is written f
   expect(api.components.securitySchemes).toMatchObject({ bearer: { type: "http", scheme: "bearer" } });
 });
 
-// Each tool: samples it takes, and samples it refuses with the field named.
 const KEY = { idempotency_key: "tg:msg:1001" }, REV = "r_0123456789ab";
 const SAMPLES = {
   inbox: { ok: [{}, { repo: "app" }], bad: [[{ repo: "a b" }, "repo"], [{ extra: 1 }, "extra"], [{ repo: 7 }, "repo"]] },
@@ -67,7 +62,6 @@ test("each tool's schema takes its valid samples and refuses each illegal one, n
   }
 });
 
-// One probe per declared precondition: a call on the sandbox that breaks it, and nothing else.
 async function probe(name) {
   const s = sandbox(), call = makeEngine({ file: s.file, principal: GROK });
   const card = async (id) => (await call("card", { card_id: id })).card;
@@ -83,7 +77,6 @@ async function probe(name) {
     case "choice_listed": return answer(CARD.F, { rev: await rev(CARD.F), decision: "choose", choice: "hash" });
     case "deps_live": return call("propose", { repo: "app", title: "t", body: "b", needs: [CARD.G], idempotency_key: "k" });
     case "new_workspace": {
-      // A bot that may propose new repos, one past its quota of pending ones (core/workspace.js MAX_PENDING_NEW_REPOS).
       const open = makeEngine({ file: s.file, principal: { ...GROK, allow_new_repos: true } });
       for (let i = 0; i < 3; i++) await open("propose", { repo: "fresh" + i, title: "t", body: "b", idempotency_key: "nw" + i });
       return open("propose", { repo: "fresh3", title: "t", body: "b", idempotency_key: "nw3" });
@@ -104,7 +97,6 @@ test("a probe for every declared precondition reaches its declared error code, w
   }
 });
 
-// Every call shape the engine and the transport can be handed, good and bad: what comes back is ok, or a declared code.
 test("the engine and /v1 raise no undeclared code: a sweep of calls lands in the catalog, and reaches all of it", async () => {
   const s = sandbox(), call = makeEngine({ file: s.file, principal: GROK }), seen = new Set();
   const note = (r) => { expect(r.ok === true || CODES.includes(r.error_code)).toBe(true); if (!r.ok) seen.add(r.error_code); return r; };
@@ -124,7 +116,6 @@ test("the engine and /v1 raise no undeclared code: a sweep of calls lands in the
   expect(relayed.ok).toBe(true);
   note(await call("answer", { card_id: CARD.B, rev: revs[3], decision: "approve", idempotency_key: "once" }));
   for (const cursor of ["c0", "c5", "c999999"]) note(await call("events", { cursor, limit: 100 }));
-  // The transport: no token, a wrong one, unknown routes and methods, bad JSON, a disagreeing key header.
   const v1 = botHandler({ file: s.file, bots: () => [{ id: "grok", token_sha256: sha256(TOKEN), repos: GROK.repos }] }), auth = { authorization: "Bearer " + TOKEN };
   const http = async (method, path, { headers = auth, body } = {}) => {
     const r = await v1(new Request("http://localhost/v1" + path, { method, headers: { ...headers, ...(body !== undefined ? { "content-type": "application/json" } : {}) }, body }));

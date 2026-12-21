@@ -1,7 +1,3 @@
-// Which agent CLI, model and reasoning effort the lead and the workers run. Highest first: flags, environment, the config file, then the
-// first agent CLI on PATH. Only lead, post|dispatch --launch, decide and config read the file, so a broken one stops
-// nothing else. The optional decision model (decision.*, cli/decide.js) is read loosely: whatever is wrong with it turns
-// it off, never the lead or a launch. The "auto" section (autonomous delivery) is read by loomr auto alone.
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { Exit } from "./ledger.js";
@@ -19,7 +15,6 @@ export const CONFIG_KEYS = Object.entries(FIELDS_OF).flatMap(([role, fields]) =>
 const blank = (v) => v === null || v === undefined || (typeof v === "string" && !v.trim());
 const bad = (m) => { throw new Exit(2, m); };
 
-// Reasoning effort, per agent CLI: the levels it takes and the flag that sets them. Unset (null) is the agent's own default.
 export const EFFORT_LEVELS = {
   claude: ["low", "medium", "high", "max"],
   agy: ["none", "low", "medium", "high", "xhigh", "max"],
@@ -33,7 +28,6 @@ const EFFORT_FLAG = {
   codex: (e) => ["-c", "model_reasoning_effort=" + e],
 };
 export const effortArgs = (agent, effort) => (effort && EFFORT_FLAG[agent] ? EFFORT_FLAG[agent](effort) : []);
-// null when the effort can go with that agent. Levels differ per agent, so an effort needs a named agent.
 export function effortProblem(agent, effort) {
   if (effort === null || effort === undefined || effort === "") return null;
   if (typeof effort !== "string") return "effort must be a string";
@@ -44,7 +38,6 @@ export function effortProblem(agent, effort) {
 
 export const configPath = (env) => env.LOOMR_CONFIG || (env.HOME ?? "") + "/.config/loomr/config.json";
 
-// {} when there is no file. null and "" count as unset; anything else that cannot be used is an error naming the file.
 export function readConfig(path) {
   let text, data;
   try { text = readFileSync(path, "utf8"); } catch (e) { if (e.code === "ENOENT") return {}; bad(`cannot read config ${path}: ${e.message}`); }
@@ -64,12 +57,6 @@ export function readConfig(path) {
   return data;
 }
 
-// The file's "bots": the external chat bots that may call the /v1 contract (cli/bot.js), [{id, token_sha256, repos}], [] when
-// unset. The file holds a token's sha256 only, never the token: serve hashes the bearer token a request brings and looks for
-// it here. id: a slug, unique (its events are written as bot:<id>); token_sha256: 64 lowercase hex, unique; repos: the repos
-// it may read and act in, at least one. no(message) reports a breach.
-// allow_new_repos: true lets the bot propose a repo outside its repos, a new workspace (core/workspace.js), which waits for the
-// human's confirm in the Inbox; false or unset, such a proposal is refused. Kept in the file only when true.
 export const BOT_FIELDS = ["id", "token_sha256", "repos", "allow_new_repos"], TOKEN_SHA256 = /^[0-9a-f]{64}$/;
 export function botPrincipals(data, no = bad) {
   const list = data?.bots ?? [];
@@ -90,10 +77,7 @@ export function botPrincipals(data, no = bad) {
     return { id: b.id, token_sha256: b.token_sha256, repos: [...new Set(b.repos)], ...(b.allow_new_repos ? { allow_new_repos: true } : {}) };
   });
 }
-// The bots as the file holds them now, read on every call so an edit takes effect without a restart.
 export const readBots = (env) => botPrincipals(readConfig(configPath(env)));
-// Adds repo to one bot's repos, once: what the reconciler does when a workspace that bot proposed is ready. The file is
-// replaced whole (writeConfig renames a full copy over it). → {bot: whether the bot is still on the roster, added}.
 export function addBotRepo(env, id, repo) {
   const bots = readBots(env), bot = bots.find((b) => b.id === id);
   if (!bot || bot.repos.includes(repo)) return { bot: Boolean(bot), added: false };
@@ -101,8 +85,6 @@ export function addBotRepo(env, id, repo) {
   return { bot: true, added: true };
 }
 
-// The file's "workspace_root": the folder a confirmed new workspace is made in, as <workspace_root>/<slug>. An absolute path,
-// or one under the home folder as "~/..."; unset, ~/Developer. no(message) reports a breach.
 export const WORKSPACE_ROOT_DEFAULT = "~/Developer";
 export function workspaceRootOf(data, env, no = bad) {
   const raw = data?.workspace_root ?? WORKSPACE_ROOT_DEFAULT;
@@ -115,16 +97,11 @@ export function workspaceRootOf(data, env, no = bad) {
 }
 export const readWorkspaceRoot = (env) => workspaceRootOf(readConfig(configPath(env)), env, (m) => bad(`config ${configPath(env)}: ${m}`));
 
-// The config file for the decision model only: unreadable means no decision model, not an error.
 export function decisionOf(env) {
   try { return decisionSettings(env, readConfig(configPath(env)), configPath(env)); }
   catch (e) { return { ...decisionSettings({}, {}), reason: "config unreadable: " + e.message }; }
 }
 
-// The file's "workers": named worker profiles, [{name, agent, model?, effort?, when?}], [] when unset. A launch names one with
-// --worker <name> and takes its agent, model and effort. name: a slug of 1-32 characters, unique whatever its case; the same
-// rules as the worker role (claude needs a model, another vendor's model is refused, the effort is one of the agent's levels);
-// when: a short note on what the profile is for. no(message) reports a breach: readConfig names the file, the web does not.
 export const WORKER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 export const WHEN_MAX = 160;
 export const PROFILE_FIELDS = ["name", "agent", "model", "effort", "when"];
@@ -150,7 +127,6 @@ export function workerProfiles(data, no = bad) {
     return { name, agent: w.agent, model, effort, when };
   });
 }
-// The profile a launch names, matched whatever its case; Exit(2) naming the ones there are when no profile has that name.
 export function resolveWorkerProfile(name, { env, config = null }) {
   const path = configPath(env), list = workerProfiles(config ?? readConfig(path), (m) => bad(`config ${path}: ${m}`));
   const want = String(name ?? "").trim().toLowerCase(), hit = list.find((w) => w.name.toLowerCase() === want);
@@ -158,12 +134,8 @@ export function resolveWorkerProfile(name, { env, config = null }) {
   return hit;
 }
 
-// An env without PATH has no CLI on it; Bun.which would look on this process's own.
 export const onPath = (env, names = AGENTS) => names.filter((a) => Bun.which(a, { PATH: env.PATH ?? "" }));
 
-// {agent, agentFrom, model, modelFrom, effort, effortFrom}. A model set beside an agent goes with that agent only: --agent
-// codex does not take the "opus" the config holds for claude. An explicit --model "" is the agent's own default. The
-// effort is --effort, else the config file's, which sits beside its agent and goes with that agent alone.
 export function resolveAgent(role, { flags = {}, env, config = null }) {
   const { order, agentEnv, modelEnv } = ROLES[role], path = configPath(env);
   const file = config ?? (flags.agent !== undefined && flags.model !== undefined ? {} : readConfig(path));
@@ -180,7 +152,6 @@ export function resolveAgent(role, { flags = {}, env, config = null }) {
   return { agent: top.agent, agentFrom: top.agentFrom, model: model?.model || null, modelFrom: model?.model ? model.modelFrom : null, effort, effortFrom: effort ? (flags.effort !== undefined ? "--effort" : path) : null };
 }
 
-// Model names that plainly belong to one vendor. Pi runs any provider, so it is never checked; an unknown name passes.
 const VENDORS = {
   claude: { re: /^(claude[-_]|(opus|sonnet|haiku)\b)/i, pick: "a Claude model" },
   agy: { re: /^gemini[-_]/i, pick: "a Gemini model" },
@@ -196,10 +167,6 @@ export function checkModel({ agent, model, modelFrom }) {
   if (no) bad(no + (modelFrom && modelFrom !== "--model" ? ` (model set by ${modelFrom})` : ""));
 }
 
-// The file's "auto" section: {wip, l0, l1}. wip: how many goals of one repo run at once. l0, l1: what a goal of that tier
-// launches, one attempt per entry, each {agent, model, effort} or "agent", "agent:model", "agent:model:effort" or
-// "agent::effort" ("claude:opus", "claude:opus:high", "agy::high"). A model may hold ":" itself (pi:ollama/qwen3:8b): the
-// last ":" part is the effort only when it is one of the agent's levels, or when the model before it is empty. L2 never launches.
 export const AUTO_DEFAULTS = { wip: 2, l0: [{ agent: "claude", model: "opus", effort: null }], l1: [{ agent: "claude", model: "opus", effort: null }, { agent: "agy", model: null, effort: null }] };
 export function parseEntry(x) {
   if (isObj(x)) return { agent: x.agent, model: x.model, effort: x.effort };
@@ -210,9 +177,7 @@ export function parseEntry(x) {
   if (tail !== null && (cut === 0 || EFFORT_LEVELS[agent]?.includes(tail))) return { agent, model: rest.slice(0, cut) || null, effort: tail || null };
   return { agent, model: rest || null, effort: null };
 }
-// The shorthand an entry is saved as: "claude:opus", "claude:opus:high", "agy::high", "agy".
 export const entryName = ({ agent, model, effort }) => agent + (model || effort ? ":" + (model ?? "") : "") + (effort ? ":" + effort : "");
-// no(message) reports a breach: the file's own section names the file, a section sent to be saved does not.
 export function autoSettings(data, path = "file", no = (m) => bad(`config ${path}: ${m}`)) {
   const auto = data?.auto ?? {};
   if (!isObj(auto)) no('auto must be an object like {"wip": 2, "l0": ["claude:opus"], "l1": ["claude:opus", "agy"]}');
@@ -236,7 +201,6 @@ export function autoSettings(data, path = "file", no = (m) => bad(`config ${path
   return { wip, l0: portfolio("l0"), l1: portfolio("l1") };
 }
 export const readAutoSettings = (env) => autoSettings(readConfig(configPath(env)), configPath(env));
-// For loomr config: null when the file has no auto section, and a problem instead of an error.
 function autoView(config, path) {
   if (config.auto == null) return null;
   try { return { ...autoSettings(config, path), problem: null }; } catch (e) { return { problem: e.message }; }
@@ -248,7 +212,6 @@ export function configView(env) {
   const view = Object.fromEntries(roles);
   return { ...view, workers: workerProfiles(config), decision: decisionView(env, config, path, view.worker.agent), auto: autoView(config, path), path, installed: onPath(env) };
 }
-// What --launch routing would do. routes: both tiers set and the provider active; problems: what keeps it from routing.
 function decisionView(env, config, path, workerAgent) {
   const { active, provider, from, keyEnv, light_model, heavy_model, reason } = decisionSettings(env, config, path);
   const problems = [...(provider && provider !== "off" && !active ? [reason] : []),
@@ -256,7 +219,6 @@ function decisionView(env, config, path, workerAgent) {
     ...[light_model, heavy_model].map((m) => modelMismatch(workerAgent, m)).filter(Boolean).map((p) => "routing skips it: " + p)];
   return { provider, from, active, keyEnv, light_model, heavy_model, routes: active && Boolean(light_model && heavy_model), problems };
 }
-// The decision and auto lines show only once something about them is set: without one, nothing changes.
 export function formatConfig(view) {
   const line = (role, r) => `${role.padEnd(7)}${r.agent} (${r.agentFrom}) · model ${r.model ? `${r.model} (${r.modelFrom})` : role === "worker" && r.agent === "claude" ? "unset: claude workers need --model or worker.model" : `${r.agent}'s own default`}${r.effort ? ` · effort ${r.effort}` : ""}\n` + (r.problem ? `  ! ${r.problem}\n` : "");
   const d = view.decision, tiers = `light ${d.light_model ?? "unset"} · heavy ${d.heavy_model ?? "unset"}`;
@@ -267,8 +229,6 @@ export function formatConfig(view) {
   return Object.keys(ROLES).map((role) => line(role, view[role])).join("") + profiles + decision + auto + `file   ${view.path}\nPATH   ${view.installed.join(", ") || "no agent CLI found"}\n`;
 }
 
-// Writes one key and keeps the rest of the file; "" clears it. A new agent drops the model that was set for the old one,
-// and an effort that is not one of its levels.
 export function setConfig(env, key, value) {
   if (!CONFIG_KEYS.includes(key)) bad("config set takes " + CONFIG_KEYS.join(", ") + ", not " + key);
   const [role, field] = key.split(".");
@@ -289,8 +249,6 @@ export function setConfig(env, key, value) {
     + (droppedEffort ? `dropped ${role}.effort ${droppedEffort}: ${next.agent} takes ${EFFORT_LEVELS[next.agent]?.join("|") ?? "no effort"}\n` : "");
 }
 
-// The whole file at once: a temp file beside it, then a rename, so a reader never sees half of one, and a failed write
-// leaves neither the file changed nor the temp file behind.
 function writeConfig(path, data) {
   mkdirSync(dirname(path), { recursive: true });
   const tmp = `${path}.${process.pid}.${Date.now()}.tmp`;
@@ -298,11 +256,6 @@ function writeConfig(path, data) {
   catch (e) { rmSync(tmp, { force: true }); throw new Exit(1, `cannot write config ${path}: ${e.message}`); }
 }
 
-// The web page's Settings: the agents it can pick and each one's effort levels, lead and worker as the file sets them (null:
-// unset, the PATH and env rules decide), auto as it runs (AUTO_DEFAULTS where unset), and the decision model: the file's
-// own fields, what they come to with this environment (status, from cli/decide.js), and the providers to pick from. No API
-// key is ever part of it: status.keySet only says whether there is one. autoProblem: why the file's auto section cannot
-// run; the page then starts from the defaults.
 const DECISION_FIELDS = ["provider", "model", "base_url", "api_format", "api_key_env", "light_model", "heavy_model"];
 export const DECISION_PROVIDERS = PROVIDER_NAMES.map((name) => {
   const p = PROVIDERS[name];
@@ -325,10 +278,6 @@ export function readWebConfig(env) {
     decision: decisionWebView(env, data, path), decisionProviders: DECISION_PROVIDERS, apiFormats: API_FORMATS };
 }
 
-// POST /api/config and loomr config apply: { lead?, worker?, workers?, auto?, decision? }, each section whole. The same rules as
-// loomr config set, a launch, loomr auto and cli/decide.js; every other key of the file (decision.api_key, anything newer)
-// stays as it is. What is sent is held to the keys each section takes, so a typo is refused, never dropped. Nothing is
-// written unless all of it holds. The web never takes an API key: decision names the variable that holds it.
 const ROLE_KEYS = ["lead", "worker"], WEB_KEYS = [...ROLE_KEYS, "workers", "auto", "decision", "bots"];
 export const ROLE_FIELDS = ["agent", "model", "effort"], AUTO_FIELDS = ["wip", "l0", "l1"], ENTRY_FIELDS = ROLE_FIELDS;
 const onlyKeys = (o, keys, at) => { const extra = Object.keys(o).filter((k) => !keys.includes(k)); if (extra.length) bad(`${at} takes ${keys.join(", ")}, not ${extra.join(", ")}`); };
@@ -402,16 +351,10 @@ export function saveWebConfig(env, input) {
   return readWebConfig(env);
 }
 
-// The models each agent CLI offers right now, asked of the CLIs themselves so a new release shows up with no change here.
-// agy models and pi --list-models run with a short timeout each; codex's own models cache is read; claude takes aliases.
-// Never throws: a CLI that is missing, slow or answers nothing usable gives an empty list (codex: a fallback) and says why in sources.
-// agy models takes about 3s (it asks its server), so the limit leaves it room; GET /api/models caches the answer.
 export const DISCOVER_TIMEOUT_MS = 8000;
 export const CLAUDE_MODELS = ["opus", "sonnet", "haiku"];
 export const CODEX_FALLBACK = ["gpt-5.4", "o3", "o4-mini"];
 const MODEL_ID = /^[A-Za-z0-9][\w.:/@[\]-]*$/;
-// A table with a header naming a "model" column (and maybe "provider": then provider/model), or one model per line with
-// its id first ("gemini-4-pro\tGemini 4 Pro"). A first word with no digit or separator is prose ("Fetching..."), not an id.
 export function parseModelList(text) {
   const lines = String(text ?? "").split("\n").map((l) => l.trim()).filter(Boolean), out = [];
   const cols = (l) => l.split(/\t+|\s{2,}/).map((c) => c.trim());
@@ -425,7 +368,6 @@ export function parseModelList(text) {
   } else for (const l of lines) { const id = l.split(/\s+/)[0]; if (MODEL_ID.test(id) && /[\d._/:-]/.test(id)) out.push(id); }
   return [...new Set(out)];
 }
-// codex keeps the catalog it last fetched in models_cache.json: the models it lists (not the hidden ones), by priority.
 function codexModels(env, read) {
   const file = (env.CODEX_HOME || (env.HOME ?? "") + "/.codex") + "/models_cache.json";
   try {
@@ -436,7 +378,6 @@ function codexModels(env, read) {
     return { models: CODEX_FALLBACK, source: "fallback: " + file + " lists no model" };
   } catch (e) { return { models: CODEX_FALLBACK, source: "fallback: " + (e.code === "ENOENT" ? "no " + file : file + " is unreadable") }; }
 }
-// The default exec: the CLI found on env.PATH, killed at the timeout.
 async function runCli(argv, { env, timeoutMs }) {
   const bin = Bun.which(argv[0], { PATH: env.PATH ?? "" });
   if (!bin) return { code: 127, stdout: "", stderr: argv[0] + " not found" };
@@ -466,12 +407,6 @@ export async function discoverModels({ env = process.env, exec = runCli, timeout
     sources: { claude: claude.source, agy: agy.source, codex: codex.source, pi: pi.source }, efforts: EFFORT_LEVELS, fetchedAt: now().toISOString() };
 }
 
-// ── The agent's guide ────────────────────────────────────────────────────────────────────────────────────────────
-// loomr config --schema: what the file takes, written from the constants and checks above, so the guide cannot say anything
-// the validation does not hold. Each section: its shape, its rules, and an example that saveWebConfig takes as it is.
-// current: what the file holds now, in the shape config apply takes, and status what it comes to (the decision model, a broken
-// auto section); both null, and problem set, when the file cannot be read. models: each
-// agent CLI's live models (discoverModels), when the caller asked them.
 const sample = (agent) => ({ agent, model: agent === "claude" ? CLAUDE_MODELS[0] : null, effort: null });
 export function configSchema({ env, models = null } = {}) {
   const path = configPath(env), worker = ROLES.worker.order[0], lead = ROLES.lead.order[0];
@@ -534,7 +469,6 @@ export function configSchema({ env, models = null } = {}) {
   };
 }
 const compact = (v) => JSON.stringify(v);
-// The text guide names this many of an agent's models: pi alone lists hundreds, which would flood a lead's context. --json has all.
 export const SCHEMA_MODEL_CAP = 20;
 function modelLine(agent, models) {
   if (models.length <= SCHEMA_MODEL_CAP) return agent + " " + (models.join(", ") || "none listed");
@@ -553,7 +487,6 @@ export function formatSchema(s) {
     + list("current", [s.current ? compact(s.current) : "unreadable: " + s.problem])
     + (s.status ? list("status", ["decision " + (s.status.decision.active ? "active · " + s.status.decision.model : "off · " + s.status.decision.reason), ...(s.status.autoProblem ? ["auto cannot run, the defaults stand in: " + s.status.autoProblem] : [])]) : "");
 }
-// loomr config apply: the patch as text (stdin or --file). Exit(2) on anything but a non-empty JSON object that saveWebConfig takes.
 export function applyConfig(env, text) {
   const src = String(text ?? "").trim();
   if (!src) bad("config apply needs a JSON object on stdin or --file, e.g. " + compact(configSchema({ env: {} }).example));

@@ -1,6 +1,3 @@
-// Markdown with our own code boxes and tables: herdr's TextView draws them square and takes no CSS,
-// so the text is split into blocks (blocks.js, the same split estimate.js counts); code fences and tables
-// are drawn here (rounded), the rest stays TextView markdown.
 import { div } from "gpui-kit";
 import { v_flex, h_flex, TextView } from "gpui-base";
 import { colWidths, markdownHeight, HUGE_TEXT } from "./estimate.js";
@@ -9,14 +6,8 @@ import { MARK, MARK_CURRENT } from "./paper.js";
 
 export { splitBlocks, tableCells };
 
-// Links (Resources P0). The helper finds the targets in an assistant text and sends their places as the row's
-// `links` ([{start, end, res, block}], UTF-16 offsets into `text`; docs/protocol.md). The chat draws them as Markdown
-// links, and TextView opens them on a click (list rows cannot have handlers, so not cx.open_url). Only http(s):
-// a file (`doc`) has no way to open from a mod yet and stays text. Pure: tests open nothing.
 const WEB = new Set(["artifact", "pr", "issue", "ci", "link", "local"]);
 
-// What a click opens: the target as written, with a scheme when the helper found it without one
-// ("localhost:3000", "github.com/o/r/pull/3"). Null when it does not open.
 export function linkHref(link, target) {
   if (!WEB.has(link?.res)) return null;
   const s = String(target ?? "");
@@ -25,12 +16,6 @@ export function linkHref(link, target) {
   return (link.res === "local" ? "http://" : "https://") + s;
 }
 
-// The text with each link's range written as [visible](href). The visible text stays the same (markup in it
-// escaped). Only a link whose `block` is `offset` is written: the helper set it where both the whole reply and this
-// block read the range as plain text (not code, a link, a picture or HTML; mdsplit.rs). A link without `block` (an
-// older helper, a cached row) stays text. Bad, overlapping or unknown ranges are skipped. `offset`: where `text`
-// starts in the row's text (a block of it, from splitBlocks). `src` (find marks): gets, for each character of the
-// answer, its offset in the row's text, or -1 for markup added here.
 export function linkedMarkdown(text, links, offset = 0, src = null) {
   const s = String(text ?? "");
   const plain = (a, b) => { if (src) for (let i = a; i < b; i++) src.push(offset + i); };
@@ -45,7 +30,6 @@ export function linkedMarkdown(text, links, offset = 0, src = null) {
     if (l.start < at) continue;
     const seen = s.slice(l.start, l.end), href = linkHref(l, seen);
     if (!href) continue;
-    // Backslash before & and \ so an entity ("&amp;") or an escape is not read in the address.
     const raw = href.replace(/[\\&]/g, (c) => "\\" + c);
     const dest = /[()\s<>]/.test(href) ? `<${raw}>` : raw;
     plain(at, l.start); added(1);
@@ -58,16 +42,10 @@ export function linkedMarkdown(text, links, offset = 0, src = null) {
   return out + s.slice(at);
 }
 
-// The block as written, for Copy: CRs dropped, normal spaces and tabs.
 export function codeCopyText(b) {
   return b.text.split("\n").map((l) => l.replace(/\r$/, "")).join("\n");
 }
 
-// The block as one markdown paragraph, so a drag selects across its lines: every ASCII punctuation
-// escaped (drawn as text, not markup), leading spaces as no-break spaces (markdown drops them), tabs
-// as 4, an empty line as one no-break space (else the paragraph ends), lines joined by hard breaks.
-// `src` (find marks): gets each character's offset in the row's text (`base`: where the box's first line starts
-// there), or -1 for one added here.
 const NBSP = "\u00a0";
 const PUNCT = /[!-/:-@[-`{-~]/;
 export function codeMarkdown(text, src = null, base = 0) {
@@ -94,10 +72,6 @@ export function codeMarkdown(text, src = null, base = 0) {
   return out.join("");
 }
 
-// As in the TUI and Web Chat, every newline is a line break; TextView draws a soft one as a space. Two spaces before
-// a newline make it hard and are dropped anywhere else (the end of a list item or a heading), so blocks need not be
-// told apart. A "•" line keeps its indent as en spaces: markdown drops spaces, and reads 4 of them as code.
-// `src` (find marks, from linkedMarkdown): kept in step with the answer.
 export function lineBreaks(md, src = null) {
   const was = src?.splice(0);
   const keep = (a, b) => { if (was) for (let i = a; i < b; i++) src.push(was[i]); };
@@ -113,7 +87,6 @@ export function lineBreaks(md, src = null) {
     }
     const end = raw.length - (raw.endsWith("\r") ? 1 : 0);
     const body = raw.slice(indent.length, end);
-    // After a backslash break, spaces would draw the backslash.
     const soft = /[^ \t\r]/.test(body) && /[^ \t\r]/.test(lines[n + 1] ?? "") && !/(?:^|[^\\])(?:\\\\)*\\$/.test(body);
     keep(pos + indent.length, pos + end);
     if (was && soft) src.push(-1, -1);
@@ -123,12 +96,8 @@ export function lineBreaks(md, src = null) {
   }).join("\n");
 }
 
-// Find marks (find.js): a match's colour, and the one shown's. Fixed, like a browser's find, so they read the same
-// in every theme.
 export { MARK, MARK_CURRENT } from "./paper.js";
 
-// Where each mark ([{start, end, current}], offsets in the row's text) is in a view's markdown: [a, b) over the
-// characters whose `src` is in the mark. A mark that no character of the view shows is left out.
 export function markRanges(src, marks) {
   const out = [];
   for (const m of marks ?? []) {
@@ -139,7 +108,6 @@ export function markRanges(src, marks) {
   return out;
 }
 
-// Paints the marks on a TextView (a Herdr without highlight_range draws none). The one shown last, over the others.
 function marked(view, src, marks) {
   if (!marks?.length || !src || typeof view?.highlight_range !== "function") return view;
   const rs = markRanges(src, marks).sort((x, y) => Number(x.current) - Number(y.current));
@@ -147,9 +115,6 @@ function marked(view, src, marks) {
   return view;
 }
 
-// The code boxes of a text drawn `width` px wide, in order: { top, bottom, text }, px from the text's top and the
-// code as written, for Copy. Box places are the estimate's, the same guess the row heights use. A text over
-// HUGE_TEXT has none here: its height is sampled (estimate.js), so no place in it would hold.
 export function codeBoxes(text, width, k = 1, zoom = 1) {
   const s = String(text ?? "");
   return s.length > HUGE_TEXT || (!s.includes("```") && !s.includes("~~~")) ? [] : measuredBoxes(s, width, k, zoom);
@@ -161,17 +126,12 @@ function measuredBoxes(s, width, k, zoom) {
   return spans.map((b) => ({ top: b.top, bottom: b.bottom, text: b.lines.join("\n") }));
 }
 
-// The code under `y` (px from the text's top), for the right-click "Copy code"; null when `y` is not on a box.
 export function codeBlockAt(text, width, y, k = 1, zoom = 1) {
   return measuredBoxes(String(text ?? ""), width, k, zoom).find((b) => y >= b.top && y <= b.bottom)?.text ?? null;
 }
 
-// The hover Copy button on a code box, and how far inside the box's top right corner it sits.
 export const COPY_W = 72, COPY_H = 22, COPY_INSET = 5;
 
-// The button's place for `box` ({ left, right, top, bottom } in the chat list's content px) in a list scrolled
-// `off` px and `view` px tall, against the list's box: the box's top right corner, held at the list's top edge
-// while the box goes on above it. Null when no room for the button is on screen.
 export function copyPlace(box, off, view = Infinity) {
   const y = Math.min(Math.max(box.top - off, 0) + COPY_INSET, box.bottom - off - COPY_H - COPY_INSET);
   return y < 0 || y + COPY_H > view ? null : { x: box.right - COPY_W - COPY_INSET, y };
@@ -185,13 +145,9 @@ function codeBox(key, b, t, k, marks) {
     .child(marked(TextView.markdown(key, md).selectable(true), src, marks));
 }
 
-// Cells get a fixed width: a TextView in a flexible cell keeps its full one-line width and spills
-// out of the table. Widths follow the content (colWidths); estimate.js guesses the row heights from
-// the same widths.
 function table(id, b, t, width, k, whole = "", marks = null) {
   const n = Math.max(b.head.length, ...b.rows.map((r) => r.length));
   const ws = colWidths(width, [b.head, ...b.rows], n, k);
-  // With marks: each cell's characters in the row's text, from its line again.
   const srcs = marks && b.at ? b.at.map((s) => {
     const e = whole.indexOf("\n", s), out = [];
     tableCells(whole.slice(s, e < 0 ? whole.length : e), out);
@@ -211,12 +167,6 @@ function table(id, b, t, width, k, whole = "", marks = null) {
     .children(b.rows.map((r, i) => row(r, i, false)));
 }
 
-// The whole text: one element. `id` keeps the TextView ids unique per row; `width` is the text's
-// width in px (tables need it). A text block's id is always md-<id>-<i>, one block or many: a message that
-// grows a code box while the agent writes keeps its first view (and the selection in it).
-// `k`: the chat's text size over the default 16 px (settings: text_size). At 1 nothing sets a size.
-// `links`: the row's links (assistant rows), drawn in prose blocks only. Heights and Copy use the text as it is.
-// `marks`: the find bar's matches in this text (find.js marksFor), or null.
 export function markdownView(id, text, t, width, k = 1, links = null, marks = null) {
   const whole = String(text ?? "");
   const blocks = splitBlocks(whole);

@@ -20,18 +20,18 @@ test("the library sits beside the feed; a missing one reads as []", () => {
 });
 
 test("writePrompts stores the list whole, atomically, and returns what readPrompts reads back", () => {
-  const file = join(dirname(feedFile()), "not", "there", "yet", "feed-v2.jsonl"); // the folder is made
+  const file = join(dirname(feedFile()), "not", "there", "yet", "feed-v2.jsonl");
   expect(writePrompts(file, [SIMPLER, SHIP])).toEqual([SIMPLER, SHIP]);
   expect(readPrompts(file)).toEqual([SIMPLER, SHIP]);
   expect(() => writePrompts(file, [{ ...SIMPLER, text: " " }])).toThrow("needs a text");
-  expect(readPrompts(file)).toEqual([SIMPLER, SHIP]); // a refused save leaves the old one
+  expect(readPrompts(file)).toEqual([SIMPLER, SHIP]);
   expect(writePrompts(file, [])).toEqual([]);
-  expect(readdirSync(dirname(file))).toEqual(["prompts.json"]); // no temp file left behind
+  expect(readdirSync(dirname(file))).toEqual(["prompts.json"]);
 });
 
 test("a failed rename throws and leaves no temp file", () => {
   const file = feedFile();
-  mkdirSync(promptsPath(file)); // a folder in its place: the rename cannot land
+  mkdirSync(promptsPath(file));
   expect(() => writePrompts(file, [SHIP])).toThrow();
   expect(readdirSync(dirname(file))).toEqual(["prompts.json"]);
 });
@@ -46,7 +46,6 @@ test("a broken library throws, naming the file, instead of reading as empty", ()
 
 test("validatePrompts: ids are derived or checked, labels tidied, flags default to false, unknown keys dropped", () => {
   expect(validatePrompts([{ label: "  Ship\n it ", text: "go", extra: 1 }])).toEqual([{ id: "ship-it", label: "Ship it", text: "go", pin: false, autoSend: false }]);
-  // A derived id clears the explicit ones after it too.
   expect(validatePrompts([{ label: "Ship it", text: "a" }, { label: "更简单", text: "b" }, { label: "再来", text: "c" }, { ...SHIP }]).map((p) => p.id)).toEqual(["ship-it-2", "prompt", "prompt-2", "ship-it"]);
   expect(validatePrompts([{ ...SHIP, label: "x".repeat(60), text: "y".repeat(8000), id: "a".repeat(48) }]).length).toBe(1);
   for (const [list, why] of [
@@ -122,9 +121,9 @@ test("the / list matches a prompt by slug, label and text, beside the skills", (
   expect(found("cbs")).toEqual(["prompt:could-be-simpler"]);
   expect(found("能不能")).toEqual(["prompt:could-be-simpler"]);
   expect(found("更简单")).toEqual(["prompt:could-be-simpler"]);
-  expect(found("smallest")).toEqual(["prompt:could-be-simpler"]); // its text
-  expect(found("ship")).toEqual(["prompt:ship-it", "ship-log"]); // equal rank: the prompt first
-  expect(found("simpler")).toEqual(["prompt:could-be-simpler", "compact"]); // slug above a skill's description
+  expect(found("smallest")).toEqual(["prompt:could-be-simpler"]);
+  expect(found("ship")).toEqual(["prompt:ship-it", "ship-log"]);
+  expect(found("simpler")).toEqual(["prompt:could-be-simpler", "compact"]);
 });
 
 test("an empty query lists the prompts first, in library order, and leaves the skills half the room", () => {

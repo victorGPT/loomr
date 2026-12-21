@@ -9,7 +9,7 @@ test("slashToken finds the /query the caret is in, at the start or after whitesp
   expect(slashToken("/", 1)).toEqual({ start: 0, end: 1, query: "" });
   expect(slashToken("run /ref", 8)).toEqual({ start: 4, end: 8, query: "ref" });
   expect(slashToken("a\n/db", 5)).toEqual({ start: 2, end: 5, query: "db" });
-  expect(slashToken("/reframe now", 3)).toEqual({ start: 0, end: 8, query: "re" }); // the whole word is replaced
+  expect(slashToken("/reframe now", 3)).toEqual({ start: 0, end: 8, query: "re" });
   for (const [text, at] of [["and/or", 6], ["/plan ", 6], ["/usr/bin", 8], ["/usr/bin", 2], ["hello", 5], ["/x", 0], ["", 3]]) expect([text, at, slashToken(text, at)]).toEqual([text, at, null]);
 });
 
@@ -24,19 +24,19 @@ const SKILLS = [
 const names = (q, limit) => fuzzyMatchSkills(SKILLS, q, limit).map((s) => s.name);
 
 test("fuzzyMatchSkills ranks prefix, initials, subsequence, name substring, then description", () => {
-  expect(names("in")).toEqual(["init", "in-your-own-words", "diagnosing-bugs", "reframe"]); // the last by "again" in its description
+  expect(names("in")).toEqual(["init", "in-your-own-words", "diagnosing-bugs", "reframe"]);
   expect(names("iyow")).toEqual(["in-your-own-words"]);
   expect(names("db")).toEqual(["diagnosing-bugs"]);
   expect(names("ref")).toEqual(["reframe"]);
-  expect(names("RFM")).toEqual(["reframe"]); // scattered letters, any case
-  expect(names("sharp")).toEqual(["unsharp", "pr-review"]); // name substring above description
+  expect(names("RFM")).toEqual(["reframe"]);
+  expect(names("sharp")).toEqual(["unsharp", "pr-review"]);
   expect(names("zzz")).toEqual([]);
 });
 
 test("fuzzyMatchSkills: an empty query lists by name up to the limit, with no duplicates", () => {
   expect(names("", 3)).toEqual(["diagnosing-bugs", "in-your-own-words", "init"]);
   expect(fuzzyMatchSkills([...SKILLS, ...SKILLS], "").length).toBe(SKILLS.length);
-  expect(fuzzyMatchSkills([...SKILLS, ...SKILLS], "re").map((s) => s.name)).toEqual(["reframe", "pr-review", "in-your-own-words"]); // prefix, initials, description
+  expect(fuzzyMatchSkills([...SKILLS, ...SKILLS], "re").map((s) => s.name)).toEqual(["reframe", "pr-review", "in-your-own-words"]);
 });
 
 test("applySlashCompletion writes /name and one space, the caret after it", () => {

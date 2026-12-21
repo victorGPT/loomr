@@ -1,15 +1,9 @@
-// scripts/harness.sh in a sealed sandbox: a throwaway git repo with a bare origin, HOME and PATH of its own, shims for bun,
-// gh, loomr and launchctl, and a loopback server that answers GET only (HEAD / is 404, as cli/serve.js does). Nothing here
-// reaches the real repo, feed, service, GitHub or gh account. Each fault must stop the run at its own stage, in <= 2 KB,
-// with nothing after it having run. The bun shim hands cli/policy.js and cli/cache.js to the real bun and the real files,
-// so the tiers and the cache keys here are the ones a real run gets. The last tests tie the script to the real files it names.
 import { test as bunTest, expect, afterAll } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 
 const test = bunTest.concurrent;
-// git itself: macOS's /usr/bin/git is a stub that looks it up again on every call.
 const GIT = Bun.spawnSync(["git", "--exec-path"]).stdout.toString().trim();
 const REPO = join(import.meta.dir, ".."), HARNESS = join(REPO, "scripts/harness.sh");
 const made = [];
@@ -22,8 +16,6 @@ afterAll(async () => {
 const write = (p, text, mode) => { mkdirSync(dirname(p), { recursive: true }); writeFileSync(p, text); if (mode) chmodSync(p, mode); };
 const bytes = (s) => Buffer.byteLength(s);
 
-// The live page is served by a process of its own: this one blocks in spawnSync for longer than curl waits. It logs each
-// method to $BOX/live-calls, and exits when its stdin closes, so it cannot outlive a runner that dies before afterAll.
 const SERVER = `
   import { appendFileSync, readFileSync } from "node:fs";
   const root = process.argv.at(-1);
@@ -45,7 +37,6 @@ async function serve(root) {
   throw new Error("live server exited before printing its URL");
 }
 
-// FAULT picks the one thing that goes wrong; every shim logs its call to $BOX/calls.
 const SHIMS = {
   bun: '#!/bin/sh\n' +
     'echo "bun $*" >> "$BOX/calls"\n' +
@@ -83,7 +74,6 @@ const SHIMS = {
     '*) exit 64 ;;\n' +
     'esac\n',
   loomr: '#!/bin/sh\necho "loomr $*" >> "$BOX/calls"\necho "verified"\n[ "$FAULT" != kept ] || echo "kept T1 · dirty: 1 uncommitted path(s)"\n',
-  // The restart is what makes the freshly built page live.
   launchctl: '#!/bin/sh\necho "launchctl $*" >> "$BOX/calls"\n[ "$FAULT" != restart ] || { echo "Could not find service"; exit 113; }\n[ "$FAULT" = live ] || cp "$BOX/repo/web/dist/index.html" "$BOX/served.html"\n',
 };
 
@@ -107,9 +97,7 @@ function sandbox() {
   write(join(repo, "web/package.json"), "{}\n"); write(join(repo, "web/bun.lock"), "{}\n"); write(join(repo, "web/smoke.js"), "\n");
   write(join(repo, "web/src.txt"), "one\n"); write(join(repo, "web/dist/index.html"), "page one\n"); write(join(repo, "tests/public-surface.test.js"), "\n");
   git(root, "init", "-q", "-b", "main", repo); git(repo, "add", "."); git(repo, "commit", "-qm", "local first");
-  // HEAD's own change, what a ship without --merge classifies, is code: standard tier.
   write(join(repo, "cli/app.js"), "\n"); git(repo, "add", "."); git(repo, "commit", "-qm", "local second");
-  // origin/main has its own history and the same tree, like the public repo.
   git(root, "init", "-q", "--bare", "-b", "main", origin); git(repo, "remote", "add", "origin", origin);
   git(repo, "push", "-q", "origin", git(repo, "commit-tree", "HEAD^{tree}", "-m", "public first") + ":refs/heads/main");
   const b = {
@@ -117,7 +105,6 @@ function sandbox() {
     methods: () => readFileSync(join(root, "live-calls"), "utf8").split("\n").filter(Boolean),
     calls: () => readFileSync(join(root, "calls"), "utf8").split("\n").filter(Boolean),
     ghUser: () => readFileSync(join(root, "gh-user"), "utf8").trim(),
-    // A finished worker: its branch, checked out in its own worktree, one commit ahead of main.
     branch(name, text) {
       const wt = join(root, "wt-" + name);
       git(repo, "worktree", "add", "-q", "-b", name, wt);
@@ -125,7 +112,6 @@ function sandbox() {
       git(wt, "commit", "-qam", "feat: " + text);
       return wt;
     },
-    // A finished worker whose one commit writes files: {path: text}.
     branchWith(name, files) {
       const wt = join(root, "wt-" + name);
       git(repo, "worktree", "add", "-q", "-b", name, wt);
@@ -151,7 +137,6 @@ function sandbox() {
   return b;
 }
 
-// No temp file, lock or foreign gh account outlives a run; only logs do.
 function expectClean(b) {
   expect(b.ghUser()).toBe("owner");
   expect(existsSync(join(b.repo, ".git/harness-ship.lock"))).toBe(false);
@@ -169,7 +154,6 @@ function expectRed(b, r, stage, breach, code = 1) {
   expect(r.code).toBe(code);
   expect(r.out).toBe("");
   expect(bytes(r.out + r.err)).toBeLessThanOrEqual(2048);
-  // A broken contract says how the harness evolves; a typo in the arguments does not need to; a critical change needs a human.
   const refused = /^breach: critical change: /m.test(r.err);
   expect(/^next: .*scripts\/harness\.sh and tests\/harness\.test\.js in one commit, then rerun/m.test(r.err)).toBe(stage !== "arguments" && !refused);
   expect(/^next: .*--ack-critical/m.test(r.err)).toBe(refused);
@@ -219,7 +203,6 @@ test("check on uncommitted work is green but says it is no evidence for the comm
 test("fault 6: a suite that writes a tracked file, edits one already dirty, or commits is red at tree; ship installs nothing", async () => {
   const b = sandbox();
   expectRed(b, await b.run(["check"], { FAULT: "stray" }), "tree", /changed during the run[^]*M web\/src\.txt/);
-  // Now the path is dirty before the run too: only its content tells. The page is rebuilt to match so build passes.
   const page = () => write(join(b.repo, "web/dist/index.html"), "page " + readFileSync(join(b.repo, "web/src.txt"), "utf8"));
   page();
   expectRed(b, await b.run(["check"], { FAULT: "stray" }), "tree", /changed during the run/);
@@ -271,7 +254,7 @@ test("ship --merge runs no hook and no fsmonitor planted in .git; plain git woul
   expectGreen(await b.run(["ship", "--merge", "feat"]), "ship");
   expect([b.git(b.repo, "rev-parse", "HEAD"), existsSync(pwn("hook")), existsSync(pwn("fsmonitor"))]).toEqual([b.git(wt, "rev-parse", "HEAD"), false, false]);
   b.branchWith("other", { "docs/x.md": "x\n" });
-  b.git(b.repo, "merge", "-q", "--no-edit", "other");   // the control
+  b.git(b.repo, "merge", "-q", "--no-edit", "other");
   expect([existsSync(pwn("hook")), existsSync(pwn("fsmonitor"))]).toEqual([true, true]);
 }, 60000);
 
@@ -310,7 +293,6 @@ test("fault 3: HTTP 200 with other bytes stops at live, before retire and push",
   expectRed(b, r, "live", /want HTTP 200 sha1 [0-9a-f]{40}, got HTTP 200 sha1 [0-9a-f]{40}/);
   expect(ran(b, "loomr")).toBe(false); expect(ran(b, "gh auth switch")).toBe(false);
   expect(b.state()).toMatchObject({ origin, branches: "refs/heads/feat\nrefs/heads/main" });
-  // The same command, once the cause is gone, finishes the job.
   expectGreen(await b.run(["ship", "--merge", "feat", "--retire", "--push"]), "ship");
   expect(b.state()).toMatchObject({ branches: "refs/heads/main", page: "page two\n" });
 }, 60000);
@@ -380,7 +362,6 @@ test("fault 5: --push that fails at the switch, at the remote or by a signal alw
   write(hook, "#!/bin/sh\necho 'Permission denied to owner'\nexit 1\n", 0o755);
   await failed({}, /git push to .* failed \(exit 1\)[^]*Permission denied/);
 
-  // The account comes back only once the push it was switched for has ended.
   write(hook, '#!/bin/sh\nkill -TERM "$(cat "$BOX/repo/.git/harness-ship.lock/pid")"\nsleep 0.5\necho "push ended" >> "$BOX/calls"\nexit 1\n', 0o755);
   const killed = await b.run(["ship", "--push"]);
   expect(killed.code).toBe(143); expect(killed.out).toBe("");
@@ -406,7 +387,6 @@ test("a second ship is refused while one runs; a lock left by a dead one is take
   expectGreen(await b.run(["ship"]), "ship"); expectClean(b);
 }, 60000);
 
-// --- policy: the tier the real cli/policy.js gives picks the gate ----------------------------------------------------------
 const FULL = ["bun install --frozen-lockfile", "bun run build", "bun web/smoke.js"];
 const bunCalls = (b) => b.calls().filter((c) => c.startsWith("bun ")).map((c) => c.split(" --outDir")[0].replace(/^bun \S*\/cli\/policy\.js/, "bun policy").replace(/^bun \S*\/cli\/cache\.js (\w+).*/s, "bun cache $1"));
 
@@ -457,14 +437,13 @@ test("policy: a classifier that fails stops ship at policy, before the merge", a
   expect(ran(b, "bun install")).toBe(false);
 }, 60000);
 
-// --- the smoke cache: a receipt stands in for a smoke only on the very inputs that passed -------------------------------------
 const smoked = (b) => ran(b, "bun web/smoke.js"), receipts = (b) => (existsSync(join(b.root, "cache")) ? readdirSync(join(b.root, "cache")) : []);
 const CACHED = /^smoke +cached [0-9a-f]{12} \(57\/57 checks passed\)$/m;
 async function expectRun(b, live, extra) {
   const r = await b.run(["check"], extra);
   expectGreen(r, "check"); expectClean(b);
   expect([smoked(b), CACHED.test(r.out), /^smoke +57\/57 checks passed$/m.test(r.out)]).toEqual([live, !live, live]);
-  for (const c of ["bun run build", "bun test --timeout 30000 --parallel=8"]) expect(bunCalls(b)).toContain(c); // these always run
+  for (const c of ["bun run build", "bun test --timeout 30000 --parallel=8"]) expect(bunCalls(b)).toContain(c);
   return r;
 }
 
@@ -473,7 +452,7 @@ test("smoke cache: the first check runs the smoke and files it, the second skips
   await expectRun(b, true);
   expect(receipts(b)).toEqual([expect.stringMatching(/^web-smoke-[0-9a-f]{64}\.json$/)]);
   await expectRun(b, false);
-  save({ "README.md": "# hi\n", "tests/other.test.js": "\n" }); // another commit, the same inputs
+  save({ "README.md": "# hi\n", "tests/other.test.js": "\n" });
   await expectRun(b, false);
   for (const files of [{ "web/src.txt": "onf\n", "web/dist/index.html": "page onf\n" }, { "web/smoke.js": " \n" }, { "web/bun.lock": "{} \n" }, { "cli/app.js": " \n" }, { "mods/loomr/loomr.js": "\n" }, { "core/herd.js": "\n" }, { "tests/fake-agent.js": "\n" }, { ".loomr/contract.json": "{}\n" }]) {
     save(files);
@@ -506,7 +485,7 @@ test("smoke cache: a dirty tree neither hits nor files, and a smoke that fails o
   expect(receipts(b)).toEqual([]);
   rmSync(join(b.repo, "draft.txt"));
   await expectRun(b, true);
-  write(join(b.repo, "draft.txt"), "draft\n"); // now there is a receipt for HEAD
+  write(join(b.repo, "draft.txt"), "draft\n");
   await expectRun(b, true);
 }, 60000);
 
@@ -516,13 +495,12 @@ test("smoke cache: a torn receipt is a miss, and a cache that cannot be written 
   const path = join(b.root, "cache", receipts(b)[0]);
   writeFileSync(path, '{"ok":tr');
   await expectRun(b, true);
-  await expectRun(b, false); // filed whole again
+  await expectRun(b, false);
   write(join(b.root, "flat"), "a file\n");
   const r = await expectRun(b, true, { LOOMR_CACHE_DIR: join(b.root, "flat") });
   expect(r.out).toMatch(/^cache +smoke receipt not filed: see smoke\.log$/m);
 }, 60000);
 
-// --- against the real repo: what the script names must still be there --------------------------------------------------
 const real = (p) => readFileSync(join(REPO, p), "utf8");
 
 test("no rot: every path the script requires exists, and the repo still honours what it parses", () => {

@@ -1,16 +1,11 @@
-// The prompt library: the human's reusable prompts, one prompts.json beside the feed, so every workspace and every browser
-// shares it. The slug rules and limits are core/slash.js's, the same the page uses.
 import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { PROMPT_ID_RE, PROMPT_LABEL_MAX, PROMPT_TEXT_MAX, promptSlug } from "../core/slash.js";
 
 export const promptsPath = (feedFile) => join(dirname(feedFile), "prompts.json");
 
-// A refused library: `code` 400 tells it from a failed read or write.
 const no = (error) => { throw Object.assign(new Error(error), { code: 400 }); };
 
-// The list as it is stored, { id, label, text, pin, autoSend } each, unknown keys left out; throws on the first fault. A prompt
-// without an id gets one from its label, clear of every id the list holds.
 export function validatePrompts(list) {
   if (!Array.isArray(list)) no("prompts must be an array");
   const taken = new Set(), flag = (p, key, who) => (p[key] === undefined ? false : typeof p[key] === "boolean" ? p[key] : no(who + ": " + key + " must be true or false"));
@@ -34,7 +29,6 @@ export function validatePrompts(list) {
   return out;
 }
 
-// [] when there is no library yet. A file that cannot be read as one throws: an empty answer would invite a save over it.
 export function readPrompts(feedFile) {
   const path = promptsPath(feedFile);
   let raw;
@@ -42,7 +36,6 @@ export function readPrompts(feedFile) {
   try { return validatePrompts(JSON.parse(raw)); } catch (e) { throw new Error("cannot read " + path + ": " + e.message); }
 }
 
-// Writes the whole library atomically (temp file, then rename) and returns it as stored.
 export function writePrompts(feedFile, list) {
   const prompts = validatePrompts(list), path = promptsPath(feedFile), tmp = path + "." + process.pid + "." + Date.now().toString(36) + ".tmp";
   mkdirSync(dirname(path), { recursive: true });

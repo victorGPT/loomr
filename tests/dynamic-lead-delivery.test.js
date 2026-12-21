@@ -6,10 +6,6 @@ import { run } from "../cli/feed.js";
 import { orchPlan, startOrch } from "../cli/orch.js";
 import { liveSnapshot } from "../cli/notify-queue.js";
 
-// Lead notices (evidence, blocked, a human's answer no live worker took) go to the repo's Lead that is live at delivery time,
-// not to the terminal that dispatched the thread. A decision, and a human's answer, go to the live worker only.
-
-// hc fake: every terminal in `terms` is live; a value is its status, or { status, agent, ... }. 'send' is recorded.
 function fakeHc(terms = {}) {
   const calls = [];
   const exec = async (cmd) => {
@@ -20,7 +16,6 @@ function fakeHc(terms = {}) {
   return { terms, calls, exec, sends: () => calls.filter((c) => c[0] === "send") };
 }
 const tempFile = () => join(mkdtempSync(join(tmpdir(), "lead-delivery-")), "feed-v2.jsonl");
-// A guarded Lead's marker, as `loomr lead` writes it.
 const mark = (file, terminal, ts, repo = "app") => {
   mkdirSync(join(dirname(file), "orchestrators"), { recursive: true });
   writeFileSync(join(dirname(file), "orchestrators", terminal), JSON.stringify({ terminal, repo, agent: "claude", ts }) + "\n");
@@ -28,7 +23,6 @@ const mark = (file, terminal, ts, repo = "app") => {
 const iso = (ms) => new Date(ms).toISOString();
 const PAST = Date.now() - 3_600_000, FUTURE = Date.now() + 3_600_000;
 
-// The thread T of repo app, dispatched to worker w1 from `from` (null: no terminal, as from the web or a script).
 async function setup(terms, from = "t1") {
   const file = tempFile(), hc = fakeHc(terms);
   const as = (terminal, extra = {}) => (args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "x", ...(terminal ? { FEED_TERMINAL: terminal } : {}), ...extra }, exec: hc.exec, stdin: () => "" });
@@ -50,11 +44,11 @@ test("(a) the dispatcher exited: evidence, blocked and a human's answer reach th
   const s = await setup({ t1: "idle", w1: "working" });
   delete s.hc.terms.t1;
   s.hc.terms.t2 = "idle";
-  mark(s.file, "t1", iso(PAST)); // a stale marker of the exited Lead names no live terminal
+  mark(s.file, "t1", iso(PAST));
   mark(s.file, "t2", iso(FUTURE));
   expect((await s.evidence("e1")).out).toContain("notified t2");
   expect((await s.blocked("drop it?")).out).toContain("notified t2");
-  delete s.hc.terms.w1; // the worker died while it waited: the human's answer goes to the Lead
+  delete s.hc.terms.w1;
   expect((await s.answer("pick A")).out).toContain("notified t2");
   expect(s.hc.sends()).toEqual([
     ["send", "t2", "<loomr> T evidence ready (e1) · loomr show T"],
@@ -81,22 +75,21 @@ test("(b) loomr lead --force: the newer Lead takes the notices while the old one
   const cwd = mkdtempSync(join(tmpdir(), "lead-cwd-")), env = { FEED_FILE: s.file };
   const lead = (terminal, now, spawn) => startOrch(orchPlan({ agent: "claude", repo: "app", cwd, brief: "", guard: { session: terminal, terminal, own: false } }), { file: s.file, env, now, spawn });
   const outs = [];
-  // t1 runs `loomr lead` first; t2 starts a minute later with --force (the refusal is the CLI's; the marker is the same).
   await lead("t1", PAST, async () => {
     outs.push((await s.evidence("before t2")).out);
     await lead("t2", PAST + 60_000, async () => {
       outs.push((await s.evidence("after t2")).out, (await s.blocked("ok?")).out, (await s.answer("go")).out);
     });
-    outs.push((await s.evidence("t2 gone")).out); // t2's marker went with it: t1 is the repo's Lead again
+    outs.push((await s.evidence("t2 gone")).out);
   });
-  expect(outs.map((o) => o.split("\n").find((l) => l.startsWith("notified")))).toEqual(["notified t1", "notified t2", "notified t2", "notified w1", "notified t1"]); // the answer: its live worker
+  expect(outs.map((o) => o.split("\n").find((l) => l.startsWith("notified")))).toEqual(["notified t1", "notified t2", "notified t2", "notified w1", "notified t1"]);
 });
 
 test("(b) a guarded Lead that started before the dispatch does not take the dispatcher's notices", async () => {
   const s = await setup({ t1: "idle", t2: "idle", w1: "working" });
-  mark(s.file, "t2", iso(PAST)); // t1 is no Lead of its own (no marker); t2 was there already when t1 dispatched
+  mark(s.file, "t2", iso(PAST));
   expect((await s.evidence()).out).toContain("notified t1");
-  mark(s.file, "t2", iso(FUTURE)); // a Lead started after the dispatch replaces it
+  mark(s.file, "t2", iso(FUTURE));
   expect((await s.evidence()).out).toContain("notified t2");
   expect(to(s.hc)).toEqual(["t1", "t2"]);
 });
@@ -144,7 +137,6 @@ test("a Lead is never told of its own reply, and a Lead that is the thread's own
   mark(s.file, "t2", iso(FUTURE));
   await s.as("t2")(["reply", "T", "--kind", "evidence", "--cmd", "x", "--exit", "0", "--head", "abc1234", "done"]);
   expect(s.hc.sends()).toEqual([]);
-  // The Lead dispatched Q to itself: the human's answer to it is not copied back.
   await s.as("t2")(["post", "--repo", "app", "--title", "Q", "--thread", "Q"]);
   await s.as("t2")(["dispatch", "Q", "--worker", "lead", "--terminal", "t2", "--runtime", "hc", "--accept", "go"]);
   s.hc.calls.length = 0;
@@ -173,7 +165,7 @@ test("liveSnapshot.lead: one hc ls per snapshot; preferred kept, superseded, or 
   const snap = liveSnapshot({ file, exec: hc.exec });
   expect(await snap.lead({ repo: "app", preferred: "t1", since: iso(PAST) })).toEqual({ to: "t3", runtime: "hc", status: "idle" });
   expect(await snap.lead({ repo: "app", preferred: "t1", since: iso(FUTURE) })).toEqual({ to: "t1", runtime: "hc", status: "working" });
-  expect(await snap.lead({ repo: "app", preferred: "t1" })).toEqual({ to: "t1", runtime: "hc", status: "working" }); // no start known: kept
+  expect(await snap.lead({ repo: "app", preferred: "t1" })).toEqual({ to: "t1", runtime: "hc", status: "working" });
   expect(await snap.lead({ repo: "app", preferred: "t2" })).toEqual({ to: "t3", runtime: "hc", status: "idle" });
   expect(await snap.lead({ repo: "app", preferred: "t3" })).toEqual({ to: "t3", runtime: "hc", status: "idle" });
   expect(await snap.lead({ repo: "app", preferred: "gone" })).toEqual({ to: "t3", runtime: "hc", status: "idle" });

@@ -32,20 +32,16 @@ test("keys: ← → step, Esc closes, others do nothing", () => {
 });
 
 test("viewFit: fits between the controls, centered, never larger than the picture", () => {
-  // A small picture in a large window stays its size, centered in the room.
   const s = viewFit(pic("s", 300, 200), 1200, 800);
   assert.deepEqual([s.w, s.h], [300, 200]);
   assert.equal(s.x, (1200 - 300) / 2);
   assert.equal(s.y, TOP + (800 - TOP - BOTTOM - 200) / 2);
-  // A large wide picture is cut down to the room's width; the side keeps its ratio.
   const w = viewFit(pic("w", 8000, 2000), 1200, 800);
   assert.equal(w.w, 1200 - 2 * SIDE);
   assert.ok(Math.abs(w.w / w.h - 4) < 0.02);
   assert.ok(w.x >= SIDE && w.y >= TOP && w.y + w.h <= 800 - BOTTOM);
-  // A tall one is cut to the room's height.
   const t = viewFit(pic("t", 1000, 4000), 1200, 800);
   assert.equal(t.h, 800 - TOP - BOTTOM);
-  // No room, no size.
   assert.equal(viewFit(pic("x"), 100, 100), null);
   assert.equal(viewFit({ digest: "n" }, 1200, 800), null);
 });
@@ -130,20 +126,17 @@ test("ViewerView: asks the helper for --view, draws it, ← → Esc, a click on 
   assert.equal(img(byId(el, "viewer-pic"))._a.path, "flockbook/pictures/v-a.png");
   assert.equal(textOf(byId(el, "viewer-count")), "1 / 3");
   assert.equal(byId(el, "viewer-prev")._h.on_click, undefined, "← is off at the first");
-  // →: the next one (it failed).
   el._h.on_key_down({ key: "right" }, cx); await cx.settle(); await cx.settle();
   el = v.render(cx);
   assert.equal(textOf(byId(el, "viewer-count")), "2 / 3");
   assert.match(textOf(byId(el, "viewer-pic")), /Picture not available/);
   el._h.on_key_down({ key: "left" }, cx);
   assert.equal(v.v.i, 0);
-  // A click on the picture does not close; on the scrim it does.
   byId(el, "viewer-pic")._h.on_click({}, { stop_propagation() {} });
   assert.deepEqual(log.closed ?? [], []);
   el._h.on_click({}, { stop_propagation() {} });
   assert.deepEqual(log.closed, ["o9"]);
   assert.equal(fake.shared[KEY_VIEWER], null);
-  // Esc closes too.
   el._h.on_key_down({ key: "escape" }, cx);
   assert.deepEqual(log.closed, ["o9", "o9"]);
 });

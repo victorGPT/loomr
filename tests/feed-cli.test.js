@@ -258,7 +258,6 @@ test("schema rejects guessed or inconsistent fields, and close no longer exists"
   expect(() => makeEvent({ ...ok, blocked_kind: "needs_input" })).toThrow(/blocked_kind/);
   expect(() => makeEvent({ ...ok, title: "x" })).toThrow(/title/);
   expect(() => makeEvent({ ...ok, role: "robot" })).toThrow(/role/);
-  // A bot (cli/bot.js) writes as bot:<id> from no terminal, replies, decides and proposes, and never carries an approval (G1).
   const bot = { ...ok, role: "bot", author: "bot:grok", terminal: null };
   expect(makeEvent(bot).role).toBe("bot");
   expect(() => makeEvent({ ...ok, role: "bot" })).toThrow(/bot:<id>/);
@@ -329,7 +328,6 @@ test("board import maps roles and kinds from explicit board signals; a completed
   expect([link.repo, link.evidence.head]).toEqual(["herdr-spec01", "abc1234"]);
   expect(ask.blocked_kind).toBe("awaiting_approval");
   expect(done.body).toBe("Completed: merged");
-  // The worker's completion is no answer to its own approval question: only a human's reply closes that.
   expect(reduceThreads(events).find((t) => t.thread === "FIX").status).toBe("BLOCKED:awaiting_approval");
 });
 
@@ -545,18 +543,15 @@ test("post|dispatch --launch --worker <profile> takes the named profile's agent,
   expect(posted.out).toContain("worker profile docs: claude · sonnet · high\n");
   expect(agentArgv()).toEqual(["claude", "--model", "sonnet", "--effort", "high"]);
   expect((await readEvents(file)).at(-1).assignee.worker).toBe("claude-docs");
-  // dispatch: the name matches whatever its case; --model and --effort override the profile's.
   await loomr(["post", "--repo", "app", "--title", "Deep", "--thread", "DEEP"]);
   expect((await loomr(["dispatch", "DEEP", "--launch", "--worker", "deep", "--runtime", "hc", "--repo-dir", rig.repo])).code).toBe(0);
   expect(agentArgv()).toEqual(["codex", "-m", "gpt-5", "-c", "model_reasoning_effort=xhigh"]);
   await loomr(["post", "--repo", "app", "--title", "Tuned", "--thread", "TUNED"]);
   expect((await loomr(["dispatch", "TUNED", "--launch", "--worker", "Deep", "--model", "gpt-5.5", "--effort", "low", "--runtime", "hc", "--repo-dir", rig.repo])).code).toBe(0);
   expect(agentArgv()).toEqual(["codex", "-m", "gpt-5.5", "-c", "model_reasoning_effort=low"]);
-  // --agent another than the profile's takes neither its model nor its effort.
   await loomr(["post", "--repo", "app", "--title", "Other", "--thread", "OTHER"]);
   expect((await loomr(["dispatch", "OTHER", "--launch", "--worker", "docs", "--agent", "agy", "--runtime", "hc", "--repo-dir", rig.repo])).code).toBe(0);
   expect(agentArgv().slice(0, 2)).toEqual(["agy", "--settings"]);
-  // Refusals: exit 2, no thread posted, nothing launched.
   const before = (await readEvents(file)).length, launched = rig.runs.length;
   for (const [args, err] of [
     [["post", "--repo", "app", "--title", "Nope", "--thread", "NOPE", "--launch", "--worker", "nope", "--runtime", "hc", "--repo-dir", rig.repo], 'unknown worker profile "nope": config ' + config + " has docs, Deep"],
@@ -688,9 +683,6 @@ test("dispatch --launch names the terminal after the thread and parents it to th
   expect(second).not.toContain("--parent");
 });
 
-// ---- feed retire ----
-
-// hc fake: 'run' returns a fresh address, 'ls' lists the live ones, 'kill' ends one; git runs for real.
 function fakeHc() {
   const live = new Set();
   const calls = [];
@@ -789,7 +781,6 @@ test("retire refuses unmerged commits on the worktree branch unless --force", as
   expect(existsSync(ctx.worktree)).toBe(false);
 });
 
-// One commit on the worktree branch that local main never gets, verified; origin is a bare clone whose origin/HEAD is set.
 async function repoWithOrigin({ push }) {
   const ctx = await repoWithThread(), origin = ctx.repo + "-origin.git";
   const ok = async (args) => { const r = await git(args); expect(r.code, args.join(" ") + "\n" + r.stderr).toBe(0); return r.stdout.trim(); };
@@ -827,9 +818,7 @@ test("retire refuses a dirty worktree even when its commits are on a remote", as
 
 test("retire refuses a commit no remote holds, whatever origin/HEAD points at", async () => {
   const ctx = await repoWithOrigin({ push: false });
-  // A tag of the same name makes git's short branch name ambiguous.
   await ctx.ok(["-C", ctx.repo, "tag", "wt/t1", "main"]);
-  // Set to main, dangling, then an alias of the worktree's own branch, which backs nothing up.
   for (const target of ["refs/remotes/origin/main", "refs/remotes/origin/gone", "refs/heads/wt/t1"]) {
     await ctx.ok(["-C", ctx.repo, "symbolic-ref", "refs/remotes/origin/HEAD", target]);
     const kept = await ctx.r(["retire", "T1"]);
@@ -940,12 +929,11 @@ test("verify --thread signs off that thread alone, however many threads share it
   const tagged = async () => (await feed(file, ["ls"])).out.split("\n").filter((l) => l.includes("v:abc1234")).map((l) => l.split(" ")[0]).sort();
   const verify = (...args) => feed(file, ["verify", ...args, "--cmd", "ok", "--exit", "0"]);
   const digested = async () => (await buildDeltaDigest(file, { repo: "r", terminal: "lead" })).items.map((i) => i.thread);
-  await digested(); // the first read only places the cursor
+  await digested();
   expect((await verify("--thread", "T1")).code).toBe(0);
   expect(await state()).toEqual({ T1: true, T2: false });
   expect(await tagged()).toEqual(["T1"]);
   expect(await digested()).toEqual(["T1"]);
-  // A failing verify bound to T2 leaves T1 signed off.
   expect((await feed(file, ["verify", "--thread", "T2", "--cmd", "ok", "--exit", "1"])).code).toBe(0);
   expect(await state()).toEqual({ T1: true, T2: false });
   expect((await verify("--repo", "r", "--head", head)).code).toBe(0);
@@ -984,9 +972,8 @@ test("post --launch writes intent and dispatch in one command and starts the wor
 
 test("reply --kind evidence notifies the live lead terminal; reply --kind decision notifies the live worker", async () => {
   const ctx = await repoWithThread("NOTIFY-1");
-  ctx.fake.live.add("t1"); // lead terminal is live
+  ctx.fake.live.add("t1");
   const head = await headOf(ctx.worktree);
-  // Worker posts evidence -> lead t1 is notified
   const evRes = await run(["reply", "NOTIFY-1", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", head, "--summary", "all green", "done"],
     { env: { FEED_FILE: ctx.file, FEED_AUTHOR: "w", FEED_TERMINAL: ctx.terminal }, exec: ctx.fake.exec });
   expect(evRes.code).toBe(0);
@@ -994,7 +981,6 @@ test("reply --kind evidence notifies the live lead terminal; reply --kind decisi
   const evSend = ctx.fake.calls.find((c) => c[0] === "send" && c[1] === "t1");
   expect(evSend).toBeTruthy();
   expect(evSend[2]).toContain("NOTIFY-1 evidence ready");
-  // Lead posts decision -> live worker terminal gets one notice naming the event
   ctx.fake.calls.length = 0;
   const decRes = await run(["reply", "NOTIFY-1", "--kind", "decision", "--role", "orchestrator", "use approach B"],
     { env: { FEED_FILE: ctx.file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" }, exec: ctx.fake.exec });
@@ -1003,7 +989,6 @@ test("reply --kind evidence notifies the live lead terminal; reply --kind decisi
   const decSend = ctx.fake.calls.find((c) => c[0] === "send" && c[1] === ctx.terminal);
   expect(decSend).toBeTruthy();
   expect(decSend[2]).toBe(`<loomr> NOTIFY-1 lead decision (use approach B) · loomr body ${decRes.out.split(" ")[1]}`);
-  // LOOM_NO_NOTIFY=1 suppresses notification
   ctx.fake.calls.length = 0;
   const muted = await run(["reply", "NOTIFY-1", "--kind", "decision", "--role", "orchestrator", "quiet"],
     { env: { FEED_FILE: ctx.file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", LOOM_NO_NOTIFY: "1" }, exec: ctx.fake.exec });
@@ -1070,7 +1055,6 @@ test("a log from before OKR was removed still reads: goal: true on an old intent
   for (const t of reduceThreads(events)) expect("goal" in t).toBe(false);
   for (const args of [["ls"], ["show", "O"], ["brief"], ["brief", "--json"]]) expect((await feed(file, args, { live: "", now })).code).toBe(0);
   expect((await feed(file, ["brief"], { live: "", now })).out).toStartWith("L0 brief · all repos\nIDLE 2: K(3d), ODD(3d)\nBLOCKED 0\nLIVE 0\nready 2\n");
-  // An old O is an ordinary parent: a fresh child keeps it, and it goes with its subtree once everything under it is idle.
   expect((await feed(file, ["post", "--repo", "r", "--title", "new", "--thread", "N", "--parent", "O"], { now })).code).toBe(0);
   expect("goal" in JSON.parse(lines(file).at(-1))).toBe(false);
   const picked = (out) => out.split("\n").slice(1).filter(Boolean).map((l) => l.split(" ")[0]).sort();
@@ -1268,7 +1252,7 @@ test("brief: BLOCKED/LIVE with cursor, ready/stale top 5 with +N more, --repo an
   expect(block("stale")[0]).toBe("stale 6");
   expect(block("stale")[6]).toBe("  +1 more");
   expect(lines.at(-1)).toBe("L1: loomr show <T> --since <cursor> · L2: loomr body <event_id>");
-  expect(out).not.toContain("half way"); // L0 never expands bodies
+  expect(out).not.toContain("half way");
 
   const scoped = (await feed(file, ["brief", "--repo", "other"], { live: "tlive" })).out;
   expect(scoped).toContain("L0 brief · other\n");
@@ -1278,7 +1262,6 @@ test("brief: BLOCKED/LIVE with cursor, ready/stale top 5 with +N more, --repo an
   expect(view.blocked.map((t) => [t.thread, t.cursor])).toEqual([["B1", b1cursor]]);
   expect([view.ready.count, view.ready.top.length, view.stale.count, view.stale.top.length]).toEqual([7, 5, 6, 5]);
 
-  // 40 busy threads with long CJK titles in one repo: lists fold, the text stays <= 3KB
   const big = tempFile();
   const long = "渐进式披露热启动层编排者上下文压缩恢复钩子全局地图".repeat(3);
   for (let i = 0; i < 40; i++) {
@@ -1339,10 +1322,6 @@ test("a thread's artifacts are its own latest 2 pins: explicit --url first, newe
   expect(pins.K3).toEqual([]);
 });
 
-// The layering: cli/ledger.js is a leaf; cli/commands.js holds the domain operations the CLI and the server share; cli/feed.js
-// (the CLI) and cli/serve.js (the server) are two adapters over it that never load each other, both loaded only by the entry
-// cli/main.js; nothing loads the entry; and feed.js re-exports nothing of the ledger or of commands.js. Specifiers are read
-// from the source, static and dynamic alike.
 const CLI_DIR = join(import.meta.dir, "../cli");
 const specifiers = (file) => [...readFileSync(join(CLI_DIR, file), "utf8").matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s+)["'`]([^"'`]+)["'`]/gm)].map((m) => m[1]);
 test("cli/ledger.js imports no cli/ module, statically or dynamically: only node:, bun: and the pure kernel", () => {
@@ -1441,7 +1420,7 @@ test("incremental cache matches full parse/fold across steady reads, trivial/str
   await feed(file, ["post", "--repo", "r", "--title", "K1", "--thread", "K1", "--parent", "O1"], { now: now + 1000 });
   await feed(file, ["dispatch", "K1", "--worker", "w1", "--terminal", "t9", "--accept", "go"], { now: now + 2000 });
   const r1 = await check();
-  expect(await readEvents(file)).toBe(r1); // steady hit returns cached array
+  expect(await readEvents(file)).toBe(r1);
   for (const step of [
     ["reply", "K1", "--kind", "progress", "trivial step 1"],
     ["reply", "K1", "--kind", "progress", "trivial step 2"],
@@ -1456,9 +1435,9 @@ test("incremental cache matches full parse/fold across steady reads, trivial/str
     await check([]);
   }
   const firstLine = readFileSync(file, "utf8").split("\n")[0] + "\n";
-  writeFileSync(file, firstLine); // truncation invalidates cache
+  writeFileSync(file, firstLine);
   expect((await check()).length).toBe(1);
-  rmSync(file); // deletion invalidates cache
+  rmSync(file);
   expect(await readEvents(file)).toEqual([]);
 });
 
@@ -1488,7 +1467,7 @@ test("brief flags IDLE threads: unfinished, nothing running, not a shell, quiet 
   const view = JSON.parse((await feed(file, ["brief", "--json"], { live: "tlive" })).out);
   expect(view.idle.map((t) => [t.thread, t.status])).toEqual([["X", "OPEN"], ["A", "OPEN"], ["B", "STALE"], ["G", "OPEN"]]);
   expect(view.idle[0].cursor).toMatch(/^e\w+/);
-  expect((await feed(file, ["brief"], { live: "tlive", now: ago(10) })).out).not.toContain("IDLE"); // nothing is idle yet
+  expect((await feed(file, ["brief"], { live: "tlive", now: ago(10) })).out).not.toContain("IDLE");
 
   const big = tempFile(), long = "空转自检交付物结项账本老板视角投影".repeat(3);
   for (let i = 0; i < 40; i++) await feed(big, ["post", "--repo", "roubao-mainline", "--title", long + i, "--thread", "ROUBAO-IDLE-THREAD-" + i], { now: ago(2 + i / 10) });
@@ -1512,7 +1491,7 @@ test("closes keep no side ledger: verify, withdraw, supersede and prune create n
   await f(["post", "--repo", "loomr", "--title", "dusty", "--thread", "D"]);
   await feed(file, ["prune", "--older-than", "1h"], { now: now + 7200e3 });
   expect(existsSync(dir)).toBe(false);
-  expect(reduceThreads(await readEvents(file)).find((t) => t.thread === "V").artifacts[0].url).toBe("https://preview.example/v"); // --url still pins the card
+  expect(reduceThreads(await readEvents(file)).find((t) => t.thread === "V").artifacts[0].url).toBe("https://preview.example/v");
 });
 
 test("skills: both SKILL.md stay short, share the launch prompt's axis verbatim, carry the deliverable, exception, routing, low-water and --url rules, and name no model ID", async () => {
@@ -1525,7 +1504,6 @@ test("skills: both SKILL.md stay short, share the launch prompt's axis verbatim,
   expect(firstPrompt("T", "")).toContain(axis);
   for (const k of ["Own boundaries", "Mission Command", "Management by Exception", "Reversible decisions", "experiment", "taste preferences", "event-sourced `decision`", "deliverable a human cares about", "Artifact-centric", "--parent", "Route by capability", "Reconcile `IDLE`", "withdraw", "user's pick always wins", "Progressive disclosure", "/compact", "low water", "`HEAD`-bound attestation", "2-round verification circuit breaker"]) expect(orch).toContain(k);
   expect(orch.split("\n").find((l) => l.startsWith("1. "))).toMatch(/hard boundaries.*disjoint `OWNS` \/ `MUST NOT TOUCH`/);
-  // A decision made in Chat lands in the feed, or the blocked card would stay in every Inbox.
   expect(orch.split("\n").find((l) => l.startsWith("2. "))).toMatch(/`blocked`.*Chat.*`loomr reply <T> --kind decision`.*`withdraw` in the feed.*never a bare `hc send`/);
   expect(orch).not.toMatch(/gemini|opus|sonnet|gpt-|neon/i);
   for (const p of ["skills/lead/SKILL.md", "skills/loomr/SKILL.md", "AGENT.md", "RECIPE.md"]) expect(readFileSync(join(import.meta.dir, "..", p), "utf8")).not.toMatch(/\bokrs?\b|active Os?\b|\bForce:? \d|WIP limit/i);
@@ -1624,8 +1602,8 @@ test("Live is hc's working; an idle/done terminal, or one without a status, is U
   await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", "one more fix"]);
   c = await snapC();
   expect(c.delivered_at).toBeNull();
-  expect(groupOf(c)).toBe("unverified"); // a done terminal is not working, even with a fresh ask
-  expect(groupOf(await bareC())).toBe("unverified"); // no status is no proof of work
+  expect(groupOf(c)).toBe("unverified");
+  expect(groupOf(await bareC())).toBe("unverified");
   await feed(file, ["reply", "C", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234def", "fixed"], { author: "w1", terminal: "t9" });
   expect(groupOf(await bareC())).toBe("unverified");
   await feed(file, ["dispatch", "C", "--worker", "w1", "--terminal", "t9", "--force", "--accept", "redo"]);
@@ -1650,17 +1628,13 @@ test("relatedThreads: same-repo parent, then needs, then verified/evidenced sibl
     { rel: "needs", thread: "N1", title: "N1 title", status: "OPEN" },
     { rel: "sibling", thread: "S2", title: "S2 title", status: "STALE" },
   ]);
-  // limit 3 cuts by priority: parent + two needs leave no room for siblings.
   expect(relatedThreads({ ...target, needs: ["N1", "N2"] }, all).map((r) => r.rel + ":" + r.thread)).toEqual(["parent:P", "needs:N1", "needs:N2"]);
   expect(relatedThreads(target, all, 5).map((r) => r.rel + ":" + r.thread)).toEqual(["parent:P", "needs:N1", "sibling:S2", "sibling:S1"]);
-  // Dedup: a need that is also a verified sibling appears once, under its first (higher) rel; the parent listed as a need too.
   expect(relatedThreads({ ...target, needs: ["P", "S1"] }, all, 5).map((r) => r.rel + ":" + r.thread)).toEqual(["parent:P", "needs:S1", "sibling:S2"]);
-  // Never cross-repo, never retired, never itself.
   const far = [T("P", { repo: "other" }), T("N1", { retired: { event: "e", ts: "t", successor: null }, status: "WITHDRAWN" }),
     T("S1", { parent_thread: "P", verified: true, retired: { event: "e", ts: "t", successor: "S2" }, status: "SUPERSEDED:S2" }),
     T("S2", { parent_thread: "P", evidence_head: "c", repo: "other" }), target];
   expect(relatedThreads({ ...target, needs: ["N1", "ME"] }, far)).toEqual([]);
-  // No parent: no siblings even if others share parent_thread null; unknown ids are skipped.
   expect(relatedThreads(T("LONE", { needs: ["NOPE"] }), [T("A", { verified: true }), T("LONE")])).toEqual([]);
 });
 
@@ -1668,7 +1642,7 @@ test("firstPrompt: every launched worker gets the body of skills/loomr/SKILL.md,
   const { firstPrompt, WORKER_PROTOCOL } = await import("../cli/launch.js");
   const skill = readFileSync(join(import.meta.dir, "../skills/loomr/SKILL.md"), "utf8");
   const front = skill.match(/^---\n([\s\S]*?)\n---\n/);
-  expect(front[1].split("\n")).toContain("disable-model-invocation: true"); // normal sessions never auto-load it, so the launch prompt is its only carrier
+  expect(front[1].split("\n")).toContain("disable-model-invocation: true");
   expect(WORKER_PROTOCOL).toBe(skill.slice(front[0].length).trim());
   const p = firstPrompt("T", "x", [{ rel: "parent", thread: "P", title: "Parent", status: "OPEN" }], [{ text: "tried X" }]);
   expect(p).toContain(WORKER_PROTOCOL);
@@ -1678,8 +1652,8 @@ test("firstPrompt: every launched worker gets the body of skills/loomr/SKILL.md,
   const lines = p.slice(WORKER_PROTOCOL.length + 1).split("\n");
   expect(lines[0]).toBe("You are the worker for thread T. Note: x");
   expect(lines[1]).toBe('Run loomr show T first. Non-blocking environment or tool fault: log it with harness-friction --tool <name> "<symptom>" and keep going.');
-  expect(p.slice(WORKER_PROTOCOL.length)).not.toContain("loomr reply"); // the protocol already carries the CLI syntax
-  expect(p.split("\n").filter((l) => l.startsWith("> You own the implementation")).length).toBe(1); // the axis comes once, from the skill
+  expect(p.slice(WORKER_PROTOCOL.length)).not.toContain("loomr reply");
+  expect(p.split("\n").filter((l) => l.startsWith("> You own the implementation")).length).toBe(1);
   expect(p).toEndWith("Related threads (loomr show <ID> as needed):\n- [parent] P: Parent\nDead ends (do NOT retry these failed paths):\n- tried X");
 });
 
@@ -1692,7 +1666,7 @@ test("firstPrompt: prefix-cache layout puts WORKER_PROTOCOL first, so two unrela
   expect(b.slice(0, prefix.length)).toBe(prefix);
   let i = 0;
   while (i < a.length && a[i] === b[i]) i++;
-  expect(i).toBeGreaterThanOrEqual(prefix.length); // the first differing byte sits in the per-thread suffix
+  expect(i).toBeGreaterThanOrEqual(prefix.length);
   for (const dyn of ["ALPHA-1", "zeta_99", "Ship the schema first.", "EPIC", "tried a full rewrite"]) expect(WORKER_PROTOCOL).not.toContain(dyn);
 });
 
@@ -1745,26 +1719,21 @@ test("worker clock: FEED_THREAD worker gets wall-clock, elapsed, idle and 1h cac
     now,
   });
 
-  // Lead show (no FEED_THREAD): no clock line.
   const orchShow = await feed(file, ["show", "TIMED"], { live: "t9", now: t0 + 25 * 60e3 });
   expect(orchShow.out).not.toContain("clock ");
 
-  // Worker show on another thread: no clock line.
   const otherShow = await workerCall(["show", "OTHER"], t0 + 25 * 60e3);
   expect(otherShow.out).not.toContain("clock ");
 
-  // Worker show at +25m: prints clock + elapsed 25m + idle 25m right above cursor line, no cache-ttl warning yet.
   const show25 = (await workerCall(["show", "TIMED"], t0 + 25 * 60e3)).out.trim().split("\n");
   expect(show25.at(-1)).toMatch(/^cursor e/);
   expect(show25.at(-2)).toBe("clock 2026-12-10T10:25:00.000Z · elapsed 25m · idle 25m");
 
-  // Worker reply at +65m (idle 65m >= 45m): echoes clock with 1h5m elapsed, 1h5m prior idle, and cache-ttl nudge.
   const rep65 = await workerCall(["reply", "TIMED", "--kind", "progress", "halfway"], t0 + 65 * 60e3);
   const repLines = rep65.out.trim().split("\n");
   expect(repLines[0]).toMatch(/^ok e\S+ TIMED$/);
   expect(repLines[1]).toBe("clock 2026-12-10T11:05:00.000Z · elapsed 1h5m · idle 1h5m · cache-ttl near 1h: report progress or close out");
 
-  // Worker show 30s after that reply: elapsed is 1h5m, idle resets to <1m, cache-ttl warning clears.
   const showAfter = (await workerCall(["show", "TIMED"], t0 + 65.5 * 60e3)).out.trim().split("\n");
   expect(showAfter.at(-2)).toBe("clock 2026-12-10T11:05:30.000Z · elapsed 1h5m · idle <1m");
 });
@@ -1785,7 +1754,6 @@ test("versioned approval: a blocked pins its head, a human reply approves that o
   const file = tempFile();
   await seed(file);
   await feed(file, ["reply", "C", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "aaaaaaa1111", "built"], { author: "w1", terminal: "t9" });
-  // awaiting_approval with no --head asks about the evidence head; --head names another; needs_input pins nothing by default.
   const ask = await feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "Ship", "--option", "Wait", "ship it?"], { author: "w1", terminal: "t9" });
   expect(ask.code).toBe(0);
   const snap = async () => reduceThreads(await readEvents(file)).find((t) => t.thread === "C");
@@ -1793,7 +1761,6 @@ test("versioned approval: a blocked pins its head, a human reply approves that o
   expect((await readEvents(file)).at(-1)).toMatchObject({ kind: "blocked", blocked_head: "aaaaaaa1111" });
   expect((await readEvents(file)).at(-1).evidence).toBeNull();
 
-  // A stale pin writes nothing and exits 2: another event id, another head.
   const before = lines(file).length;
   for (const pin of [["--for-event", "enot"], ["--for-head", "bbbbbbb2222"]]) {
     const r = await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", ...pin, "Ship"]);
@@ -1809,14 +1776,11 @@ test("versioned approval: a blocked pins its head, a human reply approves that o
   const approved = await snap();
   expect(approved).toMatchObject({ blocked_kind: null, blocked_event_id: null, blocked_head: null, approval: { event_id: idOf(ask), head: "aaaaaaa1111", reply_id: idOf(ok), author: "victor" } });
   expect((await feed(file, ["show", "C"])).out).toContain("approves " + idOf(ask) + "@aaaaaaa");
-  // The same answer again names a question that is gone.
   expect((await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", "--for-event", idOf(ask), "Ship"])).err).toBe("approval stale: C asks nothing now, not " + idOf(ask));
 
-  // A newer question voids the approval until a human answers it; --head pins it explicitly.
   const again = await feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--head", "ccccccc3333", "and now?"], { author: "w1", terminal: "t9" });
   expect(await snap()).toMatchObject({ blocked_event_id: idOf(again), blocked_head: "ccccccc3333", approval: null });
   expect((await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", "--for-event", idOf(ask), "Ship"])).err).toBe("approval stale: C now asks " + idOf(again) + ", not " + idOf(ask));
-  // A needs_input question is answered, not approved: no stamp, no approval.
   await feed(file, ["reply", "C", "--kind", "decision", "go on"]);
   const q = await feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", "needs_input", "which file?"], { author: "w1", terminal: "t9" });
   expect(await snap()).toMatchObject({ blocked_event_id: idOf(q), blocked_head: null });
@@ -1831,12 +1795,9 @@ test("versioned approval keys are checked: blocked_head on a blocked only, appro
   expect(() => makeEvent({ ...base, role: "worker", kind: "reply", approval_of: "e1" })).toThrow("approval_of is a non-empty string, on a human reply only");
   expect(() => makeEvent({ ...base, role: "human", kind: "reply", approved_head: "abc1234" })).toThrow("approved_head is a non-empty string, next to approval_of only");
   expect(makeEvent({ ...base, role: "human", kind: "reply", body: "ok", approval_of: "e1", approved_head: "abc1234" })).toMatchObject({ approval_of: "e1", approved_head: "abc1234" });
-  // An old log line without the keys folds as before.
   expect(reduceThreads([makeEvent({ ...base, role: "worker", kind: "blocked", blocked_kind: "needs_input", body: "?" })])[0]).toMatchObject({ blocked_kind: "needs_input", blocked_head: null, approval: null });
 });
 
-// loomr config apply is how an agent writes the config file: all of a patch holds, or the file is not touched at all, byte for
-// byte, and the refusal is named on stderr with exit 2. Run as its own process, as an agent runs it.
 test("loomr config apply: invalid JSON, unknown keys, another vendor's model, a bad effort or a duplicate worker name exit 2 naming it on stderr, and config.json stays byte for byte", () => {
   const dir = mkdtempSync(join(tmpdir(), "apply-")), path = join(dir, "config.json");
   const before = '{"lead":{"agent":"claude","model":"opus"},  "note": "hand-written, kept as typed"}\n';
@@ -1872,7 +1833,6 @@ test("loomr config apply: invalid JSON, unknown keys, another vendor's model, a 
   const missing = apply("", "--file", join(dir, "nope.json"));
   expect([missing.code, missing.err.startsWith("feed: config apply: cannot read " + join(dir, "nope.json"))]).toEqual([2, true]);
   expect([apply("{}", "extra").code, readFileSync(path, "utf8"), readdirSync(dir)]).toEqual([2, before, ["config.json"]]);
-  // A patch that holds: its sections replace the file's, the rest (lead, note) stays, and the summary names what it applied.
   const ok = apply('{"worker": {"agent": "codex", "model": "gpt-5", "effort": "high"}, "workers": [{"name": "docs", "agent": "claude", "model": "sonnet", "when": "docs and small fixes"}]}');
   expect([ok.code, ok.err, ok.out.split("\n")[0]]).toEqual([0, "", "applied worker, workers to " + path]);
   expect(ok.out).toContain("profile docs · claude:sonnet · docs and small fixes");
@@ -1884,7 +1844,6 @@ test("loomr config apply: invalid JSON, unknown keys, another vendor's model, a 
 });
 
 
-// --- needs_unlocked: a verify that completes a manual thread's needs wakes the repo's Lead, once --------------------------
 test("verify wakes the Lead with needs_unlocked exactly once per edge: A1+A2 -> B, A1 -> C-SINGLE, and never an --auto thread", async () => {
   const file = tempFile(), terms = { t1: "working" }, sends = [];
   const exec = async (cmd) => {
@@ -1894,9 +1853,9 @@ test("verify wakes the Lead with needs_unlocked exactly once per edge: A1+A2 -> 
   };
   const as = (extra) => (args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "x", ...extra }, exec, stdin: () => "" });
   const quiet = as({ LOOM_NO_NOTIFY: "1" }), human = as({});
-  mkdirSync(join(dirname(file), "orchestrators"), { recursive: true }); // t1 is the repo's guarded Lead
+  mkdirSync(join(dirname(file), "orchestrators"), { recursive: true });
   writeFileSync(join(dirname(file), "orchestrators", "t1"), JSON.stringify({ terminal: "t1", repo: "app", agent: "claude", ts: new Date().toISOString() }) + "\n");
-  writeFileSync(pidPath(file), String(process.pid)); // serve is alive, so a working Lead's notice is queued
+  writeFileSync(pidPath(file), String(process.pid));
   const head = { A1: "a1a1a1a1a1", A2: "b2b2b2b2b2" };
   for (const id of ["A1", "A2"]) await quiet(["post", "--repo", "app", "--title", id, "--thread", id]);
   await quiet(["post", "--repo", "app", "--title", "B", "--thread", "B", "--needs", "A1,A2"]);
@@ -1911,14 +1870,12 @@ test("verify wakes the Lead with needs_unlocked exactly once per edge: A1+A2 -> 
   expect(unlocks().map((i) => [i.thread, i.to, i.kind])).toEqual([["C-SINGLE", "t1", "needs_unlocked"]]);
 
   const v2 = JSON.parse((await verify("A2", "bun test", ["--json"])).out);
-  expect(v2.unlocked).toEqual(["B"]); // B-AUTO is loomr auto's to start
+  expect(v2.unlocked).toEqual(["B"]);
   expect(unlocks().map((i) => i.thread)).toEqual(["C-SINGLE", "B"]);
   expect(unlocks()[1]).toMatchObject({ kind: "needs_unlocked", repo: "app", msg: "<loomr> B needs_unlocked (needs A1,A2 verified: ready to dispatch) · loomr show B" });
 
-  // a repeat verify, the same or another command, finds no edge left
   for (const cmd of ["bun test", "bun test again"]) expect((await verify("A2", cmd)).out).not.toContain("unlocked");
   expect(unlocks().map((i) => i.thread)).toEqual(["C-SINGLE", "B"]);
-  // an idle Lead hears it at once
   terms.t1 = "idle";
   await quiet(["post", "--repo", "app", "--title", "D", "--thread", "D", "--needs", "A1"]);
   await quiet(["post", "--repo", "app", "--title", "A3", "--thread", "A3"]);
@@ -1926,7 +1883,7 @@ test("verify wakes the Lead with needs_unlocked exactly once per edge: A1+A2 -> 
   await quiet(["reply", "A3", "--kind", "evidence", "--role", "worker", "--cmd", "t", "--exit", "0", "--head", "c3c3c3c3c3", "done"]);
   expect((await human(["verify", "--repo", "app", "--head", "c3c3c3c3c3", "--cmd", "t", "--exit", "0"])).out).toContain("unlocked E (needs A3 verified) · notified t1");
   expect(sends.at(-1)).toEqual(["t1", "<loomr> E needs_unlocked (needs A3 verified: ready to dispatch) · loomr show E"]);
-  expect(unlocks().map((i) => i.thread)).toEqual(["C-SINGLE", "B"]); // D needs A1, verified long ago: no edge, no notice
+  expect(unlocks().map((i) => i.thread)).toEqual(["C-SINGLE", "B"]);
 });
 
 test("unlockedByVerify is the edge alone: needs all verified now, some open before; retired, verified and tier threads never", () => {
@@ -1936,7 +1893,6 @@ test("unlockedByVerify is the edge alone: needs all verified now, some open befo
   expect(unlockedByVerify(after, after)).toEqual([]);
 });
 
-// --- ratchet in the brief: recently verified threads that struck, from the log alone -----------------------------------------
 test("brief sums up verified threads whose rework breaker tripped, newest first, at most 5, within 14 days and BRIEF_BYTES", async () => {
   const file = tempFile(), quiet = (args, extra = {}) => feed(file, args, { ...extra, exec: fakeRuntimes().exec });
   const opts = (who) => ({ author: who, terminal: who === "lead" ? "t1" : "w1" });
@@ -1944,11 +1900,9 @@ test("brief sums up verified threads whose rework breaker tripped, newest first,
   const ev = (id, head) => quiet(["reply", id, "--kind", "evidence", "--role", "worker", "--cmd", "t", "--exit", "0", "--head", head, "done"], opts("w"));
   const redo = (id) => quiet(["reply", id, "--kind", "reply", "--role", "lead", "redo"], opts("lead"));
   const verify = (head) => quiet(["verify", "--repo", "app", "--head", head, "--cmd", "t", "--exit", "0"]);
-  // R: three rounds of evidence -> rework (the breaker trips), then a passing verify resets it and verifies the thread
   await post("R");
   for (let i = 0; i < 3; i++) { await ev("R", "a0a0a0a0a0"); expect((await redo("R")).code).toBe(0); }
   await ev("R", "a0a0a0a0a0");
-  // N: two ACs, two heads, one clean verify each: normal iteration, no strike
   await post("N");
   await ev("N", "b1b1b1b1b1"); await ev("N", "b2b2b2b2b2");
   await verify("b1b1b1b1b1"); await verify("b2b2b2b2b2"); await verify("a0a0a0a0a0");
@@ -1958,9 +1912,8 @@ test("brief sums up verified threads whose rework breaker tripped, newest first,
   expect(view.ratchet[0].cursor).toMatch(/^e\w+/);
   const text = (await feed(file, ["brief"])).out;
   expect(text).toContain("\nRATCHET 1: R(rework breaker tripped (>=3 rounds)) · loomr ratchet <T>\n");
-  expect(briefView(events, reduceThreads(events), { now: now + 15 * 864e5 }).ratchet).toEqual([]); // out of the window
+  expect(briefView(events, reduceThreads(events), { now: now + 15 * 864e5 }).ratchet).toEqual([]);
   expect(briefView(events, reduceThreads(events), { now, repo: "other" }).ratchet).toEqual([]);
-  // many strikes: the five newest, and the whole brief stays within its byte budget
   const rows = (n, len) => Array.from({ length: n }, (_, i) => ({ thread: "T" + i, status: "BLOCKED:needs_input", repo: "app", cursor: "e" + "x".repeat(20), updated: new Date(now - i * 7200e3).toISOString(), title: "t".repeat(len) }));
   const big = { repo: null, idle: rows(40, 10), blocked: rows(40, 80), live: rows(40, 80), ready: { count: 40, top: rows(5, 80) }, stale: { count: 40, top: rows(5, 80) },
     ratchet: rows(5, 10).map((r) => ({ ...r, reasons: ["rework breaker tripped (>=3 rounds)", "2 dead ends", "3 lead rejections"] })) };
@@ -1990,7 +1943,6 @@ test("view: the threads ls prints for the same flags, and the events show prints
     expect(Object.keys(view.events)).toEqual(panel.viewedThreads(view.threads).map((t) => t.thread));
     for (const [id, events] of Object.entries(view.events)) expect(events).toEqual((await json(["show", id, "--json"])).events);
   }
-  // --all lists the retired G1, but a retired thread has no events here: the panel never draws one.
   const all = await json(["view", "--all", "--json"]);
   expect(all.threads.map((t) => t.thread)).toContain("G1");
   expect(Object.keys(all.events)).toEqual(["B1", "A1"]);

@@ -9,7 +9,6 @@ import { parseOutline, formatOutline, readOutline, writeOutline, saveOutline, ad
 const ISO = "2026-12-16T09:00:00.000Z";
 const tmpFeed = () => join(mkdtempSync(join(tmpdir(), "outline-")), "feed-v2.jsonl");
 
-// hc mock. terms: what hc ls lists; every send is recorded; sendCode makes hc send fail with that exit.
 function fakeHc(terms) {
   const box = { terms, sends: [], sendCode: 0 };
   box.exec = async (cmd) => {
@@ -30,7 +29,6 @@ const full = (n) => ({ collapsed: false, queued: null, promoted: null, ...n });
 const byId = (file, id, repo = "alpha") => readOutline(file, repo).nodes.find((n) => n.id === id);
 const struck = (file, repo = "alpha") => readOutline(file, repo).nodes.filter((n) => n.promoted).map((n) => n.id);
 
-// The outline on disk the HTTP and pull tests share. nT has a subtree (nT1 > nT2); nS is its sibling; nX a plain note.
 const OUTLINE = [
   node("Work", 0, { id: "nW" }),
   node("Loomr", 1, { id: "nL" }),
@@ -55,7 +53,7 @@ test("outline: outlines/<repo>.md beside the feed round-trips folds, queued and 
   const md = formatOutline(nodes);
   expect(md.split("\n")[0]).toBe('- Plan <!-- loomr:{"id":"na","collapsed":true} -->');
   expect(md).toContain("    - [ ] a box is only text now <!-- loomr:");
-  expect(md.match(/-->/g).length).toBe(nodes.length + 2); // the two in the text and one comment per line, nothing else
+  expect(md.match(/-->/g).length).toBe(nodes.length + 2);
   expect(parseOutline(md)).toEqual(nodes);
   const file = tmpFeed();
   expect(outlinesDir(file)).toBe(join(file, "..", "outlines"));
@@ -63,7 +61,6 @@ test("outline: outlines/<repo>.md beside the feed round-trips folds, queued and 
   const out = writeOutline(file, "alpha", nodes);
   expect(readFileSync(outlinePath(file, "alpha"), "utf8")).toBe(md);
   expect(readOutline(file, "alpha")).toEqual({ nodes, rev: out.rev });
-  // FEED_FILE decides where they live: a second feed has its own.
   expect(readOutline(tmpFeed(), "alpha")).toEqual({ nodes: [], rev: "0" });
 });
 
@@ -74,16 +71,13 @@ test("outline: every repo has its own outline file; a repo name is checked befor
   expect(readOutline(file, "alpha").nodes.map((n) => n.text)).toEqual(["alpha only"]);
   expect(readOutline(file, "beta").nodes.map((n) => n.text)).toEqual(["beta only"]);
   expect(readOutline(file, "gamma")).toEqual({ nodes: [], rev: "0" });
-  // A save to one never touches another.
   expect((await saveOutline({ file, repo: "alpha", nodes: [node("alpha, edited", 0, { id: "na" })] })).repo).toBe("alpha");
   expect(readOutline(file, "beta").nodes.map((n) => n.text)).toEqual(["beta only"]);
-  // The folder lists the repos it holds: only <repo>.md files, never the lock, a temp file or a stray name.
   writeFileSync(join(outlinesDir(file), "notes.txt"), "x");
   writeFileSync(join(outlinesDir(file), ".hidden.md"), "- x\n");
   writeFileSync(join(outlinesDir(file), "alpha.md.1.x.tmp"), "- x\n");
   expect(outlineRepos(file)).toEqual(["alpha", "beta"]);
   expect(outlineRepos(tmpFeed())).toEqual([]);
-  // No legacy single outline: an outline.md beside the feed is no one's outline.
   writeFileSync(join(file, "..", "outline.md"), "- legacy\n");
   expect(outlineRepos(file)).toEqual(["alpha", "beta"]);
   for (const bad of ["../etc", "a/b", ".hidden", "", "x".repeat(65), null, 5]) {
@@ -102,10 +96,9 @@ test("outline: a hand-written Markdown outline imports with nesting and stable i
   expect(a.map((n) => [n.text, n.depth])).toEqual([
     ["# Notes", 0], ["alpha", 0], ["nested by four", 1], ["deeper", 2], ["[X] sibling", 1], ["tab child", 1], ["plus item", 0], ["plain paragraph", 0], ["", 0],
   ]);
-  expect(a.map((n) => n.id)).toEqual(b.map((n) => n.id)); // deterministic
+  expect(a.map((n) => n.id)).toEqual(b.map((n) => n.id));
   expect(new Set(a.map((n) => n.id)).size).toBe(a.length);
   for (const n of a) expect(Object.keys(n).sort()).toEqual(["collapsed", "depth", "id", "promoted", "queued", "text"]);
-  // A hand edit that breaks a comment keeps the line; a broken field is dropped, the rest kept.
   const bad = parseOutline('- kept <!-- loomr:{"id":"nk","collapsed":"yes","queued":{"repo":"../x"}} -->\n- also <!-- loomr:{oops} -->\n');
   expect(bad[0]).toMatchObject({ id: "nk", text: "kept", collapsed: false, queued: null });
   expect(bad[1].text).toBe("also <!-- loomr:{oops} -->");
@@ -115,11 +108,10 @@ test("outline: a hand-written Markdown outline imports with nesting and stable i
   writeFileSync(path, md);
   const saved = await saveOutline({ file, repo: "alpha", nodes: readOutline(file, "alpha").nodes });
   expect(saved.ok).toBe(true);
-  expect(saved.nodes.map((n) => n.id)).toEqual(a.map((n) => n.id)); // the ids it read are the ids it wrote
+  expect(saved.nodes.map((n) => n.id)).toEqual(a.map((n) => n.id));
   expect(readFileSync(path, "utf8")).toContain('- alpha <!-- loomr:{"id":"' + a[1].id + '"} -->');
   expect(existsSync(join(file, "..", "today"))).toBe(false);
 
-  // Saving a blank outline removes its file; reading one creates nothing.
   expect(await saveOutline({ file, repo: "alpha", nodes: [node(""), node("   ", 1)] })).toMatchObject({ ok: true, repo: "alpha", nodes: [], rev: "0" });
   expect(existsSync(path)).toBe(false);
   expect(readOutline(file, "alpha")).toEqual({ nodes: [], rev: "0" });
@@ -127,7 +119,6 @@ test("outline: a hand-written Markdown outline imports with nesting and stable i
   expect((await saveOutline({ file, repo: "alpha", nodes: [{ text: "x", depth: -1 }] })).code).toBe(400);
   expect((await saveOutline({ file, repo: "alpha", nodes: "nope" })).code).toBe(400);
   expect((await saveOutline({ file, repo: "alpha", nodes: [{ text: 5 }] })).code).toBe(400);
-  // A depth that jumps is pulled up under its parent; a repeated id gets a fresh one.
   const fixed = await saveOutline({ file, repo: "alpha", nodes: [node("a", 3, { id: "nA" }), node("b", 5, { id: "nA" })] });
   expect(fixed.nodes.map((n) => n.depth)).toEqual([0, 1]);
   expect(fixed.nodes[0].id).toBe("nA");
@@ -143,7 +134,6 @@ test("outline: the strike marks the item and its whole subtree, folds the item, 
   const child = strike(nodes, "nT1", mark);
   expect(child.filter((n) => n.promoted).map((n) => n.id)).toEqual(["nT1", "nT2"]);
   for (const id of ["nW", "nL", "nT", "nS"]) expect(child.find((n) => n.id === id).promoted).toBeNull();
-  // A node sent before keeps its own mark when its parent goes out later.
   const earlier = { ...mark, sentAt: "2026-12-15T09:00:00.000Z" };
   const again = strike(child.map((n) => (n.promoted ? { ...n, promoted: earlier } : n)), "nT", mark);
   expect(again.find((n) => n.id === "nT").promoted).toEqual(mark);
@@ -168,7 +158,6 @@ test("outline: packOutlineContext sends the item, all of its subtree (folded too
   expect(packOutlineContext(nodes, "nope")).toBeNull();
 });
 
-// ── HTTP ──────────────────────────────────────────────────────────────────────────────────────────────────────────
 const servers = [];
 afterAll(() => { for (const s of servers) s.stop(true); });
 async function server(terms = [lead()]) {
@@ -194,7 +183,6 @@ test("outline: GET /api/outline?repo= reads that repo's outline, checked against
     expect([q, bad.status]).toEqual([q, 400]);
     expect((await bad.json()).error).toMatch(/^repo must match/);
   }
-  // A save names its repo, and lands in that repo's file alone.
   expect((await post("/api/outline/save", { nodes: [{ text: "x" }] })).status).toBe(400);
   expect((await post("/api/outline/save", { repo: "../x", nodes: [{ text: "x" }] })).status).toBe(400);
   const beta = await post("/api/outline/save", { repo: "beta", nodes: [{ id: "nb", text: "beta thought" }] });
@@ -217,30 +205,25 @@ test("outline: promote now hands the packed item to the live lead once and strik
   expect(hc.sends.length).toBe(1);
   expect(hc.sends[0].terminal).toBe("t10");
   expect(hc.sends[0].text).toBe(packOutlineContext(parseOutline(formatOutline(OUTLINE.map(full))), "nT"));
-  // The item and every node under it are struck, all with the same mark; parents and siblings stay active.
   expect(struck(file)).toEqual(["nT", "nT1", "nT2"]);
   const mark = byId(file, "nT").promoted;
   for (const id of ["nT1", "nT2"]) expect(byId(file, id).promoted).toEqual(mark);
   for (const id of ["nW", "nL", "nS", "nP", "nX"]) expect(byId(file, id).promoted).toBeNull();
   expect(readOutline(file, "alpha").nodes.map((n) => n.id)).toEqual(OUTLINE.map((n) => n.id));
 
-  // A child alone: only it and its own descendants.
   const { file: f2, post: post2 } = await server();
   expect((await post2("/api/outline/promote", { nodeId: "nT1", repo: "alpha" })).body.delivered.terminal).toBe("t10");
   expect(struck(f2)).toEqual(["nT1", "nT2"]);
   expect(byId(f2, "nT")).toMatchObject({ promoted: null, collapsed: false });
 
-  // Strictly idempotent: a repeat (even concurrent ones, even on a struck child) sends nothing more.
   const again = await Promise.all([1, 2, 3].map(() => post("/api/outline/promote", { nodeId: "nT", repo: "alpha", mode: "now" })));
   for (const a of again) expect(a.body).toMatchObject({ ok: true, alreadyPromoted: true, node: { id: "nT" } });
   expect((await post("/api/outline/promote", { nodeId: "nT2", repo: "alpha" })).body.alreadyPromoted).toBe(true);
   expect((await post("/api/outline/promote", { nodeId: "nT", repo: "alpha", mode: "now", force: true })).body.alreadyPromoted).toBe(true);
   expect(hc.sends.length).toBe(1);
-  // Concurrent first promotes of another item: one send.
   const race = await Promise.all([1, 2, 3].map(() => post("/api/outline/promote", { nodeId: "nX", repo: "alpha", mode: "now" })));
   expect(race.filter((x) => x.body.delivered).length).toBe(1);
   expect(hc.sends.length).toBe(2);
-  // A queue or a cancel on a struck node changes nothing.
   expect((await post("/api/outline/promote", { nodeId: "nT", repo: "alpha", mode: "queue" })).body.alreadyPromoted).toBe(true);
   expect(byId(file, "nT").queued).toBeNull();
 });
@@ -251,18 +234,15 @@ test("outline: promote checks its input, falls back to the web Chat, and a faile
     expect((await post("/api/outline/promote", body)).status).toBe(400);
   expect((await post("/api/outline/promote", { nodeId: "nZ", repo: "alpha" })).status).toBe(404);
   expect((await post("/api/outline/promote", { nodeId: "nT", repo: "alpha", terminal: "t77" })).status).toBe(409);
-  // An item of alpha's outline handed to gamma, which has no live lead: the web Chat gets it, and alpha's outline keeps the strike.
   const viaChat = await post("/api/outline/promote", { nodeId: "nP", repo: "alpha", targetRepo: "gamma" });
   expect(viaChat.body).toMatchObject({ ok: true, repo: "alpha", node: { id: "nP", promoted: { repo: "gamma", terminal: null, mode: "now" } }, delivered: { repo: "gamma", terminal: null, via: "chat" } });
   expect(readOutline(file, "gamma")).toEqual({ nodes: [], rev: "0" });
   expect(chatSends.length).toBe(1);
   expect(chatSends[0].text).toContain("call the bank");
   expect(struck(file)).toEqual(["nP", "nX"]);
-  // Without a Chat: a clear 409, nothing struck.
   const direct = await promoteOutlineNode({ file, nodeId: "nW", repo: "alpha", targetRepo: "gamma", env: {}, exec: hc.exec });
   expect(direct).toMatchObject({ ok: false, code: 409, error: "no live lead for repo gamma" });
   expect(byId(file, "nW").promoted).toBeNull();
-  // A send hc refused rolls the whole claim back: no strikethrough on the item or under it, queue and fold as they were.
   await post("/api/outline/promote", { nodeId: "nT1", repo: "alpha", mode: "queue" });
   hc.sendCode = 1;
   const failed = await post("/api/outline/promote", { nodeId: "nT", repo: "alpha" });
@@ -281,16 +261,16 @@ test("outline: POST /api/outline/save is write-once for the server's marks: no f
   const q = await post("/api/outline/promote", { nodeId: "nX", repo: "alpha", mode: "queue", includeAncestors: false });
   expect(q.body.node.queued).toMatchObject({ repo: "alpha", includeAncestors: false });
   expect(hc.sends.length).toBe(0);
-  const stale = readOutline(file, "alpha").nodes; // a tab opened before the promote
+  const stale = readOutline(file, "alpha").nodes;
   await post("/api/outline/promote", { nodeId: "nT", repo: "alpha" });
   const disk = readOutline(file, "alpha").nodes, mark = byId(file, "nT").promoted;
   const forged = { repo: "beta", terminal: "t1", sentAt: ISO, mode: "now" };
   const edited = stale.map((n) => {
     if (n.id === "nT") return { ...n, text: "Ship the outline (rewritten)", promoted: null, queued: { repo: "alpha", queuedAt: ISO, includeAncestors: true } };
     if (n.id === "nT1") return { ...n, text: "storage, edited", promoted: forged };
-    if (n.id === "nW") return { ...n, text: "Work!", promoted: forged }; // forging a strike on an active node
-    if (n.id === "nX") return { ...n, queued: null }; // a stale tab cannot clear a queue either
-    if (n.id === "nS") return { ...n, depth: 3 }; // structure of active nodes is the page's
+    if (n.id === "nW") return { ...n, text: "Work!", promoted: forged };
+    if (n.id === "nX") return { ...n, queued: null };
+    if (n.id === "nS") return { ...n, depth: 3 };
     return n;
   });
   const saved = await post("/api/outline/save", { repo: "alpha", nodes: [...edited, { text: "new line", depth: 0, promoted: forged, queued: { repo: "alpha", queuedAt: ISO } }] });
@@ -305,21 +285,16 @@ test("outline: POST /api/outline/save is write-once for the server's marks: no f
   expect(saved.body.nodes.at(-1).id).toMatch(/^n[0-9a-z]+$/);
   expect(saved.body.rev).toBe(readOutline(file, "alpha").rev);
   expect(readOutline(file, "alpha").nodes.filter((n) => n.promoted).map((n) => [n.id, n.text])).toEqual(disk.filter((n) => n.promoted).map((n) => [n.id, n.text]));
-  // Deleting rows is allowed, struck ones too (tidying up); a struck node the page drops is gone.
   const tidy = await post("/api/outline/save", { repo: "alpha", nodes: readOutline(file, "alpha").nodes.filter((n) => !["nT", "nT1", "nT2"].includes(n.id)) });
   expect(tidy.status).toBe(200);
   expect(struck(file)).toEqual([]);
   expect(readOutline(file, "alpha").nodes.map((n) => n.id)).not.toContain("nT");
-  // ...and a deleted id that comes back from a stale tab is a new, active node: it cannot carry the old strike.
   expect((await post("/api/outline/save", { repo: "alpha", nodes: stale.map((n) => (n.id === "nT" ? { ...n, promoted: mark } : n)) })).body.nodes.find((n) => n.id === "nT").promoted).toBeNull();
-  // Cross-origin writes are refused.
   const { base } = await server();
   expect((await fetch(base + "/api/outline/save", { method: "POST", headers: { "content-type": "application/json", origin: "http://evil.example" }, body: "{}" })).status).toBe(403);
   expect((await post("/api/outline/promote", { repo: "alpha", nodeId: "nX", mode: "cancel_queue" })).body.node.queued).toBeNull();
 });
 
-// ── Idle pull ─────────────────────────────────────────────────────────────────────────────────────────────────────
-// A feed with an alpha thread worked by t9, optionally blocked; the outline with nT and nX queued (nX first) and the rest plain.
 async function pullScene({ blocked = false, leadStatus = "idle", workerStatus = "idle", noLead = false } = {}) {
   const file = tmpFeed(), hc = fakeHc([...(noLead ? [] : [lead(leadStatus)]), worker(workerStatus)]);
   const env = { FEED_FILE: file, FEED_AUTHOR: "lead", LOOM_NO_NOTIFY: "1" };
@@ -365,27 +340,22 @@ test("outline: an idle, clear repo pulls exactly one queued node per tick, oldes
   expect(hc.sends[0].text).toContain("Under: Personal\nItem:\n- call the bank");
   expect(byId(file, "nX")).toMatchObject({ queued: null, collapsed: true, promoted: { repo: "alpha", terminal: "t10", mode: "idle" } });
   expect(byId(file, "nT").queued).not.toBeNull();
-  // Right after a pull the repo settles, so a lead whose status still reads idle does not get a second item.
   const settling = await flush({ settleMs: 60_000 });
   expect(settling.pulled).toEqual([]);
   expect(settling.waiting[0].reason).toMatch(/^settling/);
   expect(hc.sends.length).toBe(1);
-  // Next tick: the second one, packed without its parents as it was queued, its subtree struck with it.
   const second = await flush();
   expect(second.pulled.map((p) => p.nodeId)).toEqual(["nT"]);
   expect(hc.sends[1].text).not.toContain("Under:");
   expect(hc.sends[1].text).toContain("Item:\n- Ship the outline\n  - storage first");
   expect(struck(file)).toEqual(["nT", "nT1", "nT2", "nX"]);
-  // Nothing queued is left: plain notes stay where they are, and a repeat tick is a no-op (idempotent handoff).
   const third = await flush();
   expect(third).toEqual({ pulled: [], waiting: [] });
   expect(hc.sends.length).toBe(2);
-  // Two ticks racing on the same queue send once.
   const race = await pullScene();
   const both = await Promise.all([race.flush(), race.flush()]);
   expect(both.flatMap((r) => r.pulled).filter((p) => p.ok).length).toBe(1);
   expect(race.hc.sends.length).toBe(1);
-  // A failed send gives the node back to the queue, with no strikethrough.
   const again = await pullScene();
   again.hc.sendCode = 1;
   expect((await again.flush()).pulled[0]).toMatchObject({ nodeId: "nX", ok: false });
@@ -399,7 +369,6 @@ test("outline: one tick pulls across every repo's outline, at most one per targe
   const hc = fakeHc([lead(), betaLead]);
   const env = { FEED_FILE: file, FEED_AUTHOR: "lead", LOOM_NO_NOTIFY: "1" };
   const q = (repo, at) => ({ queued: { repo, queuedAt: "2026-12-16T08:" + at + ":00.000Z", includeAncestors: false } });
-  // alpha's outline: one item for alpha (08:20). beta's outline: one for alpha that is older (08:10), one for beta (08:30).
   writeOutline(file, "alpha", [full(node("alpha's own", 0, { id: "a1", ...q("alpha", "20") }))]);
   writeOutline(file, "beta", [full(node("beta asks alpha", 0, { id: "b1", ...q("alpha", "10") })), full(node("beta's own", 0, { id: "b2", ...q("beta", "30") }))]);
   const flush = () => flushOutlineQueue({ file, env, exec: hc.exec, settleMs: 0 });
@@ -409,13 +378,11 @@ test("outline: one tick pulls across every repo's outline, at most one per targe
     { repo: "beta", outline: "beta", nodeId: "b2", terminal: "t20", ok: true },
   ]);
   expect(hc.sends.map((s) => [s.terminal, s.text.split("\n").at(-1)])).toEqual([["t10", "- beta asks alpha"], ["t20", "- beta's own"]]);
-  // The strike stays in the outline the item came from; alpha's own item waits for the next tick.
   expect(byId(file, "b1", "beta").promoted).toMatchObject({ repo: "alpha", terminal: "t10", mode: "idle" });
   expect(byId(file, "a1", "alpha")).toMatchObject({ promoted: null, queued: { repo: "alpha" } });
   const second = await flush();
   expect(second.pulled).toEqual([{ repo: "alpha", outline: "alpha", nodeId: "a1", terminal: "t10", ok: true }]);
   expect(await flush()).toEqual({ pulled: [], waiting: [] });
-  // A WIP limit on one target repo holds that repo only: a blocked beta waits while alpha pulls.
   const f2 = tmpFeed(), env2 = { ...env, FEED_FILE: f2 }, hc2 = fakeHc([lead(), betaLead]);
   await run(["post", "--repo", "beta", "--title", "Stuck", "--thread", "B1"], { env: env2, exec: hc2.exec, stdin: async () => "" });
   await run(["reply", "B1", "--kind", "blocked", "--blocked-kind", "needs_input", "which?"], { env: env2, exec: hc2.exec, stdin: async () => "" });
@@ -435,7 +402,6 @@ test("outline: serve runs the idle pull on its own timer", async () => {
   expect(byId(file, "nX").promoted.mode).toBe("idle");
 });
 
-// ── CLI ───────────────────────────────────────────────────────────────────────────────────────────────────────────
 test("outline: loomr outline --repo <r> add and read work end to end, one outline per repo, and offer no way to strike or unstrike", async () => {
   const file = tmpFeed(), env = { FEED_FILE: file };
   const loomr = (...args) => run(args, { env, stdin: async () => "from stdin\n" });
@@ -452,7 +418,6 @@ test("outline: loomr outline --repo <r> add and read work end to end, one outlin
   expect(json.nodes.map((n) => [n.text, n.queued?.repo ?? null, n.promoted])).toEqual([["write the spec", null, null], ["ship it", "alpha", null], ["from stdin", null, null]]);
   expect(readFileSync(outlinePath(file, "alpha"), "utf8")).toMatch(/^- write the spec <!-- loomr:\{"id":"n[0-9a-z]+"\} -->\n- ship it <!-- loomr:/);
   expect(outlineRepos(file)).toEqual(["alpha", "beta"]);
-  // A struck line reads struck.
   writeOutline(file, "alpha", readOutline(file, "alpha").nodes.map((n, i) => (i === 0 ? { ...n, promoted: { repo: "alpha", terminal: "t10", sentAt: ISO, mode: "now" } } : n)));
   expect((await loomr("outline", "read", "--repo", "alpha")).out.split("\n")[0]).toBe("- ~~write the spec~~   [sent to alpha t10 (now)]");
   for (const bad of [["outline", "add", "--repo", "alpha"], ["outline", "nope", "--repo", "alpha"], ["outline", "list", "--repo", "alpha"], ["outline", "--repo", "../x"], ["outline", "add", "x", "--repo", "a/b"],
@@ -485,7 +450,6 @@ test("outline: without --repo the CLI takes the current git repo (a worktree cou
   expect((await at(wt, "outline", "add", "from the worktree")).out).toMatch(/ myrepo\n$/);
   expect((await at(join(repo, "src"), "outline")).out).toBe("- from the worktree\n");
   expect((await at(join(root, "plain"), "outline")).out).toBe("(the plain outline is empty)\n");
-  // --repo wins over the cwd.
   expect((await at(wt, "outline", "--repo", "other")).out).toBe("(the other outline is empty)\n");
   const err = await at(join(root, "plain dir"), "outline").then(() => null, (e) => e);
   expect([err?.exit, err?.message]).toEqual([2, expect.stringMatching(/^outline needs --repo/)]);

@@ -6,7 +6,6 @@ import { spawnSync } from "node:child_process";
 import { run } from "../cli/feed.js";
 import { readEvents } from "../cli/ledger.js";
 
-// A repo with one commit and a feed outside it, holding thread T.
 async function rig() {
   const dir = mkdtempSync(join(tmpdir(), "submit-")), repo = join(dir, "repo"), file = join(dir, "feed.jsonl");
   mkdirSync(repo);
@@ -94,7 +93,7 @@ test("the default check is the executable harness, else the check of the contrac
   const { repo, git, put, loomr, evidence } = await rig();
   mkdirSync(join(repo, ".loomr"));
   put(".loomr/contract.json", JSON.stringify({ version: 1, critical: [], check: "test -f a.txt", deliver: "true", probe: null }));
-  expect((await loomr([...SUBMIT, "--json"])).code).toBe(2); // not on main yet
+  expect((await loomr([...SUBMIT, "--json"])).code).toBe(2);
   git("add", "-A"); git("commit", "-q", "-m", "contract");
   expect(JSON.parse((await loomr(["submit", "T", "--summary", "s", "--json"])).out).cmd).toBe("test -f a.txt");
   mkdirSync(join(repo, "scripts"));

@@ -6,7 +6,7 @@ import { run } from "../cli/feed.js";
 
 const ROOT = join(import.meta.dir, "..");
 const CJK = /[\u4e00-\u9fff]/;
-const SWITCH = "\u7b80\u4f53\u4e2d\u6587"; // README.md's language-switch label, allowed once
+const SWITCH = "\u7b80\u4f53\u4e2d\u6587";
 const SKILLS = ["lead", "loomr"];
 const read = (p) => readFileSync(join(ROOT, p), "utf8");
 const filesIn = (dir) => readdirSync(join(ROOT, dir), { withFileTypes: true, recursive: true })
@@ -15,7 +15,7 @@ const hits = (p, text, re) => text.split("\n").flatMap((l, i) => (re.test(l) ? [
 
 test("public surface: no CJK in skills, cli, mods, web sources, AGENT.md or README.md (its one language switch aside)", () => {
   const dirs = ["skills", "cli", "mods", "web/src"].map((d) => [d, filesIn(d)]);
-  for (const [d, files] of dirs) expect([d, files.length > 0]).toEqual([d, true]); // an empty scan proves nothing
+  for (const [d, files] of dirs) expect([d, files.length > 0]).toEqual([d, true]);
   const readme = read("README.md");
   expect(readme.split(SWITCH).length - 1).toBeLessThanOrEqual(1);
   const found = [...dirs.flatMap(([, files]) => files), "web/index.html", "AGENT.md"].flatMap((p) => hits(p, read(p), CJK));
@@ -36,7 +36,7 @@ test("public surface: loomr skills --json lists both skills with whole English d
   expect(out.skills.map((s) => s.name)).toEqual(SKILLS);
   for (const s of out.skills) {
     expect(s.description).toMatch(/^[\x20-\x7e]{20,}$/);
-    expect(read("skills/" + s.name + "/SKILL.md")).toContain(JSON.stringify(s.description)); // not cut at the listing's length cap
+    expect(read("skills/" + s.name + "/SKILL.md")).toContain(JSON.stringify(s.description));
   }
 });
 

@@ -25,7 +25,7 @@ test("the pointer at the left edge floats the sidebar over the content; leaving 
 test("a panel closed by Esc or a click beside it can open again", () => {
   reset(); fake.shared[KEY_SIDEBAR] = false;
   peekAtEdge({ position: { x: 0, y: 5 } });
-  peekClosed("o1");   // the panel's close(): Herdr closed it
+  peekClosed("o1");
   peekAtEdge({ position: { x: 0, y: 5 } });
   assert.equal(log.overlays.length, 2);
 });
@@ -84,7 +84,6 @@ test("the sidebar button is on the same spot in the panel as in the docked sideb
     fake.props = peek ? { view: "side", peek: true, overlay: "o9" } : { view: "side" };
     const el = new SideView(fakeCx()).render(fakeCx());
     const header = el.kids.find((k) => byId(k, "side-toggle"));
-    // The panel is drawn at (PEEK_GAP, PEEK_GAP) with a 1 px border; the sidebar at (0, 0).
     const at = peek ? 8 + 1 : 0;
     return { x: at + 8 + (header._a.ml ?? 0) + header._a.pl + 14, y: at + header._a.h / 2 };
   };

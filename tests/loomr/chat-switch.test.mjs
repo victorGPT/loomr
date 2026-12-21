@@ -1,7 +1,3 @@
-// A layout switch starts the chat anew (main -> loomr). Herdr answers nothing a copy asks while it is being set up:
-// such an exec neither resolves nor rejects, not even past its timeout, and a read waiting on it held the chat on
-// "Loading…" until the app restarted. The first read goes out on the host's next turn, and a read never answered
-// no longer holds the reads after it.
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, log, reset } from "./stub/herdr.mjs";
@@ -32,8 +28,6 @@ beforeEach(() => {
 });
 afterEach(() => { Date.now = realNow; });
 
-// The copy is being set up until the host's next turn (settle starts it); anything asked before, also from a task
-// the constructor started, is never answered.
 async function startDuringSwitch() {
   let settingUp = true;
   fake.exec = (_c, args) => (settingUp ? never() : answer(args));

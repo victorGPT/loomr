@@ -79,7 +79,6 @@ test("a failing reclaim never fails the withdraw", async () => {
   expect(done.out).toContain("kept T1 · git is gone");
 });
 
-// prune never selects a thread it sees as live, so FEED_LIVE="" stands for a status read that missed the window.
 test("prune closes the terminals of pruned threads; --dry-run touches nothing", async () => {
   const c = await rig(), a = await c.launch("T1"), later = Date.now() + 3 * 86400e3;
   const prune = (extra) => run(["prune", ...extra], { env: { FEED_FILE: c.file, FEED_AUTHOR: "orch", FEED_LIVE: "" }, exec: c.exec, now: later });

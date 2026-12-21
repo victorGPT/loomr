@@ -1,5 +1,3 @@
-// The AGY log fallback (core/agylog.js) and how the web bridge uses it: flockbook-modfeed answers path:null, the log
-// is looked up, named in a cache made for that, and it is asked exactly once more.
 import { test, expect } from "bun:test";
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
@@ -59,11 +57,9 @@ test("patchCache: sets path and checked, keeps what the helper wrote, and makes 
   const made = { kind: "agy", cwd: "/w/app", pids: [42, 70], process: "42@1797255023933", path: "/log", checked: 1797256277.68 };
   expect(JSON.parse(patchCache(JSON.stringify({ entries: { t1: { ...own, process: "41@1" } }, feeds }), "t1", info, "/log", now))).toEqual({ entries: { t1: made }, feeds });
   for (const none of [null, "", "{torn", "[]"]) expect(JSON.parse(patchCache(none, "t1", info, "/log", now))).toEqual({ entries: { t1: made }, feeds: {} });
-  // an agent that is the terminal's own process: one pid
   expect(JSON.parse(patchCache(null, "t1", { ...info, pid: 42 }, "/log", now)).entries.t1.pids).toEqual([42]);
 });
 
-// A home with logs, and an exec whose modfeed finds t1's log only through a cache entry, as the real one does. `ls` is real.
 function box({ argv = ["agy"], logs = [MAIN], open = [MAIN], locks = [], trusts = true, hc = true, first = {} } = {}) {
   const home = mkdtempSync(join(tmpdir(), "agylog-")), calls = [], caches = [], env = { HOME: home, FLOCKBOOK_MODFEED: MODFEED };
   for (const u of logs) { mkdirSync(dirname(agyLogPath(home, u)), { recursive: true }); writeFileSync(agyLogPath(home, u), first[u] ? jsonl({ step_index: 0, source: first[u], type: "X", content: 'a "source":"USER_EXPLICIT" quoted' }) : "{}\n"); }
@@ -95,23 +91,22 @@ test("readOrchFeed: path:null is looked up, and modfeed asked once more with a c
   expect(cache.entry).toMatchObject({ kind: "agy", pids: [42, 70], process: "42@9", path: agyLogPath(b.home, MAIN) });
   expect(cache.mode).toBe(0o600);
   expect(existsSync(dirname(cache.path))).toBe(false);
-  expect(existsSync(b.home + "/.config/herdr-app")).toBe(false); // Herdr's own cache.json is not written: its helpers do that all the time
+  expect(existsSync(b.home + "/.config/herdr-app")).toBe(false);
 });
 
 test("readOrchFeed: without --conversation the open database decides; of several, the log written last", async () => {
   const one = box({ logs: [SUB1, MAIN, SUB2] });
   expect((await readOrchFeed({ terminal: "t1", env: one.env, exec: one.exec })).log).toBe(agyLogPath(one.home, MAIN));
-  const two = box({ logs: [MAIN, OTHER], open: [OTHER, MAIN, SUB1] }); // SUB1 has no log
+  const two = box({ logs: [MAIN, OTHER], open: [OTHER, MAIN, SUB1] });
   utimesSync(agyLogPath(two.home, OTHER), 1000, 1000);
   expect((await readOrchFeed({ terminal: "t1", env: two.env, exec: two.exec })).log).toBe(agyLogPath(two.home, MAIN));
-  // a named conversation without a log falls through to the open one
   const gone = box({ argv: ["agy", "--conversation", OTHER] });
   expect((await readOrchFeed({ terminal: "t1", env: gone.env, exec: gone.exec })).log).toBe(agyLogPath(gone.home, MAIN));
 });
 
 test("readOrchFeed: an idle AGY, its database closed and three brain folders open, is found by its presence lock", async () => {
   const b = box({ logs: [SUB1, MAIN, SUB2], open: [], locks: [MAIN] });
-  utimesSync(agyLogPath(b.home, MAIN), 1000, 1000); // the subagents wrote last
+  utimesSync(agyLogPath(b.home, MAIN), 1000, 1000);
   const r = await readOrchFeed({ terminal: "t1", env: b.env, exec: b.exec });
   expect(r).toMatchObject({ ok: true, total: 1, log: agyLogPath(b.home, MAIN) });
   expect(r.rows.map((x) => x.text)).toEqual(["hello"]);
@@ -121,11 +116,11 @@ test("readOrchFeed: an idle AGY, its database closed and three brain folders ope
 test("readOrchFeed: presence lock, then open database, then --conversation; of several locks, the log written last", async () => {
   const stale = ["agy", "--conversation=" + OTHER], logs = [MAIN, SUB1, OTHER];
   for (const [opts, want] of [
-    [{ argv: stale, open: [], locks: [MAIN] }, MAIN],           // switched conversations in place
+    [{ argv: stale, open: [], locks: [MAIN] }, MAIN],
     [{ argv: stale, open: [SUB1], locks: [MAIN] }, MAIN],
     [{ argv: stale, open: [SUB1] }, SUB1],
     [{ argv: stale, open: [] }, OTHER],
-    [{ argv: stale, open: [SUB1], locks: [SUB2] }, SUB1],       // the locked one has no log yet
+    [{ argv: stale, open: [SUB1], locks: [SUB2] }, SUB1],
     [{ open: [], locks: [OTHER, MAIN] }, MAIN],
   ]) {
     const b = box({ logs, ...opts });
@@ -138,14 +133,13 @@ test("readOrchFeed: presence lock, then open database, then --conversation; of s
 test("readOrchFeed: no lock, no database, no --conversation: the open folder of a person's conversation, never a subagent's", async () => {
   const first = { [SUB1]: "SYSTEM", [SUB2]: "SYSTEM_SDK", [MAIN]: "USER_EXPLICIT" };
   const b = box({ logs: [MAIN, SUB1, SUB2], open: [], first });
-  utimesSync(agyLogPath(b.home, MAIN), 1000, 1000); // the subagents wrote last
+  utimesSync(agyLogPath(b.home, MAIN), 1000, 1000);
   expect((await readOrchFeed({ terminal: "t1", env: b.env, exec: b.exec })).log).toBe(agyLogPath(b.home, MAIN));
   const subs = box({ logs: [SUB1, SUB2], open: [], first });
   expect((await readOrchFeed({ terminal: "t1", env: subs.env, exec: subs.exec })).log).toBeNull();
   expect(subs.feeds()).toHaveLength(1);
 });
 
-// An app started from Finder: PATH names neither hc (~/.local/bin) nor, on macOS, lsof (/usr/sbin).
 const lsofThere = ["/usr/sbin/lsof", "/usr/bin/lsof"].some((p) => existsSync(p));
 test.skipIf(!lsofThere)("recoverAgyLog: with PATH=/usr/bin:/bin, hc and lsof are run from where they are installed", async () => {
   const home = mkdtempSync(join(tmpdir(), "agylog-path-")), g = home + "/.gemini/antigravity-cli", ran = [];
@@ -182,7 +176,6 @@ test("readOrchFeed: what cannot be resolved stays the first empty answer, withou
     expect(b.feeds()).toHaveLength(runs);
     for (const c of b.caches) expect(existsSync(c.path)).toBe(false);
   }
-  // a lookup that hangs ends with the timeout
   const hung = box(), slow = (cmd) => (cmd[0] === "lsof" ? new Promise(() => {}) : hung.exec(cmd));
   expect(await readOrchFeed({ terminal: "t1", env: hung.env, exec: slow, timeoutMs: 200 })).toEqual(empty);
 });
@@ -193,7 +186,7 @@ test("recoverAgyLog: a cache written meanwhile is read again once; another machi
   expect(await recoverAgyLog(opts)).toBe(true);
   expect(wrote.map((w) => w[1])).toEqual(texts);
   expect(Object.keys(JSON.parse(wrote[1][0]).entries)).toEqual(["t9", "t1"]);
-  expect(JSON.parse(wrote[1][0]).entries.t1.checked).toBe(1797256277.68); // the clock comes in: core/agylog.js reads none
+  expect(JSON.parse(wrote[1][0]).entries.t1.checked).toBe(1797256277.68);
   let tries = 0;
   expect(await recoverAgyLog({ ...opts, write: () => { tries++; throw new Error("stale"); } })).toBe(false);
   expect(tries).toBe(2);

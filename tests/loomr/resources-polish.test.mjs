@@ -1,5 +1,3 @@
-// Resources polish (hg-res-alive-shared, hg-res-panel-follow hints): the open check without a heartbeat, the hint for an
-// old remote helper, and Show in chat for a row the chat has not loaded.
 import { test, beforeEach, afterEach } from "node:test";
 import assert from "node:assert/strict";
 import { fake, log, reset } from "./stub/herdr.mjs";
@@ -16,7 +14,6 @@ const header = (cmd) => ({ type: "header", protocol: 1, sidecar: "0.1.0", cmd })
 const end = (cursor = "c1", full = true) => ({ type: "end", ok: true, ms: 1, cursor, full });
 const res = (id, last_ts) => ({ type: "res", id, kind: "link", target: `https://x.com/${id}`, title: id, detail: "x.com", row: `r-${id}`, first_ts: last_ts, last_ts, mentions: 1 });
 
-// `answer(args)`: the resources answer's lines.
 function helper(answer) {
   fake.exec = (_cmd, args) => {
     if (args[0] === "version") return jl(header("version"), { type: "version", commands: ["version", "feed", "resources"] }, end());
@@ -44,7 +41,7 @@ test("an open window stays open with no heartbeat: ticking for a minute writes n
   const cx = fakeCx();
   const v = new R.ResourcesView(cx);
   await cx.settle();
-  v.tick(cx); await cx.settle();   // one refit to the item count it read
+  v.tick(cx); await cx.settle();
   log.shared.length = 0;
   for (let i = 0; i < 30; i++) { clock += 2000; v.tick(cx); await cx.settle(); }
   assert.equal(R.panelOpen(), true, "still open after a minute");
@@ -55,7 +52,6 @@ test("after a restart the id left in shared does not count as open, and the key 
   fake.shared[R.KEY_ON] = true; fake.shared[R.KEY_WIN_W] = 1400; fake.shared["flockbook.window.height"] = 900;
   command("resources");
   assert.equal(R.panelOpen(), true);
-  // The same shared (persisted), a new run of the module.
   const R2 = await import("../../mods/loomr/resources.js?restart");
   assert.equal(R2.panelOpen(), false, "the id is from the last run");
   assert.equal(R2.openFrame(), null);
@@ -78,7 +74,6 @@ test("an agent on a machine whose helper is older: the window says so, not just 
   const empty = textOf(byId(el, "res-empty"));
   assert.match(empty, /helper on box is too old/i);
   assert.doesNotMatch(empty, /No resources yet/);
-  // Updated there: the next answer clears it.
   helper(() => [end("c1", true)]);
   R.forgetResources();
   await R.pollResources(fakeCx(), true);
@@ -93,19 +88,16 @@ test("no helper there: its own hint; another error keeps what was there and is n
   assert.equal(R.dataFor("box/t1")?.error, "missing");
   fake.props = { view: "resources", overlay: "o7" };
   assert.match(textOf(byId(new R.ResourcesView(fakeCx()).render(fakeCx()), "res-empty")), /box has no Flockbook helper/);
-  // A passing failure (the machine did not answer): the hint stays as it was, nothing is written.
   log.shared.length = 0;
   helper(() => [err("remote_failed", "box did not answer"), { type: "end", ok: false, ms: 1 }]);
   R.forgetResources();
   await R.pollResources(fakeCx(), true);
   assert.equal(R.dataFor("box/t1")?.error, "missing");
   assert.deepEqual(log.shared.filter(([k]) => k === R.KEY_DATA), [], "the same hint again: not written again");
-  // On this machine an error never gets the remote hint (a log that cannot be read, with no list yet, says so).
   assert.equal(R.applyAnswer(null, "t1", { error: { code: "read" }, lines: [] }).error, "unreadable");
   assert.equal(R.applyAnswer(null, "t1", { error: { code: "remote_failed" }, lines: [] }), null);
 });
 
-// A chat whose tail starts at 9000; `older(before)` answers each --before read: [start, rows].
 const feedRow = (id) => ({ type: "row", id, k: "assistant", text: id, ts: 1 });
 function chatLog(older) {
   const asked = [];
@@ -125,7 +117,7 @@ test("Show in chat for a row older than what the chat loaded: the chat reads bac
   const asked = chatLog((before) => (before === 9000 ? [6000, [feedRow("a6")]] : [3000, [feedRow("r-old"), feedRow("a3")]]));
   const cx = fakeCx(); const v = new ChatView(cx); await cx.settle();
   v.screen = "chat"; fake.shared["flockbook.screen"] = "chat";
-  v.autoOlder = 5;   // the loads that fill a short chat are used up: only the jump reads back
+  v.autoOlder = 5;
   calls.length = 0;
   fake.shared[R.KEY_JUMP] = { terminal: "t1", row: "r-old", at: 5 };
   await ticks(v, cx);
@@ -165,7 +157,7 @@ test("Show in chat waits for the chat's first read before it looks", async () =>
   v.feed().loaded = false;
   v.screen = "chat"; fake.shared["flockbook.screen"] = "chat";
   fake.shared[R.KEY_JUMP] = { terminal: "t1", row: "a9", at: 8 };
-  v.lastPoll = Date.now();   // no poll this tick
+  v.lastPoll = Date.now();
   v.tick(cx);
   assert.deepEqual(log.notify, [], "not loaded yet: no hint");
   chatLog(() => [0, []]);
@@ -175,7 +167,6 @@ test("Show in chat waits for the chat's first read before it looks", async () =>
   assert.deepEqual(log.notify, []);
 });
 
-// Codex R1 (631e057...90a3de0), the 3 Mediums.
 test("an ask that comes back after BUSY_MS does not write over the newer answer", async () => {
   let releaseA = null, n = 0;
   fake.exec = (_c, args) => {
@@ -192,7 +183,7 @@ test("an ask that comes back after BUSY_MS does not write over the newer answer"
   clock += R.BUSY_MS + 1;
   await R.pollResources(cx, true);
   assert.equal(R.dataFor("t1")?.cursor, "c2");
-  releaseA(); await a;   // A comes back late
+  releaseA(); await a;
   assert.equal(R.dataFor("t1")?.cursor, "c2", "A's older answer is dropped");
   assert.deepEqual(R.dataFor("t1").items.map((i) => i.id), ["b"]);
 });
@@ -200,7 +191,7 @@ test("an ask that comes back after BUSY_MS does not write over the newer answer"
 test("Show in chat from Overview: a chat made after the click still shows the row", async () => {
   const asked = chatLog((before) => (before === 9000 ? [6000, [feedRow("r-old"), feedRow("a6")]] : [0, []]));
   fake.shared["flockbook.screen"] = "chat";
-  fake.shared[R.KEY_JUMP] = { terminal: "t1", row: "r-old", at: Date.now() };   // written just before the chat was made
+  fake.shared[R.KEY_JUMP] = { terminal: "t1", row: "r-old", at: Date.now() };
   const cx = fakeCx(); const v = new ChatView(cx); v.autoOlder = 5; await cx.settle();
   calls.length = 0;
   await ticks(v, cx);
@@ -239,8 +230,6 @@ test("Show in chat when the chat gets no log: a hint after a while, not waiting 
 
 test("an older helper there (before resources) answers usage: the window says it is too old", async () => {
   remoteAgent();
-  // What such a helper prints for "resources" (the same protocol and sidecar version, a shorter command list);
-  // the helper here forwards it as it is (remote.rs forward).
   fake.exec = (_c, args) => {
     if (args[0] === "version") return jl(header("version"), { type: "version", commands: ["version", "feed", "resources"] }, end());
     if (args[0] === "resources") return jl(header("resources"), err("usage", "commands: version, feed, status, card, approve, answer, send"), { type: "end", ok: false, ms: 6 });
@@ -250,6 +239,5 @@ test("an older helper there (before resources) answers usage: the window says it
   assert.equal(R.dataFor("box/t1")?.error, "old");
   fake.props = { view: "resources", overlay: "o7" };
   assert.match(textOf(byId(new R.ResourcesView(fakeCx()).render(fakeCx()), "res-empty")), /helper on box is too old/i);
-  // On this machine the helper has the command (version says so): usage is not "too old".
   assert.equal(R.applyAnswer(null, "t1", { error: { code: "usage" }, lines: [] }), null);
 });

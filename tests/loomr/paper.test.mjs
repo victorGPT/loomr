@@ -1,5 +1,3 @@
-// The paper palette (mods/loomr/paper.js): white, ink and greys in light, greys in dark, no blue anywhere, and colour only
-// on the small red and green status marks. The sources are read too, so a new view cannot bring a hue back.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";

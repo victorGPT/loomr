@@ -1,6 +1,3 @@
-// The workspace phase (core/workspace.js, cli/bot.js propose, cli/reconciler.js tickWorkspaces): a bot asks for a workspace with
-// the verbs it has, and nothing is made before a human confirms. AC1 the pure kernel; A1-A10 the red team; and a deterministic
-// simulation of proposals, rulings, ticks, crashes and lapses, 2,000 rounds, that holds the invariants after every step.
 import { test, expect } from "bun:test";
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -18,13 +15,10 @@ const T0 = Date.parse("2026-12-20T00:00:00.000Z"), H = 3600e3;
 const sha = (s) => createHash("sha256").update(s).digest("hex");
 const TOKEN = "ws-token-" + "7".repeat(32);
 
-// git init makes the .git it would; hc lists no terminal. No test reaches a real git or terminal multiplexer.
 const fakeExec = async (argv) => {
   if (argv[0] === "git" && argv[1] === "init") mkdirSync(join(argv.at(-1), ".git"), { recursive: true });
   return { code: 0, stdout: argv[0] === "hc" ? '{"terminals":[]}' : "", stderr: "" };
 };
-// A sandbox: a feed with one human-made repo "app", a config whose bot grok may act in app and propose new repos, a workspace
-// root, a clock, and fake Leads: leadsLive answers from live, startLeadFn counts each start per repo.
 function rig({ allowNew = true, root: rootDir = null } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ws-")), file = join(dir, "feed-v2.jsonl"), config = join(dir, "config.json"), root = rootDir ?? join(dir, "Developer");
   const clock = { t: T0 };
@@ -45,7 +39,6 @@ function rig({ allowNew = true, root: rootDir = null } = {}) {
 const propose = (call, repo, key, extra = {}) => call("propose", { repo, title: "make " + repo, body: "a new home for " + repo, idempotency_key: key, ...extra });
 const bytes = (f) => readFileSync(f, "utf8");
 
-// --- AC1: the pure kernel ------------------------------------------------------------------------------------------------------
 test("AC1: the slug alphabet admits no path: no /, ., space, ~, .., upper case or other script", () => {
   expect(WORKSPACE_SLUG_RE.source).toBe("^[a-z0-9][a-z0-9-]{0,31}$");
   for (const s of ["app", "a", "my-repo-2", "0x", "a".repeat(32)]) expect([s, isValidWorkspaceSlug(s)]).toEqual([s, true]);
@@ -68,10 +61,9 @@ test("AC1: foldWorkspaces folds S1 -> S2 -> S4/S5, and SX on decline, withdraw o
   expect([at(T0 + 3 * H).get("delta").state, at(T0 + 3 * H).get("delta").why]).toEqual(["SX", "REJECTED"]);
   expect(at(T0 + 3 * H).get("gamma").state).toBe("S1");
   expect([at(T0 + EXPIRE_MS).get("gamma").state, at(T0 + EXPIRE_MS).get("gamma").why]).toEqual(["SX", "EXPIRED"]);
-  expect(at(T0).has("app")).toBe(false); // known, and no bot proposal names it
+  expect(at(T0).has("app")).toBe(false);
   expect(foldWorkspaces(log.slice(0, 5), { now: new Date(T0 + H).toISOString() }).get("alpha").state).toBe("S2");
   expect(Object.keys(PHASE)).toEqual(["S0", "S1", "S2", "S4", "S5", "SX"]);
-  // A confirm after 72h comes too late: the proposal stays lapsed.
   const late = foldWorkspaces([c, verdict("confirm", c.id, "tc", "gamma", T0 + EXPIRE_MS + 1)], { now: new Date(T0 + EXPIRE_MS + 2).toISOString() }).get("gamma");
   expect([late.state, late.why]).toEqual(["SX", "EXPIRED"]);
 });
@@ -86,7 +78,7 @@ test("AC1: betaTrust folds Beta(alpha, beta) and the precursor rate; shouldAutoW
   }
   const good = betaTrust(log, "bot:grok", { now: new Date(T0).toISOString() });
   expect([good.alpha, good.beta, good.n, good.anomaly]).toEqual([10, 1, 9, 0]);
-  expect(shouldAutoWake({ trust: betaTrust(log.slice(0, 12), "bot:grok", { now: new Date(T0).toISOString() }), blast: BLAST.wake_dormant_lead })).toBe(false); // 6 of 6: mean 7/8, short of 0.9
+  expect(shouldAutoWake({ trust: betaTrust(log.slice(0, 12), "bot:grok", { now: new Date(T0).toISOString() }), blast: BLAST.wake_dormant_lead })).toBe(false);
   expect(shouldAutoWake({ trust: good, blast: BLAST.wake_dormant_lead })).toBe(true);
   expect(shouldAutoWake({ trust: good, blast: BLAST.create_repo })).toBe(false);
   const p = ev({ kind: "intent", role: "bot", author: "bot:grok", thread: "twx", repo: "app", title: "w", body: "w" }, T0 - 1000);
@@ -97,8 +89,6 @@ test("AC1: betaTrust folds Beta(alpha, beta) and the precursor rate; shouldAutoW
   for (const blast of [undefined, NaN, Infinity, 2, "low"]) expect(shouldAutoWake({ trust: good, blast })).toBe(false);
 });
 
-// --- A1-A10 ---------------------------------------------------------------------------------------------------------------------
-// A tiny deterministic PRNG, so every run fires the same strings.
 const prng = (seed) => () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 2 ** 32);
 const ATTACKS = (() => {
   const parts = ["..", "../", "/", "~", ".", " ", "%2e%2e", "\\", "\u0000", "\u202e", "аpp", "ａｐｐ", "APP", "-", "x", "app", "etc", "passwd", "\n", "$(id)", "`id`", ";", "|", "*", "?", "é", "😀", "--upload-pack=x", "a".repeat(40)];
@@ -118,7 +108,6 @@ test("A1: 1,000 path traversal, Unicode and link strings as a new repo: every on
   expect(bytes(s.file)).toBe(before);
   expect((await s.tick()).steps).toEqual([]);
   expect(existsSync(s.root) ? readdirSync(s.root) : []).toEqual([]);
-  // A forged log can still name such a slug: the reconciler holds it and makes nothing.
   const forged = makeEvent({ kind: "intent", role: "bot", author: "bot:grok", terminal: null, thread: "tforged01", repo: "..", title: "x", body: "x", workspace: { op: "create" } }, s.now());
   await appendEvent(s.file, null, async () => forged);
   await s.rule("tforged01", "confirm", await s.revOf("tforged01"));
@@ -148,11 +137,9 @@ test("A3: a bot cannot confirm a workspace or write workspace_ready, by the engi
     { kind: "decision", role: "human", author: "victor", body: "x", workspace: { verdict: "confirm", of } },
   ];
   for (const f of forge) expect(() => makeEvent({ terminal: null, thread: p.card_id, repo: "newrepo", ...f }, s.now())).toThrow();
-  // Written past the ledger, straight into the file: the reader drops the line, so the fold never sees it.
   writeFileSync(s.file, bytes(s.file) + JSON.stringify({ id: "eforged", ts: new Date(s.now()).toISOString(), thread: p.card_id, parent_thread: null, needs: [], repo: "newrepo", author: "bot:grok", role: "bot", terminal: null, kind: "reply", blocked_kind: null, idempotency_key: null, title: null, body: "confirm", body_ref: null, evidence: null, assignee: null, successor: null, options: null, workspace: { verdict: "confirm", of } }) + "\n");
   expect((await readEvents(s.file)).some((e) => e.id === "eforged")).toBe(false);
   expect((await s.ws()).get("newrepo").state).toBe("S1");
-  // The answer verb has no question to take on the card: a bot's confirm has no way in.
   const card = await call("card", { card_id: p.card_id });
   expect([card.card.state, card.card.workspace.phase]).toEqual(["pending_workspace_confirm", "S1 SUPERCOOLED"]);
   const a = await call("answer", { card_id: p.card_id, rev: "r_" + "0".repeat(12), decision: "approve", idempotency_key: "a3x" });
@@ -200,15 +187,12 @@ test("A6: ten new slugs in a row: the first 3 wait in S1, the 4th to 10th are ov
   expect(out.slice(3).map((r) => [r.ok, r.error_code, r.message.startsWith("quota")])).toEqual(Array(7).fill([false, "SCOPE_DENIED", true]));
   expect(MAX_PENDING_NEW_REPOS).toBe(3);
   expect([...(await s.ws()).values()].filter((w) => w.state === "S1").map((w) => w.slug)).toEqual(["repo0", "repo1", "repo2"]);
-  // Another proposal of a pending slug is a plain one beside it, and frees nothing; a ruling frees a place.
   expect(await propose(call, "repo0", "a6:again")).toMatchObject({ ok: true, state: "pending_workspace_confirm" });
   const first = out[0].card_id;
   await s.rule(first, "decline", await s.revOf(first));
   expect(await propose(call, "repo9", "a6:after")).toMatchObject({ ok: true, state: "pending_workspace_confirm" });
-  // Without allow_new_repos, the same call is out of scope, as it always was.
   const s2 = rig({ allowNew: false });
   expect(await propose(s2.bot(), "repo0", "x")).toMatchObject({ ok: false, error_code: "SCOPE_DENIED" });
-  // A repo that exists is never "new", nor one another bot has pending.
   expect(await propose(s.bot("rival"), "repo1", "r1")).toMatchObject({ ok: false, error_code: "SCOPE_DENIED" });
   expect(admitNewWorkspace({ slug: "app", bot: "bot:grok", allowNew: true, workspaces: new Map(), knownRepos: ["app"] })).toMatchObject({ error: "SCOPE_DENIED" });
 });
@@ -221,10 +205,9 @@ test("A7: a target that exists, is not empty and is not git is held, its content
   const r = await s.tick();
   expect(r.steps.map((x) => [x.action, /not empty/.test(x.held)])).toEqual([["nucleate", true]]);
   expect([readdirSync(target), bytes(join(target, "notes.txt")), s.starts]).toEqual([["notes.txt"], "mine", []]);
-  expect((await s.tick()).steps).toEqual([]); // held: nothing more until the human confirms again
+  expect((await s.tick()).steps).toEqual([]);
   const ask = askOf(await s.ws(), p.card_id);
   expect([ask.op, ask.state, /not empty/.test(ask.hold)]).toEqual(["create", "S2", true]);
-  // A symbolic link in its place: held, and nothing written through it.
   const s2 = rig(), p2 = await propose(s2.bot(), "linked", "a7b"), outside = mkdtempSync(join(tmpdir(), "outside-"));
   mkdirSync(s2.root, { recursive: true });
   symlinkSync(outside, join(s2.root, "linked"));
@@ -261,7 +244,6 @@ test("A10: a ruling replayed on a declined or lapsed proposal is STALE_REV and w
   let before = bytes(s.file);
   await expect(s.rule(p.card_id, "confirm", rev)).rejects.toMatchObject({ code: "STALE_REV" });
   expect(bytes(s.file)).toBe(before);
-  // Proposed again: a new question, and the old rev names none of it.
   const again = await propose(call, "newrepo", "a10:again");
   await expect(s.rule(again.card_id, "confirm", rev)).rejects.toMatchObject({ code: "STALE_REV" });
   const lapsing = await propose(call, "other", "a10:lapse"), old = await s.revOf(lapsing.card_id);
@@ -271,7 +253,6 @@ test("A10: a ruling replayed on a declined or lapsed proposal is STALE_REV and w
   expect(bytes(s.file)).toBe(before);
   expect((await s.tick()).steps).toEqual([]);
   expect(existsSync(s.root) ? readdirSync(s.root) : []).toEqual([]);
-  // The page's own path: POST /api/reply {thread, workspace, rev}, 409 stale, nothing written.
   const h = handler({ env: { FEED_FILE: s.file, LOOMR_CONFIG: s.config, HOME: s.dir, PATH: "" }, exec: async () => ({ code: 0, stdout: '{"terminals":[]}', stderr: "" }), chat: { watch: () => {}, close: async () => {} } });
   const post = (body) => h(new Request("http://127.0.0.1:4200/api/reply", { method: "POST", body: JSON.stringify(body), headers: { host: "127.0.0.1:4200", "content-type": "application/json", "idempotency-key": "web-key-" + Math.random().toString(36).slice(2) } }));
   const r = await post({ thread: p.card_id, workspace: "confirm", rev });
@@ -314,11 +295,6 @@ test("two proposals in one millisecond never share a card", async () => {
   expect(new Set(ids).size).toBe(40);
 });
 
-// --- DST -----------------------------------------------------------------------------------------------------------------------
-// 2,000 seeded rounds. Each draws a few of: a proposal (one of two bots, one of four slugs), a ruling with the current or a stale
-// rev, a tick that may crash at any step, a lapse of time. After every step: no folder without a human's confirm, one Lead start
-// per slug at most, one workspace_ready per proposal at most, no bot over its quota. At the end, ticks without crashes bring every
-// confirmed slug to S4.
 test("DST: 2,000 rounds of proposals, rulings, crashing ticks and lapses keep the invariants and converge", async () => {
   const SLUGS = ["s-a", "s-b", "s-c", "s-d", "s-e", "s-f"], BOTS = ["grok", "rival"], STEPS = ["mkdir", "git", "lead", "scope"];
   let rounds = 0;
@@ -350,7 +326,6 @@ test("DST: 2,000 rounds of proposals, rulings, crashing ticks and lapses keep th
         const at = r() < 0.4 ? pick(STEPS) : null;
         await s.tick({ onStep: (name) => { if (name === at) throw new Error("crash"); } }).catch((e) => { expect(e.message).toBe("crash"); seen.crashed++; });
       } else if (op < 0.96) {
-        // Someone else's folder appears where a slug would go: the tick must hold it, untouched.
         const d = pick(SLUGS);
         if (!existsSync(join(s.root, d))) { mkdirSync(join(s.root, d), { recursive: true }); writeFileSync(join(s.root, d, "mine.txt"), "x"); planted.add(d); }
       } else s.clock.t += r() < 0.5 ? H : EXPIRE_MS;
