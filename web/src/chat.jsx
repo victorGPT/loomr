@@ -705,7 +705,7 @@ export function Chat(props) {
         </Show>
       </div>
 
-      <div class="shrink-0 px-3 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:px-8 lg:pb-[18px]">
+      <div data-composer-foot class={cn("shrink-0 px-3 pt-1.5 lg:px-8 lg:pb-[18px]", props.phone ? "pb-2" : "pb-[max(0.75rem,env(safe-area-inset-bottom))]")}>
         <PinnedPrompts prompts={prompts.list} disabled={off()} onPick={usePrompt} />
         <Composer bind={(h) => (composer = h)} slashRepo={chat.repo} prompts={prompts.list} onPrompts={() => setLibrary(true)} attach={canAttach()} disabled={off()} onSend={send}
           working={herdr() && leadState({ mode: mode(), status: orch.status }).tone === "working"} onStop={() => orch.interrupt()}

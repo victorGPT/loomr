@@ -4,6 +4,7 @@
 // filters Threads by search, quotes a message inline (hover Quote / selection pill → "Re" chip → a minimal Re [HH:MM] "anchor" — text send),
 // asserts zero horizontal overflow / zero right-edge clipping / zero bounding-box overlap at 1440px, 1280px, 1080px, 1040px, 390px, 375px, 360px and 320px,
 // the Chat bar: no project picker on a phone or beside an open rail, no bar at all over a phone's lone session,
+// the phone's bottom dock (a narrow glass Chat | Inbox | Threads capsule and a round Outline key) under a top bar that centres the Loomr logo,
 // card footers whole inside their cards, and paper-and-ink only (no blue anywhere; a tiny red / green / amber status dot is the one hue),
 // sticks the chat to the bottom only while the reader is there (a ↓ pill otherwise; each capsule and tab keeps its scroll),
 // grows the composer to ~5 lines then scrolls inside, shows a send at once (a failed one keeps an inline Retry),
@@ -42,7 +43,7 @@ const out = process.argv[2] ?? join(tmpdir(), "loomr-web-deliv-shots");
 mkdirSync(out, { recursive: true });
 
 // Every scene runs at once, in a process with a feed, servers and a browser of its own. LOOMR_SMOKE_SCENE=<name> runs one alone.
-const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "deckDismiss", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts", "workspaces", "settings", "keys", "update", "radial"];
+const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "deckDismiss", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts", "workspaces", "settings", "keys", "update", "radial", "dock"];
 const only = process.env.LOOMR_SMOKE_SCENE;
 const report = (checks) => {
   const failed = checks.filter(([, ok]) => !ok).length;
@@ -3533,19 +3534,20 @@ scenes.outlinePhone = async () => {
   const T = page.locator("[data-outline]");
   const rowOf = (text) => T.locator('[data-node]:has(> .otl-body > .otl-grow[data-value="' + text + '"])');
   try {
-    await step("phone Outline: a top-bar Outline button right beside Settings, clear of Chat | Inbox | Threads; it opens a browse view with Back and no keyboard", async () => {
+    await step("phone Outline: the dock's round Outline key right of Chat | Inbox | Threads, in the thumb's half of the screen; it opens a browse view with Back and no keyboard", async () => {
       await page.getByRole("tab", { name: /Chat/ }).click();
       await page.getByLabel("Ask Lead").fill("a phone draft");
       const btn = page.locator("[data-outline-open]");
       await btn.waitFor();
       if ((await btn.getAttribute("aria-label")) !== "Outline") throw new Error("button named " + (await btn.getAttribute("aria-label")));
-      const next = await btn.evaluate((el) => el.nextElementSibling?.getAttribute("aria-label"));
-      if (next !== "Settings") throw new Error("beside " + next);
+      const prev = await btn.evaluate((el) => el.previousElementSibling?.getAttribute("role"));
+      if (prev !== "tablist") throw new Error("beside " + prev);
       const tabs = await page.getByRole("tablist").first().locator('[role="tab"]').evaluateAll((els) => els.map((e) => e.dataset.tab).join(" "));
       if (tabs !== "chat pending deliverables") throw new Error("phone tabs " + tabs);
       const [b, tl] = await Promise.all([btn.boundingBox(), page.getByRole("tablist").first().boundingBox()]);
       if (b.width < 40 || b.height < 40) throw new Error("button " + b.width + "x" + b.height);
       if (b.x < tl.x + tl.width) throw new Error("the button overlaps the tabs");
+      if (b.y < 844 / 2) throw new Error("the Outline key sits in the top half at y " + b.y);
       await assertNoOverflow(page);
       await btn.tap();
       await page.locator('[data-outline="phone"]').waitFor();
@@ -4515,6 +4517,144 @@ scenes.radial = async () => {
       await page.context().close();
     });
   } finally { serverLone.stop(true); }
+};
+scenes.dock = async () => {
+  const PHONE = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true };
+  const onChat = (p) => p.addInitScript(() => localStorage.setItem("loomr.tab", "chat"));
+  const selected = (p) => p.locator('[data-dock] [role="tab"][aria-selected="true"]').getAttribute("data-tab");
+  const pillOver = (p) => p.evaluate(() => {
+    const pill = document.querySelector("[data-dock] .pd-pill").getBoundingClientRect(), tab = document.querySelector('[data-dock] [role="tab"][aria-selected="true"]').getBoundingClientRect();
+    return Math.abs(pill.left + pill.width / 2 - (tab.left + tab.width / 2)) <= 2;
+  });
+  const pick = async (p, name, panel) => {
+    await p.locator("[data-dock]").getByRole("tab", { name }).click();
+    await panel.waitFor();
+    await p.waitForTimeout(450);
+    same(await pillOver(p), true, "the lit pill under " + name);
+  };
+  await step("phone 390px: a narrow glass dock at the bottom (Chat | Inbox | Threads, 42-46px tall) with a round Outline key of the same glass on its right, in the lower half, under the composer and the last message, clear of the radial droplet", async () => {
+    const page = await open({ ...PHONE, colorScheme: "light", before: onChat });
+    try {
+      await page.locator("[data-dock]").waitFor();
+      await page.locator("[data-radial-dock]").waitFor();
+      await page.locator("[data-composer]").waitFor();
+      same(await page.locator('[data-dock] [role="tab"]').evaluateAll((els) => els.map((e) => [e.dataset.tab, e.innerText.trim()])), [["chat", "Chat"], ["pending", "Inbox"], ["deliverables", "Threads"]], "the dock's tabs");
+      same(await page.locator('[data-dock] [role="tab"]').evaluateAll((els) => els.map((e) => e.getAttribute("aria-label").replace(/\d+/, "N"))), ["Chat", "Inbox, N pending", "Threads"], "the dock's tab names");
+      same(await selected(page), "chat", "the selected tab");
+      const g = await page.evaluate(() => {
+        const box = (s) => document.querySelector(s).getBoundingClientRect();
+        const bar = box('[data-dock] [role="tablist"]'), key = box("[data-dock] [data-outline-open]"), composer = box("[data-composer]");
+        const view = box('section[aria-label="Lead chat"] [data-scroll-viewport]'), drop = box("[data-radial-dock]"), dot = box("[data-dock-alert]"), ico = document.querySelector('[data-dock] [data-tab="pending"] svg').getBoundingClientRect();
+        const glass = (s) => { const cs = getComputedStyle(document.querySelector(s), "::before"); return (cs.backdropFilter || cs.webkitBackdropFilter || "").includes("blur"); };
+        const apart = (a, b) => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+        return {
+          bar: [bar.height >= 42 && bar.height <= 46, Math.round(key.width) === Math.round(key.height) && key.height >= 42 && key.height <= 46, key.left >= bar.right, Math.abs(key.top + key.height / 2 - (bar.top + bar.height / 2)) <= 1],
+          lower: bar.top > innerHeight / 2 && bar.bottom <= innerHeight && key.right <= innerWidth,
+          clear: [composer.bottom <= bar.top, view.bottom <= bar.top, apart(drop, bar), apart(drop, key)],
+          glass: [glass('[data-dock] [role="tablist"]'), glass("[data-dock] [data-outline-open]")],
+          dot: [Math.round(dot.width), dot.left + dot.width / 2 > ico.left + ico.width / 2, dot.top + dot.height / 2 < ico.top + ico.height / 2],
+        };
+      });
+      same(g, { bar: [true, true, true, true], lower: true, clear: [true, true, true, true], glass: [true, true], dot: [6, true, true] }, "the dock's geometry");
+      same(await pillOver(page), true, "the lit pill under Chat");
+      await assertNoOverflow(page);
+      await assertInkOnly(page, "390 dock");
+      await assertAllWhite(page, "390 dock");
+      await settle(page);
+      await page.screenshot({ path: join(out, "phone-dock-chat-light.png") });
+      await pick(page, /Inbox/, page.locator('[data-panel="pending"]'));
+      same(await selected(page), "pending", "after a tap on Inbox");
+      await page.screenshot({ path: join(out, "phone-dock-inbox-light.png") });
+      await pick(page, /Threads/, page.locator('[data-panel="deliverables"]'));
+      same(await selected(page), "deliverables", "after a tap on Threads");
+      await pick(page, /Chat/, page.locator("[data-composer]"));
+      same(await selected(page), "chat", "back on Chat");
+      await assertNoOverflow(page);
+      for (const w of [375, 360, 320]) {
+        await page.setViewportSize({ width: w, height: 700 });
+        await assertNoOverflow(page);
+        same(await page.locator("[data-dock]").evaluate((el) => [...el.querySelectorAll(".pd-lbl")].every((l) => l.scrollWidth <= l.clientWidth) && el.getBoundingClientRect().right <= innerWidth), true, w + "px: the dock's labels whole");
+      }
+      await page.screenshot({ path: join(out, "phone-320-dock.png") });
+    } finally { await page.context().close(); }
+  });
+  await step("phone 390px: the round key opens the Outline and closes it again; a tab tapped over the Outline closes it into that tab", async () => {
+    const page = await open({ ...PHONE, colorScheme: "light", before: onChat });
+    try {
+      const key = page.locator("[data-dock] [data-outline-open]");
+      await key.tap();
+      await page.locator('[data-outline="phone"]').waitFor();
+      same(await key.getAttribute("aria-pressed"), "true", "the key while the Outline is open");
+      same(await page.locator("[data-dock]").isVisible(), true, "the dock over the Outline");
+      await assertNoOverflow(page);
+      await page.screenshot({ path: join(out, "phone-dock-outline-light.png") });
+      await key.tap();
+      await page.locator('[data-outline="phone"]').waitFor({ state: "detached" });
+      same(await key.getAttribute("aria-pressed"), "false", "the key once the Outline closed");
+      await key.tap();
+      await page.locator('[data-outline="phone"]').waitFor();
+      await page.locator("[data-dock]").getByRole("tab", { name: /Inbox/ }).tap();
+      await page.locator('[data-outline="phone"]').waitFor({ state: "detached" });
+      await page.locator('[data-panel="pending"]').waitFor();
+      same(await selected(page), "pending", "the tab tapped over the Outline");
+    } finally { await page.context().close(); }
+  });
+  await step("phone 390px top bar: the menu on the left, the Loomr logo centred with the workspace beside it, Settings on the right; no tabs and no Outline up there", async () => {
+    const page = await open({ ...PHONE, colorScheme: "light", before: onChat });
+    try {
+      const bar = page.locator("[data-topbar]");
+      await bar.locator('[role="img"][aria-label="Loomr"]').waitFor();
+      const t = await bar.evaluate((el) => {
+        const r = (s) => el.querySelector(s).getBoundingClientRect(), logo = r('[role="img"][aria-label="Loomr"]'), here = r("[data-here]"), menu = r('[aria-label="Open workspaces"]'), gear = r('[aria-label="Settings"]');
+        const group = (Math.min(logo.left, here.left) + Math.max(logo.right, here.right)) / 2;
+        return { centred: Math.abs(group - innerWidth / 2) <= 2, order: menu.right <= logo.left && here.right <= gear.left, row: [menu, logo, gear].every((b) => Math.abs(b.top + b.height / 2 - (menu.top + menu.height / 2)) <= 1), tabs: el.querySelectorAll('[role="tab"], [data-outline-open]').length, tall: Math.round(el.getBoundingClientRect().height) };
+      });
+      same(t, { centred: true, order: true, row: true, tabs: 0, tall: 52 }, "the top bar");
+      same(await page.locator('[role="tablist"]').count(), 1, "tablists on a phone (the dock's alone)");
+      for (const w of [320, 390]) { await page.setViewportSize({ width: w, height: 760 }); await assertNoOverflow(page); }
+    } finally { await page.context().close(); }
+  });
+  await step("phone 390px dark: the dock wears the dark glass, ink only; reduced motion stills the pill", async () => {
+    const page = await open({ ...PHONE, colorScheme: "dark", theme: "dark", reducedMotion: "reduce", before: onChat });
+    try {
+      await page.locator("[data-dock]").waitFor();
+      same(await page.locator("[data-dock] .pd-pill").evaluate((el) => parseFloat(getComputedStyle(el).transitionDuration)), 0, "the pill's transition under reduced motion");
+      await assertInkOnly(page, "390 dock dark");
+      await settle(page);
+      await page.screenshot({ path: join(out, "phone-dock-chat-dark.png") });
+      await page.locator("[data-dock]").getByRole("tab", { name: /Inbox/ }).click();
+      await page.locator('[data-panel="pending"]').waitFor();
+      await settle(page);
+      await page.screenshot({ path: join(out, "phone-dock-inbox-dark.png") });
+    } finally { await page.context().close(); }
+  });
+  await step("phone 390px: the Inbox dot goes once no card waits", async () => {
+    const page = await open({ ...PHONE, colorScheme: "light" });
+    try {
+      await page.locator("[data-dock]").getByRole("tab", { name: /Inbox/ }).click();
+      await page.locator("[data-dock-alert]").waitFor();
+      await pickThenConfirm(page.locator('[data-pending-card="WEB-DIST"]'), /提交 web\/dist\/index.html/);
+      await page.getByText(/Delivered → t7/).waitFor();
+      await pickThenConfirm(page.locator('[data-pending-card="WEB-GPU"]'), /先不上常驻 GPU/);
+      await page.getByText(/Delivered → WEB-GPU/).waitFor();
+      await page.getByText("No pending decisions").waitFor();
+      await page.locator("[data-dock-alert]").waitFor({ state: "detached" });
+      same(await page.locator('[data-dock] [data-tab="pending"]').getAttribute("aria-label"), "Inbox", "the Inbox tab with nothing waiting");
+    } finally { await page.context().close(); }
+  });
+  await step("desktop 1440px and 1080px: no dock and no centred top bar; the rail keeps Inbox | Threads | Outline and the composer its 18px", async () => {
+    const page = await open({ viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+    try {
+      for (const w of [1440, 1080]) {
+        await page.setViewportSize({ width: w, height: 900 });
+        await page.locator("[data-composer]").waitFor();
+        same(await page.locator("[data-dock], [data-topbar]").count(), 0, w + "px: phone chrome on a desk");
+        same(await page.locator('[role="tablist"]').last().locator('[role="tab"]').evaluateAll((els) => els.map((e) => e.dataset.tab).join(" ")), "pending deliverables outline", w + "px: the rail's tabs");
+        same(await page.locator("[data-composer]").evaluate((el) => getComputedStyle(el.closest("[data-composer-foot]")).paddingBottom), "18px", w + "px: the composer's foot");
+        await assertNoOverflow(page);
+      }
+    } finally { await page.context().close(); }
+  });
 };
 try {
   if (Object.keys(scenes).join() !== SCENES.join()) throw new Error("SCENES lists " + SCENES + ", the scenes are " + Object.keys(scenes));

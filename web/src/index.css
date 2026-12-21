@@ -360,7 +360,7 @@
   .rs-catch { position: absolute; inset: 0; pointer-events: auto; background: transparent; }
   .rs-dock, .rs-cap { position: absolute; pointer-events: auto; cursor: pointer; outline: none; -webkit-tap-highlight-color: transparent; }
   .rs-dock::before, .rs-cap::before, .rs-cap::after, .rs-dock::after { content: ""; position: absolute; pointer-events: none; border-radius: 99px; }
-  .rs-dock::before, .rs-cap::before {
+  .rs-dock::before, .rs-cap::before, .pd-bar::before, .pd-key::before {
     background-color: var(--glass-tint); background-image: linear-gradient(180deg, var(--glass-sheen), transparent 55%);
     box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 0 0 1px var(--glass-rim-end), inset 0 1px 2px var(--glass-inner), inset 0 -1px 3px var(--glass-inner-low),
       0 0 0 0.5px var(--glass-edge), 0 8px 24px -6px var(--glass-shadow);
@@ -397,8 +397,43 @@
   .rs[data-drag] .rs-cap[data-target] > * { opacity: 1; }
   .rs-cap[data-target]::after { opacity: 1; }
 }
+
+/* The phone's bottom dock: Chat | Inbox | Threads in one narrow capsule of the same glass, the Outline in a round key beside it.
+   It sits in the shell's flow under the composer, so it covers no message; the lit pill slides by transform alone. The Outline's
+   own toolbar takes its place while a line is being written. */
+@layer components {
+  .pd { display: flex; flex: none; align-items: center; justify-content: center; gap: 8px; min-width: 0; padding: 6px 12px max(8px, env(safe-area-inset-bottom)); }
+  .seg.pd-bar, .pd-key { position: relative; isolation: isolate; height: 44px; border-radius: 99px; }
+  .seg.pd-bar { display: grid; flex: 1; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 0; min-width: 0; max-width: 420px; padding: 3px; background: none; }
+  .pd-bar::before, .pd-key::before { content: ""; position: absolute; inset: 0; z-index: -2; pointer-events: none; border-radius: 99px; }
+  .pd-pill { position: absolute; z-index: -1; top: 3px; bottom: 3px; left: 3px; width: calc((100% - 6px) / 3); border-radius: 99px; pointer-events: none;
+    background: linear-gradient(180deg, var(--glass-sheen-hot), transparent 70%), var(--glass-tint-hot);
+    box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 0 0 1px var(--glass-rim-end), 0 1px 3px -1px var(--glass-shadow-hot);
+    transform: translateX(calc(var(--pd-i, 0) * 100%)); transition: transform .34s var(--ease); }
+  .pd-tab { display: flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; height: 38px; padding: 0 6px; border-radius: 99px; font-size: 12.5px; font-weight: 520;
+    color: var(--ink-3); white-space: nowrap; cursor: pointer; outline: none; -webkit-tap-highlight-color: transparent; transition: color .16s; }
+  .pd-tab[aria-selected="true"] { color: var(--ink); font-weight: 620; }
+  .pd-tab:focus-visible, .pd-key:focus-visible { box-shadow: 0 0 0 2px var(--ink-4); }
+  .pd-lbl { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .pd-ico { position: relative; display: flex; flex: none; }
+  .pd-ico svg { width: 18px; height: 18px; }
+  .pd-alert { position: absolute; top: -1px; right: -3px; box-shadow: 0 0 0 1.5px var(--canvas); }
+  .pd-key { display: flex; flex: none; align-items: center; justify-content: center; width: 44px; color: var(--ink-2); cursor: pointer; outline: none; -webkit-tap-highlight-color: transparent;
+    transition: transform .2s var(--ease), color .16s; }
+  .pd-key::after { content: ""; position: absolute; inset: 3px; z-index: -1; border-radius: 99px; pointer-events: none; opacity: 0; transition: opacity .16s;
+    background: linear-gradient(180deg, var(--glass-sheen-hot), transparent 70%), var(--glass-tint-hot); box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 0 0 1px var(--glass-rim-end); }
+  .pd-key[aria-pressed="true"] { color: var(--ink); }
+  .pd-key[aria-pressed="true"]::after { opacity: 1; }
+  .pd-key:active, .pd-tab:active .pd-ico { transform: scale(.92); }
+  .pd-tab .pd-ico { transition: transform .2s var(--ease); }
+  [data-shell]:has([data-outline-toolbar]) .pd { display: none; }
+}
+@media (max-width: 359px) {
+  .pd { gap: 6px; padding-inline: 8px; }
+  .pd-tab { gap: 4px; padding: 0 3px; font-size: 12px; }
+}
 @media (prefers-reduced-motion: reduce) {
-  .rs *, .rs *::before, .rs *::after { transition-duration: 0s !important; transition-delay: 0s !important; }
+  .rs *, .rs *::before, .rs *::after, .pd, .pd *, .pd *::before, .pd *::after { transition-duration: 0s !important; transition-delay: 0s !important; }
 }
 
 @keyframes caret { 50% { opacity: 0; } }

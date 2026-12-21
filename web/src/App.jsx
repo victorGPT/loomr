@@ -1,10 +1,10 @@
 import { For, Show, createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
-import { Check, FolderGit2, Layers, ListTree, Menu, Moon, PanelLeftOpen, RotateCw, Search, Settings, Sun, X } from "./icons.jsx";
+import { Check, FolderGit2, Layers, Menu, Moon, PanelLeftOpen, RotateCw, Search, Settings, Sun, X } from "./icons.jsx";
 import { clip, isPending, quoteTextFor } from "../../core/view.js";
 import { Drawer, ScrollArea, Select, Skeleton, TabsList, TabsTrigger, cn } from "./ui.jsx";
 import { Chat } from "./chat.jsx";
 import { Deliverables, Pending, TerminalSheet, livePending } from "./work.jsx";
-import { REPO_RE, Sidebar, WorkerView } from "./herd.jsx";
+import { Brand, REPO_RE, Sidebar, WorkerView } from "./herd.jsx";
 import { api, write, copyText, questionPin, createChat, createFeed, createMedia, createOrch, createOrchs, createOutline, createSnooze, createTheme, createThreadEvents, createThreadRows } from "./data.js";
 import { OUTLINE_KEYS, Outline } from "./outline.jsx";
 import { leadsOf, readSide, writeSide } from "./rail.js";
@@ -13,6 +13,7 @@ import { threadRefs } from "../../core/outline.js";
 import { createScroller } from "./scroll.js";
 import { SettingsSheet } from "./settings.jsx";
 import { RadialSwitcher } from "./radial.jsx";
+import { PhoneDock } from "./dock.jsx";
 import { awayAlert, radialShown, repoTone } from "./radial-model.js";
 
 const TABS = ["chat", "pending", "deliverables"];
@@ -250,11 +251,6 @@ export default function App() {
     <button type="button" data-settings-open class="icon-btn max-lg:size-10" onClick={() => setSettings(true)} aria-label="Settings" title="Settings \u00b7 Lead, Workers and Autonomous fleet"><Settings /></button>
   );
   const sidebar = (extra) => <Sidebar data={feed.all()} scoped={d()} error={feed.error()} repo={feed.repo()} chat={chat} orch={orch} tree={tree} workspaces={orchs.workspaces()} onNotice={notify} onSettings={() => setSettings(true)} {...extra} />;
-  const outlineBtn = () => (
-    <button type="button" data-outline-open class="icon-btn max-lg:size-10" onClick={() => jumpOutline()} aria-label="Outline" title={"Outline \u00b7 " + OUTLINE_KEYS}>
-      <span class="relative flex"><ListTree /><Show when={outline.queued()}><span class="dot hollow absolute -top-0.5 -right-1" /></Show></span>
-    </button>
-  );
   const openThread = (t) => {
     if (!wide()) {
       closeOutline();
@@ -320,7 +316,7 @@ export default function App() {
         </div>
       </Show>
       <ScrollArea ref={(el) => board.viewport(el)} class="fade-top min-h-0 flex-1">
-        <div ref={(el) => board.content(el)} role="tabpanel" data-panel={wtab()} class="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-3.5 px-3 pt-2.5 pb-[max(1.75rem,env(safe-area-inset-bottom))]">
+        <div ref={(el) => board.content(el)} role="tabpanel" data-panel={wtab()} class="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-3.5 px-3 pt-2.5 pb-[max(1.75rem,env(safe-area-inset-bottom))] max-lg:pb-7">
           <Show when={feed.error()}><div class="flex min-w-0 items-center gap-2 rounded-xl bg-sheet px-3.5 py-2.5 text-[12.5px] text-ink-2 shadow-[var(--shadow-card)]"><span class="dot red" /><span class="min-w-0 break-words">Feed read failed · {feed.error()}</span></div></Show>
           <Show when={d()} fallback={<For each={[0, 1, 2]}>{() => <div class="card gap-3"><div class="flex gap-2"><Skeleton class="h-4 w-16" /><Skeleton class="h-4 w-24" /></div><Skeleton class="h-4 w-3/4" /><Skeleton class="h-10 w-full" /></div>}</For>}>
             <Show when={wtab() === "pending"} fallback={<Deliverables feed={feed} threads={threads()} verified={d().verified_total} repo={feed.repo()} q={q()} act={act} />}>
@@ -345,21 +341,23 @@ export default function App() {
       </Show>
       <Show when={wide()} fallback={
         <>
-        <Show when={phoneOutline()}><div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden overflow-x-hidden rounded-t-[16px] bg-sheet">{outlineView("phone")}</div></Show>
+        <Show when={phoneOutline()}><div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden overflow-x-hidden rounded-[16px] bg-sheet">{outlineView("phone")}</div></Show>
         <div class={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden overflow-x-hidden", phoneOutline() && "hidden")}>
-          <div class="flex h-13 min-w-0 shrink-0 items-center gap-1.5 px-1.5">
-            <button type="button" aria-label="Open workspaces" title="Workspaces" onClick={() => setDrawer(true)}
-              class="flex h-10 min-w-0 flex-[1_1_auto] cursor-pointer items-center gap-1.5 rounded-[10px] px-1.5 text-left text-[14px] font-[620] text-ink transition-colors hover:bg-soft">
-              <span class="relative flex shrink-0"><Menu class="size-[18px] text-ink-2" /><Show when={(d()?.repos ?? []).some((r) => r.blocked > 0)}><span class="dot red absolute -top-0.5 -right-1" /></Show></span>
-              <span data-here class="min-w-0 truncate" title={here()}>{here()}</span>
+          <div data-topbar class="grid h-13 min-w-0 shrink-0 grid-cols-[2.5rem_minmax(0,1fr)_2.5rem] items-center gap-1 px-1.5">
+            <button type="button" aria-label="Open workspaces" title="Workspaces" onClick={() => setDrawer(true)} class="icon-btn relative size-10 rounded-[12px] text-ink-2">
+              <Menu class="size-[18px]" /><Show when={(d()?.repos ?? []).some((r) => r.blocked > 0)}><span class="dot red absolute top-2 right-2" /></Show>
             </button>
-            <TabsList class="shrink-0 [&_.seg-btn]:!gap-1 [&_.seg-btn]:!px-2">{TABS.map((t) => <Trigger t={t} />)}</TabsList>
-            <div class="-mr-1 flex flex-[1_0_auto] justify-end">{outlineBtn()}{settingsBtn()}</div>
+            <Brand class="h-10 justify-center gap-2 px-0">
+              <span data-here class="min-w-0 truncate text-[12.5px] font-[520] text-ink-3" title={here()}>{here()}</span>
+            </Brand>
+            <div class="flex justify-end">{settingsBtn()}</div>
           </div>
           <Show when={tab() === "chat"} fallback={<Board />}>
-            <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden rounded-t-[16px] bg-sheet shadow-[var(--shadow)]">{center()}</div>
+            <div class="flex min-h-0 min-w-0 flex-1 flex-col overflow-x-hidden rounded-[16px] bg-sheet shadow-[var(--shadow)]">{center()}</div>
           </Show>
         </div>
+        <PhoneDock tabs={TABS} labels={TAB_LABEL} tab={wtab()} pending={pending()} outline={phoneOutline()} queued={outline.queued()} keys={OUTLINE_KEYS}
+          onSelect={(t) => { if (phoneOutline()) closeOutline(); setTab(t); }} onOutline={() => (phoneOutline() ? closeOutline() : jumpOutline())} />
         </>
       }>
         <div data-cols={cols()} data-outline-mode={expanded() ? "center" : railOutline() ? "rail" : undefined} class={cn("grid min-h-0 flex-1 overflow-hidden py-2 pr-2", grid(), !sideOpen() && "pl-2")}>
@@ -388,7 +386,7 @@ export default function App() {
       <TerminalSheet id={peek()} onClose={() => setPeek(null)} />
       <SettingsSheet open={settings()} onClose={() => setSettings(false)} onSaved={() => notify(true, "Settings saved")} onLead={askLead} theme={wide() ? null : themeBtn} />
       <For each={toast() ? [toast()] : []}>{(t) => (
-        <div role="status" aria-live="polite" class="fixed bottom-24 left-1/2 z-50 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-full bg-sheet px-4 py-2 text-[13px] text-ink shadow-[var(--shadow-pop),0_0_0_1px_var(--hair)] animate-in fade-in-0 slide-in-from-bottom-2 lg:top-16 lg:bottom-auto lg:px-3.5 lg:py-1.5 lg:text-[12.5px] lg:slide-in-from-top-1">
+        <div role="status" aria-live="polite" class="fixed bottom-[calc(8.75rem+env(safe-area-inset-bottom))] left-1/2 z-50 flex max-w-[calc(100%-2rem)] -translate-x-1/2 items-center gap-2 rounded-full bg-sheet px-4 py-2 text-[13px] text-ink shadow-[var(--shadow-pop),0_0_0_1px_var(--hair)] animate-in fade-in-0 slide-in-from-bottom-2 lg:top-16 lg:bottom-auto lg:px-3.5 lg:py-1.5 lg:text-[12.5px] lg:slide-in-from-top-1">
           <Show when={t.ok} fallback={<span class="dot red" />}><Check class="size-3.5 shrink-0 text-ink-3" /></Show>
           <span class="min-w-0 truncate">{t.text}</span>
         </div>
