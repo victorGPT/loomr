@@ -1,9 +1,10 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { search, tokenize } from "../core/search.js";
 import { run } from "../cli/feed.js";
+import { blobPath, readEvents } from "../cli/ledger.js";
 
 const NOW = Date.parse("2026-12-07T00:00:00Z");
 const doc = (id, over = {}) => ({ id, ts: "2026-12-07T00:00:00Z", title: "", meta: "", body: "", exact: [id], ...over });
@@ -88,4 +89,38 @@ test("feed search: top hit, --repo, --limit, --all, --json, usage errors", async
   expect((await feed(file, ["search", "zzzz无此词"])).out).toContain("no hits");
   expect((await feed(file, ["search"])).code).toBe(2);
   expect((await feed(file, ["search", "x", "--limit", "0"])).code).toBe(2);
+});
+
+test("dead_ends is a BM25 field at 2x body: the doc whose dead end names the term outranks one whose body does", () => {
+  const docs = [doc("body", { body: "flock deadlock on rename" }), doc("dead", { dead_ends: "flock deadlock on rename" }), doc("title", { title: "flock deadlock on rename" })];
+  expect(ids(search(docs, "flock deadlock", { now: NOW }))).toEqual(["title", "dead", "body"]);
+});
+
+test("feed search reads the whole >1KB body from blobs/<sha256>: a word past the 280-char preview is found, and a missing blob falls back to the preview", async () => {
+  const file = tempFile();
+  await feed(file, ["post", "--repo", "app", "--title", "Long log", "--thread", "LONG"]);
+  await feed(file, ["post", "--repo", "app", "--title", "Other", "--thread", "OTHER", "--body", "nothing here"]);
+  const big = "head preview words\n" + "filler line about nothing\n".repeat(80) + "zircontail marker at the end\n";
+  expect((await feed(file, ["reply", "LONG", "--kind", "progress", "-"], { input: big })).code).toBe(0);
+  const e = (await readEvents(file)).at(-1);
+  expect(e.body_ref.bytes).toBeGreaterThan(1024);
+  expect(e.body).not.toContain("zircontail");
+  expect(big.indexOf("zircontail")).toBeGreaterThan(280);
+  expect((await feed(file, ["search", "zircontail"])).out.split("\n")[0].startsWith("LONG ")).toBe(true);
+
+  await feed(file, ["post", "--repo", "app", "--title", "Lost blob", "--thread", "LOST"]);
+  const lost = "lostpreview first line\n" + "padding row for size\n".repeat(80) + "quartzhidden word\n";
+  await feed(file, ["reply", "LOST", "--kind", "progress", "-"], { input: lost });
+  rmSync(blobPath(file, (await readEvents(file)).at(-1).body_ref.sha256));
+  expect((await feed(file, ["search", "quartzhidden"])).out).toContain("no hits");
+  expect((await feed(file, ["search", "lostpreview"])).out.split("\n")[0].startsWith("LOST ")).toBe(true);
+});
+
+test("feed search ranks a thread by its dead ends above one that only mentions the term in a body", async () => {
+  const file = tempFile();
+  await feed(file, ["post", "--repo", "app", "--title", "Alpha", "--thread", "MENTION", "--body", "we looked at sqlite cache once"]);
+  await feed(file, ["post", "--repo", "app", "--title", "Beta", "--thread", "TRIED"]);
+  await feed(file, ["reply", "TRIED", "--kind", "progress", "--dead-end", "tried sqlite cache; failed because the human refuses a db file", "note"], { author: "w" });
+  const out = (await feed(file, ["search", "sqlite cache"])).out.trim().split("\n");
+  expect(out.map((l) => l.split(" ")[0])).toEqual(["TRIED", "MENTION"]);
 });

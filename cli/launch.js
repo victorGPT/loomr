@@ -1,6 +1,7 @@
 import { existsSync, realpathSync, rmSync } from "node:fs";
 import { spawnExec } from "./runtime.js";
-import { clip, firstLine } from "../core/view.js";
+import { clip, firstLine, oneLine } from "../core/view.js";
+import { coversPath } from "../core/contract.js";
 import { effortArgs } from "./config.js";
 import { SAFE_GIT, isPrivateClone } from "./confine.js";
 import WORKER_SKILL from "../skills/loomr/SKILL.md" with { type: "text" };
@@ -15,7 +16,30 @@ export const DEFAULT_ACCEPT = "Post evidence for each acceptance criterion in th
 export const WORKER_PROTOCOL = WORKER_SKILL.replace(/^---\n[\s\S]*?\n---\n/, "").trim();
 export const slugOf = (thread) => thread.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "thread";
 export const nameOf = (thread) => slugOf(thread).slice(0, 32).replace(/-+$/, "");
-export function relatedThreads(target, threads, limit = 3) {
+export const RECALL = { days: 60, max: 3, chars: 300 };
+const overlaps = (owns, t) => [...(t.owns ?? []), ...(t.changed_files ?? [])].some((p) => owns.some((o) => coversPath(o, p) || coversPath(p, o)));
+const recallLine = (r) => "- [" + r.thread + "] " + r.text;
+export function recallDeadEnds(target, threads, now = Date.now()) {
+  const owns = target.owns ?? [];
+  if (!owns.length) return [];
+  const since = now - RECALL.days * 86400000, seen = new Set((target.dead_ends ?? []).map((d) => oneLine(d.text)));
+  const picks = threads
+    .filter((t) => t.repo === target.repo && t.thread !== target.thread && t.dead_ends?.length && overlaps(owns, t))
+    .flatMap((t) => t.dead_ends.filter((d) => Date.parse(d.ts) >= since).map((d) => ({ rel: "dead_end", thread: t.thread, title: t.title ?? "", status: t.status ?? null, ts: d.ts, text: oneLine(d.text) })))
+    .sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
+  const out = [];
+  let left = RECALL.chars;
+  for (const p of picks) {
+    if (out.length >= RECALL.max) break;
+    if (seen.has(p.text)) continue;
+    const room = left - recallLine({ ...p, text: "" }).length - 1;
+    if (room < 16) break;
+    const r = { rel: p.rel, thread: p.thread, title: p.title, status: p.status, text: clip(p.text, room) };
+    seen.add(p.text); out.push(r); left -= recallLine(r).length + 1;
+  }
+  return out;
+}
+export function relatedThreads(target, threads, limit = 3, now = Date.now()) {
   const byId = new Map(threads.map((t) => [t.thread, t]));
   const ok = (t) => t && t.repo === target.repo && t.thread !== target.thread && !t.retired;
   const out = [], seen = new Set();
@@ -26,17 +50,20 @@ export function relatedThreads(target, threads, limit = 3) {
     .filter((t) => t.parent_thread === target.parent_thread && (t.verified || t.evidence_head))
     .sort((a, b) => String(b.updated ?? "").localeCompare(String(a.updated ?? "")))
     .forEach((t) => add("sibling", t));
-  return out;
+  return [...out, ...recallDeadEnds(target, threads, now)];
 }
-export const relatedLines = (related) => related.length ? ["Related threads (loomr show <ID> as needed):", ...related.map((r) => "- [" + r.rel + "] " + r.thread + ": " + r.title)] : [];
-export const deadEndLines = (deadEnds) => deadEnds.length ? ["Dead ends (do NOT retry these failed paths):", ...deadEnds.slice(-5).map((d) => "- " + clip(d.text, 500))] : [];
+export const relatedLines = (related) => {
+  const doors = related.filter((r) => r.rel !== "dead_end");
+  return doors.length ? ["Related threads (loomr show <ID> as needed):", ...doors.map((r) => "- [" + r.rel + "] " + r.thread + ": " + r.title)] : [];
+};
+export const deadEndLines = (deadEnds, recalled = []) => deadEnds.length || recalled.length ? ["Dead ends (do NOT retry these failed paths):", ...deadEnds.slice(-5).map((d) => "- " + clip(d.text, 500)), ...recalled.map(recallLine)] : [];
 export const checkpointLines = (checkpoint) => checkpoint ? ["The last attempt at this thread failed. Its checkpoint, derived from its branch and the gate that ended it; skip what it already tried:", checkpoint] : [];
 export const firstPrompt = (thread, accept, related = [], deadEnds = [], checkpoint = null) => [
   WORKER_PROTOCOL,
   "You are the worker for thread " + thread + "." + (accept && accept !== DEFAULT_ACCEPT ? " Note: " + accept : ""),
   "Run loomr show " + thread + " first. Non-blocking environment or tool fault: log it with harness-friction --tool <name> \"<symptom>\" and keep going.",
   ...relatedLines(related),
-  ...deadEndLines(deadEnds),
+  ...deadEndLines(deadEnds, related.filter((r) => r.rel === "dead_end")),
   ...checkpointLines(checkpoint),
 ].join("\n");
 

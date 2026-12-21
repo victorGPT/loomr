@@ -5,7 +5,7 @@ import { armWatchdog, liveSnapshot, serveAlive } from "./notify-queue.js";
 import { isOrchestrator } from "./registry.js";
 import { clip, oneLine, isLive, viewedThreads } from "../core/view.js";
 import { formatRatchet, ratchetNotice, REWORK_LIMIT, RETHINK_MIN } from "../core/ratchet.js";
-import { fail, usage, LEAD_ROLE, shownRole, AUTO_TIERS, RETIRE_KINDS, DEFAULT_FILE, Exit, newEventId, readEvents, sha256, preview, fullBody, shortHead, sameHead, expansions, foldThreads, threadStatus, withStatus, parseDuration, pruneCandidates, sortThreads, FILTERS, selectThreads, relTime, fmtElapsed } from "./ledger.js";
+import { fail, usage, LEAD_ROLE, shownRole, AUTO_TIERS, RETIRE_KINDS, DEFAULT_FILE, Exit, newEventId, readEvents, sha256, preview, fullBody, cachedBody, shortHead, sameHead, expansions, foldThreads, threadStatus, withStatus, parseDuration, pruneCandidates, sortThreads, FILTERS, selectThreads, relTime, fmtElapsed } from "./ledger.js";
 import { decisionOf } from "./config.js";
 import { callerOf, appendAs, liveTerminals, loadLive, executeBrief, executeReply, noticeToLead, headOf, pickRole, reworkGate } from "./commands.js";
 
@@ -30,11 +30,12 @@ export function formatLs(shown, now = Date.now(), hidden = 0) {
   return [`${shown.length} threads · blocked ${c("BLOCKED")} · live ${c("LIVE")} · open ${shown.filter(FILTERS.open).length}${hidden ? ` · ${hidden} retired hidden, --all shows them` : ""}`, ...shown.map((t) => formatLsLine(t, now))].join("\n") + "\n";
 }
 
-export function threadDocs(events, threads) {
-  const by = new Map(threads.map((t) => [t.thread, { id: t.thread, ts: t.updated, title: t.title ?? "", meta: [t.repo, t.worker, t.terminal, t.parent_thread].filter(Boolean).join(" "), body: [], exact: [t.thread] }]));
-  for (const e of events) {
+export async function threadDocs(events, threads, { file }) {
+  const by = new Map(threads.map((t) => [t.thread, { id: t.thread, ts: t.updated, title: t.title ?? "", dead_ends: t.dead_ends.map((d) => d.text).join("\n"), meta: [t.repo, t.worker, t.terminal, t.parent_thread].filter(Boolean).join(" "), body: [], exact: [t.thread] }]));
+  const bodies = await Promise.all(events.map((e) => (e.body && by.has(e.thread) ? cachedBody(file, e) : null)));
+  for (const [i, e] of events.entries()) {
     const d = by.get(e.thread); if (!d) continue;
-    if (e.body) d.body.push(e.body);
+    if (bodies[i]) d.body.push(bodies[i]);
     if (e.evidence) { d.body.push([e.evidence.cmd, e.evidence.summary].filter(Boolean).join(" ")); if (e.evidence.head) d.exact.push(e.evidence.head); }
   }
   return by.size ? [...by.values()].map((d) => ({ ...d, body: d.body.join("\n") })) : [];
@@ -387,7 +388,7 @@ export async function run(argv, deps = {}) {
     const limit = v.limit === undefined ? 5 : /^[1-9]\d*$/.test(v.limit) ? Number(v.limit) : usage("--limit must be a positive integer");
     const [{ search }, events] = await Promise.all([import("../core/search.js"), readEvents(file)]);
     const snapshots = foldThreads(events), pool = snapshots.filter((t) => (v.all || !t.retired) && (!v.repo || t.repo === v.repo));
-    const hits = search(threadDocs(events, pool), query, { now, limit });
+    const hits = search(await threadDocs(events, pool, { file }), query, { now, limit });
     if (hits.length) withStatus(snapshots, await liveTerminals(snapshots, env, exec));
     const byId = new Map(snapshots.map((t) => [t.thread, t])), ranked = hits.map((h) => ({ ...byId.get(h.id), score: h.score }));
     return emit(ranked, ranked.length ? ranked.map((t) => formatLsLine(t, now)).join("\n") + "\n" : `no hits for "${query}" in ${pool.length} threads (--all includes retired)\n`);

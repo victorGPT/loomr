@@ -208,12 +208,27 @@ export async function externalize(file, fields) {
   if (!existsSync(path)) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path + "." + process.pid + ".tmp", bytes); renameSync(path + "." + process.pid + ".tmp", path); }
   return { ...fields, body: preview(fields.body, 6, 280), body_ref: { sha256: sha, bytes: bytes.length } };
 }
+async function readBlob(file, sha) {
+  const path = blobPath(file, sha), data = await Bun.file(path).bytes().catch(() => null);
+  if (!data) return { text: null, why: "is missing at " + path };
+  return sha256(data) === sha ? { text: new TextDecoder().decode(data), why: null } : { text: null, why: "fails its sha256 at " + path };
+}
 export async function fullBody(file, e) {
   if (!e.body_ref) return e.body;
-  const path = blobPath(file, e.body_ref.sha256), data = await Bun.file(path).bytes().catch(() => null);
-  if (!data) throw new Exit(1, "body of " + e.id + " is missing at " + path);
-  if (sha256(data) !== e.body_ref.sha256) throw new Exit(1, "body of " + e.id + " fails its sha256 at " + path);
-  return new TextDecoder().decode(data);
+  const { text, why } = await readBlob(file, e.body_ref.sha256);
+  if (text === null) throw new Exit(1, "body of " + e.id + " " + why);
+  return text;
+}
+const BLOB_TEXT = new Map();
+export async function cachedBody(file, e) {
+  if (!e.body_ref) return e.body;
+  const sha = e.body_ref.sha256;
+  if (!BLOB_TEXT.has(sha)) {
+    const { text } = await readBlob(file, sha);
+    if (text === null) return e.body;
+    BLOB_TEXT.set(sha, text);
+  }
+  return BLOB_TEXT.get(sha);
 }
 
 let libc;
@@ -284,7 +299,7 @@ export const terminalRuntime = (id) => (id.startsWith("block:") ? "rex" : "hc");
 const blankThread = (thread, e) => ({
   thread, status: "OPEN", repo: e.repo, title: null, parent_thread: null, needs: [], needs_open: [], children: [], tier: null,
   author: e.author, created: e.ts, updated: e.ts, events: 0, terminal: null, runtime: null, worker: null, worktree: null, dispatcher_terminal: null,
-  blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_at: null, blocked_event_id: null, blocked_head: null, approval: null, approval_asked: false, dispatched_at: null, delivered_at: null, terminal_status: null, evidence_head: null, verified: false, verify: null, retired: null, needs_retired: {}, artifacts: [], dead_ends: [],
+  blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_at: null, blocked_event_id: null, blocked_head: null, approval: null, approval_asked: false, dispatched_at: null, delivered_at: null, terminal_status: null, evidence_head: null, verified: false, verify: null, retired: null, needs_retired: {}, artifacts: [], dead_ends: [], owns: null, changed_files: [],
 });
 
 const closesQuestion = (t, e) => t.blocked_kind !== "awaiting_approval" || RETIRE_SET.has(e.kind) || ((e.kind === "reply" || e.kind === "decision") && e.role === "human");
@@ -307,9 +322,9 @@ function foldOne(state, e) {
   if (!t) state.threads.set(e.thread, (t = blankThread(e.thread, e)));
   t.events++; if (e.ts > t.updated) t.updated = e.ts;
   const k = e.kind;
-  if (k === "intent") { t.title = e.title; t.repo = e.repo; t.parent_thread = e.parent_thread; t.needs = e.needs; t.tier = e.tier ?? null; t.author = e.author; t.created = e.ts; }
+  if (k === "intent") { t.title = e.title; t.repo = e.repo; t.parent_thread = e.parent_thread; t.needs = e.needs; t.tier = e.tier ?? null; t.owns = e.owns ?? null; t.author = e.author; t.created = e.ts; }
   else if (k === "dispatch") { const a = e.assignee; t.worker = a.worker; t.terminal = a.terminal; t.dispatched_at = e.ts; t.runtime = a.terminal ? a.runtime ?? terminalRuntime(a.terminal) : null; if (a.worktree !== undefined) t.worktree = a.worktree; if (e.terminal != null) t.dispatcher_terminal = e.terminal; if (e.attempt) state.seats.set(e.thread + "\0" + e.attempt, { worker: t.worker, terminal: t.terminal, runtime: t.runtime, worktree: a.worktree ?? null }); }
-  else if (k === "proof") Object.assign(t, state.seats.get(e.thread + "\0" + e.attempt));
+  else if (k === "proof") { Object.assign(t, state.seats.get(e.thread + "\0" + e.attempt)); if (Array.isArray(e.proof.changedFiles)) t.changed_files = [...new Set([...t.changed_files, ...e.proof.changedFiles])]; }
   else if (k === "reparent") t.parent_thread = e.parent_thread;
   else if (RETIRE_SET.has(k)) t.retired = { event: e.id, ts: e.ts, successor: e.successor };
   if (e.role !== "system") {
