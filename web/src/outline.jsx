@@ -42,6 +42,17 @@ function ThreadChip(props) {
   );
 }
 
+function SentMark(props) {
+  return (
+    <span data-sent-mark class="inline-flex flex-none items-center gap-0.5">
+      <button type="button" data-sent-pill title={"Sent to the Lead of " + props.p.repo + " \u00b7 open its Chat"} onMouseDown={keep} onClick={() => props.ctx.openLead(props.p.repo, props.p.terminal)} class="otl-pill">
+        <Check class="size-3" />Sent · {props.p.repo}
+      </button>
+      <button type="button" data-unpromote aria-label="Unmark sent" title="Unmark sent · write on it again" onMouseDown={keep} onClick={() => props.ctx.unpromote(props.id)} class="otl-x"><X class="size-2.5" /></button>
+    </span>
+  );
+}
+
 function Row(props) {
   const ctx = props.ctx, n = () => props.row.node, id = () => props.row.node.id, sent = () => Boolean(props.row.node.promoted);
   let ta, menuEl, composing = false;
@@ -76,13 +87,7 @@ function Row(props) {
         <Show when={refs().length || n().queued || sent() || !ctx.phone}>
           <span class="otl-tail">
             <For each={refs()} keyed={(t) => t.thread}>{(t) => <ThreadChip t={t()} onOpen={ctx.openThread} />}</For>
-            <Show when={n().promoted}>
-              {(p) => (
-                <button type="button" data-sent-pill title={"Sent to the Lead of " + p().repo + " \u00b7 open its Chat"} onMouseDown={keep} onClick={() => ctx.openLead(p().repo, p().terminal)} class="otl-pill">
-                  <Check class="size-3" />Sent · {p().repo}
-                </button>
-              )}
-            </Show>
+            <Show when={n().promoted}>{(p) => <SentMark p={p()} id={id()} ctx={ctx} />}</Show>
             <Show when={n().queued && !sent()}>
               <span data-queued-pill class="otl-pill soft" title="Goes to the Lead once the repo is idle">
                 <Clock class="size-3" />Queued · {n().queued.repo}
@@ -277,6 +282,11 @@ export function Outline(props) {
     remove: (id) => run(remove(s.nodes(), id, { rootId: rootId() }), null),
     hoistTo,
     cancelQueue: (id) => s.promote(id, { mode: "cancel_queue" }),
+    unpromote: async (id) => {
+      const r = await s.promote(id, { mode: "unpromote" });
+      if (r.ok && !phone()) focusNode(id, "end");
+      return r;
+    },
     openSend: (id, anchor) => {
       if (isSent(s.nodes(), id)) return;
       const el = anchor?.closest?.("[data-node]") ?? inputOf(id);
@@ -425,6 +435,7 @@ export function Outline(props) {
                         onBeforeInput={ctx.beforeInput} onInput={(e) => ctx.input(h().node.id, e.currentTarget, e)} onKeyDown={(e) => titleKey(e, h().node.id)}
                         onFocus={() => ctx.focused(h().node.id)} onBlur={() => ctx.blurred(h().node.id)} />
                     </div>
+                    <Show when={h().node.promoted}>{(p) => <div class="mt-1 flex"><SentMark p={p()} id={h().node.id} ctx={ctx} /></div>}</Show>
                   </div>
                   <Rows rootId={h().node.id} ctx={ctx} />
                   <div data-append aria-hidden="true" onClick={() => append()} class="otl-append" />

@@ -3437,12 +3437,42 @@ scenes.outline = async () => {
       await page.screenshot({ path: join(out, "outline-sent-1440.png") });
     });
 
+    await step("Outline: the × beside a Sent pill unmarks that line alone: no strike, writable, Send back; its sent child stays struck, and a hoisted sent title offers the same ×", async () => {
+      const dn = rowOf("Draft notes v2");
+      const un = dn.locator("[data-sent-mark] [data-unpromote]");
+      if ((await un.getAttribute("aria-label")) !== "Unmark sent") throw new Error("unmark reads " + (await un.getAttribute("aria-label")));
+      await rowOf("Ship it").locator("[data-bullet]").click();
+      await T.locator("[data-hoist-title][data-promoted] [data-unpromote]").waitFor();
+      await T.locator('[data-crumb="outline"]').click();
+      await T.locator("[data-hoist]").waitFor({ state: "detached" });
+      const answer = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/outline/promote");
+      await un.click();
+      const res = await answer;
+      if (res.request().postDataJSON().mode !== "unpromote") throw new Error("unmark posted " + res.request().postData());
+      await eqRows(page, ["An older thought", "  its detail", "Plan the release see #tmxsmoke1", "Draft notes v2", "  ~Ship it"], "unmarked, its child still struck");
+      if (await dn.locator("[data-sent-pill]").count()) throw new Error("an unmarked line keeps its Sent pill");
+      const look = await input("Draft notes v2").evaluate((el) => ({ ro: el.readOnly, deco: getComputedStyle(el).textDecorationLine }));
+      if (look.ro || look.deco.includes("line-through")) throw new Error("unmarked line looks " + JSON.stringify(look));
+      await page.waitForFunction(() => document.activeElement?.value === "Draft notes v2");
+      await page.keyboard.type("!");
+      if ((await input("Draft notes v2!").inputValue()) !== "Draft notes v2!") throw new Error("the unmarked line took no typing");
+      await page.keyboard.press("Backspace");
+      await savedOutline(page);
+      await dn.hover();
+      if (!(await dn.locator("[data-send-node]").count())) throw new Error("an unmarked line offers no Send");
+      const sv = (await outlineApi(page, "/api/outline?repo=alpha")).nodes.map((n) => n.text + ":" + (n.promoted ? n.promoted.repo : "-"));
+      if (sv.join() !== "An older thought:-,its detail:-,Plan the release see #tmxsmoke1:-,Draft notes v2:-,Ship it:alpha") throw new Error("server marks " + sv);
+      if (outlineSends.length !== 1) throw new Error("unmark sent " + JSON.stringify(outlineSends));
+      await assertNoOverflow(page);
+      await page.screenshot({ path: join(out, "outline-unmark-1440.png") });
+    });
+
     await step("Outline: a sent line can still be deleted (menu Delete), and the deletion is saved", async () => {
       const kid = rowOf("Ship it");
       await kid.hover();
       await kid.locator("[data-node-menu]").click();
       await kid.locator("[data-menu-delete]").click();
-      await eqRows(page, ["An older thought", "  its detail", "Plan the release see #tmxsmoke1", "~Draft notes v2"], "after delete");
+      await eqRows(page, ["An older thought", "  its detail", "Plan the release see #tmxsmoke1", "Draft notes v2"], "after delete");
       await savedOutline(page);
       const texts = (await outlineApi(page, "/api/outline?repo=alpha")).nodes.map((n) => n.text);
       if (texts.includes("Ship it")) throw new Error("server still holds the deleted line");
@@ -3456,7 +3486,7 @@ scenes.outline = async () => {
 
     await step("Outline: one per workspace: scoping to beta opens beta's own (its pill reads beta, nothing of alpha's); a line written there and the switch back land in beta alone, alpha's comes back untouched, and Send defaults to the open workspace", async () => {
       await page.setViewportSize({ width: 1440, height: 900 });
-      const alphaRows = ["An older thought", "  its detail", "Plan the release see #tmxsmoke1", "~Draft notes v2"], rail = page.locator("aside[aria-label='Projects and live terminals']");
+      const alphaRows = ["An older thought", "  its detail", "Plan the release see #tmxsmoke1", "Draft notes v2"], rail = page.locator("aside[aria-label='Projects and live terminals']");
       const pillOf = () => T.locator("[data-outline-repo]").getAttribute("data-outline-repo", { timeout: 3000 }).catch(() => null);
       if ((await pillOf()) !== "alpha") throw new Error("the Outline names " + (await pillOf()) + ", " + (await T.count()) + " Outlines, mode " + (await T.getAttribute("data-outline").catch(() => "?")));
       await rail.locator('[data-space="beta"]').click();

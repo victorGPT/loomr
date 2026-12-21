@@ -295,6 +295,41 @@ test("outline: POST /api/outline/save is write-once for the server's marks: no f
   expect((await post("/api/outline/promote", { repo: "alpha", nodeId: "nX", mode: "cancel_queue" })).body.node.queued).toBeNull();
 });
 
+test("outline: unpromote clears the target's own strike and nothing else, is idempotent, and leaves the node writable and sendable again", async () => {
+  const { file, hc, post } = await server();
+  await post("/api/outline/promote", { nodeId: "nT", repo: "alpha", mode: "now" });
+  const mark = byId(file, "nT").promoted;
+  expect(struck(file)).toEqual(["nT", "nT1", "nT2"]);
+  const un = await post("/api/outline/promote", { nodeId: "nT", repo: "alpha", mode: "unpromote" });
+  expect(un.status).toBe(200);
+  expect(un.body).toMatchObject({ ok: true, repo: "alpha", node: { id: "nT", text: "Ship the outline", promoted: null, queued: null } });
+  expect(un.body.alreadyPromoted).toBeUndefined();
+  expect(un.body.delivered).toBeUndefined();
+  expect(struck(file)).toEqual(["nT1", "nT2"]);
+  for (const id of ["nT1", "nT2"]) expect(byId(file, id).promoted).toEqual(mark);
+  expect(un.body.rev).toBe(readOutline(file, "alpha").rev);
+  expect(hc.sends.length).toBe(1);
+  const rev = readOutline(file, "alpha").rev;
+  for (const id of ["nT", "nW"]) {
+    const again = await post("/api/outline/promote", { nodeId: id, repo: "alpha", mode: "unpromote" });
+    expect(again.body).toMatchObject({ ok: true, node: { id, promoted: null } });
+  }
+  expect(readOutline(file, "alpha").rev).toBe(rev);
+  expect((await post("/api/outline/promote", { nodeId: "nZ", repo: "alpha", mode: "unpromote" })).status).toBe(404);
+  const saved = await post("/api/outline/save", { repo: "alpha", nodes: readOutline(file, "alpha").nodes.map((n) => (n.id === "nT" || n.id === "nT1" ? { ...n, text: n.text + ", again" } : n)) });
+  expect(saved.body.nodes.find((n) => n.id === "nT")).toMatchObject({ text: "Ship the outline, again", promoted: null });
+  expect(saved.body.nodes.find((n) => n.id === "nT1")).toMatchObject({ text: "storage first", promoted: mark });
+  const resent = await post("/api/outline/promote", { nodeId: "nT", repo: "alpha", mode: "now" });
+  expect(resent.body.delivered.terminal).toBe("t10");
+  expect(hc.sends.length).toBe(2);
+  expect(hc.sends[1].text).toContain("- Ship the outline, again\n  - storage first   [sent before]\n    - then the API   [sent before]");
+  expect(byId(file, "nT").promoted).toMatchObject({ repo: "alpha", terminal: "t10", mode: "now" });
+  for (const id of ["nT1", "nT2"]) expect(byId(file, id).promoted).toEqual(mark);
+  const kid = await promoteOutlineNode({ file, repo: "alpha", nodeId: "nT1", mode: "unpromote" });
+  expect(kid).toMatchObject({ ok: true, node: { id: "nT1", promoted: null } });
+  expect(struck(file)).toEqual(["nT", "nT2"]);
+});
+
 async function pullScene({ blocked = false, leadStatus = "idle", workerStatus = "idle", noLead = false } = {}) {
   const file = tmpFeed(), hc = fakeHc([...(noLead ? [] : [lead(leadStatus)]), worker(workerStatus)]);
   const env = { FEED_FILE: file, FEED_AUTHOR: "lead", LOOM_NO_NOTIFY: "1" };

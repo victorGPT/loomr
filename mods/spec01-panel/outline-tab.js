@@ -288,9 +288,10 @@ export class OutlineTab {
 
   promote(id, mode, cx) {
     const n = this.find(id), s = this.send?.id === id ? this.send : null, sh = this.sheet;
-    if (!n || n.promoted || this.readOnly() || s?.busy || !sh.repo) return;
-    const repo = mode === "cancel_queue" ? n.queued?.repo ?? sh.repo : s?.repo;
-    if (mode !== "cancel_queue" && (!repo || !n.text.trim())) return;
+    const unmark = mode === "unpromote";
+    if (!n || Boolean(n.promoted) !== unmark || this.readOnly() || s?.busy || !sh.repo) return;
+    const repo = unmark ? sh.repo : mode === "cancel_queue" ? n.queued?.repo ?? sh.repo : s?.repo;
+    if ((mode === "now" || mode === "queue") && (!repo || !n.text.trim())) return;
     if (s) { s.busy = mode; s.error = null; }
     cx.notify();
     cx.spawn(async (cx) => {
@@ -301,7 +302,7 @@ export class OutlineTab {
         if (this.send?.id === id) this.send = null;
         const to = repo + (r.delivered?.terminal ? " · " + r.delivered.terminal : "");
         this.host.toast(true, mode === "now" ? (r.alreadyPromoted ? "Already sent · " : "Sent to Lead → ") + to
-          : mode === "queue" ? "Queued for idle → " + repo : "Queue cancelled · " + clip(n.text, 24));
+          : mode === "queue" ? "Queued for idle → " + repo : unmark ? "Unmarked · " + clip(n.text, 24) : "Queue cancelled · " + clip(n.text, 24));
         if (mode === "now" && sh === this.sheet) this.refresh(cx);
       } else {
         const msg = saved.ok ? C.promoteError(r.error, repo) : "Not saved · " + r.error;
@@ -421,7 +422,9 @@ export class OutlineTab {
         .when(!ro, (el) => el.cursor_text().on_click(stop((cx) => (sent ? this.insertAfter(id, cx) : this.startEdit(id, cx)))))
         .child(n.text);
     const marks = [
-      ...(sent ? [this.pill("osent-" + id, "Sent · " + n.promoted.repo, INK.dim)] : []),
+      ...(sent ? [this.pill("osent-" + id, "Sent · " + n.promoted.repo, INK.dim,
+        ro ? null : flexCenter().id("ounsent-" + id).size(14).rounded_full().cursor_pointer().text_size(10).tooltip("Unmark sent · write on it again")
+          .hover((s) => s.bg(INK.hover)).on_click(stop((cx) => this.promote(id, "unpromote", cx))).child("×"))] : []),
       ...(n.queued && !sent ? [this.pill("oqueued-" + id, "Queued · " + n.queued.repo, INK.muted,
         ro ? null : flexCenter().id("ocancel-" + id).size(14).rounded_full().cursor_pointer().text_size(10).tooltip("Cancel queue")
           .hover((s) => s.bg(INK.hover)).on_click(stop((cx) => this.promote(id, "cancel_queue", cx))).child("×"))] : []),

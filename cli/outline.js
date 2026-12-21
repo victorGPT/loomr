@@ -9,7 +9,7 @@ import { subtreeEnd } from "../core/outline.js";
 import { isObj } from "../core/view.js";
 
 export const NODE_ID_RE = /^[A-Za-z0-9_-]{1,40}$/;
-export const PROMOTE_MODES = ["now", "queue", "cancel_queue"], SENT_MODES = ["now", "idle"];
+export const PROMOTE_MODES = ["now", "queue", "cancel_queue", "unpromote"], SENT_MODES = ["now", "idle"];
 export const NODES_MAX = 5000, TEXT_MAX = 20_000, DEPTH_MAX = 32;
 export const OUTLINE_FLUSH_MS = 5000, OUTLINE_SETTLE_MS = 30_000;
 const META = "<!-- loomr:", META_END = " -->";
@@ -278,6 +278,11 @@ export async function promoteOutlineNode({ file = DEFAULT_FILE, repo, nodeId, ta
     if (mode !== "now") {
       return await withOutlineLock(file, () => {
         const cur = readOutline(file, repo), n = cur.nodes.find((x) => x.id === nodeId) ?? missing();
+        if (mode === "unpromote") {
+          if (!n.promoted) return done(cur, n);
+          const out = writeOutline(file, repo, cur.nodes.map((x) => (x.id === nodeId ? { ...x, promoted: null, queued: null } : x)));
+          return done(out, out.nodes.find((x) => x.id === nodeId) ?? null);
+        }
         if (n.promoted) return done(cur, n, { alreadyPromoted: true });
         const queued = mode === "queue" ? { repo: to, queuedAt: n.queued?.repo === to ? n.queued.queuedAt : new Date(now()).toISOString(), includeAncestors } : null;
         const out = writeOutline(file, repo, cur.nodes.map((x) => (x.id === nodeId ? { ...x, queued } : x)));

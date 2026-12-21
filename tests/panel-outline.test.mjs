@@ -217,6 +217,7 @@ function fakeServe({ up = true, promote = null } = {}) {
       if (promote) return promote(body, state, reply);
       const to = body.targetRepo ?? repo, i = nodes.findIndex((n) => n.id === body.nodeId), end = C.subtreeEnd(nodes, i);
       if (body.mode === "now") state.outlines[repo] = nodes.map((n, k) => (k < i || k >= end ? n : { ...n, queued: null, promoted: { ...sentMark, repo: to }, collapsed: k === i ? true : n.collapsed }));
+      else if (body.mode === "unpromote") state.outlines[repo] = nodes.map((n) => (n.id === body.nodeId ? { ...n, promoted: null, queued: null } : n));
       else state.outlines[repo] = nodes.map((n) => (n.id === body.nodeId ? { ...n, queued: body.mode === "queue" ? { ...queuedMark, repo: to } : null } : n));
       return reply(200, { ok: true, repo, nodes: state.outlines[repo], rev: "p", node: state.outlines[repo][i], ...(body.mode === "now" ? { delivered: { repo: to, terminal: "t1", via: "lead" } } : {}) });
     }
@@ -547,7 +548,7 @@ test("Send now strikes the item only from the server's answer; a failed send lea
   expect(tab.send).toBeNull();
   const body = tab.body(), text = byId(body, "otext-b");
   expect("line_through" in text._a).toBe(true);
-  expect(textOf(byId(body, "osent-b"))).toBe("Sent · web");
+  expect([textOf(byId(body, "osent-b")), Boolean(byId(body, "ounsent-b"))]).toEqual(["Sent · web ×", true]);
   tab.hover = "b";
   const hot = tab.body();
   expect([byId(hot, "oin-b"), byId(hot, "oout-b"), byId(hot, "osendkey-b")]).toEqual([null, null, null]);
@@ -569,6 +570,35 @@ test("Queue for idle shows a Queued pill with a one-click cancel, and the count 
   await click("ocancel-a");
   expect(state.promotes.at(-1)).toMatchObject({ repo: "loomr", nodeId: "a", targetRepo: "loomr", mode: "cancel_queue" });
   expect(tab.queued()).toBe(0);
+});
+
+test("a Sent pill has a one-click × that unmarks that line alone: it is writable again, its sent children stay struck; read-only offers none", async () => {
+  reset(); Object.assign(INK, SKINS["linear-light"]);
+  const state = fakeServe();
+  state.nodes = [node("a", 0, "parent", { promoted: sentMark }), node("b", 1, "kid", { promoted: sentMark }), node("c", 0, "plain")];
+  const { tab, cx, h, click, type, pause } = await openTab();
+  expect([byId(tab.body(), "ounsent-c"), textOf(byId(tab.body(), "osent-a"))]).toEqual([null, "Sent · loomr ×"]);
+  await click("ounsent-a");
+  expect(state.promotes.at(-1)).toMatchObject({ repo: "loomr", nodeId: "a", targetRepo: "loomr", mode: "unpromote" });
+  expect([tab.find("a").promoted, tab.find("b").promoted]).toEqual([null, sentMark]);
+  expect(h.toasts.at(-1)).toEqual([true, "Unmarked · parent"]);
+  const body = tab.body();
+  expect([byId(body, "osent-a"), byId(body, "ounsent-a"), "line_through" in byId(body, "otext-a")._a]).toEqual([null, null, false]);
+  expect(byId(body, "ounsent-b")).not.toBeNull();
+  tab.hover = "a";
+  expect(byId(tab.body(), "osendkey-a")).not.toBeNull();
+  await click("otext-a");
+  expect(tab.editing).toBe("a");
+  await type("parent, again");
+  await pause();
+  expect(state.nodes.map((n) => [n.id, n.text, Boolean(n.promoted)])).toEqual([["a", "parent, again", false], ["b", "kid", true], ["c", "plain", false]]);
+  const calls = state.promotes.length;
+  tab.promote("a", "unpromote", cx);
+  await cx.settle();
+  expect(state.promotes.length).toBe(calls);
+  reset(); fakeServe({ up: false }).nodes = [node("s", 0, "sent", { promoted: sentMark })];
+  const ro = await openTab();
+  expect([textOf(byId(ro.tab.body(), "osent-s")), byId(ro.tab.body(), "ounsent-s")]).toEqual(["Sent · loomr", null]);
 });
 
 test("hoist: a bullet focuses its subtree, the breadcrumb jumps back, a click on the empty end writes under the root", async () => {
@@ -771,6 +801,11 @@ test("against a real loomr serve, per repo: read, save (marks kept), queue, canc
     expect((await O.readOutlineVia(realExec, "/nonexistent/loomr", "beta", opt)).nodes.map((n) => [n.text, n.promoted])).toEqual([["beta's own", null]]);
     const forged = await O.saveOutlineVia(realExec, "alpha", [node("p", 0, "parent"), node("k", 1, "forged")], opt);
     expect([forged.nodes[1].text, Boolean(forged.nodes[1].promoted)]).toEqual(["kid, renamed", true]);
+    const un = await O.promoteVia(realExec, { repo: "alpha", nodeId: "k", mode: "unpromote" }, opt);
+    expect([un.ok, un.nodes[1].promoted, sentTo.length]).toEqual([true, null, 1]);
+    expect((await O.promoteVia(realExec, { repo: "alpha", nodeId: "k", mode: "unpromote" }, opt)).ok).toBe(true);
+    const rewritten = await O.saveOutlineVia(realExec, "alpha", [node("p", 0, "parent"), node("k", 1, "kid, unmarked")], opt);
+    expect([rewritten.nodes[1].text, rewritten.nodes[1].promoted]).toEqual(["kid, unmarked", null]);
   } finally {
     s.stop(true);
     await rm(dir, { recursive: true, force: true });
