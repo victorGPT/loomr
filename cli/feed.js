@@ -97,6 +97,7 @@ export const USAGE = [
   "loomr withdraw|supersede|reparent <t> [--by <t>|--parent <t>|none] [<reason>|-] | retire [<t>|--all] [--dry-run] [--force] | prune [--repo <r>] [--older-than 48h] [--dry-run]",
   "loomr decide --input <text>|- (--q <question> [--choice <a,b,...>|--score <low,...,high>] ... | --questions-json <json>|-) [--json]   ask the optional decision model closed questions; with none configured, or on any failure, it prints a fallback (exit 0, --json: {ok: false, fallback: true, reason}) and you decide yourself",
   "loomr outline [read] [--repo <r>] [--json] | outline add <text>|- [--repo <r>] [--queue] [--json]   one outline per workspace, <feed dir>/outlines/<repo>.md (--repo defaults to the current git repo, a worktree's own repo, else the cwd's name); add appends a draft line, --queue marks it for the idle pull: serve hands it to the repo's lead once the repo has no BLOCKED thread, no working worker and an idle lead. Only that delivery strikes a line through (sent)",
+  "loomr --version|-v | update [--json]   --version prints the version (package.json), and a second line when the last check found a newer release; it never goes online. update asks GitHub for the latest release now and caches it for 24h, which loomr serve also refreshes in the background and shows on the web page. Upgrade: git pull && ./install.sh, then restart loomr serve. LOOMR_NO_UPDATE_CHECK=1 turns every check off",
   "loomr send <terminal> [--runtime auto|hc|rex] [--raw] [--rethink <reason>] <text>|- | serve [--host 127.0.0.1] [--port 4200] | guard [on|off|status|install|uninstall [--dry-run]|check [--agent agy|codex|pi]|stop [--agent agy]|brief]",
   "env: FEED_FILE, FEED_AUTHOR, FEED_TERMINAL, FEED_LIVE, LOOMR_OUTBOX (a confined worker's outbox dir: reply writes a draft there, posted by the next auto tick), REX_BIN, LOOM_NO_NOTIFY=1, LOOMR_LEAD_AGENT, LOOMR_LEAD_MODEL, LOOMR_WORKER_AGENT, LOOMR_WORKER_MODEL, LOOMR_CONFIG (config file, ~/.config/loomr/config.json), LOOMR_DECISION_PROVIDER (gemini-decision-2|off), GEMINI_API_KEY, GEMINI_BASE_URL",
 ].join("\n");
@@ -219,10 +220,16 @@ export async function run(argv, deps = {}) {
   const fetchFn = deps.fetch ?? globalThis.fetch;
   const [command, ...rest] = argv;
   if (!command || command === "help" || command === "--help" || command === "-h") return { code: 0, out: USAGE + "\n" };
+  if (command === "--version" || command === "-v") { const { cachedUpdate, versionText } = await import("./update.js"); return { code: 0, out: versionText(cachedUpdate({ file: env.FEED_FILE || DEFAULT_FILE, env })) }; }
   if (command === "guard") return runGuard(rest, { env, stdin, now, exec });
   if (command === "decide") return runDecide(rest, { env, stdin, fetch: fetchFn });
   const { values: v, positionals } = parseArgv(rest, command === "submit" ? { "-m": "--message" } : {});
   if (v.help) return { code: 0, out: USAGE + "\n" };
+  if (command === "update") {
+    if (positionals.length) usage("update takes no positional arguments");
+    const { updateCommand } = await import("./update.js"), r = await updateCommand({ file: env.FEED_FILE || DEFAULT_FILE, env, now, fetchFn: deps.fetch });
+    return { code: r.code, out: v.json ? JSON.stringify(r.data) + "\n" : r.text };
+  }
   if (command === "skills") {
     const { scanSkills } = await import("./skills.js"), skills = scanSkills({ cwd: v.cwd ?? null, home: env.HOME });
     return { code: 0, out: v.json ? JSON.stringify({ ok: true, skills }) + "\n" : skills.map((k) => k.name + "\t" + k.description).join("\n") + "\n" };

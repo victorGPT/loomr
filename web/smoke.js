@@ -42,7 +42,7 @@ const out = process.argv[2] ?? join(tmpdir(), "loomr-web-deliv-shots");
 mkdirSync(out, { recursive: true });
 
 // Every scene runs at once, in a process with a feed, servers and a browser of its own. LOOMR_SMOKE_SCENE=<name> runs one alone.
-const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "deckDismiss", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts", "workspaces", "settings", "keys"];
+const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "deckDismiss", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts", "workspaces", "settings", "keys", "update"];
 const only = process.env.LOOMR_SMOKE_SCENE;
 const report = (checks) => {
   const failed = checks.filter(([, ok]) => !ok).length;
@@ -78,7 +78,7 @@ for (const [name, description] of [["in-your-own-words", "Restate the request be
   mkdirSync(join(HOME, ".claude/skills", name), { recursive: true });
   writeFileSync(join(HOME, ".claude/skills", name, "SKILL.md"), "---\nname: " + name + "\ndescription: " + description + "\n---\n");
 }
-const { FEED_LIVE: _seedOnly, ...seedless } = env, serveEnv = { ...seedless, HOME, FLOCKBOOK_MODFEED: MODFEED, HERDR_HOME: HERDR };
+const { FEED_LIVE: _seedOnly, ...seedless } = env, serveEnv = { ...seedless, HOME, FLOCKBOOK_MODFEED: MODFEED, HERDR_HOME: HERDR, LOOMR_NO_UPDATE_CHECK: "1" };
 // A real PNG (soft two-tone gradient) so the browser decodes every thumbnail; no image library needed.
 const CRC = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
 const crc32 = (b) => { let c = 0xffffffff; for (const x of b) c = CRC[(c ^ x) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
@@ -4343,6 +4343,61 @@ scenes.keys = async () => {
     }
   });
   await page.context().close();
+};
+scenes.update = async () => {
+  const NOTICE = { current: "0.1.0", latest: "0.2.0", url: "https://github.com/victorGPT/loomr/releases/tag/v0.2.0", checked_at: 0 };
+  const serverU = serve({ port: 0, env: { ...serveEnv, LOOMR_NO_UPDATE_CHECK: "0" }, exec, chat, autoTickMs: 0, updateCheck: async () => NOTICE });
+  const urlU = "http://127.0.0.1:" + serverU.port, rail = (p) => p.locator(RAIL);
+  const badge = (p) => rail(p).locator('[data-update="0.2.0"]');
+  try {
+    await step("no newer release: /api/state says update null and the rail has no Update badge", async () => {
+      const page = await open({ viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+      await rail(page).locator('[data-orch-row="t1"]').waitFor();
+      same(await page.evaluate(async () => (await (await fetch("/api/state")).json()).update), null, "update on /api/state");
+      same(await rail(page).locator("[data-update]").count(), 0, "Update badges");
+      await page.context().close();
+    });
+    await step("a newer release: a quiet Update v0.2.0 badge over the rail footer opens to the upgrade command and the release link, ink only", async () => {
+      const page = await open({ url: urlU, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+      await badge(page).waitFor();
+      same(await page.evaluate(async () => (await (await fetch("/api/state")).json()).update), { current: "0.1.0", latest: "0.2.0", url: NOTICE.url }, "update on /api/state");
+      const toggle = badge(page).locator("[data-update-toggle]");
+      same([await toggle.innerText(), await toggle.getAttribute("aria-expanded"), await badge(page).locator("[data-update-body]").count()], ["Update v0.2.0", "false", 0], "the folded badge");
+      await toggle.click();
+      same(await toggle.getAttribute("aria-expanded"), "true", "the toggle after a click");
+      const link = badge(page).locator("[data-update-release]");
+      const cmd = badge(page).locator("[data-update-cmd]");
+      same(await cmd.evaluate((el) => el.scrollWidth <= el.clientWidth), true, "the whole command in sight");
+      same([await cmd.innerText(), await link.getAttribute("href"), await link.getAttribute("target")], ["git pull && ./install.sh", NOTICE.url, "_blank"], "the open badge");
+      same(await badge(page).getByRole("button", { name: "Copy upgrade command" }).count(), 1, "the copy button");
+      await settle(page);
+      await assertNoOverflow(page);
+      await assertInkOnly(page, "1440 update");
+      await page.screenshot({ path: join(out, "desktop-update.png") });
+      await badge(page).getByRole("button", { name: "Dismiss the v0.2.0 update" }).click();
+      await badge(page).waitFor({ state: "detached" });
+      same(await page.evaluate(() => localStorage.getItem("loomr.update.dismissed")), "0.2.0", "the dismissed release");
+      await page.reload();
+      await rail(page).locator('[data-orch-row="t1"]').waitFor();
+      same(await rail(page).locator("[data-update]").count(), 0, "badges after a reload");
+      await page.evaluate(() => localStorage.setItem("loomr.update.dismissed", "0.1.9"));
+      await page.reload();
+      await badge(page).waitFor();
+      await page.context().close();
+    });
+    for (const w of [390, 320]) await step(w + "px: the badge sits in the drawer whole, with 40px touch targets", async () => {
+      const page = await open({ url: urlU, viewport: { width: w, height: 760 }, colorScheme: "light", isMobile: true, hasTouch: true });
+      await page.getByLabel("Open workspaces").click();
+      await badge(page).waitFor();
+      await badge(page).locator("[data-update-toggle]").click();
+      await badge(page).locator("[data-update-body]").waitFor();
+      const bad = await badge(page).evaluate((el) => { const box = el.closest("aside").getBoundingClientRect(); return [...el.querySelectorAll("button, a, code")].map((b) => [b.dataset.updateToggle !== undefined ? "toggle" : b.getAttribute("aria-label") ?? b.textContent, b.getBoundingClientRect(), b.tagName, b.classList.contains("copy-btn") ? 12 : 0]).filter(([, r, tag, reach]) => r.left < box.left || r.right > box.right || (tag === "BUTTON" && r.height + reach < 40)).map(([t]) => t); });
+      same(bad, [], w + "px badge parts outside the drawer or under 40px");
+      await assertInkOnly(page, w + " update");
+      await page.screenshot({ path: join(out, "phone-update-" + w + ".png") });
+      await page.context().close();
+    });
+  } finally { serverU.stop(true); }
 };
 try {
   if (Object.keys(scenes).join() !== SCENES.join()) throw new Error("SCENES lists " + SCENES + ", the scenes are " + Object.keys(scenes));

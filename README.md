@@ -338,6 +338,7 @@ loomr config apply --file new.json    # validate and write whole sections, all o
 | `loomr withdraw <T>` · `supersede <T> --by <T2>` · `prune [--dry-run]` | Permanently retire threads without rewriting history; their terminals and worktrees are reclaimed with them |
 | `loomr config [--schema]` · `config apply` · `config set <key> <v>` | Inspect, explain, or write the agent, model, profile, and decision config |
 | `loomr serve [--host 127.0.0.1] [--port 4200]` | Serve the web/mobile cockpit, outline idle pull, and 10 s reconciler loop |
+| `loomr --version` · `loomr update [--json]` | Print the installed version, or ask GitHub for the latest release right now |
 
 Run a full manual round trip from your shell:
 
@@ -348,6 +349,19 @@ loomr verify --thread <T> --cmd "bun test" --exit 0 --retire
 ```
 
 Run `loomr --help` for the full reference of commands, flags, and environment variables.
+
+---
+
+## Upgrade
+
+The version lives in one place, `package.json`. `loomr serve` checks the [latest GitHub release](https://github.com/victorGPT/loomr/releases/latest) in the background at most once a day; when a newer one is out, the sidebar shows a small **Update** badge (dismiss it once per release) and `loomr --version` adds one line. `loomr update` checks right now. A failed check stays silent and never slows a command; `LOOMR_NO_UPDATE_CHECK=1` turns it off.
+
+```sh
+cd ~/loomr && git pull && ./install.sh   # rebuilds bin/loomr and prints the installed version
+loomr --version                          # loomr 0.1.0
+```
+
+Then restart `loomr serve` (with the launchd service: `launchctl kickstart -k gui/$(id -u)/com.local.loomr-serve`) so the web page runs the new build.
 
 ---
 

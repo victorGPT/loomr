@@ -338,6 +338,7 @@ loomr config apply --file new.json    # 校验并整段写入，要么全成、�
 | `loomr withdraw <T>` · `supersede <T> --by <T2>` · `prune [--dry-run]` | 永久退役线程，绝不篡改历史；其终端与 worktree 随之回收 |
 | `loomr config [--schema]` · `config apply` · `config set <key> <v>` | 查看、解释或写入 agent、模型、档案与决策配置 |
 | `loomr serve [--host 127.0.0.1] [--port 4200]` | 启动 Web/移动驾驶舱、Outline 空闲拉取与 10 秒调谐循环 |
+| `loomr --version` · `loomr update [--json]` | 打印已安装版本，或立即向 GitHub 查询最新 Release |
 
 直接从终端跑通一轮完整手动闭环：
 
@@ -348,6 +349,19 @@ loomr verify --thread <T> --cmd "bun test" --exit 0 --retire
 ```
 
 运行 `loomr --help` 查阅完整命令、参数与环境变量手册。
+
+---
+
+## 升级
+
+版本号只有一个来源：`package.json`。`loomr serve` 在后台每天至多查询一次 [GitHub 最新 Release](https://github.com/victorGPT/loomr/releases/latest)；有新版本时，侧栏底部出现一枚小小的 **Update** 徽章（每个版本可一键关闭），`loomr --version` 也会多打印一行提示。`loomr update` 立即查询。查询失败一律静默，绝不拖慢任何命令；设 `LOOMR_NO_UPDATE_CHECK=1` 可完全关闭。
+
+```sh
+cd ~/loomr && git pull && ./install.sh   # 重新构建 bin/loomr，并打印已安装版本号
+loomr --version                          # loomr 0.1.0
+```
+
+然后重启 `loomr serve`（launchd 服务：`launchctl kickstart -k gui/$(id -u)/com.local.loomr-serve`），让网页跑上新构建。
 
 ---
 

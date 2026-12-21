@@ -37,7 +37,7 @@ function closure(entry, load = read) {
 }
 
 test("core/ holds the kernel: every pure module the shells share", () => {
-  for (const f of ["core/view.js", "core/herd.js", "core/agylog.js", "core/outline.js", "core/slash.js", "core/search.js", "core/manifold.js", "core/contract.js", "core/policy.js", "core/ratchet.js", "core/bot-contract.js", "core/bot-spike.js"]) expect(CORE).toContain(f);
+  for (const f of ["core/view.js", "core/herd.js", "core/agylog.js", "core/outline.js", "core/slash.js", "core/search.js", "core/manifold.js", "core/contract.js", "core/policy.js", "core/ratchet.js", "core/bot-contract.js", "core/bot-spike.js", "core/version.js"]) expect(CORE).toContain(f);
 });
 
 for (const entry of CORE) test("pure, with all it imports: " + entry, () => {

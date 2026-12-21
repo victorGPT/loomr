@@ -10,6 +10,7 @@ import { chatMode, orchAgent, roleName } from "./orch.js";
 import { agentOf, closedWorkspaces, countNeeds, foldKey, isShell, needKey, needsOf, rowLabel } from "./rail.js";
 import { LOCAL } from "./tree.js";
 import { Evidence, VerifiedMark } from "./work.jsx";
+import { UpdateNotice } from "./update.jsx";
 
 const ASK = { awaiting_approval: "Approval", needs_input: "Needs input" };
 export const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -374,6 +375,7 @@ export function Sidebar(props) {
       </ScrollArea>
       <OpenWorkspace open={adding()} recent={recent()} label={tree.label} onClose={() => setAdding(false)} onDone={started} />
       <CloseAsk w={asking()} onClose={() => setAsking(null)} onPick={(all) => close(asking().repo, all)} />
+      <UpdateNotice update={props.data?.update} />
       <div class="flex h-10 shrink-0 items-center gap-2 px-2 max-lg:h-12">
         <SyncState data={props.scoped} error={props.error} />
         <Show when={props.onSettings}>

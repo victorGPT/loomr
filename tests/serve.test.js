@@ -78,7 +78,8 @@ test("GET /api/state returns non-retired threads, each with its latest event onl
   expect(s.threads.map((t) => t.thread).sort()).toEqual(["B1", "L1", "O1"]);
   expect(s.threads[0]).toMatchObject({ thread: "B1", status: "BLOCKED:awaiting_approval", blocked_options: [{ label: "A", recommended: true }, { label: "B", recommended: false }] });
   expect(s.threads[0]).toMatchObject({ event_count: 3, latest: { kind: "blocked", summary: "A or B? <script>alert(1)</script>" }, ask: { body: "A or B? <script>alert(1)</script>" } });
-  expect(Object.keys(s).sort()).toEqual(["chat_repo", "now", "repo", "repos", "threads", "verified_total"]);
+  expect(Object.keys(s).sort()).toEqual(["chat_repo", "now", "repo", "repos", "threads", "update", "verified_total"]);
+  expect(s.update).toBeNull();
   expect(s.repos).toEqual([{ repo: "alpha", blocked: 1, verified: 0 }, { repo: "beta", blocked: 0, verified: 0 }]);
   expect(s.chat_repo).toBe("beta");
   expect(Number.isNaN(Date.parse(s.now))).toBe(false);

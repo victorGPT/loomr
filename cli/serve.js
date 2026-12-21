@@ -18,6 +18,8 @@ import { closeWorkspace, openWorkspace, workspaceList } from "./workspace.js";
 import { readPrompts, writePrompts } from "./prompts.js";
 import { runReconcileTick, autoStatus } from "./reconciler.js";
 import { outlineView, saveOutline, promoteOutlineNode, flushOutlineQueue, OUTLINE_FLUSH_MS } from "./outline.js";
+import { checkUpdate } from "./update.js";
+import { updateNotice } from "../core/version.js";
 import { firstLine, isPending, isSettled, byActivity, compactThread, streamCards } from "../core/view.js";
 import PAGE from "../web/dist/index.html" with { type: "text" };
 
@@ -310,7 +312,7 @@ export async function configHandoff({ file, env, exec, repo = null, terminal = n
   return { ok: true, delivered: null, path, reason: repo ? "no live Lead, and no web Chat for " + repo : "no live Lead, and no project picked" };
 }
 
-export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, stateTickMs = STATE_TICK_MS, buildId = BUILD_ID } = {}) {
+export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, stateTickMs = STATE_TICK_MS, buildId = BUILD_ID, update = () => null } = {}) {
   const buildHeader = { "x-loomr-build": buildId };
   const file = env.FEED_FILE || DEFAULT_FILE, runExec = exec ?? spawnExec, respCache = new Map();
   let models = null;
@@ -327,13 +329,13 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
     return termBox;
   };
   const stateOf = async (repo) => {
-    const { held, repos } = await terminalsOf(), sig = feedStamp(file) + "|" + [...held].sort();
+    const { held, repos } = await terminalsOf(), notice = update() ?? null, sig = feedStamp(file) + "|" + [...held].sort() + "|" + JSON.stringify(notice);
     let hit = respCache.get(repo ?? "");
     if (!hit || hit.sig !== sig) {
       if (repo && !repos.has(repo) && !(await feedIndex(file)).snapshots.some((t) => t.repo === repo)) return null;
       let workspaceRoot = null;
       try { workspaceRoot = readWorkspaceRoot(env); } catch {}
-      hit = { ...packed(await state(file, { repo, held, workspaceRoot })), sig };
+      hit = { ...packed({ ...(await state(file, { repo, held, workspaceRoot })), update: notice }), sig };
       if (respCache.size >= 32) respCache.clear();
       respCache.set(repo ?? "", hit);
     }
@@ -685,8 +687,8 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
   return Object.assign(answer, { close: states.close });
 }
 
-export const NOTIFY_FLUSH_MS = 2000, AUTO_TICK_MS = 10_000;
-export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue, watchdog = tickWorkerWatchdog, outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, autoTickMs = AUTO_TICK_MS, autoTick = runReconcileTick, webhookMs = WEBHOOK_TICK_MS, webhook = webhookTick, stateTickMs, buildId } = {}) => {
+export const NOTIFY_FLUSH_MS = 2000, AUTO_TICK_MS = 10_000, UPDATE_REFRESH_MS = 3600_000;
+export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue, watchdog = tickWorkerWatchdog, outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, autoTickMs = AUTO_TICK_MS, autoTick = runReconcileTick, webhookMs = WEBHOOK_TICK_MS, webhook = webhookTick, updateMs = UPDATE_REFRESH_MS, updateCheck = checkUpdate, stateTickMs, buildId } = {}) => {
   const file = env.FEED_FILE || DEFAULT_FILE;
   chat ??= defaultChat(file, env, exec);
   const watch = () => readEvents(file).then(chat.watch, () => {}), nudgedMap = new Map();
@@ -719,8 +721,11 @@ export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec
       if (x.error) webhookErrors.set(x.id, x.error); else if (x.status) webhookErrors.delete(x.id);
     }
   });
+  let update = null;
+  const refreshUpdate = async () => { const r = await updateCheck({ file, env, now: Date.now() }); update = r ? updateNotice(r) : null; };
+  if (updateMs > 0) { every(updateMs, refreshUpdate); refreshUpdate().catch(() => {}); }
   for (const t of timers) t.unref?.();
-  const handle = handler({ env, exec, chat, stateTickMs, buildId }), server = Bun.serve({ hostname: host, port, idleTimeout: 0, fetch: handle }), stop = server.stop.bind(server);
+  const handle = handler({ env, exec, chat, stateTickMs, buildId, update: () => update }), server = Bun.serve({ hostname: host, port, idleTimeout: 0, fetch: handle }), stop = server.stop.bind(server);
   try { writeServePid(file); } catch {}
   server.stop = (...a) => { for (const t of timers) clearInterval(t); handle.close(); clearServePid(file); return stop(...a); };
   return server;

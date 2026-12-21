@@ -178,4 +178,5 @@ for target in "$HOME/.claude/skills" "$HOME/.agents/skills"; do
     link "$skill" "$target/$(basename "$skill")"
   done
 done
+echo "version $("$src/bin/loomr" --version | head -n 1)"
 exit "$guard"
