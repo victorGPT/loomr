@@ -12,6 +12,8 @@ import { createTree, without } from "./tree.js";
 import { threadRefs } from "../../core/outline.js";
 import { createScroller } from "./scroll.js";
 import { SettingsSheet } from "./settings.jsx";
+import { RadialSwitcher } from "./radial.jsx";
+import { awayAlert, radialShown, repoTone } from "./radial-model.js";
 
 const TABS = ["chat", "pending", "deliverables"];
 const DESK_TABS = ["pending", "deliverables", "outline"];
@@ -43,7 +45,7 @@ export default function App() {
   const [q, setQ] = createSignal(""), [peek, setPeek] = createSignal(null), [bodies, setBodies] = createSignal({});
   const [open, setOpen] = createSignal(new Set()), [sending, setSending] = createSignal(new Set()), [toast, setToast] = createSignal(null);
   const [groups, setGroups] = createSignal(new Set()), [quote, setQuote] = createSignal(null), [unfolded, setUnfolded] = createSignal(new Set());
-  const [answered, setAnswered] = createSignal(new Map()), [drawer, setDrawer] = createSignal(false);
+  const [answered, setAnswered] = createSignal(new Map()), [drawer, setDrawer] = createSignal(false), [radial, setRadial] = createSignal(false);
   const [dismissErr, setDismissErr] = createSignal({});
   const [refreshing, setRefreshing] = createSignal(false), [settings, setSettings] = createSignal(false);
   let search;
@@ -289,6 +291,13 @@ export default function App() {
     const text = "Configure loomr with me: run loomr config --schema, show me my current setup and options, then apply what I ask with loomr config apply." + (j.path ? " Config file: " + j.path : "");
     requestAnimationFrame(() => setQuote({ text, at: Date.now() }));
   };
+  const blockedBy = createMemo(() => new Map((feed.all()?.repos ?? []).map((r) => [r.repo, r.blocked])));
+  const threadsById = createMemo(() => new Map((feed.all()?.threads ?? []).map((t) => [t.thread, t])));
+  const hereRepo = () => feed.repo() || chat.repo || "";
+  const radialItems = createMemo(() => tree.repos().map((r) => ({ repo: r, label: tree.label(r), tone: repoTone(blockedBy().get(r) ?? 0, tree.spaces().get(r), threadsById()), current: r === hereRepo() })));
+  const radialOn = () => radialShown({ phone: !wide(), repos: tree.repos(), editing: phoneOutline() });
+  createEffect(() => drawer() || settings() || !radialOn(), (shut) => { if (shut) setRadial(false); });
+  const pickRadial = (r) => { setRadial(false); if (r !== feed.repo()) tree.scope(r); };
   const outlineRepos = () => (feed.all()?.repos ?? []).map((r) => ({ value: r.repo, label: tree.label(r.repo) }));
   const outlineView = (mode, lead) => (
     <Outline store={outline} threads={refThreads()} repos={outlineRepos()} label={tree.label} mode={mode} onExpand={expandOutline} onClose={closeOutline}
@@ -370,6 +379,9 @@ export default function App() {
         </div>
       </Show>
 
+      <Show when={radialOn()}>
+        <RadialSwitcher items={radialItems()} alert={awayAlert(tree.repos(), hereRepo(), blockedBy())} open={radial()} onOpen={setRadial} onPick={pickRadial} />
+      </Show>
       <Drawer open={!wide() && drawer()} onClose={() => setDrawer(false)} title="Workspaces">
         {sidebar({ class: "min-h-0 flex-1 px-3 pt-[max(0.75rem,env(safe-area-inset-top))]", onPicked: () => { setDrawer(false); setTab("chat"); }, onSettings: () => { setDrawer(false); setSettings(true); } })}
       </Drawer>

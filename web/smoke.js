@@ -42,7 +42,7 @@ const out = process.argv[2] ?? join(tmpdir(), "loomr-web-deliv-shots");
 mkdirSync(out, { recursive: true });
 
 // Every scene runs at once, in a process with a feed, servers and a browser of its own. LOOMR_SMOKE_SCENE=<name> runs one alone.
-const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "deckDismiss", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts", "workspaces", "settings", "keys", "update"];
+const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "deckDismiss", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts", "workspaces", "settings", "keys", "update", "radial"];
 const only = process.env.LOOMR_SMOKE_SCENE;
 const report = (checks) => {
   const failed = checks.filter(([, ok]) => !ok).length;
@@ -4398,6 +4398,123 @@ scenes.update = async () => {
       await page.context().close();
     });
   } finally { serverU.stop(true); }
+};
+// The phone's Liquid Glass workspace switcher: none on a desk or over a lone workspace; on a phone with two or more, a droplet
+// half-docked on the right edge at 65% height, clear of the composer (a 6px red dot while another workspace holds a blocked card).
+// A tap fans the workspaces out and a capsule tap switches; a press on the droplet slid toward a capsule lights it up (1.08x) and
+// switches on release. A tap on the page, Escape, the drawer or a switch folds it. Only transform and opacity move.
+scenes.radial = async () => {
+  const DOCK = "[data-radial-dock]", cap = (p, r) => p.locator('[data-radial-cap="' + r + '"]');
+  const PHONE = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true };
+  const on = (tab, repo) => (p) => p.addInitScript(([t, r]) => { localStorage.setItem("loomr.tab", t); if (r) localStorage.setItem("loomr.repo", r); }, [tab, repo]);
+  const fanned = (p) => p.locator("[data-radial]").evaluate((el) => el.hasAttribute("data-open"));
+  const fannedIs = async (p, want, what) => { await p.waitForFunction((w) => document.querySelector("[data-radial]")?.hasAttribute("data-open") === w, want, { timeout: 3000 }).catch(() => {}); same(await fanned(p), want, what); };
+  const scopeIs = async (p, repo) => { await p.waitForFunction((r) => localStorage.getItem("loomr.repo") === r, repo, { timeout: 3000 }).catch(() => {}); same(await p.evaluate(() => localStorage.getItem("loomr.repo")), repo, "the scoped workspace"); };
+  const scaleOf = (loc) => loc.evaluate((el) => { const m = getComputedStyle(el).transform.match(/matrix\(([^,]+),\s*([^,]+)/); return m ? Math.round(Math.hypot(+m[1], +m[2]) * 100) / 100 : 1; });
+  const serverLone = serve({ port: 0, env: serveEnv, exec: hcExec({ terminals: HC.terminals.filter((t) => !t.cwd.includes("/beta")) }), chat, autoTickMs: 0 });
+  try {
+    await step("desktop 1440px: no radial switcher", async () => {
+      const page = await open({ viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+      await page.locator('[data-space-row="beta"]').waitFor();
+      same(await page.locator("[data-radial]").count(), 0, "radial switchers on a desk");
+      await page.context().close();
+    });
+    await step("phone 390px: one open workspace shows no radial switcher", async () => {
+      const page = await open({ url: "http://127.0.0.1:" + serverLone.port, ...PHONE, colorScheme: "light", before: on("chat") });
+      await page.locator("[data-here]").filter({ hasText: "Software factory" }).waitFor();
+      await page.waitForTimeout(800);
+      same(await page.locator("[data-radial]").count(), 0, "radial switchers over one workspace");
+      await page.context().close();
+    });
+    await step("phone 390px: two workspaces rest as a half-docked glass droplet at 65% height clear of the composer, red-dotted for alpha's blocked cards; a tap fans them out and a capsule tap switches", async () => {
+      const page = await open({ ...PHONE, colorScheme: "light", before: on("chat", "beta") });
+      await page.locator(DOCK).waitFor();
+      same(await page.locator("[data-radial-cap]").evaluateAll((els) => els.map((e) => e.dataset.radialCap)), ["alpha", "beta"], "capsules");
+      await page.locator("[data-radial-alert]").waitFor();
+      const rest = await page.evaluate(() => {
+        const d = document.querySelector("[data-radial-dock]"), r = d.getBoundingClientRect(), glass = getComputedStyle(d, "::before"), a = document.querySelector("[data-radial-alert]").getBoundingClientRect();
+        const box = document.querySelector("[data-composer]").getBoundingClientRect();
+        return { left: Math.round(r.left + 3), cy: Math.round(r.top + r.height / 2), bottom: r.bottom, composer: box.top, blur: (glass.backdropFilter || glass.webkitBackdropFilter || "").includes("blur"), alert: [Math.round(a.width), a.left >= r.left && a.right <= innerWidth], vh: innerHeight };
+      });
+      same([rest.left, Math.abs(rest.cy - Math.round(rest.vh * 0.65)) <= 1, rest.bottom < rest.composer, rest.blur, rest.alert], [390 - 28, true, true, true, [6, true]], "the resting droplet");
+      same(await page.locator("[data-radial-cap]").evaluateAll((els) => els.map((e) => getComputedStyle(e).visibility)), ["hidden", "hidden"], "capsules at rest");
+      await assertNoOverflow(page);
+      await assertInkOnly(page, "390 radial rest");
+      await settle(page);
+      await page.screenshot({ path: join(out, "phone-radial-rest-light.png") });
+      await page.locator(DOCK).click();
+      await fannedIs(page, true, "fanned after a tap");
+      await page.waitForTimeout(500);
+      const fan = await page.evaluate(() => {
+        const d = document.querySelector("[data-radial-dock]").getBoundingClientRect(), px = d.left + d.width / 2, py = d.top + d.height / 2;
+        return { pivot: Math.round(px), caps: [...document.querySelectorAll("[data-radial-cap]")].map((el) => { const r = el.getBoundingClientRect(); return { cur: el.getAttribute("aria-current"), vis: getComputedStyle(el).visibility, inside: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight, left: r.right < px - 40, side: Math.sign(r.top + r.height / 2 - py) }; }) };
+      });
+      same(fan, { pivot: 366, caps: [{ cur: null, vis: "visible", inside: true, left: true, side: -1 }, { cur: "true", vis: "visible", inside: true, left: true, side: 1 }] }, "the open fan");
+      await assertNoOverflow(page);
+      await assertInkOnly(page, "390 radial open");
+      await page.screenshot({ path: join(out, "phone-radial-open-light.png") });
+      await cap(page, "alpha").click();
+      await scopeIs(page, "alpha");
+      await fannedIs(page, false, "fanned after a switch");
+      await page.locator("[data-here]").filter({ hasText: "Software factory" }).waitFor();
+      await page.locator("[data-radial-alert]").waitFor({ state: "detached" });
+      same(await cap(page, "alpha").getAttribute("aria-current"), "true", "alpha is current");
+      await page.locator(DOCK).click();
+      await fannedIs(page, true, "fanned again");
+      await page.mouse.click(40, 300);
+      await fannedIs(page, false, "fanned after a tap on the page");
+      await page.locator(DOCK).click();
+      await fannedIs(page, true, "fanned once more");
+      await page.keyboard.press("Escape");
+      await fannedIs(page, false, "fanned after Escape");
+      await page.locator(DOCK).click();
+      await fannedIs(page, true, "fanned before the drawer");
+      await page.evaluate(() => document.querySelector('[aria-label="Open workspaces"]').click());
+      await page.getByRole("dialog").waitFor();
+      await fannedIs(page, false, "fanned under the open drawer");
+      await page.context().close();
+    });
+    await step("phone 390px: press the droplet and slide toward beta: beta lights up at 1.08x, alpha steps back, and the release switches", async () => {
+      const page = await open({ ...PHONE, colorScheme: "light", before: on("chat", "alpha") });
+      await page.locator(DOCK).waitFor();
+      const d = await page.locator(DOCK).boundingBox(), x = d.x + d.width / 2, y = d.y + d.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x - 40, y + 12, { steps: 4 });
+      await page.mouse.move(x - 130, y + 50, { steps: 8 });
+      await page.waitForTimeout(400);
+      same([await fanned(page), await cap(page, "beta").getAttribute("data-target"), await cap(page, "alpha").getAttribute("data-target")], [true, "", null], "the drag target");
+      same([await scaleOf(cap(page, "beta")), await scaleOf(cap(page, "alpha"))], [1.08, 0.94], "target and receded scales");
+      await assertInkOnly(page, "390 radial drag");
+      await page.screenshot({ path: join(out, "phone-radial-drag-light.png") });
+      await page.mouse.move(x - 120, y - 40, { steps: 6 });
+      await page.waitForTimeout(250);
+      same([await cap(page, "alpha").getAttribute("data-target"), await cap(page, "beta").getAttribute("data-target")], ["", null], "the target follows the thumb");
+      await page.mouse.move(x - 130, y + 50, { steps: 6 });
+      await page.mouse.up();
+      await scopeIs(page, "beta");
+      await fannedIs(page, false, "fanned after the release");
+      await page.locator("[data-here]").filter({ hasText: "beta" }).waitFor();
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + 6, y - 30, { steps: 6 });
+      await page.mouse.up();
+      await fannedIs(page, false, "a slide toward no capsule folds back");
+      await scopeIs(page, "beta");
+      await page.context().close();
+    });
+    await step("phone 390px dark: the fan wears the dark glass, ink only; reduced motion drops every transition", async () => {
+      const page = await open({ ...PHONE, colorScheme: "dark", theme: "dark", reducedMotion: "reduce", before: on("chat", "beta") });
+      await page.locator(DOCK).click();
+      await fannedIs(page, true, "fanned in dark");
+      same(await page.locator("[data-radial-cap]").first().evaluate((el) => [getComputedStyle(el).transitionDuration, getComputedStyle(el, "::before").transitionDuration].every((t) => t.split(",").every((s) => parseFloat(s) === 0))), true, "transitions under reduced motion");
+      await assertNoOverflow(page);
+      await assertInkOnly(page, "390 radial dark");
+      await settle(page);
+      await page.screenshot({ path: join(out, "phone-radial-open-dark.png") });
+      await page.context().close();
+    });
+  } finally { serverLone.stop(true); }
 };
 try {
   if (Object.keys(scenes).join() !== SCENES.join()) throw new Error("SCENES lists " + SCENES + ", the scenes are " + Object.keys(scenes));

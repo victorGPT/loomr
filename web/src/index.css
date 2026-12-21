@@ -18,6 +18,10 @@
   --ink: #1a1a1a; --ink-2: #4a4a4a; --ink-3: #646464; --ink-4: #979797; --hair: rgba(0, 0, 0, 0.06); --hair-2: rgba(0, 0, 0, 0.12);
   --soft: rgba(0, 0, 0, 0.04); --soft-2: rgba(0, 0, 0, 0.075);
   --red: #d6334a; --green: #16865a; --amber: #d4860b;
+  --glass-tint: rgba(255, 255, 255, 0.42); --glass-tint-strong: rgba(255, 255, 255, 0.65); --glass-tint-hot: rgba(255, 255, 255, 0.85);
+  --glass-sheen: rgba(255, 255, 255, 0.7); --glass-sheen-hot: rgba(255, 255, 255, 0.95); --glass-rim: rgba(255, 255, 255, 0.95); --glass-rim-end: rgba(255, 255, 255, 0.3);
+  --glass-edge: rgba(0, 0, 0, 0.1); --glass-edge-current: rgba(26, 26, 26, 0.25); --glass-shadow: rgba(0, 0, 0, 0.12); --glass-shadow-hot: rgba(0, 0, 0, 0.16);
+  --glass-inner: rgba(255, 255, 255, 0.7); --glass-inner-low: rgba(0, 0, 0, 0.06);
   --term-bg: #f7f7f7; --term-ink: #3b3b3b; --term-dim: #8a8a8a;
   --shadow: 0 0 #0000;
   --shadow-card: 0 0 2px rgba(0, 0, 0, 0.1), 0 2px 5px -1px rgba(0, 0, 0, 0.035), 0 12px 28px -14px rgba(0, 0, 0, 0.13);
@@ -38,6 +42,10 @@
   --ink: #ececec; --ink-2: #c4c4c4; --ink-3: #9c9c9c; --ink-4: #686868; --hair: rgba(255, 255, 255, 0.075); --hair-2: rgba(255, 255, 255, 0.13);
   --soft: rgba(255, 255, 255, 0.06); --soft-2: rgba(255, 255, 255, 0.1);
   --red: #ec5e70; --green: #3fb37f; --amber: #eaa53f;
+  --glass-tint: rgba(74, 74, 78, 0.32); --glass-tint-strong: rgba(90, 90, 94, 0.44); --glass-tint-hot: rgba(118, 118, 124, 0.55);
+  --glass-sheen: rgba(255, 255, 255, 0.18); --glass-sheen-hot: rgba(255, 255, 255, 0.35); --glass-rim: rgba(255, 255, 255, 0.42); --glass-rim-end: rgba(255, 255, 255, 0.06);
+  --glass-edge: rgba(0, 0, 0, 0.5); --glass-edge-current: rgba(255, 255, 255, 0.35); --glass-shadow: rgba(0, 0, 0, 0.5); --glass-shadow-hot: rgba(0, 0, 0, 0.65);
+  --glass-inner: rgba(255, 255, 255, 0.14); --glass-inner-low: rgba(0, 0, 0, 0.35);
   --term-bg: #161616; --term-ink: #d4d4d4; --term-dim: #7c7c7c;
   --shadow: 0 1px 2px rgba(0, 0, 0, 0.3), 0 6px 20px -10px rgba(0, 0, 0, 0.5);
   --shadow-card: 0 0 0 1px rgba(255, 255, 255, 0.04), 0 1px 2px rgba(0, 0, 0, 0.25);
@@ -343,6 +351,54 @@
   .otl-append { min-height: 30vh; }
   .otl-chip, .otl-pill { height: 24px; font-size: 12px; }
   .otl-x { width: 22px; height: 22px; }
+}
+
+/* The phone's workspace switcher: a Liquid Glass droplet half-docked on the right edge that fans the open workspaces out to its
+   left. Only transform and opacity move; the glass lives on ::before so no fading ancestor cuts its backdrop. */
+@layer components {
+  .rs { position: fixed; inset: 0; z-index: 40; overflow: hidden; pointer-events: none; --rs-ease: cubic-bezier(0.2, 0.9, 0.25, 1); }
+  .rs-catch { position: absolute; inset: 0; pointer-events: auto; background: transparent; }
+  .rs-dock, .rs-cap { position: absolute; pointer-events: auto; cursor: pointer; outline: none; -webkit-tap-highlight-color: transparent; }
+  .rs-dock::before, .rs-cap::before, .rs-cap::after, .rs-dock::after { content: ""; position: absolute; pointer-events: none; border-radius: 99px; }
+  .rs-dock::before, .rs-cap::before {
+    background-color: var(--glass-tint); background-image: linear-gradient(180deg, var(--glass-sheen), transparent 55%);
+    box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 0 0 1px var(--glass-rim-end), inset 0 1px 2px var(--glass-inner), inset 0 -1px 3px var(--glass-inner-low),
+      0 0 0 0.5px var(--glass-edge), 0 8px 24px -6px var(--glass-shadow);
+    -webkit-backdrop-filter: blur(7px) saturate(1.7); backdrop-filter: blur(7px) saturate(1.7);
+  }
+  .rs-dock { width: 44px; height: 44px; touch-action: none; transform: translateX(var(--rs-rest, 15px)); transition: transform .32s var(--rs-ease); }
+  .rs-dock::before { inset: 3px; box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 0 0 1px var(--glass-rim-end), inset 0 1px 2px var(--glass-inner), inset 0 -1px 3px var(--glass-inner-low),
+    0 0 0 0.5px var(--glass-edge), 0 4px 14px -6px var(--glass-shadow); }
+  .rs-dock::after { inset: 3px; background: var(--glass-tint-hot); opacity: 0; transition: opacity .2s; }
+  .rs-glyph { position: absolute; left: 10px; top: 16px; width: 12px; height: 12px; border-radius: 99px; box-shadow: inset 0 0 0 1.5px var(--ink-2); transition: transform .32s var(--rs-ease); }
+  .rs-glyph::after { content: ""; position: absolute; inset: 0; border-radius: 99px; background: var(--ink); opacity: 0; transition: opacity .16s; }
+  .rs-alert { position: absolute; left: 5px; top: 5px; box-shadow: 0 0 0 1.5px var(--sheet); }
+  .rs[data-open] .rs-dock { transform: none; }
+  .rs[data-open] .rs-glyph { transform: translateX(6px); }
+  .rs[data-drag] .rs-dock::after, .rs[data-drag] .rs-glyph::after { opacity: 1; }
+  .rs-dock:focus-visible::before, .rs-cap:focus-visible::before { outline: 2px solid var(--ink-4); outline-offset: 2px; }
+
+  .rs-cap { display: flex; align-items: center; gap: 8px; height: 38px; min-width: 104px; max-width: 168px; padding: 0 14px 0 13px; font-size: 14px; font-weight: 520; color: var(--ink); white-space: nowrap;
+    visibility: hidden; transform: translate(-50%, -50%) scale(.4); transition: transform .3s var(--rs-ease), visibility 0s linear .3s; }
+  .rs-cap::before { inset: 0; opacity: 0; transition: opacity .18s; }
+  .rs-cap::after { inset: -1px; background: linear-gradient(180deg, var(--glass-sheen-hot), transparent 60%), var(--glass-tint-hot);
+    box-shadow: inset 0 0 0 1.5px var(--glass-rim), 0 0 0 3px var(--soft-2), 0 10px 28px -6px var(--glass-shadow-hot); opacity: 0; transition: opacity .14s; }
+  .rs-cap > * { position: relative; z-index: 1; opacity: 0; transition: opacity .16s; }
+  .rs-cap[aria-current="true"]::before { box-shadow: inset 0 1px 0 var(--glass-rim), inset 0 0 0 1px var(--glass-rim-end), inset 0 1px 2px var(--glass-inner), inset 0 -1px 3px var(--glass-inner-low),
+    0 0 0 1px var(--glass-edge-current), 0 8px 24px -6px var(--glass-shadow); }
+  .rs-cap[aria-current="true"] .rs-name { font-weight: 620; }
+  .rs-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .rs[data-open] .rs-cap { visibility: visible; transform: translate(-50%, -50%) translate(var(--x), var(--y));
+    transition: transform .34s var(--rs-ease) calc(var(--i) * 18ms), visibility 0s; }
+  .rs[data-open] .rs-cap::before, .rs[data-open] .rs-cap > * { opacity: 1; transition-delay: calc(var(--i) * 18ms); }
+  .rs[data-drag] .rs-cap { transform: translate(-50%, -50%) translate(var(--x), var(--y)) scale(.94); transition-duration: .16s; transition-delay: 0s; }
+  .rs[data-drag] .rs-cap > * { opacity: .62; transition-delay: 0s; }
+  .rs[data-drag] .rs-cap[data-target] { transform: translate(-50%, -50%) translate(var(--x), var(--y)) scale(1.08); }
+  .rs[data-drag] .rs-cap[data-target] > * { opacity: 1; }
+  .rs-cap[data-target]::after { opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rs *, .rs *::before, .rs *::after { transition-duration: 0s !important; transition-delay: 0s !important; }
 }
 
 @keyframes caret { 50% { opacity: 0; } }
