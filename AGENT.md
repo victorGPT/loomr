@@ -63,7 +63,7 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 | `cli/policy.js`, `core/policy.js`, `cli/decide.js` | Ship tier (docs, standard, critical) from the changed paths; the optional decision model |
 | `cli/kernel.js` | Autonomous merge verdict, the minimal TCB: critical paths, OWNS, weakened tests, optional decision-model brake. Reads only git and the declared scope |
 | `cli/cache.js` | Content-addressed receipts of passed actions and the closures they read: the harness skips a browser smoke that already passed, the reconciler batches changes that commute |
-| `cli/reconciler.js` | `loomr auto` and the `serve` auto loop: projection, pure planner, one step per tick |
+| `cli/reconciler.js` | `loomr auto` and the `serve` auto loop: projection, pure planner, one step per tick. A branch behind `main` is judged on its `git merge-tree` merge with `main`, made in a private `--shared` clone that is removed after (`integrate`); only a textual conflict is a `rebase` bounce. A red check runs once more on the same tree. The proof records `main`, `integrated` and `flaky_retry` |
 | `cli/ratchet.js`, `core/ratchet.js` | 2-strike detector behind `ratchet` and `verify` (its rules pure in `core/`), and its red-before-green worker brief |
 | `web/` | The served page. `bun run build` writes `web/dist/index.html`; `bun run smoke` drives it in a browser |
 | `mods/loomr`, `mods/spec01-*` | Herdr mods; each holds the kernel as its own `./core/`, copied by `install.sh` |

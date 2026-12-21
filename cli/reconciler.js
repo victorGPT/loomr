@@ -15,6 +15,7 @@ import { RUNTIMES, makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 
 export const BREAKER = 2;
 const AUTHOR = "loomr-auto", BASE = "main", MAIN = "refs/heads/" + BASE;
+const MERGE_ID = ["NAME=" + AUTHOR, "EMAIL=" + AUTHOR + "@loomr.invalid", "DATE=@0 +0000"].flatMap((v) => ["GIT_AUTHOR_" + v, "GIT_COMMITTER_" + v]);
 const BOUNCE_GATES = new Set(["policy", "owns", "goodhart", "manifold", "check", "rebase"]);
 const TAIL_LINES = 80, TAIL_BYTES = 8000;
 const ALIVE = new Set(["running", "candidate", "proven", "delivered"]);
@@ -386,7 +387,7 @@ const STEPS = {
     if (tip?.code === 0 && tip.stdout.trim() && tip.stdout.trim() !== proof.head) return { action: "verify_proof", proof: undefined, ...(await STEPS.verify_proof(c)) };
     if ((await isAncestor(c, proof.head, MAIN)) !== true) {
       const v = await judge(c, { branch: proof.branch, skipBrake: true });
-      if (!v.ok) return v.gate === "rebase" ? reject(c, v) : failAttempt(c, v);
+      if (!v.ok) return v.gate === "rebase" || v.integrated ? reject(c, v) : failAttempt(c, v);
       const drift = v.proof.head !== proof.head ? "head " + v.proof.head.slice(0, 7) + ", not " + String(proof.head).slice(0, 7)
         : !sameFiles(v.proof.changedFiles, proof.changedFiles) ? "changed files " + v.proof.changedFiles.join(", ") + ", not " + [proof.changedFiles].flat().join(", ") : null;
       if (drift) return failAttempt(c, { gate: "proof", reason: "the proof does not match the kernel's verdict: " + drift });
@@ -455,7 +456,12 @@ async function judge(c, { branch, skipBrake = false }) {
   if (!head || !main) return { ok: false, gate: "git", reason: (head ? MAIN : "refs/heads/" + branch) + " names no commit", ...at };
   const fresh = await isAncestor(c, main, head);
   if (fresh === null) return { ok: false, gate: "git", reason: "git cannot tell whether " + branch + " contains " + BASE, ...at };
-  if (!fresh) return { ok: false, gate: "rebase", reason: branch + " at " + head.slice(0, 7) + " does not contain " + BASE + " at " + main.slice(0, 7) + ": rebase it onto " + BASE, ...at };
+  const kernel = (where) => kernelVerdict(c, { branch, skipBrake }).then((v) => (v.ok ? checkCandidate(c, v, { main, ...where }) : v));
+  const v = fresh ? await kernel({}) : await integrate(c, main, head, kernel);
+  if (v.conflicts) return { ok: false, gate: "rebase", reason: "merging " + main.slice(0, 7) + " conflicts in " + v.conflicts.join(", ") + ": rebase " + branch + " onto " + BASE, conflicts: v.conflicts, ...at };
+  return v.ok ? v : { ...at, ...v };
+}
+async function kernelVerdict(c, { branch, skipBrake }) {
   const thread = { thread: c.t.thread, title: c.t.title, owns: c.goal.owns ?? undefined, body: await fullBody(c.file, c.goal.intent) };
   let decideFn = skipBrake ? () => null : c.decideFn;
   if (!decideFn) {
@@ -463,9 +469,40 @@ async function judge(c, { branch, skipBrake = false }) {
     if (settings.active) decideFn = (req) => decide(req, { env: c.env, settings });
   }
   const runTests = baseTestRunner({ repoDir: c.dir, exec: c.exec, sandbox: c.sandbox, env: c.env });
-  let v = await verifyCandidate({ repoDir: c.dir, baseRef: BASE, branch, thread, contract: c.contract, env: c.env, exec: c.exec, decideFn, runTests });
-  if (v.ok) v = await checkCandidate(c, v);
-  return v.ok ? v : { ...at, ...v };
+  return verifyCandidate({ repoDir: c.dir, baseRef: BASE, branch, thread, contract: c.contract, env: c.env, exec: c.exec, decideFn, runTests });
+}
+
+class GitFailed extends Error {}
+const gitIn = (exec, dir, pre = []) => async (...args) => {
+  const r = await exec([...pre, "git", ...SAFE_GIT, "-C", dir, ...args]);
+  if (r.code !== 0) throw new GitFailed("git " + args.find((a) => !a.startsWith("-")) + " failed: " + (oneLine(String(r.stderr || r.stdout)) || "exited " + r.code));
+  return String(r.stdout);
+};
+async function inClone({ repoDir, exec }, prefix, use) {
+  const tmp = realpathSync(mkdtempSync(join(tmpdir(), prefix))), dir = join(tmp, "tree"), scratch = join(tmp, "tmp");
+  try {
+    await gitIn(exec, tmp)("clone", "-q", "--shared", "--no-checkout", "--", repoDir, dir);
+    if (existsSync(join(repoDir, "node_modules"))) symlinkSync(join(repoDir, "node_modules"), join(dir, "node_modules"));
+    mkdirSync(scratch);
+    return await use({ dir, scratch, git: gitIn(exec, dir) });
+  } finally { rmSync(tmp, { recursive: true, force: true }); }
+}
+
+async function integrate(c, main, head, use) {
+  try {
+    return await inClone({ repoDir: c.dir, exec: c.exec }, "loomr-integrate-", async ({ dir, scratch, git }) => {
+      const r = await c.exec(["git", ...SAFE_GIT, "-C", dir, "merge-tree", "--write-tree", "--name-only", "--no-messages", "-z", main, head]);
+      const [tree, ...names] = String(r.stdout).split("\0");
+      if (r.code === 1) return { conflicts: [...new Set(names.filter(Boolean))] };
+      if (r.code !== 0 || !/^[0-9a-f]{40,64}$/.test(tree)) throw new GitFailed("git merge-tree failed: " + (oneLine(String(r.stderr || r.stdout)) || "exited " + r.code));
+      const merge = (await gitIn(c.exec, dir, ["env", ...MERGE_ID])("-c", "commit.gpgSign=false", "commit-tree", tree, "-p", main, "-p", head, "-m", "loomr: " + head.slice(0, 7) + " merged onto " + BASE + " at " + main.slice(0, 7))).trim();
+      await git("checkout", "-q", "--detach", merge);
+      return use({ dir, scratch, merge });
+    });
+  } catch (e) {
+    if (e instanceof GitFailed) return { ok: false, gate: "git", reason: "merging " + main.slice(0, 7) + " in a private clone: " + e.message };
+    throw e;
+  }
 }
 const revParse = async (dir, ref, exec) => { const r = await exec(["git", "-C", dir, "rev-parse", "--verify", "--quiet", "--end-of-options", ref + "^{commit}"]).catch(() => null); return r?.code === 0 ? String(r.stdout).trim() || null : null; };
 async function isAncestor(c, older, newer) {
@@ -482,40 +519,34 @@ export function outputTail(text) {
   return new TextDecoder().decode(bytes.subarray(from));
 }
 
-async function checkCandidate(c, v) {
-  const { branch, head } = v.proof, dir = c.attempt.worktree, no = (reason, more = {}) => ({ ok: false, gate: "check", reason, ...more });
+async function checkCandidate(c, v, { main, merge = null, dir = c.attempt.worktree, scratch = null }) {
+  const { branch, head } = v.proof, on = merge ? "on " + branch + " merged with " + BASE + " at " + main.slice(0, 7) + ": " : "";
+  const no = (reason, more = {}) => ({ ok: false, gate: "check", reason: on + reason, ...(merge ? { integrated: merge } : {}), ...more });
   if (!dir || !existsSync(dir)) return no("no worktree of " + branch + " to run it in");
   if (!c.sandbox) return { ok: false, gate: "sandbox", reason: "no sandbox on this host to run the check in (LOOMR_NO_SANDBOX=1 opts out)" };
-  const tmp = c.sandbox === "off" ? null : mkdtempSync(join(tmpdir(), "loomr-check-"));
+  const own = c.sandbox !== "off" && !scratch, tmp = c.sandbox === "off" ? null : scratch ?? mkdtempSync(join(tmpdir(), "loomr-check-"));
   const run = (argv) => Promise.resolve().then(() => c.exec(tmp ? confineArgv({ argv, workspace: dir, tmp, engine: null, denyPorts: [SERVE_PORT], env: c.env, mode: "clone", sandbox: c.sandbox }).argv : argv)).catch((e) => ({ code: 127, stdout: "", stderr: String(e?.message ?? e) }));
   try {
     const git = async (...args) => { const r = await run(["git", ...SAFE_GIT, "-C", dir, ...args]); return r.code === 0 ? String(r.stdout).trim() : null; };
-    if ((await git("rev-parse", "HEAD")) !== head) return no("the worktree " + dir + " is not at " + head.slice(0, 7));
-    const dirty = await git("status", "--porcelain");
+    if ((await git("rev-parse", "HEAD")) !== (merge ?? head)) return no("the worktree " + dir + " is not at " + (merge ?? head).slice(0, 7));
+    const dirty = merge ? "" : await git("status", "--porcelain");
     if (dirty !== "") return no("uncommitted changes in " + dir + ": " + (dirty === null ? "git status failed" : clip(oneLine(dirty), 200)));
-    const r = await run(contractCommand(dir, c.contract.check, contractVars({ ...jobOf(c, v.proof), file: null })));
-    if (r.code === 0) return v;
+    const check = () => run(contractCommand(dir, c.contract.check, contractVars({ ...jobOf(c, v.proof), file: null })));
+    const first = await check(), r = first.code === 0 ? first : await check();
+    if (r.code === 0) return { ...v, proof: { ...v.proof, main, integrated: merge, flaky_retry: r !== first } };
     const out = [r.stdout, r.stderr].map((s) => String(s ?? "").trim()).filter(Boolean), said = (out.at(-1) ?? "").replace(/\s+/g, " ");
     return no(said.length > 400 ? said.slice(0, 200) + " \u2026 " + said.slice(-200) : said || "exited " + r.code, out.length ? { output: outputTail(out.join("\n")) } : {});
-  } finally { if (tmp) rmSync(tmp, { recursive: true, force: true }); }
+  } finally { if (own) rmSync(tmp, { recursive: true, force: true }); }
 }
 
 export function baseTestRunner({ repoDir, exec = spawnExec, sandbox, env = process.env }) {
   if (!sandbox) return null;
-  return async ({ base, head, restore, files }) => {
-    const tmp = realpathSync(mkdtempSync(join(tmpdir(), "loomr-base-tests-"))), dir = join(tmp, "tree"), scratch = join(tmp, "tmp");
-    const git = async (...args) => { const r = await exec(["git", ...SAFE_GIT, ...args]); if (r.code !== 0) throw new Error("git " + args.find((a) => !a.startsWith("-") && a !== dir) + " failed: " + oneLine(String(r.stderr || r.stdout))); };
-    try {
-      await git("clone", "-q", "--shared", "--no-checkout", "--", repoDir, dir);
-      await git("-C", dir, "checkout", "-q", "--detach", head);
-      await git("-C", dir, "--literal-pathspecs", "checkout", "-q", base, "--", ...restore);
-      if (existsSync(join(repoDir, "node_modules")) && !existsSync(join(dir, "node_modules"))) symlinkSync(join(repoDir, "node_modules"), join(dir, "node_modules"));
-      mkdirSync(scratch);
-      const argv = ["env", "-u", "FEED_FILE", "sh", "-c", 'cd "$0" || exit 1; exec "$@"', dir, "bun", "test", "--timeout", "30000", ...files.map((f) => "./" + f)];
-      return await exec(sandbox === "off" ? argv : confineArgv({ argv, workspace: dir, tmp: scratch, engine: null, denyPorts: [SERVE_PORT], env, mode: "clone", sandbox }).argv);
-    } catch (e) { return { code: 127, stdout: "", stderr: String(e?.message ?? e) }; }
-    finally { rmSync(tmp, { recursive: true, force: true }); }
-  };
+  return ({ base, head, restore, files }) => inClone({ repoDir, exec }, "loomr-base-tests-", async ({ dir, scratch, git }) => {
+    await git("checkout", "-q", "--detach", head);
+    await git("--literal-pathspecs", "checkout", "-q", base, "--", ...restore);
+    const argv = ["env", "-u", "FEED_FILE", "sh", "-c", 'cd "$0" || exit 1; exec "$@"', dir, "bun", "test", "--timeout", "30000", ...files.map((f) => "./" + f)];
+    return exec(sandbox === "off" ? argv : confineArgv({ argv, workspace: dir, tmp: scratch, engine: null, denyPorts: [SERVE_PORT], env, mode: "clone", sandbox }).argv);
+  }).catch((e) => ({ code: 127, stdout: "", stderr: String(e?.message ?? e) }));
 }
 
 const CLONE_BRANCH = /^wt\/[a-z0-9]+(-[a-z0-9]+)*$/;
@@ -529,7 +560,7 @@ async function syncBranch(c, branch) {
 
 async function reject(c, v) {
   const to = BOUNCE_GATES.has(v.gate) && c.attempt.bounces < 1 ? await bounce(c, v) : null;
-  return to ? { ok: false, gate: v.gate, reason: v.reason, bounced: to } : failAttempt(c, v);
+  return to ? { ok: false, gate: v.gate, reason: v.reason, ...(v.conflicts ? { conflicts: v.conflicts } : {}), bounced: to } : failAttempt(c, v);
 }
 async function failAttempt(c, { gate, reason }) {
   await c.write({ kind: "attempt_fail", attempt: c.attempt.id, gate, body: gate + " gate: " + reason });
@@ -565,7 +596,7 @@ async function red(c, reason) {
 }
 const threadOf = async (c) => (await c.load()).threads.find((x) => x.thread === c.t.thread);
 async function restoreHead(c, proof) { if (!sameHead((await threadOf(c)).evidence_head, proof.head)) await writeProof(c, proof); }
-const writeProof = (c, proof) => c.write({ kind: "proof", attempt: c.attempt.id, proof, evidence: { cmd: "loomr kernel", exit: 0, head: proof.head, summary: proof.tier + " tier, " + proof.changedFiles.length + " files inside OWNS, tests intact, check passed" }, body: "kernel proof for " + proof.branch + " at " + proof.head.slice(0, 7) });
+const writeProof = (c, proof) => c.write({ kind: "proof", attempt: c.attempt.id, proof, evidence: { cmd: "loomr kernel", exit: 0, head: proof.head, summary: proof.tier + " tier, " + proof.changedFiles.length + " files inside OWNS, tests intact, check passed" + (proof.integrated ? " on the merge with " + BASE + " at " + String(proof.main).slice(0, 7) : "") + (proof.flaky_retry ? " on its second run" : "") }, body: "kernel proof for " + proof.branch + " at " + proof.head.slice(0, 7) });
 
 async function cancelSiblings(c) {
   const out = [];

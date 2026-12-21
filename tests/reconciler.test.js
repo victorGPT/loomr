@@ -194,7 +194,7 @@ test("E3: a forged proof for a branch whose contract check fails runs no deliver
   const head = await r.deliver("C", 1, "src/a.js", "BROKEN\n");
   r.forge("C", "a1", { branch: "wt/c-a1", head, changedFiles: ["src/a.js"] });
   expect(await r.tick()).toMatchObject({ action: "ship", ok: false, gate: "check", reason: "exited 1", held: expect.stringContaining("a1 check gate") });
-  expect([r.git(r.dir, "rev-parse", "main"), r.calls().map((l) => l.split(" ")[0])]).toEqual([before, ["check"]]);
+  expect([r.git(r.dir, "rev-parse", "main"), r.calls().map((l) => l.split(" ")[0])]).toEqual([before, ["check", "check"]]);
 });
 
 test("E3: a forged proof that names other files than the kernel finds is refused even when the branch passes", async () => {
@@ -206,31 +206,82 @@ test("E3: a forged proof that names other files than the kernel finds is refused
   expect([r.git(r.dir, "rev-parse", "main"), r.ships()]).toEqual([before, []]);
 });
 
-test("stale main: a proof whose head no longer descends from main is bounced to rebase, and the rebased head ships", async () => {
-  const r = rig();
-  await r.goal("S"); await r.tick(); await r.deliver("S", 1);
-  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: true });
-  const moved = r.commit(r.dir, "src/other.js", "other\n");
-  expect(await r.tick()).toMatchObject({ action: "ship", thread: "S", ok: false, gate: "rebase", bounced: "w1", reason: expect.stringContaining("rebase it onto main") });
-  expect([r.git(r.dir, "rev-parse", "main"), r.ships()]).toEqual([moved, []]);
-  const a = (await r.auto("S")).attempts[0];
-  expect(a).toMatchObject({ status: "running", proof: null, bounces: 1, bounce: { gate: "rebase" } });
-  expect(r.hc.sent.at(-1).slice(-2)).toEqual(["w1", expect.stringMatching(/^<loomr> S attempt a1: the rebase gate refused wt\/s-a1 at [0-9a-f]{7}\.\nreason: [^\n]+\nFix it inside OWNS and post new evidence\. If the gate is wrong, raise blocked\.$/)]);
-  r.git(a.worktree, "pull", "-q", "--rebase", "origin", "main");
-  const head = await r.post("S", 1, r.git(a.worktree, "rev-parse", "HEAD"));
-  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: true, proof: { head, changedFiles: ["src/S1.js"] } });
-  expect(await r.tick()).toMatchObject({ action: "ship", ok: true });
-  expect(r.ships()).toEqual(["ship --merge wt/s-a1"]);
-  expect(r.git(r.dir, "rev-list", "--count", moved + "..main")).not.toBe("0");
+test("stale main, disjoint files: the candidate is proven on its merge with main in a private clone, with no bounce, and ships", async () => {
+  const r = rig(), clones = [], merges = [];
+  const exec = async (cmd) => { if (cmd.includes("clone")) clones.push(dirname(cmd.at(-1))); const out = await r.exec(cmd); if (cmd.includes("commit-tree")) merges.push(out.stdout.trim()); return out; };
+  await r.goal("S"); await r.tick();
+  const moved = r.commit(r.dir, "src/other.js", "other\n"), head = await r.deliver("S", 1);
+  const proved = await r.tick({ exec });
+  expect(proved).toMatchObject({ action: "verify_proof", ok: true, proof: { head, main: moved, integrated: expect.stringMatching(/^[0-9a-f]{40}$/), flaky_retry: false, changedFiles: ["src/S1.js"] } });
+  const merge = proved.proof.integrated;
+  expect((await readEvents(r.file)).findLast((e) => e.kind === "proof")).toMatchObject({ proof: { main: moved, integrated: merge }, evidence: { summary: expect.stringContaining("check passed on the merge with main at " + moved.slice(0, 7)) } });
+  expect([Bun.spawnSync(["git", "-C", r.dir, "cat-file", "-e", merge]).exitCode > 0, r.git(r.dir, "rev-parse", "main"), r.git(r.dir, "status", "--porcelain"), clones.filter((d) => existsSync(d))]).toEqual([true, moved, "", []]);
+  expect(await r.tick({ exec })).toMatchObject({ action: "ship", thread: "S", ok: true });
+  expect([merges, r.ships(), r.hc.sent, (await r.kinds("S")).includes("attempt_bounce")]).toEqual([[merge, merge], ["ship --merge wt/s-a1"], [], false]);
+  expect(r.git(r.dir, "ls-tree", "-r", "--name-only", "main").split("\n")).toEqual(expect.arrayContaining(["src/S1.js", "src/other.js"]));
 });
 
-test("a candidate cut from an old main is bounced to rebase before any proof", async () => {
+test("stale main, the same line changed on both sides: the rebase gate names the conflicting files and bounces before any proof", async () => {
   const r = rig();
   await r.goal("O"); await r.tick();
-  r.commit(r.dir, "src/other.js", "other\n");
-  await r.deliver("O", 1);
-  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: false, gate: "rebase", bounced: "w1" });
-  expect((await r.kinds("O")).includes("proof")).toBe(false);
+  const moved = r.commit(r.dir, "src/a.js", "main\n");
+  await r.deliver("O", 1, "src/a.js", "branch\n");
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: false, gate: "rebase", conflicts: ["src/a.js"], reason: "merging " + moved.slice(0, 7) + " conflicts in src/a.js: rebase wt/o-a1 onto main", bounced: "w1" });
+  expect([(await r.kinds("O")).includes("proof"), r.git(r.dir, "rev-parse", "main"), r.ships()]).toEqual([false, moved, []]);
+  expect(r.hc.sent.at(-1)[1]).toContain("reason: merging " + moved.slice(0, 7) + " conflicts in src/a.js");
+  const a = (await r.auto("O")).attempts[0];
+  r.git(a.worktree, "fetch", "-q", "origin", "main"); r.git(a.worktree, "reset", "-q", "--hard", "origin/main");
+  await r.deliver("O", 1, "src/a.js", "branch over main\n");
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: true, proof: { main: moved, integrated: null } });
+});
+
+test("stale main, a semantic conflict: the merge is clean but its check fails, so the branch is bounced and main never moves", async () => {
+  const check = 'for f in src/call*.txt; do [ ! -e "$f" ] || [ "$(cat "$f")" = "$(cat src/api.txt)" ] || { echo "$f calls $(cat "$f"), the api is $(cat src/api.txt)"; exit 1; }; done';
+  const r = shop({ check });
+  r.commit(r.dir, "src/api.txt", "v1\n");
+  await r.goal("X"); await r.tick();
+  const v2 = r.commit(r.dir, "src/api.txt", "v2\n");
+  await r.deliver("X", 1, "src/call.txt", "v1\n");
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: false, gate: "check", reason: "on wt/x-a1 merged with main at " + v2.slice(0, 7) + ": src/call.txt calls v1, the api is v2", bounced: "w1" });
+  expect([r.git(r.dir, "rev-parse", "main"), (await r.kinds("X")).includes("proof"), r.calls()]).toEqual([v2, false, []]);
+  await r.deliver("X", 1, "src/call.txt", "v2\n");
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: true, proof: { main: v2, integrated: expect.any(String) } });
+  const v3 = r.commit(r.dir, "src/api.txt", "v3\n");
+  expect(await r.tick()).toMatchObject({ action: "ship", ok: false, gate: "check", held: expect.stringContaining("a1 check gate: on wt/x-a1 merged with main at " + v3.slice(0, 7) + ": src/call.txt calls v2, the api is v3") });
+  expect([r.git(r.dir, "rev-parse", "main"), r.calls()]).toEqual([v3, []]);
+});
+
+test("an integration cut off midway leaves no clone behind, and neither main nor the ledger changes; the next tick proves the same branch", async () => {
+  const r = rig(), clones = [], trees = [];
+  await r.goal("I"); await r.tick();
+  const moved = r.commit(r.dir, "src/other.js", "other\n");
+  await r.deliver("I", 1);
+  const log = readFileSync(r.file, "utf8");
+  const exec = async (cmd) => { if (cmd.includes("clone")) clones.push(dirname(cmd.at(-1))); if (cmd.includes("commit-tree")) { trees.push(cmd[cmd.indexOf("commit-tree") + 1]); throw new Error("killed while merging"); } return r.exec(cmd); };
+  await expect(r.tick({ exec })).rejects.toThrow("killed while merging");
+  expect([clones.length, trees.length, clones.filter((d) => existsSync(d))]).toEqual([1, 1, []]);
+  expect([readFileSync(r.file, "utf8") === log, r.git(r.dir, "rev-parse", "main"), r.git(r.dir, "status", "--porcelain"), Bun.spawnSync(["git", "-C", r.dir, "cat-file", "-e", trees[0]]).exitCode > 0]).toEqual([true, moved, "", true]);
+  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: true, proof: { main: moved, integrated: expect.any(String) } });
+});
+
+test("a check red once and green on its retry proves the branch with flaky_retry and no bounce; any other gate runs once and is never retried", async () => {
+  const r = rig(), runs = { check: 0, kernel: 0 };
+  const exec = async (cmd) => {
+    if (cmd.at(-1) === CONTRACT.check && ++runs.check === 1) return { code: 1, stdout: "", stderr: "port 3000 busy" };
+    if (cmd.includes("merge-base") && !cmd.includes("--is-ancestor")) runs.kernel++;
+    return r.exec(cmd);
+  };
+  await r.goal("F"); await r.tick();
+  const head = await r.deliver("F", 1);
+  expect(await r.tick({ exec })).toMatchObject({ action: "verify_proof", ok: true, proof: { head, flaky_retry: true, integrated: null } });
+  expect([runs, (await r.kinds("F")).includes("attempt_bounce"), r.hc.sent]).toEqual([{ check: 2, kernel: 1 }, false, []]);
+  expect((await readEvents(r.file)).findLast((e) => e.kind === "proof").evidence.summary).toContain("check passed on its second run");
+  expect(await r.tick()).toMatchObject({ action: "ship", thread: "F", ok: true });
+  await r.goal("W"); await r.tick();
+  await r.deliver("W", 1, "web/out.js");
+  Object.assign(runs, { check: 0, kernel: 0 });
+  expect(await r.tick({ exec })).toMatchObject({ action: "verify_proof", thread: "W", ok: false, gate: "owns", bounced: "w2" });
+  expect(runs).toEqual({ check: 0, kernel: 1 });
 });
 
 test("bounce: the first OWNS failure goes back to the live worker, which hears the gate and why, runs on, and its fix ships", async () => {
@@ -288,7 +339,7 @@ test("bounce: a dead terminal, or one that refuses the message, ends the attempt
   expect(await r.tick()).toMatchObject({ action: "verify_proof", thread: "E", ok: false, gate: "owns", held: expect.any(String) });
   r.hc.mute = false;
   await r.goal("S"); await r.tick(); await r.deliver("S", 1); await r.tick();
-  r.commit(r.dir, "src/moved.js", "moved\n"); r.hc.live.delete("w3");
+  r.commit(r.dir, "src/S1.js", "moved\n"); r.hc.live.delete("w3");
   expect(await r.tick()).toMatchObject({ action: "ship", thread: "S", ok: false, gate: "rebase", held: expect.stringContaining("a1 rebase gate") });
   expect([r.hc.sent, r.ships()]).toEqual([[], []]);
   expect(await r.kinds("D")).not.toContain("attempt_bounce");
@@ -748,7 +799,7 @@ test("the check runs on the committed branch before the proof: a red one, or a d
   await r.goal("B"); await r.tick(); await r.deliver("B", 1);
   writeFileSync(join((await r.auto("B")).attempts[0].worktree, "helper.js"), "");
   expect(await r.tick()).toMatchObject({ thread: "B", ok: false, gate: "check", reason: expect.stringContaining("uncommitted changes"), bounced: "w2" });
-  expect(r.calls().map((l) => l.split(" ")[0])).toEqual(["check", "check"]);
+  expect(r.calls().map((l) => l.split(" ")[0])).toEqual(["check", "check", "check", "check"]);
 });
 
 test("a worker's edit of the contract is refused, and its commands never run", async () => {

@@ -143,7 +143,7 @@ Loomr 沿着一道清澈到发亮的分界线重塑自主软件工程：**外环
 4. **5 维健康流形与静态纯度封印（[`core/manifold.js`](core/manifold.js) + [`tests/purity.test.js`](tests/purity.test.js)）：** **57 行代码，0 个 import，0 次 I/O，~0.1 微秒完成裁决。** 将每条分支投射到三条历史 MAD 统计轴（以 3.5σ 门禁衡量触及文件数、对数级改动行数与跨越目录数）以及两道零基线结构红线（未测大块生产代码、巨型重写）——整个 `core/` 纯内核由递归静态导入闭包纯度证明永久封死 I/O 与不纯全局对象；同样静态把关的还有零导入环（[`tests/acyclic.test.js`](tests/acyclic.test.js)）、分层（[`tests/layers.test.js`](tests/layers.test.js)）与缓存闭包（[`tests/cache.test.js`](tests/cache.test.js)），另有 2,000 轮自主循环确定性仿真（[`tests/dst.test.js`](tests/dst.test.js)）。
 5. **可选单调语义刹车（[`cli/decide.js`](cli/decide.js)）：** 默认关闭。启用后严格排在最后且绝对单向——只能升档或刹停，永远不能降档或推翻确定性拒绝。
 
-**Ship 前重判与人类独占审批：** proof 只是日志里的一行，而 `main` 一直在动。所以每次 ship 都在当下的 `main` 之上重判分支（rebase、内核门禁、契约 check），只交付与 proof 一致的裁决。可修复的门禁（policy、`OWNS`、Goodhart、流形、check、rebase）会**一次性**退回仍在线的 worker，附上原因与 check 输出尾部。`awaiting_approval` 卡片只有人类答复能结案：拒绝（`"Not now"`、deny、reject）只关卡不批准；问过人的目标，只交付人类批准的那个 head。
+**Ship 前重判与人类独占审批：** proof 只是日志里的一行，而 `main` 一直在动。所以每次 ship 都在当下的 `main` 之上重判分支（内核门禁、契约 check），只交付与 proof 一致的裁决。从旧 `main` 切出的分支不再被退回 rebase：在私有 `--shared` clone 里用 `git merge-tree` 把它与当前 `main` 合成一个确定性的合并提交，check 跑在这个合并上；只有文本冲突才以 `rebase` 门退回，并列出冲突文件。check 红了会在同一棵树上再跑一次，第二次才通过的 proof 会标明（`flaky_retry`）。可修复的门禁（policy、`OWNS`、Goodhart、流形、check、rebase）会**一次性**退回仍在线的 worker，附上原因与 check 输出尾部。`awaiting_approval` 卡片只有人类答复能结案：拒绝（`"Not now"`、deny、reject）只关卡不批准；问过人的目标，只交付人类批准的那个 head。
 
 **Merkle 动作缓存与洁净交付（[`cli/cache.js`](cli/cache.js)）：** 基于 git 树闭包的 SHA-256 摘要，让未受影响的验证闭包直接凭内容寻址回执秒过而不损失一分严谨。通过门禁的分支须跑过干净的 `contract.check`，经 `contract.deliver` 串行合入 `main`（永不自动 push），并在安全备份后干净回收。
 
