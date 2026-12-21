@@ -345,7 +345,7 @@ test("loomr bot add|ls|revoke: the file keeps the sha256 only; the token opens /
   expect((await req("GET", "/v1/inbox", { token: added.token }))[0]).toBe(403);
 });
 
-test("a bot's answer to a question and its proposal go out on the notification bus; an approval ticket and LOOM_NO_NOTIFY do not", async () => {
+test("a bot's answer to a question and its proposal reach the repo's Lead only, never a worker; an approval ticket and LOOM_NO_NOTIFY tell nobody", async () => {
   // app's guarded Lead is t99; t3k6 is the worker that asks on card F. live: the terminals hc lists.
   const run1 = async (live, env = {}) => {
     const s = sandbox(), sent = [];
@@ -357,11 +357,12 @@ test("a bot's answer to a question and its proposal go out on the notification b
     const call = makeEngine({ file: s.file, principal: GROK, env: { HOME: s.dir, ...env }, exec });
     return { call, sent, choose: async () => call("answer", { card_id: CARD.F, rev: await revNow(call, CARD.F), decision: "choose", choice: "gin", idempotency_key: "q1" }) };
   };
+  // The worker that asked is live: still only the Lead hears of the answer, and relays it (Bot <-> Lead, never past it).
   const worker = await run1(["t99", "t3k6"]);
-  const receipt = (await worker.choose()).receipt;
-  expect(worker.sent.map((x) => x[0])).toEqual(["t3k6"]);
-  expect(worker.sent[0][1]).toContain(CARD.F + " bot reply (choice: gin) · loomr body " + receipt);
-  // No live worker: the repo's Lead hears of it.
+  expect((await worker.choose()).ok).toBe(true);
+  expect(worker.sent.map((x) => x[0])).toEqual(["t99"]);
+  expect(worker.sent[0][1]).toContain(CARD.F + " bot:grok answered (choice: gin)");
+  // No live worker: the same.
   const gone = await run1(["t99"]);
   expect((await gone.choose()).ok).toBe(true);
   expect(gone.sent.map((x) => x[0])).toEqual(["t99"]);

@@ -547,7 +547,7 @@ import { v_flex, h_flex } from "gpui-base";
 import Spec01Panel from "./panel/main.js";
 import { INK } from "./panel/kit/tokens.js";
 import { SKINS, inkOf } from "./panel/kit/skins.js";
-import { skin } from "./skin.js";
+import { skin, view } from "./skin.js";
 const flock = { theme: { light: "flockbook-light", dark: "flockbook" } };
 const fbLight = { background: "#ffffff", canvas: "#fafafa", chrome: "#ffffff", raised: "#f4f4f4", hover: "#efefef", selected: "#e9e9e9", border: "#d6d6d6", foreground: "#111111", muted: "#6b6b6b", dim: "#a3a3a3", accent: "#111111", working: "#6b6b6b", done: "#111111", blocked: "#111111" };
 const fbDark = { background: "#202020", canvas: "#202020", chrome: "#1c1c1c", raised: "#262626", hover: "#2e2e2e", selected: "#383838", border: "#363636", foreground: "#ededed", muted: "#9a9a9a", dim: "#707070", accent: "#ededed", working: "#9a9a9a", done: "#ededed", blocked: "#ededed" };
@@ -611,18 +611,23 @@ export default class Harness extends View {
     for (const s of [inkOf(flock, "linear-light", fbLight), inkOf(flock, "linear-light", fbDark), SKINS["linear-light"], SKINS["linear-dark"], SKINS.spec01].slice(skin, skin + 1)) {
       Object.assign(INK, s);
       if (INK.clean) out.child(h_flex().h(56).bg(INK.chrome).child(this.panel.cleanTab("pending", "待决", 2, true)).child(this.panel.cleanTab("stream", "交付物")).child(this.panel.scopeControl("roubao", chips))).child(this.panel.scopeDrawer(chips));
-      for (const tab of ["pending", "stream"]) { this.panel.tab = tab; out.child(this.panel.body(nowMs, threads)); }
-      this.panel.tab = "stream"; this.panel.search.set_value("Safari 黑屏"); out.child(this.panel.body(nowMs, threads)); this.panel.search.set_value("");
+      this.panel.tab = view === 0 ? "pending" : "stream";
+      if (view === 2) this.panel.search.set_value("Safari 黑屏");
+      out.child(this.panel.body(nowMs, threads));
+      this.panel.search.set_value("");
     }
     return out;
   }
 }
 `);
-    // One skin a run: herdr-app gives a render a wall-clock budget, and all five in one render miss it on a busy machine.
+    // One skin and one view (0 pending, 1 stream, 2 stream search) a run: herdr-app gives a render a wall-clock budget,
+    // and several full body() trees in one frame miss it when bun test runs 100+ files in parallel.
     for (let skin = 0; skin < 5; skin++) {
-      writeFileSync(join(harnessDir, "skin.js"), "export const skin = " + skin + ";\n");
-      const full = Bun.spawnSync([herdrApp, "check", harnessDir], { stdout: "pipe", stderr: "pipe" });
-      assert.equal(full.exitCode, 0, "skin " + skin + ": " + full.stdout.toString() + full.stderr.toString());
+      for (let view = 0; view < 3; view++) {
+        writeFileSync(join(harnessDir, "skin.js"), "export const skin = " + skin + ";\nexport const view = " + view + ";\n");
+        const full = Bun.spawnSync([herdrApp, "check", harnessDir], { stdout: "pipe", stderr: "pipe" });
+        assert.equal(full.exitCode, 0, "skin " + skin + " view " + view + ": " + full.stdout.toString() + full.stderr.toString());
+      }
     }
   } finally {
     await rm(dir, { recursive: true, force: true });

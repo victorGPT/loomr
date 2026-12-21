@@ -1,6 +1,6 @@
 // The outbound bot webhook's pure half (Model B: an edge-triggered diff of the attention set, with one fixed merge window).
 // attentionOf is the one definition of what waits on a bot's human: the inbox verb (cli/bot.js) lists it, and the webhook
-// pushes what is new in it. planSpike and commitSpike are the delivery state machine: a wake fires once per new key, after the
+// pushes what is new in it, and in leadMessagesOf, what the Lead addressed to the bots. planSpike and commitSpike are the delivery state machine: a wake fires once per new key, after the
 // merge window, and only a 2xx moves it on. No clock, no chance, no IO: the caller passes now, and the hash and HMAC functions.
 import { isObsoleteAsk } from "./view.js";
 
@@ -9,6 +9,8 @@ import { isObsoleteAsk } from "./view.js";
 //   ask|<thread>|<blocked_event_id>|<blocked_head>   a card that asks (approval or question), not obsolete
 //   trip|<thread>|<rounds>                            a card whose rework breaker tripped, not verified
 //   ws|<slug>|<proposal_id>                           a new workspace the bot proposed, waiting on the human's confirm
+// and, beside it, what the Lead says to the bot (leadMessagesOf), never in the inbox:
+//   msg|<thread>|<event_id>                           a lead's reply addressed to the bots (to_bot), on a live card
 const byAskedDesc = (a, b) => (a.blocked_at < b.blocked_at ? 1 : a.blocked_at > b.blocked_at ? -1 : 0);
 // snaps: the folded threads. inScope(repo): the bot's scope. ownPendingWorkspaces: its own S1 proposals (core/workspace.js
 // entries). reworkTripped(thread) -> {tripped, rounds}. -> Map key -> {kind, card_id, repo, snap | workspace, rounds?}, asks
@@ -23,6 +25,18 @@ export function attentionOf(snaps, { inScope, ownPendingWorkspaces = [], reworkT
     if (r?.tripped) out.set("trip|" + t.thread + "|" + r.rounds, { kind: "rework_tripped", card_id: t.thread, repo: t.repo, rounds: r.rounds, snap: t });
   }
   for (const w of ownPendingWorkspaces) out.set("ws|" + w.slug + "|" + w.proposal, { kind: "pending_workspace", card_id: w.thread, repo: w.slug, workspace: w });
+  return out;
+}
+// What the Lead says to the bots in scope: each reply a lead addressed to them (loomr reply --to-bot) on a card neither retired nor
+// out of scope, in log order. It is news to push, not something that waits on the human: the inbox never lists it.
+// -> Map key -> {kind: "lead_message", card_id, repo, event_id, title, body, at}
+const LEAD_ROLE = "orchestrator";
+export function leadMessagesOf(events, snaps, { inScope }) {
+  const live = new Map(snaps.filter((t) => t.title && !t.retired && inScope(t.repo)).map((t) => [t.thread, t])), out = new Map();
+  for (const e of events) {
+    const t = e.to_bot === true && e.role === LEAD_ROLE && e.kind === "reply" ? live.get(e.thread) : undefined;
+    if (t) out.set("msg|" + t.thread + "|" + e.id, { kind: "lead_message", card_id: t.thread, repo: t.repo, event_id: e.id, title: t.title, body: e.body ?? "", at: e.ts });
+  }
   return out;
 }
 // What a bot raises on its own attention by writing: only its proposal of a workspace. It never asks, and its replies are no

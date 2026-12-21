@@ -13,13 +13,13 @@ import { readBots, saveWebConfig, configPath } from "./config.js";
 import { keyPath, readKeyed, updateKeyed } from "./store.js";
 import { HTTP_URL } from "./decide.js";
 import { noticeToLead } from "./commands.js";
-import { liveSnapshot, workerNotice } from "./notify-queue.js";
-import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
+import { liveSnapshot } from "./notify-queue.js";
+import { spawnExec } from "./runtime.js";
 import { SPEC, BOT_ID_RE, REV_RE, validate, exportMcp, exportOpenApi, relayBody, pendingRelay } from "../core/bot-contract.js";
 import { foldWorkspaces, admitNewWorkspace, knownRepos, askOf as workspaceAsk, PHASE } from "../core/workspace.js";
 import { isObsoleteAsk, clip } from "../core/view.js";
 import { reworkRoundsOf, REWORK_LIMIT } from "../core/ratchet.js";
-import { attentionOf, ownKeysOf, initSpike, planSpike, commitSpike, failSpike, wakeOf, spikeIdFor, isRetryableWebhookStatus, formatWebhookAuth, WEBHOOK_AUTHS } from "../core/bot-spike.js";
+import { attentionOf, leadMessagesOf, ownKeysOf, initSpike, planSpike, commitSpike, failSpike, wakeOf, spikeIdFor, isRetryableWebhookStatus, formatWebhookAuth, WEBHOOK_AUTHS } from "../core/bot-spike.js";
 
 export class BotError extends Error {
   constructor(code, message, allowed_next = [], fields = null) {
@@ -105,15 +105,9 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
     try { await send(liveSnapshot({ file, env, exec })); } catch {}
   };
   const toLead = (snap, target, kind, summary, text) => noticeToLead({ file, env, exec, snap, target, note: { kind, summary, text }, sender: null });
-  // An answered question reaches the worker that asked; with none live to take it, the repo's Lead.
+  // A bot talks to the Lead alone, never past it to a worker: an answered question reaches the repo's Lead, which relays it.
   const answered = (t, event) => tell(async (snap) => {
-    const summary = clip(event.body, 80), wt = t.terminal;
-    if (wt) {
-      const rt = makeRuntime(t.runtime ?? runtimeOf(wt), { env, exec }), live = await snap.live(rt.name);
-      const key = [wt, wt.replace(/^hc:/, "")].find((k) => live.has(k));
-      if (key !== undefined && !["offline", "error"].includes(live.get(key))
-        && (await rt.send(wt, workerNotice({ thread: t.thread, role: "bot", kind: event.kind, summary, eventId: event.id }))).ok) return;
-    }
+    const summary = clip(event.body, 80);
     await toLead(snap, t, "reply", summary, author + " answered (" + summary + ")");
   });
   const load = async () => {
@@ -202,7 +196,7 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
       if (!w.duplicate && question) await answered(question, w.event);
       const relay = w.event.body.startsWith("relay ");
       return { card_id: w.event.thread, duplicate: w.duplicate, receipt: w.event.id, state: relay ? "pending_human_confirm" : "answered",
-        message: relay ? "Relayed. The human confirms it with one tap in the Loomr Inbox; nothing is approved, merged or closed before that." : "Answered. It is on the card for its worker and Lead.",
+        message: relay ? "Relayed. The human confirms it with one tap in the Loomr Inbox; nothing is approved, merged or closed before that." : "Answered. It is on the card, and the repo's Lead is told: the Lead, not the bot, talks to its worker.",
         allowed_next: [{ verb: "card", args: { card_id: w.event.thread } }] };
     },
     async propose(a) {
@@ -490,13 +484,15 @@ function dropWebhook(env, id) {
 
 // One look at the log for one bot, with no IO: its attention keys, whether anyone else wrote in its scope since state.cursor,
 // and the spike to push now, built and scrubbed (G7). state null is the first look: what waits now counts as delivered and the
-// cursor starts at the log's end, so a new binding replays nothing. -> {state (to store), keys, fire, spike_id, body}
+// cursor starts at the log's end, so a new binding replays nothing. Its keys are the attention set and what the Lead addressed to
+// the bot (leadMessagesOf), one diff, one window, one spike_id. -> {state (to store), keys, fire, spike_id, body}
 const pushItem = (i) => (i.kind === "pending_workspace" ? { kind: i.kind, card_id: i.card_id, repo: i.repo }
+  : i.kind === "lead_message" ? { kind: i.kind, card_id: i.card_id, repo: i.repo, event_id: i.event_id, title: scrub(i.title), body: scrub(i.body), at: i.at }
   : { kind: i.kind, card_id: i.card_id, repo: i.repo, title: scrub(i.snap.title), ...(i.kind === "rework_tripped" ? { rounds: i.rounds } : { rev: revOf(i.snap) }) });
 export function webhookPlan({ events, principal, roster = [principal], state, now, windowMs = WEBHOOK_WINDOW_MS }) {
-  const author = "bot:" + principal.id, scope = scopeOf(events, principal);
-  const attention = attentionFor(events, foldThreads(events), { author, inScope: (r) => scope.has(r), workspaces: workspacesOf(events, { roster: roster.flatMap((b) => b.repos), now }) });
-  const keys = [...attention.keys()];
+  const author = "bot:" + principal.id, scope = scopeOf(events, principal), snaps = foldThreads(events), inScope = (r) => scope.has(r);
+  const attention = attentionFor(events, snaps, { author, inScope, workspaces: workspacesOf(events, { roster: roster.flatMap((b) => b.repos), now }) });
+  const news = new Map([...attention, ...leadMessagesOf(events, snaps, { inScope })]), keys = [...news.keys()];
   if (!state) return { state: { ...initSpike(keys), cursor: events.length }, keys, fire: null };
   // Since the cursor: the bot's own writes, and the time of the earliest one in its scope it did not write (foreign), which
   // starts the window.
@@ -516,7 +512,7 @@ export function webhookPlan({ events, principal, roster = [principal], state, no
   for (const i of attention.values()) counts[i.kind === "rework_tripped" ? "attention" : i.kind === "pending_workspace" ? "pending_workspaces" : "asking"]++;
   const spike_id = spikeIdFor(principal.id, plan.fire, sha256);
   const body = { event: "loomr.attention", spike_id, bot: principal.id, at: iso(now), cursor: "c" + events.length, counts,
-    new: plan.fire.map((k) => pushItem(attention.get(k))), allowed_next: [{ verb: "inbox", args: {} }] };
+    new: plan.fire.map((k) => pushItem(news.get(k))), allowed_next: [{ verb: "inbox", args: {} }] };
   return { state: next, keys, fire: plan.fire, spike_id, body };
 }
 

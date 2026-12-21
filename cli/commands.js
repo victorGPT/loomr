@@ -154,10 +154,11 @@ function replyDeadEnds(kind, deadEnds) {
 // One reply on a thread, and whoever must hear of it: a lead's or a human's reply or decision reaches the thread's live worker
 // as one notice naming the event; evidence, a worker's blocked and a human's answer no worker took reach the repo's Lead.
 // evidence is already structured ({cmd, exit, head, summary, url}); blockedHead is the commit a blocked asks about. A confined
-// caller (caller.outbox) writes a draft to its outbox instead. noNotify writes and tells no one.
+// caller (caller.outbox) writes a draft to its outbox instead. toBot: a lead's reply addressed to the repo's external bots, which
+// serve's webhook pushes them (cli/bot.js); it tells no worker and no Lead. noNotify writes and tells no one.
 // → {event, duplicate, thread, prevUpdated, delivered, notes} or, from an outbox, {outbox, thread}.
 export async function executeReply({ file, caller, thread, kind, role, body, blockedKind = null, blockedHead = null, options = null, recommend = null, deadEnds = null, evidence = null,
-  forEvent = null, forHead = null, idempotencyKey = null, rethink = null, noNotify = false, env, exec, now = Date.now() }) {
+  forEvent = null, forHead = null, idempotencyKey = null, rethink = null, toBot = false, noNotify = false, env, exec, now = Date.now() }) {
   // A Lead answering its worker need not say so: a caller that is not the thread's worker but its dispatcher, or a guarded Lead
   // of its repo, writes as the lead, and its kind defaults to reply. An explicit role or kind always wins.
   if ((role === undefined || role === null) && caller.terminal && !caller.outbox && thread) {
@@ -169,7 +170,9 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
   role = pickRole("reply", role, "worker");
   const pinned = forEvent != null || forHead != null;
   if (pinned && (kind !== "reply" || role !== "human")) usage("--for-event and --for-head go with --kind reply --role human only");
-  const rework = role === LEAD_ROLE && (kind === "reply" || kind === "decision");
+  // A lead's reply to the bots of its repo (to_bot): pushed by their webhook alone, never to the worker, and no rework.
+  if (toBot && (role !== LEAD_ROLE || kind !== "reply")) usage("--to-bot goes with a lead's --kind reply only");
+  const rework = role === LEAD_ROLE && (kind === "reply" || kind === "decision") && !toBot;
   if (rethink && !rework) usage("--rethink goes with a lead's --kind reply or decision only");
   const blocking = kind === "blocked", opts = replyOptions(kind, options, recommend), dead = replyDeadEnds(kind, deadEnds);
   if (!body) usage("reply needs a body (text or -)");
@@ -196,7 +199,7 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
     const approves = kind === "reply" && role === "human" && target.blocked_kind === "awaiting_approval" && !refusesApproval(body);
     return { kind, role, thread: target.thread, repo: target.repo, blocked_kind: blockedKind ?? null, body, evidence, options: opts, dead_ends: dead, attempt: caller.thread === target.thread ? caller.attempt : null,
       blocked_head: blocking ? blockedHead ?? (blockedKind === "awaiting_approval" ? target.evidence_head : null) : null,
-      approval_of: approves ? target.blocked_event_id : null, approved_head: approves ? target.blocked_head : null, rethink };
+      approval_of: approves ? target.blocked_event_id : null, approved_head: approves ? target.blocked_head : null, rethink, to_bot: toBot || null };
   });
   const notes = [];
   let delivered = null;
@@ -205,7 +208,7 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
       const snap = liveSnapshot({ file, env, exec }), summary = evidence?.summary || body;
       let note = routeReply({ kind, role, body, summary, blockedKind });
       // The single bus: a Lead's or a human's reply or decision goes to the thread's worker as one notice naming the event.
-      if (role !== "worker" && (kind === "reply" || kind === "decision")) {
+      if (role !== "worker" && (kind === "reply" || kind === "decision") && !toBot) {
         const wt = target.terminal && bareId(target.terminal) !== bareId(caller.terminal) ? target.terminal : null;
         let miss = null;
         if (wt) {
@@ -235,6 +238,7 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
       }
     } catch {}
   }
+  if (toBot && !written.duplicate) notes.push("for the bots of " + target.repo + ": serve's webhook pushes it");
   return { event: written.event, duplicate: written.duplicate, thread: target, prevUpdated, delivered, notes };
 }
 const threadOf = (events, id) => { if (!id) usage("reply needs <thread>"); return foldThreads(events).find((x) => x.thread === id) ?? usage("unknown thread: " + id); };

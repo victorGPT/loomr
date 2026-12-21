@@ -23,7 +23,9 @@ export const FIELDS = ["id", "ts", "thread", "parent_thread", "needs", "repo", "
 // Versioned approval: blocked_head, the commit a blocked question is about; approval_of and approved_head, on a human reply, the
 // blocked event it answered and that event's head. An approval binds to that one snapshot: a newer question or head voids it.
 // rethink: on a lead's reply, decision or dispatch, the root cause and new approach that reset the rework breaker (core/ratchet.js).
-export const OPTIONAL_FIELDS = ["dead_ends", "tier", "owns", "attempt", "branch", "gate", "proof", "blocked_head", "approval_of", "approved_head", "rethink", "workspace"], AUTO_TIERS = ["L0", "L1", "L2"];
+// to_bot: true on a lead's reply addressed to the external bots of its repo (loomr reply --to-bot): their webhook pushes it
+// (core/bot-spike.js leadMessagesOf); it wakes no worker and is no rework.
+export const OPTIONAL_FIELDS = ["dead_ends", "tier", "owns", "attempt", "branch", "gate", "proof", "blocked_head", "approval_of", "approved_head", "rethink", "workspace", "to_bot"], AUTO_TIERS = ["L0", "L1", "L2"];
 export const INLINE_BYTES = 1024, IDLE_MS = 3600e3;
 export const DEFAULT_FILE = process.env.HOME + "/loomr/.state/feed-v2.jsonl";
 
@@ -129,6 +131,7 @@ export function checkEvent(e) {
   if (e.blocked_head !== undefined && (e.kind !== "blocked" || !isText(e.blocked_head))) fail("blocked_head is a non-empty string, on blocked events only");
   if (e.approval_of !== undefined && (e.kind !== "reply" || e.role !== "human" || !isText(e.approval_of))) fail("approval_of is a non-empty string, on a human reply only");
   if (e.approved_head !== undefined && (e.approval_of === undefined || !isText(e.approved_head))) fail("approved_head is a non-empty string, next to approval_of only");
+  if (e.to_bot !== undefined && (e.to_bot !== true || e.kind !== "reply" || e.role !== LEAD_ROLE)) fail("to_bot is true, on a lead's reply only");
   if (e.rethink !== undefined && ((e.kind !== "reply" && e.kind !== "decision" && e.kind !== "dispatch") || e.role !== LEAD_ROLE || !isText(e.rethink))) fail("rethink is a non-empty string, on a lead's reply, decision or dispatch only");
   if ((e.kind === "proof") !== (e.proof !== undefined) || (e.proof !== undefined && (!isObj(e.proof) || !isText(e.proof.branch) || !isText(e.proof.head) || !isText(e.attempt)))) fail("proof is {branch, head, ...} with an attempt, on proof events and only there");
   if ((e.kind === "supersede") !== isText(e.successor)) fail("successor is set on supersede events and only there");

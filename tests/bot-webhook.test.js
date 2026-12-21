@@ -19,6 +19,8 @@ import { serve } from "../cli/serve.js";
 import { run } from "../cli/feed.js";
 import { readBots } from "../cli/config.js";
 import { makeEvent, appendEvent, foldThreads, readEvents } from "../cli/ledger.js";
+import { setRole } from "../cli/guard.js";
+import { reworkRoundsOf } from "../core/ratchet.js";
 import { sandbox, GROK, CARD, TOKEN } from "./bot-fixture.js";
 
 const sha = (s) => createHash("sha256").update(s).digest("hex");
@@ -104,6 +106,16 @@ test("ownKeysOf: a bot's own write raises only its proposal", () => {
   expect(K.ownKeysOf(att, new Set(["e1", "e3"]))).toEqual(["ws|b|e3"]);
 });
 
+test("leadMessagesOf: a lead's to_bot reply on a live card in scope, in log order; not a plain reply, not another role, not a retired card", () => {
+  const ev = (id, f) => ({ id, ts: "2026-12-20T08:00:0" + id.slice(-1) + ".000Z", kind: "reply", role: "orchestrator", body: "b" + id, ...f });
+  const snaps = [{ thread: "ta", repo: "app", title: "A" }, { thread: "tb", repo: "app", title: "B", retired: { successor: null } }, { thread: "tc", repo: "infra", title: "C" }];
+  const events = [ev("e1", { thread: "ta", to_bot: true }), ev("e2", { thread: "ta" }), ev("e3", { thread: "ta", role: "human", to_bot: true }), ev("e4", { thread: "tb", to_bot: true }),
+    ev("e5", { thread: "tc", to_bot: true }), ev("e6", { thread: "ta", to_bot: true, kind: "decision" }), ev("e7", { thread: "ta", to_bot: true })];
+  const m = K.leadMessagesOf(events, snaps, { inScope: (r) => r === "app" });
+  expect([...m.keys()]).toEqual(["msg|ta|e1", "msg|ta|e7"]);
+  expect(m.get("msg|ta|e1")).toEqual({ kind: "lead_message", card_id: "ta", repo: "app", event_id: "e1", title: "A", body: "be1", at: "2026-12-20T08:00:01.000Z" });
+});
+
 test("one attention set: the inbox lists exactly what the webhook's keys name (asks, trips, own pending workspaces)", async () => {
   const s = sandbox(), call = makeEngine({ file: s.file, principal: GROK, env: { LOOM_NO_NOTIFY: "1" } }), inbox = await call("inbox", {});
   const events = await readEvents(s.file), { keys } = webhookPlan({ events, principal: GROK, state: null, now: Date.now() });
@@ -135,7 +147,7 @@ const bump = (o, k, n = 1) => { o[k] = (o[k] ?? 0) + n; };
 
 async function simulate(seed) {
   const rnd = mulberry32(seed), pick = (xs) => xs[Math.floor(rnd() * xs.length)], chance = (p) => rnd() < p;
-  const W = pick(WINDOWS), stat = { fires: 0, acks: 0, crashes: 0, resent: 0, absorbed: 0, retries: 0, keys: 0 }, viol = [];
+  const W = pick(WINDOWS), stat = { fires: 0, acks: 0, crashes: 0, resent: 0, absorbed: 0, retries: 0, keys: 0, messages: 0 }, viol = [];
   let clean = chance(0.4), now = Date.UTC(2026, 11, 20, 8), n = 0, events = [], cardN = 0, wsN = 0;
   const revokeStep = chance(0.3) ? Math.floor(rnd() * STEPS) : -1;
   let pcrash = clean ? 0 : 0.08;
@@ -160,7 +172,7 @@ async function simulate(seed) {
     };
     b.post = async (url, init) => {
       const raw = init.body, body = JSON.parse(raw), h = init.headers;
-      const keys = body.new.map((i) => { const sig = i.kind === "pending_workspace" ? "ws|" + i.repo + "|" + i.card_id : i.kind === "rework_tripped" ? "trip|" + i.card_id + "|" + i.rounds : "ask|" + i.card_id + "|" + i.rev; return b.sig.get(sig) ?? (bad("I1 unknown item", sig), sig); });
+      const keys = body.new.map((i) => { const sig = i.kind === "lead_message" ? "msg|" + i.card_id + "|" + i.event_id : i.kind === "pending_workspace" ? "ws|" + i.repo + "|" + i.card_id : i.kind === "rework_tripped" ? "trip|" + i.card_id + "|" + i.rounds : "ask|" + i.card_id + "|" + i.rev; return b.sig.get(sig) ?? (bad("I1 unknown item", sig), sig); });
       const a = { t: now, spike_id: h["Idempotency-Key"], keys, outcome: null };
       b.attempts.push(a); stat.fires++;
       if (!b.active) bad("I5 POST after revoke", p.id);
@@ -173,7 +185,8 @@ async function simulate(seed) {
       for (const i of body.new) if (i.repo === "infra" || (!p.repos.includes(i.repo) && !(i.kind === "pending_workspace" || /^ws-/.test(i.repo)))) bad("I5 out of scope", p.id + " got " + i.repo);
       for (const k of keys) if (b.own.has(k)) bad("I2 echo: pushed a key the bot made itself", p.id + " " + k);
       if (!keys.length) bad("I2 empty wake", p.id);
-      if (body.counts.asking + body.counts.attention + body.counts.pending_workspaces < keys.length) bad("counts", JSON.stringify(body.counts));
+      if (body.counts.asking + body.counts.attention + body.counts.pending_workspaces < keys.filter((k) => !k.startsWith("msg|")).length) bad("counts", JSON.stringify(body.counts));
+      stat.messages += keys.filter((k) => k.startsWith("msg|")).length;
       const roll = rnd();
       let acc = 0, outcome = 200;
       if (!clean) for (const [o, p2] of OUTCOMES) { acc += p2; if (roll < acc) { outcome = o; break; } }
@@ -202,7 +215,7 @@ async function simulate(seed) {
       for (const k of keys) {
         if (b.last.has(k)) continue;
         const [kind, a, c, d] = k.split("|");
-        const sig = kind === "ask" ? "ask|" + a + "|" + revOf({ blocked_event_id: c, blocked_head: d || null }) : kind === "trip" ? k : "ws|" + a + "|" + events.find((x) => x.id === c)?.thread;
+        const sig = kind === "ask" ? "ask|" + a + "|" + revOf({ blocked_event_id: c, blocked_head: d || null }) : kind === "trip" || kind === "msg" ? k : "ws|" + a + "|" + events.find((x) => x.id === c)?.thread;
         b.sig.set(sig, k);
         const ep = b.episodes.get(k);
         if (ep && !ep.gone) { ep.closedAt = null; continue; } // back before any tick saw it gone: the same episode
@@ -281,6 +294,7 @@ async function simulate(seed) {
     }
     if (r < 0.80) { const slug = "ws-" + ++wsN; append({ kind: "intent", ...bot("grok"), thread: "tw" + wsN, repo: slug, title: "make " + slug, body: "b", needs: [], workspace: { op: "create" } }); return; }
     if (r < 0.85) { const p = pick(pendingWs().concat([null])); if (p) append({ kind: "reply", ...human, thread: p.thread, repo: p.repo, body: "ruled", workspace: { verdict: pick(["confirm", "decline"]), of: p.id } }); return; }
+    if (r < 0.91) { const t = card(); append({ kind: "reply", ...lead, thread: t.thread, repo: t.repo, body: "for the bot" + pick(NOISE), to_bot: true }); return; } // the Lead to the bots
     const t = card(); append({ kind: "progress", ...pick([worker, lead]), thread: t.thread, repo: t.repo, body: "working" + pick(NOISE) });
   };
 
@@ -319,7 +333,7 @@ async function simulate(seed) {
   return { viol, stat, W, strict };
 }
 
-test("DST: " + ROUNDS + " seeded rounds of asks, answers, trips, verifies, proposals and bot writes against a flaky peer with crashes hold I1-I6", async () => {
+test("DST: " + ROUNDS + " seeded rounds of asks, answers, trips, verifies, proposals, lead messages to the bots and bot writes against a flaky peer with crashes hold I1-I6", async () => {
   const total = {}, failures = [];
   for (let r = 0; r < ROUNDS; r++) {
     const seed = SEED0 + r, out = await simulate(seed);
@@ -329,7 +343,7 @@ test("DST: " + ROUNDS + " seeded rounds of asks, answers, trips, verifies, propo
   console.log("webhook DST " + JSON.stringify({ rounds: ROUNDS, ...total }));
   expect(failures).toEqual([]);
   // The run reached what it claims to: wakes, 2xx, crashes and resends, retries, keys the bots made themselves.
-  if (ROUNDS >= 200) for (const k of ["fires", "acks", "crashes", "resent", "absorbed", "retries"]) expect([k, total[k] > 0]).toEqual([k, true]);
+  if (ROUNDS >= 200) for (const k of ["fires", "acks", "crashes", "resent", "absorbed", "retries", "messages"]) expect([k, total[k] > 0]).toEqual([k, true]);
 }, ROUNDS * STEPS <= 2000 * 24 ? 120_000 : 3_600_000);
 
 // --- the CLI, the 0600 file and the real wire -----------------------------------------------------------------------------
@@ -463,6 +477,74 @@ test("I2 + I5: the bot's own answer and its own proposal wake nothing; a repo ou
     const app = await newAsk(s, "app"); await tick(s);
     expect([rg.hits.at(-1).body.new.map((i) => i.card_id), rr.hits.map((h) => h.body.new.map((i) => i.card_id))]).toEqual([[app], [[app]]]);
     expect(new Set([rg.hits.at(-1).body.spike_id, rr.hits[0].body.spike_id]).size).toBe(2);
+  } finally { rg.stop(); rr.stop(); }
+});
+
+test("Bot <-> Lead: a bot's answer wakes the Lead only; a lead's plain reply pushes nothing; --to-bot pushes one scrubbed lead_message, once, in scope only", async () => {
+  const s = sandbox(), env = envOf(s), rg = peer(), rr = peer(), sent = [];
+  // app's guarded Lead is t99, and t2zq dispatched every card; t3k6 is the live worker that asks on card F.
+  setRole(s.file, "lead-app", true, { ts: new Date().toISOString(), terminal: "t99", repo: "app" });
+  const live = ["t99", "t2zq", "t3k6"];
+  const exec = async (cmd) => {
+    if (cmd[1] === "send") sent.push(cmd[2]);
+    return { code: 0, stderr: "", stdout: cmd[1] === "send" ? "" : JSON.stringify({ terminals: live.map((address) => ({ address, state: "live", status: "idle", agent: "claude" })) }) };
+  };
+  const loud = { ...env, LOOM_NO_NOTIFY: "0" };
+  // The Lead (the dispatcher's terminal: no --role needed) replies on a card, as the shell runs it; a refusal is {code}.
+  const lead = async (...args) => { try { return { code: 0, ...(await run(["reply", ...args], { env: { ...loud, FEED_TERMINAL: "t2zq", FEED_AUTHOR: "victor" }, exec })) }; } catch (e) { return { code: e.exit ?? 1, err: e.message }; } };
+  const msgs = (rx) => rx.hits.map((h) => h.body.new.filter((i) => i.kind === "lead_message").map((i) => i.body));
+  try {
+    // A message to the bots from before the binding: the first tick takes it as delivered and never replays it.
+    expect((await lead(CARD.A, "--to-bot", "old news")).code).toBe(0);
+    await setHook(env, "grok", rg.url); await setHook(env, "rival", rr.url);
+    await tick(s); await tick(s);
+    expect([rg.hits.length, rr.hits.length]).toEqual([0, 0]);
+    const call = makeEngine({ file: s.file, principal: GROK, env: loud, exec }), inbox0 = await call("inbox", {});
+
+    // 1. The bot answers the worker's needs_input on F: only the Lead hears of it, never the worker's terminal.
+    sent.length = 0;
+    const f = (await call("card", { card_id: CARD.F })).card;
+    expect((await call("answer", { card_id: CARD.F, rev: f.ask.rev, decision: "choose", choice: "gin", idempotency_key: "q1" })).state).toBe("answered");
+    expect(sent.length).toBeGreaterThan(0);
+    expect(sent.filter((t) => t === "t3k6")).toEqual([]);
+    expect(sent.every((t) => t === "t99" || t === "t2zq")).toBe(true);
+
+    // 2. A lead's plain reply reaches its worker as before, and pushes nothing to any bot.
+    sent.length = 0;
+    expect((await lead(CARD.F, "plain words for the worker")).code).toBe(0);
+    expect(sent).toEqual(["t3k6"]);
+    await tick(s); await tick(s);
+    expect([rg.hits.length, rr.hits.length]).toEqual([0, 0]);
+
+    // 3. --to-bot: written with to_bot, told to no terminal, pushed once to each bot whose scope holds app, scrubbed.
+    sent.length = 0;
+    const r = await lead(CARD.F, "--to-bot", "Use gin; LIVE:t3k6 at /Users/dev/app-wt");
+    expect([r.code, r.event.to_bot, r.event.role, r.event.kind, sent]).toEqual([0, true, "orchestrator", "reply", []]);
+    await tick(s);
+    expect([msgs(rg), msgs(rr)]).toEqual([[["Use gin; working at [path]"]], [["Use gin; working at [path]"]]]);
+    const item = rg.hits[0].body.new[0];
+    expect(item).toEqual({ kind: "lead_message", card_id: CARD.F, repo: "app", event_id: r.event.id, title: "Add search index for orders", body: "Use gin; working at [path]", at: r.event.ts });
+    expect([rg.hits[0].body.event, leaks(rg.hits[0].raw)]).toEqual(["loomr.attention", []]);
+    await tick(s); await tick(s);
+    expect([rg.hits.length, rr.hits.length]).toEqual([1, 1]);
+    // Scope: docs-site is grok's alone; infra is no one's.
+    expect((await lead(CARD.C, "--to-bot", "changelog is next")).code).toBe(0);
+    expect((await lead(CARD.I, "--to-bot", "infra words")).code).toBe(0);
+    await tick(s); await tick(s);
+    expect([msgs(rg), msgs(rr)]).toEqual([[["Use gin; working at [path]"], ["changelog is next"]], [["Use gin; working at [path]"]]]);
+    // The inbox lists what waits on the human, never a lead's message.
+    expect(await call("inbox", {})).toEqual({ ...inbox0, cards: inbox0.cards.filter((c) => c.card_id !== CARD.F), allowed_next: expect.any(Array) });
+
+    // A message to the bots is no rework: on E, whose breaker tripped, a plain reply is refused and --to-bot is not.
+    expect((await lead(CARD.E, "again")).code).toBe(2);
+    expect((await lead(CARD.E, "--to-bot", "E needs a human ruling")).code).toBe(0);
+    expect(reworkRoundsOf(await readEvents(s.file), CARD.E).rounds).toBe(3);
+    // --to-bot is a lead's reply only.
+    for (const args of [[CARD.F, "--role", "worker", "--to-bot", "x"], [CARD.F, "--role", "human", "--to-bot", "x"], [CARD.F, "--kind", "progress", "--to-bot", "x"], [CARD.F, "--kind", "decision", "--to-bot", "x"]])
+      expect([args.join(" "), (await lead(...args)).code]).toEqual([args.join(" "), 2]);
+    await expect(run(["ls", "--to-bot"], { env })).rejects.toMatchObject({ exit: 2 });
+    expect(() => makeEvent({ kind: "progress", role: "orchestrator", author: "victor", terminal: null, thread: CARD.F, repo: "app", body: "x", to_bot: true })).toThrow(/to_bot/);
+    expect(() => makeEvent({ kind: "reply", role: "orchestrator", author: "victor", terminal: null, thread: CARD.F, repo: "app", body: "x", to_bot: "yes" })).toThrow(/to_bot/);
   } finally { rg.stop(); rr.stop(); }
 });
 
