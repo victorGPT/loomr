@@ -28,7 +28,7 @@ function fakeRuntimes(live = { hc: [], rex: [] }) {
 }
 
 async function feed(file, args, { live, author = "orch", terminal = "t1", input = "", exec = fakeRuntimes().exec, now } = {}) {
-  const env = { FEED_FILE: file, FEED_AUTHOR: author, FEED_TERMINAL: terminal, ...(live === undefined ? {} : { FEED_LIVE: live }) };
+  const env = { FEED_FILE: file, FEED_AUTHOR: author, FEED_TERMINAL: terminal, LOOMR_NO_SANDBOX: "1", ...(live === undefined ? {} : { FEED_LIVE: live }) };
   try {
     const { code, out } = await run(args, { env, exec, stdin: () => input, ...(now === undefined ? {} : { now }) });
     return { code, out, err: "" };
@@ -534,7 +534,7 @@ test("post|dispatch --launch --worker <profile> takes the named profile's agent,
   const file = tempFile(), rig = launchRig(), config = join(rig.root, "config.json");
   writeFileSync(config, JSON.stringify({ worker: { agent: "agy" }, workers: [{ name: "docs", agent: "claude", model: "sonnet", effort: "high", when: "docs and small fixes" }, { name: "Deep", agent: "codex", model: "gpt-5", effort: "xhigh" }] }));
   const loomr = async (args) => {
-    try { return await run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", LOOMR_CONFIG: config }, exec: rig.exec, stdin: () => "" }); }
+    try { return await run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", LOOMR_CONFIG: config, LOOMR_NO_SANDBOX: "1" }, exec: rig.exec, stdin: () => "" }); }
     catch (err) { return { code: err.exit ?? 2, out: "", err: err.message }; }
   };
   const agentArgv = () => { const a = rig.runs.at(-1); return a.slice(a.indexOf("--") + 5, -1); };

@@ -84,6 +84,16 @@ function routeReply({ kind, role, body, summary, blockedKind }) {
   if (kind === "blocked" && role !== LEAD_ROLE) return { kind, lead: true, summary: short, text: `BLOCKED:${blockedKind} (${short})` };
   return null;
 }
+const routineOf = (events, thread) => events.some((e) => e.kind === "intent" && e.thread === thread && (e.tier === "L0" || e.tier === "L1"));
+export async function noticeOutboxPosts({ file, env, exec, posted }) {
+  if (!posted.length || env.LOOM_NO_NOTIFY === "1") return [];
+  const events = await readEvents(file), threads = foldThreads(events), snap = liveSnapshot({ file, env, exec }), said = [];
+  for (const e of posted) {
+    const target = threads.find((t) => t.thread === e.thread), note = target && routeReply({ kind: e.kind, role: e.role, body: e.body, summary: e.evidence?.summary || e.body, blockedKind: e.blocked_kind });
+    if (note && classifyInterrupt({ kind: note.kind, auto: routineOf(events, e.thread) }) !== "piggyback") said.push(await noticeToLead({ file, env, exec, snap, target, note, sender: null }).catch(() => null));
+  }
+  return said;
+}
 export async function noticeToLead({ file, env, exec, snap, target, note, sender }) {
   const dest = await snap.lead({ repo: target.repo, preferred: target.dispatcher_terminal, since: target.dispatched_at });
   const to = dest?.to;
@@ -158,7 +168,7 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
   const written = await appendAs({ file, caller, key: idempotencyKey, now }, (events) => {
     target = threadOf(events, thread); prevUpdated = target.updated;
     if (rework) reworkGate(events, target.thread, rethink);
-    routine = events.some((e) => e.kind === "intent" && e.thread === target.thread && (e.tier === "L0" || e.tier === "L1"));
+    routine = routineOf(events, target.thread);
     const stale = pinned && staleApproval(target, forEvent, forHead);
     if (stale) throw new Stale(stale);
     const approves = kind === "reply" && role === "human" && target.blocked_kind === "awaiting_approval" && !refusesApproval(body);

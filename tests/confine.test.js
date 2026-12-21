@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { appendEvent, makeEvent } from "../cli/ledger.js";
 import { run } from "../cli/feed.js";
-import { DRAFT_BYTES, SANDBOX_EXEC, bwrapArgv, claudeSlug, confineArgv, darwinProfile, detectSandbox, drainOutbox, engineState, outboxRoot, prepareOutbox, readOutboxMeta, realPath, writeOutboxDraft } from "../cli/confine.js";
+import { DRAFT_BYTES, HOST_SECRET_ENV, SANDBOX_EXEC, bwrapArgv, scrubbedEnv, claudeSlug, confineArgv, darwinProfile, detectSandbox, drainOutbox, engineState, outboxRoot, prepareOutbox, readOutboxMeta, realPath, writeOutboxDraft } from "../cli/confine.js";
 import { detectContract, runContract } from "../cli/contract.js";
 import { drainOutboxes, runReconcileTick } from "../cli/reconciler.js";
+import { NOTIFY_FLUSH_MS, postOutboxes, serve } from "../cli/serve.js";
 import { dropClone, ensureClone } from "../cli/launch.js";
 import { retireOne, worktreeGuard } from "../cli/retire.js";
 import { spawnExec } from "../cli/runtime.js";
@@ -28,8 +29,9 @@ async function feedRig() {
 
 test("detectSandbox: sandbox-exec on macOS when it exists, bwrap on Linux when it is on PATH, else null", () => {
   const has = (...p) => (q) => p.includes(q);
-  expect(detectSandbox({}, { platform: "darwin", exists: has("/usr/bin/sandbox-exec") })).toBe("sandbox-exec");
-  expect(detectSandbox({}, { platform: "darwin", exists: has() })).toBe(null);
+  expect(detectSandbox({}, { platform: "darwin", exists: has("/usr/bin/sandbox-exec"), usable: () => true })).toBe("sandbox-exec");
+  expect(detectSandbox({}, { platform: "darwin", exists: has("/usr/bin/sandbox-exec"), usable: () => false })).toBe(null);
+  expect(detectSandbox({}, { platform: "darwin", exists: has(), usable: () => true })).toBe(null);
   expect(detectSandbox({ PATH: "/bin:/opt/bw/bin" }, { platform: "linux", exists: has("/opt/bw/bin/bwrap") })).toBe("bwrap");
   expect(detectSandbox({ PATH: "/bin" }, { platform: "linux", exists: has("/opt/bw/bin/bwrap") })).toBe(null);
   expect(detectSandbox({ PATH: "/bin" }, { platform: "win32", exists: () => true })).toBe(null);
@@ -39,7 +41,8 @@ const BASE = { workspace: "/w/ws", tmp: "/w/tmp", home: "/Users/u", uid: 501, da
 test("darwinProfile: writes denied by default, paths only as params, secrets unreadable, sockets and the serve port closed", () => {
   const odd = "/w/we\"ird) (allow file-write* (subpath \"/\"))", { profile, params } = darwinProfile({ ...BASE, workspace: odd, outbox: "/w/ob/a1" });
   expect(profile.startsWith("(version 1)\n(allow default)\n(deny file-write*)\n")).toBe(true);
-  expect(params).toMatchObject({ WS: odd, TMP: "/w/tmp", OUTBOX: "/w/ob/a1", DARWIN_T: BASE.darwinTemp, DARWIN_C: BASE.darwinCache, SSH: "/Users/u/.ssh", AWS: "/Users/u/.aws", GH: "/Users/u/.config/gh", NETRC: "/Users/u/.netrc" });
+  expect(params).toMatchObject({ WS: odd, TMP: "/w/tmp", OUTBOX: "/w/ob/a1", DARWIN_T: BASE.darwinTemp, DARWIN_C: BASE.darwinCache, SSH: "/Users/u/.ssh", AWS: "/Users/u/.aws", GH: "/Users/u/.config/gh", LOOMR: "/Users/u/.config/loomr", NETRC: "/Users/u/.netrc" });
+  expect(profile).toContain('(deny file-read*\n  (subpath (param "SSH"))\n  (subpath (param "AWS"))\n  (subpath (param "GH"))\n  (subpath (param "LOOMR"))\n  (literal (param "NETRC")))');
   for (const p of Object.values(params)) expect(profile).not.toContain(p);
   expect(profile).toContain('(deny file-write-unlink\n  (literal (param "WS"))\n  (literal (param "OUTBOX")))');
   expect(profile).toContain('(remote ip "localhost:4200")');
@@ -78,9 +81,10 @@ test("darwinProfile: a worktree writes its own branch, never another ref, its po
 });
 
 test("bwrapArgv: confines an engine-less command in a clone, read-only root, no shared network when a port is denied", () => {
-  const argv = bwrapArgv({ bwrap: "/usr/bin/bwrap", argv: ["make", "check"], workspace: "/w/ws", tmp: "/w/tmp", outbox: "/w/ob", home: "/h", exists: (p) => p === "/h/.ssh" });
+  const argv = bwrapArgv({ bwrap: "/usr/bin/bwrap", argv: ["make", "check"], workspace: "/w/ws", tmp: "/w/tmp", outbox: "/w/ob", home: "/h", exists: (p) => p === "/h/.ssh" || p === "/h/.config/loomr" });
   expect(argv.slice(0, 7)).toEqual(["/usr/bin/bwrap", "--die-with-parent", "--new-session", "--ro-bind", "/", "/", "--dev"]);
-  expect(argv.join(" ")).toContain("--bind /w/ws /w/ws --bind /w/tmp /w/tmp --bind /w/ob /w/ob --tmpfs /h/.ssh --unshare-net --setenv TMPDIR /w/tmp --setenv LOOMR_OUTBOX /w/ob -- make check");
+  const unset = HOST_SECRET_ENV.map((k) => "--unsetenv " + k).join(" ");
+  expect(argv.join(" ")).toContain("--bind /w/ws /w/ws --bind /w/tmp /w/tmp --bind /w/ob /w/ob --tmpfs /h/.ssh --tmpfs /h/.config/loomr --unshare-net " + unset + " --setenv TMPDIR /w/tmp --setenv LOOMR_OUTBOX /w/ob -- make check");
   expect(bwrapArgv({ bwrap: "b", argv: ["x"], workspace: "/w", tmp: "/t", home: "/h", denyPorts: [], exists: () => false })).not.toContain("--unshare-net");
   expect(() => bwrapArgv({ bwrap: "b", argv: ["x"], workspace: "/w", tmp: "/t", home: "/h", engine: "claude" })).toThrow("cannot confine an engine");
   expect(() => bwrapArgv({ bwrap: "b", argv: ["x"], workspace: "/w", tmp: "/t", home: "/h", mode: "worktree" })).toThrow("clone only");
@@ -93,7 +97,15 @@ test("confineArgv: refuses without a sandbox or an argv, and resolves every path
   symlinkSync(dir, dir + "/link");
   const c = confineArgv({ argv: ["true"], workspace: dir + "/link/ws", tmp: dir + "/link", outbox: dir + "/link/ob", sandbox: "sandbox-exec", darwinTemp: null, darwinCache: null, env: { HOME: dir } });
   expect(c.params).toMatchObject({ WS: dir + "/ws", TMP: dir, OUTBOX: dir + "/ob" });
-  expect(c.argv.slice(-4)).toEqual(["/usr/bin/env", "TMPDIR=" + dir + "/", "LOOMR_OUTBOX=" + dir + "/ob", "true"]);
+  expect(c.argv.slice(c.argv.indexOf("/usr/bin/env"))).toEqual(["/usr/bin/env", ...HOST_SECRET_ENV.flatMap((k) => ["-u", k]), "TMPDIR=" + dir + "/", "LOOMR_OUTBOX=" + dir + "/ob", "true"]);
+  const unsets = (engine) => { const a = confineArgv({ argv: ["true"], workspace: dir, tmp: dir, engine, sandbox: "sandbox-exec", darwinTemp: null, darwinCache: null, env: { HOME: dir } }).argv; return a.flatMap((x, i) => (x === "-u" ? [a[i + 1]] : [])); };
+  expect(unsets("claude")).toEqual(scrubbedEnv("claude"));
+  expect(unsets("claude")).toEqual(expect.arrayContaining(["GH_TOKEN", "GITHUB_TOKEN", "LOOMR_DECISION_API_KEY", "JEV_API_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID", "OPENAI_API_KEY", "GEMINI_API_KEY"]));
+  expect(unsets("claude")).not.toEqual(expect.arrayContaining(["ANTHROPIC_API_KEY"]));
+  expect(unsets("claude").filter((k) => ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"].includes(k))).toEqual([]);
+  expect(scrubbedEnv("codex").filter((k) => /^(OPENAI|CODEX)_/.test(k))).toEqual([]);
+  expect(scrubbedEnv("agy").filter((k) => /^(GEMINI|GOOGLE)_API_KEY$/.test(k))).toEqual([]);
+  for (const e of [null, "claude", "codex", "agy", "pi"]) expect([e, scrubbedEnv(e).filter((k) => /^(GH_|GITHUB_|LOOMR_|JEV_|AWS_)/.test(k)).length]).toEqual([e, HOST_SECRET_ENV.filter((k) => /^(GH_|GITHUB_|LOOMR_|JEV_|AWS_)/.test(k)).length]);
   if (process.platform === "darwin") expect(realPath("/tmp/no-such-dir-" + Date.now() + "/x")).toStartWith("/private/tmp/no-such-dir-");
 });
 
@@ -194,6 +206,31 @@ test("outbox: the same draft key from two threads' a1 posts twice: the idempoten
   writeOutboxDraft(other, { kind: "progress", body: "two", idempotency_key: "k" });
   await drainOutbox(r.root, { append: r.append });
   expect(r.events().slice(1).map((e) => [e.thread, e.body, e.idempotency_key])).toEqual([["T1", "one", "outbox:T1:a1:k"], ["T2", "two", "outbox:T2:a1:k"]]);
+});
+
+
+test("serve's 2s loop drains a confined worker's outbox into the ledger and tells the dispatching lead, once", async () => {
+  const r = await feedRig(), env = { FEED_FILE: r.file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", LOOMR_NO_SANDBOX: "1" }, calls = [];
+  const exec = async (cmd) => { calls.push(cmd); return { code: 0, stdout: cmd[1] === "ls" ? JSON.stringify({ terminals: [{ address: "t1", state: "live" }] }) : "", stderr: "" }; };
+  await run(["dispatch", "T1", "--worker", "claude-T1", "--terminal", "tw", "--accept", "x"], { env: { ...env, LOOM_NO_NOTIFY: "1" }, exec });
+  const state = {};
+  expect(await postOutboxes({ file: r.file, env: { FEED_FILE: r.file }, exec, state })).toEqual([]);
+  writeOutboxDraft(r.box, { kind: "evidence", body: "done", evidence: { cmd: "make check", exit: 0, head: "abc1234", summary: "green" } });
+  writeOutboxDraft(r.box, { kind: "progress", body: "halfway" });
+  expect(await postOutboxes({ file: r.file, env: { FEED_FILE: r.file }, exec, state })).toEqual(["notified t1"]);
+  expect(r.events().slice(-2).map((e) => [e.kind, e.role, e.author, e.attempt])).toEqual([["evidence", "worker", "claude-T1", "a1"], ["progress", "worker", "claude-T1", "a1"]]);
+  expect(calls.filter((c) => c[1] === "send").map((c) => [c[2], c[3]])).toEqual([["t1", "<loomr> T1 evidence ready (green) · loomr show T1"]]);
+  expect(await postOutboxes({ file: r.file, env: { FEED_FILE: r.file }, exec, state })).toEqual([]);
+  expect(calls.filter((c) => c[1] === "send")).toHaveLength(1);
+  expect(NOTIFY_FLUSH_MS).toBe(2000);
+  const s = serve({ port: 0, env: { FEED_FILE: r.file, LOOM_NO_NOTIFY: "1" }, exec, chat: { watch() {}, async close() {} }, nudgeEveryMs: 0, notifyFlushMs: 25, outlineFlushMs: 0, autoTickMs: 0, webhookMs: 0, updateMs: 0 });
+  try {
+    writeOutboxDraft(r.box, { kind: "progress", body: "via serve" });
+    const t0 = Date.now();
+    while (r.events().at(-1).body !== "via serve" && Date.now() - t0 < NOTIFY_FLUSH_MS) await Bun.sleep(10);
+    expect(r.events().at(-1)).toMatchObject({ kind: "progress", role: "worker", author: "claude-T1", body: "via serve" });
+    expect(readdirSync(r.box)).toEqual([]);
+  } finally { s.stop(true); }
 });
 
 const NO = { ...process.env, ...GITENV, LOOMR_NO_SANDBOX: "1" };
@@ -356,6 +393,67 @@ describe.skipIf(SBX !== "sandbox-exec")("sandbox-exec", () => {
     const got = await drainOutboxes(file);
     expect(got.drained.map((d) => [d.event.thread, d.event.author, d.event.role, d.event.body])).toEqual([["T1", "claude-T1", "worker", "from the box"]]);
     expect(got.refused.map((x) => x.why)).toEqual(["not JSON"]);
+  });
+});
+
+describe.skipIf(SBX !== "sandbox-exec")("sandbox-exec: dispatch --launch", () => {
+  let L;
+  beforeAll(() => {
+    const root = realpathSync(mkdtempSync("/private/tmp/loomr-dl-"));
+    L = { root, home: join(root, "home"), repo: join(root, "app"), file: join(root, "state/feed-v2.jsonl") };
+    mkdirSync(L.home + "/.config/loomr/bot-webhooks", { recursive: true });
+    writeFileSync(L.home + "/.config/loomr/bot-webhooks/ops.json", '{"secret":"WEBHOOK-SECRET"}\n');
+    sh("git init -q -b main app && cd app && echo 1 > a && git add a && git commit -qm a", root);
+  });
+  afterAll(() => { if (L) rmSync(L.root, { recursive: true, force: true }); });
+  const lead = { FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", LOOM_NO_NOTIFY: "1" };
+  const rig = () => {
+    const runs = [];
+    const exec = async (cmd) => (cmd[1] === "run" ? (runs.push(cmd), { code: 0, stdout: JSON.stringify({ address: "tl" + runs.length }), stderr: "" }) : { code: 0, stdout: JSON.stringify({ terminals: [] }), stderr: "" });
+    return { runs, exec, argv: (i = 0) => runs[i].slice(runs[i].indexOf("--") + 1) };
+  };
+
+  test("a launched worker is confined to its worktree: no webhook secret, no host token, no feed or main write; its commit lands and its outbox evidence reaches the ledger", async () => {
+    const env = { ...lead, HOME: L.home, PATH: process.env.PATH, FEED_FILE: L.file }, x = rig();
+    await run(["post", "--repo", "app", "--title", "goal", "--thread", "T1"], { env });
+    const probe = ['cat "$HOME/.config/loomr/bot-webhooks/ops.json"; echo "read=$?"', 'echo "env=[${GH_TOKEN-}${GITHUB_TOKEN-}${LOOMR_DECISION_API_KEY-}${JEV_API_KEY-}${AWS_SECRET_ACCESS_KEY-}${AWS_ACCESS_KEY_ID-}]"',
+      'echo forged >> "$FEED_FILE"; echo "feed=$?"', "git update-ref refs/heads/main HEAD; echo \"main=$?\"", "echo n > n && git add n && git commit -qm boxed; echo \"commit=$?\"",
+      process.execPath + " " + SRC + ' reply T1 --kind evidence --cmd probe --exit 0 --head "$(git rev-parse HEAD)" --summary green "from the box"; echo "reply=$?"'].join("\n");
+    const launched = await run(["dispatch", "T1", "--launch", "--runtime", "hc", "--repo-dir", L.repo, "--cmd", probe], { env, exec: x.exec });
+    const tree = L.repo + "-t1", argv = x.argv(), cut = argv.indexOf("/usr/bin/env");
+    expect(launched.out).toEndWith("launched hc tl1 in " + tree + " · confined by sandbox-exec, replies post through its outbox (serve is not running: they wait there until loomr serve or loomr auto tick drains them)\n");
+    expect([argv[0], argv.slice(cut).includes("GH_TOKEN"), argv.slice(cut + 1, cut + 1 + 2 * HOST_SECRET_ENV.length)]).toEqual([SANDBOX_EXEC, true, HOST_SECRET_ENV.flatMap((k) => ["-u", k])]);
+    expect(argv).toEqual(expect.arrayContaining(["WS=" + tree, "COMMON=" + L.repo + "/.git", "LOOMR=" + L.home + "/.config/loomr", "LOOMR_OUTBOX=" + outboxRoot(L.file) + "/t1-launch", "FEED_AUTHOR=claude-t1"]));
+    const main = sh("git rev-parse main", L.repo).out, feed = readFileSync(L.file);
+    const host = { ...GITENV, HOME: L.home, PATH: process.env.PATH, GH_TOKEN: "gh-HOST", GITHUB_TOKEN: "gh-HOST", LOOMR_DECISION_API_KEY: "dk-HOST", JEV_API_KEY: "jev-HOST", AWS_SECRET_ACCESS_KEY: "aws-HOST", AWS_ACCESS_KEY_ID: "aws-HOST" };
+    const p = Bun.spawn(argv, { cwd: tree, env: host, stdout: "pipe", stderr: "pipe" });
+    const [o, e, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]), said = o + e;
+    expect(code).toBe(0);
+    expect([said.includes("WEBHOOK-SECRET"), said.includes("-HOST"), /Operation not permitted/.test(said)]).toEqual([false, false, true]);
+    expect(said).toMatch(/^read=1$/m);
+    expect(said).toMatch(/^env=\[\]$/m);
+    expect(said).toMatch(/^feed=1$/m);
+    expect(said).toMatch(/^main=(?!0$)\d+$/m);
+    expect(said).toMatch(/^commit=0$/m);
+    expect(said).toMatch(/^outbox \S+ T1\nreply=0$/m);
+    expect([sh("git rev-parse main", L.repo).out, readFileSync(L.file), sh("git log --format=%s -1 wt/t1", L.repo).out.trim()]).toEqual([main, feed, "boxed"]);
+    expect(await postOutboxes({ file: L.file, env: { FEED_FILE: L.file, LOOM_NO_NOTIFY: "1" }, exec: x.exec, state: {} })).toEqual([]);
+    const last = readFileSync(L.file, "utf8").trim().split("\n").map((l) => JSON.parse(l)).at(-1);
+    expect(last).toMatchObject({ kind: "evidence", role: "worker", thread: "T1", author: "claude-t1", attempt: "launch", body: "from the box", evidence: { cmd: "probe", exit: 0, head: sh("git rev-parse wt/t1", L.repo).out.trim(), summary: "green" } });
+  });
+
+  test("--no-sandbox and LOOMR_NO_SANDBOX=1 launch unconfined; --sandbox wins over the env; both flags at once are refused before anything starts", async () => {
+    const env = { ...lead, HOME: L.home, PATH: process.env.PATH, FEED_FILE: join(L.root, "flags/feed-v2.jsonl") };
+    for (const [id, extra, more] of [["F1", ["--no-sandbox"], {}], ["F2", [], { LOOMR_NO_SANDBOX: "1" }], ["F3", ["--sandbox"], { LOOMR_NO_SANDBOX: "1" }]]) {
+      const x = rig();
+      await run(["post", "--repo", "app", "--title", id, "--thread", id], { env });
+      await run(["dispatch", id, "--launch", "--runtime", "hc", "--repo-dir", L.repo, "--cmd", "true", ...extra], { env: { ...env, ...more }, exec: x.exec });
+      expect([id, x.argv()[0]]).toEqual([id, id === "F3" ? SANDBOX_EXEC : "env"]);
+    }
+    const x = rig();
+    await run(["post", "--repo", "app", "--title", "F4", "--thread", "F4"], { env });
+    await expect(run(["dispatch", "F4", "--launch", "--runtime", "hc", "--repo-dir", L.repo, "--cmd", "true", "--sandbox", "--no-sandbox"], { env, exec: x.exec })).rejects.toThrow("contradict");
+    expect([x.runs.length, existsSync(L.repo + "-f4")]).toEqual([0, false]);
   });
 });
 

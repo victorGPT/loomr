@@ -7,6 +7,12 @@ const DRAFT_FIELDS = ["body", "evidence", "options", "blocked_kind", "blocked_he
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/, META_KEYS = ["thread", "attempt", "author", "repo"], META_BYTES = 4096;
 const BRANCH = /^(?!\/|.*\/\/|.*\/$|.*\.\.|.*\.lock$|.*@\{)[A-Za-z0-9._\/-]+$/;
 const isText = (v) => typeof v === "string" && v.length > 0;
+export const HOST_SECRET_ENV = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GITLAB_TOKEN", "NPM_TOKEN", "NODE_AUTH_TOKEN", "LOOMR_DECISION_API_KEY", "JEV_API_KEY", "JEV_OMNI_API_KEY",
+  "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "OPENAI_API_KEY", "CODEX_API_KEY",
+  "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY"];
+const ENGINE_ENV = { claude: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"], codex: ["OPENAI_API_KEY", "CODEX_API_KEY"], agy: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
+  pi: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "OPENAI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENROUTER_API_KEY"] };
+export const scrubbedEnv = (engine) => HOST_SECRET_ENV.filter((k) => !(ENGINE_ENV[engine] ?? []).includes(k));
 
 export const SAFE_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
 export function isPrivateClone(dir) {
@@ -14,8 +20,10 @@ export function isPrivateClone(dir) {
 }
 
 const onPath = (name, env, exists) => (env.PATH ?? "").split(":").filter(Boolean).map((d) => join(d, name)).find(exists) ?? null;
-export function detectSandbox(env = process.env, { platform = process.platform, exists = existsSync } = {}) {
-  if (platform === "darwin") return exists(SANDBOX_EXEC) ? "sandbox-exec" : null;
+let seatbeltApplies = null;
+const seatbeltUsable = () => (seatbeltApplies ??= Bun.spawnSync([SANDBOX_EXEC, "-p", "(version 1)(allow default)", "/usr/bin/true"]).exitCode === 0);
+export function detectSandbox(env = process.env, { platform = process.platform, exists = existsSync, usable = seatbeltUsable } = {}) {
+  if (platform === "darwin") return exists(SANDBOX_EXEC) && usable() ? "sandbox-exec" : null;
   if (platform === "linux") return onPath("bwrap", env, exists) ? "bwrap" : null;
   return null;
 }
@@ -79,7 +87,7 @@ export function darwinProfile({ workspace, tmp, outbox = null, engine = null, de
     allow.push("(" + match + " " + at(key, path) + ")");
     if (match === "subpath") unlink.push("(literal (param \"" + key + "\"))");
   });
-  const secrets = [["SSH", "subpath", "/.ssh"], ["AWS", "subpath", "/.aws"], ["GH", "subpath", "/.config/gh"], ["NETRC", "literal", "/.netrc"]].map(([k, m, rel]) => "(" + m + " " + at(k, home + rel) + ")");
+  const secrets = [["SSH", "subpath", "/.ssh"], ["AWS", "subpath", "/.aws"], ["GH", "subpath", "/.config/gh"], ["LOOMR", "subpath", "/.config/loomr"], ["NETRC", "literal", "/.netrc"]].map(([k, m, rel]) => "(" + m + " " + at(k, home + rel) + ")");
   const profile = ["(version 1)", "(allow default)", "(deny file-write*)", "(allow file-write*\n  " + allow.join("\n  ") + ")",
     ...(deny.length ? ["(deny file-write*\n  " + deny.join("\n  ") + ")"] : []),
     "(deny file-write-unlink\n  " + unlink.join("\n  ") + ")",
@@ -96,10 +104,10 @@ export function bwrapArgv({ bwrap, argv, workspace, tmp, outbox = null, engine =
   if (engine != null) throw new Error("bwrap cannot confine an engine: its state set needs rules bubblewrap lacks; run engines under sandbox-exec");
   if (mode !== "clone") throw new Error("bwrap confines a private clone only");
   const bind = [workspace, tmp, ...(outbox ? [outbox] : [])].flatMap((p) => ["--bind", p, p]);
-  const mask = [home + "/.ssh", home + "/.aws", home + "/.config/gh", home + "/.local/state/herdr-core", home + "/.config/herdr-app"].filter(exists).flatMap((p) => ["--tmpfs", p]);
+  const mask = [home + "/.ssh", home + "/.aws", home + "/.config/gh", home + "/.config/loomr", home + "/.local/state/herdr-core", home + "/.config/herdr-app"].filter(exists).flatMap((p) => ["--tmpfs", p]);
   const netrc = exists(home + "/.netrc") ? ["--ro-bind", "/dev/null", home + "/.netrc"] : [];
   return [bwrap, "--die-with-parent", "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", ...bind, ...mask, ...netrc, ...(denyPorts.length ? ["--unshare-net"] : []),
-    "--setenv", "TMPDIR", tmp, ...(outbox ? ["--setenv", "LOOMR_OUTBOX", outbox] : []), "--", ...argv];
+    ...scrubbedEnv(engine).flatMap((k) => ["--unsetenv", k]), "--setenv", "TMPDIR", tmp, ...(outbox ? ["--setenv", "LOOMR_OUTBOX", outbox] : []), "--", ...argv];
 }
 
 const getconf = (name) => { const r = Bun.spawnSync(["getconf", name]); return r.exitCode === 0 ? String(r.stdout).trim() || null : null; };
@@ -119,7 +127,7 @@ export function confineArgv({ argv, workspace, tmp, outbox = null, engine = null
   const dt = darwinTemp === undefined ? getconf("DARWIN_USER_TEMP_DIR") : darwinTemp, dc = darwinCache === undefined ? getconf("DARWIN_USER_CACHE_DIR") : darwinCache;
   const wt = mode === "worktree" ? { gitDir: gitDirOf(ws), commonDir: realPath(commonDir ?? (() => { throw new Error("worktree mode needs commonDir"); })()), branch } : {};
   const { profile, params } = darwinProfile({ workspace: ws, tmp: tp, outbox: ob, engine, denyPorts, home, uid, darwinTemp: dt && realPath(dt), darwinCache: dc && realPath(dc), mode, ...wt });
-  return { argv: [SANDBOX_EXEC, ...Object.entries(params).flatMap(([k, v]) => ["-D", k + "=" + v]), "-p", profile, "/usr/bin/env", ...vars, ...argv], profile, params };
+  return { argv: [SANDBOX_EXEC, ...Object.entries(params).flatMap(([k, v]) => ["-D", k + "=" + v]), "-p", profile, "/usr/bin/env", ...scrubbedEnv(engine).flatMap((k) => ["-u", k]), ...vars, ...argv], profile, params };
 }
 
 export const outboxRoot = (feedFile) => join(dirname(resolve(feedFile)), "outbox");

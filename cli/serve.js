@@ -2,7 +2,7 @@ import { basename, dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { realpathSync, statSync, watch } from "node:fs";
 import { readEvents, feedStamp, foldThreads, withStatus, sortThreads, liveCandidates, fullBody, relTime, staleApproval, DEFAULT_FILE, Exit } from "./ledger.js";
-import { liveTerminals, executeBrief, executeReply, humanCaller } from "./commands.js";
+import { liveTerminals, executeBrief, executeReply, humanCaller, noticeOutboxPosts } from "./commands.js";
 import { configPath, discoverModels, readBots, readWebConfig, readWorkspaceRoot, saveWebConfig } from "./config.js";
 import { BotError, botHandler, workspaceVerdict, workspaceRevOf, workspacesOf, webhookTick, WEBHOOK_TICK_MS } from "./bot.js";
 import { askOf as workspaceAsk } from "../core/workspace.js";
@@ -16,7 +16,7 @@ import { terminalRepos, listLiveOrchestrators } from "./terminals.js";
 import { isDir, scanSkills } from "./skills.js";
 import { closeWorkspace, openWorkspace, workspaceList } from "./workspace.js";
 import { readPrompts, writePrompts } from "./prompts.js";
-import { runReconcileTick, autoStatus } from "./reconciler.js";
+import { runReconcileTick, autoStatus, drainOutboxes } from "./reconciler.js";
 import { outlineView, saveOutline, promoteOutlineNode, flushOutlineQueue, OUTLINE_FLUSH_MS } from "./outline.js";
 import { checkUpdate } from "./update.js";
 import { updateNotice } from "../core/version.js";
@@ -688,7 +688,17 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
 }
 
 export const NOTIFY_FLUSH_MS = 2000, AUTO_TICK_MS = 10_000, UPDATE_REFRESH_MS = 3600_000;
-export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue, watchdog = tickWorkerWatchdog, outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, autoTickMs = AUTO_TICK_MS, autoTick = runReconcileTick, webhookMs = WEBHOOK_TICK_MS, webhook = webhookTick, updateMs = UPDATE_REFRESH_MS, updateCheck = checkUpdate, stateTickMs, buildId } = {}) => {
+export async function postOutboxes({ file, env, exec, state }) {
+  if (state.seen === undefined) state.seen = (await readEvents(file)).length;
+  await drainOutboxes(file);
+  const stamp = feedStamp(file);
+  if (stamp === state.stamp) return [];
+  state.stamp = stamp;
+  const events = await readEvents(file), posted = events.slice(state.seen).filter((e) => e.role === "worker" && String(e.idempotency_key ?? "").startsWith("outbox:"));
+  state.seen = events.length;
+  return noticeOutboxPosts({ file, env, exec, posted });
+}
+export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue, watchdog = tickWorkerWatchdog, outbox = postOutboxes, outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, autoTickMs = AUTO_TICK_MS, autoTick = runReconcileTick, webhookMs = WEBHOOK_TICK_MS, webhook = webhookTick, updateMs = UPDATE_REFRESH_MS, updateCheck = checkUpdate, stateTickMs, buildId } = {}) => {
   const file = env.FEED_FILE || DEFAULT_FILE;
   chat ??= defaultChat(file, env, exec);
   const watch = () => readEvents(file).then(chat.watch, () => {}), nudgedMap = new Map();
@@ -703,8 +713,10 @@ export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec
       Promise.resolve().then(job).catch(() => {}).finally(() => { busy = false; });
     }, ms));
   };
+  const outboxState = {};
   if (notifyFlushMs > 0) every(notifyFlushMs, async () => {
     try { await watchdog({ file, env, exec, now: Date.now() }); } catch {}
+    try { await outbox({ file, env, exec, state: outboxState }); } catch {}
     await flush({ file, env, exec, now: Date.now() });
   });
   if (outlineFlushMs > 0) every(outlineFlushMs, () => outlineFlush({ file, env, exec, now: Date.now() }));
