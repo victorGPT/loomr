@@ -1,0 +1,192 @@
+{
+  "schema_version": 1,
+  "diagram_type": "architecture",
+  "meta": {
+    "title": "Loomr Pure-Code Deterministic Control Plane",
+    "locale": "en",
+    "output": "assets/architecture.html",
+    "quality_profile": "showcase",
+    "repository": {
+      "url": "https://github.com/victorGPT/loomr",
+      "revision": "04b949816b34d9ba614318b96b1c7fe952b11376",
+      "provider": "github"
+    },
+    "legend": {
+      "mode": "auto",
+      "entries": {
+        "frontend": { "label": "Cockpit & Bots" },
+        "backend": { "label": "Control & Execution" },
+        "messagebus": { "label": "Ledger Bus" },
+        "security": { "label": "TCB Verification" },
+        "cloud": { "label": "Delivery & Observing" }
+      }
+    }
+  },
+  "layout": {
+    "mode": "auto"
+  },
+  "components": [
+    {
+      "id": "cockpit",
+      "type": "frontend",
+      "label": "Human-on-the-Loop Cockpit",
+      "sublabel": "Herdr · Mobile/Web · Inbox · Outline",
+      "tag": "Tailscale · /v1 External Bots",
+      "pos": [40, 148],
+      "sources": [
+        { "path": "cli/serve.js", "line": 104, "end_line": 120, "label": "Web/mobile state & Tailscale host" },
+        { "path": "mods/loomr/main.js", "line": 1, "end_line": 30, "label": "Herdr desktop mod" },
+        { "path": "cli/bot.js", "line": 1, "end_line": 50, "label": "External /v1 bot contract" }
+      ]
+    },
+    {
+      "id": "lead",
+      "type": "backend",
+      "label": "Single Generalist Lead",
+      "sublabel": "4 engines · Write-deny · 80-line read",
+      "tag": "loomr lead · 2-layer Stop gate",
+      "pos": [432, 148],
+      "sources": [
+        { "path": "cli/guard.js", "line": 1, "end_line": 60, "label": "Edit guard & 80-line read slice" },
+        { "path": "cli/orch.js", "line": 1, "end_line": 73, "label": "Lead session orchestrator" },
+        { "path": "cli/prompts.js", "line": 1, "end_line": 45, "label": "Turn input & delta digest" }
+      ]
+    },
+    {
+      "id": "ledger",
+      "type": "messagebus",
+      "label": "Append-Only Ledger",
+      "sublabel": "feed-v2.jsonl · blobs · 1-shot watchdog",
+      "tag": "The One Bus",
+      "pos": [804, 148],
+      "sources": [
+        { "path": "cli/ledger.js", "line": 1, "end_line": 35, "label": "Event schema & flock writer" },
+        { "path": "core/ledger.js", "line": 184, "end_line": 243, "label": "Pure thread state fold" }
+      ]
+    },
+    {
+      "id": "kernel",
+      "type": "security",
+      "label": "Minimal TCB Kernel",
+      "sublabel": "202 LOC · 5 gates · 29 critical · 5D",
+      "tag": "OWNS · Goodhart V2 · Fail-closed",
+      "pos": [432, 356],
+      "sources": [
+        { "path": "cli/kernel.js", "line": 1, "end_line": 202, "label": "5-gate merge verification kernel" },
+        { "path": "core/manifold.js", "line": 1, "end_line": 45, "label": "5D health manifold" },
+        { "path": "cli/contract.js", "line": 1, "end_line": 71, "label": "main-pinned repo contract" }
+      ]
+    },
+    {
+      "id": "reconciler",
+      "type": "backend",
+      "label": "Stateless Reconciler",
+      "sublabel": "E4->E0 · L0->L1 race · L2 human gate",
+      "tag": "OS sandbox · sandbox-exec / bwrap",
+      "pos": [804, 356],
+      "sources": [
+        { "path": "cli/reconciler.js", "line": 83, "end_line": 165, "label": "10s tick & outbox drain" },
+        { "path": "core/reconciler.js", "line": 106, "end_line": 150, "label": "Pure E4->E0 planner" },
+        { "path": "cli/confine.js", "line": 1, "end_line": 60, "label": "OS sandbox confinement" }
+      ]
+    },
+    {
+      "id": "ship",
+      "type": "cloud",
+      "label": "Ship, Cache & OBSERVING",
+      "sublabel": "merge-tree · Merkle · ok|drift · Ratchet",
+      "tag": "0 LLM merge · 2-round breaker",
+      "pos": [1148, 356],
+      "sources": [
+        { "path": "cli/cache.js", "line": 1, "end_line": 65, "label": "Merkle cache & disjoint closures" },
+        { "path": "cli/commands.js", "line": 252, "end_line": 305, "label": "OBSERVING setpoint verdicts" },
+        { "path": "cli/ratchet.js", "line": 1, "end_line": 35, "label": "2-strike Auto-Ratchet" }
+      ]
+    }
+  ],
+  "boundaries": [
+    {
+      "kind": "region",
+      "label": "Local Pure-Code Control Plane",
+      "wraps": ["lead", "ledger", "kernel", "reconciler", "ship"]
+    },
+    {
+      "kind": "security-group",
+      "label": "Deterministic Core (0 LLM · OS Sandbox & TCB)",
+      "wraps": ["kernel", "reconciler", "ship"]
+    }
+  ],
+  "connections": [
+    {
+      "id": "cockpit-to-lead",
+      "from": "cockpit",
+      "to": "lead",
+      "label": "intent / approval",
+      "variant": "emphasis",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "lead-to-ledger",
+      "from": "lead",
+      "to": "ledger",
+      "label": "DAG / --setpoint",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "ledger-to-reconciler",
+      "from": "ledger",
+      "to": "reconciler",
+      "label": "10s stateless fold",
+      "fromSide": "bottom",
+      "toSide": "top"
+    },
+    {
+      "id": "reconciler-to-ledger",
+      "from": "reconciler",
+      "to": "ledger",
+      "label": "outbox drafts",
+      "variant": "dashed",
+      "fromSide": "top",
+      "toSide": "bottom"
+    },
+    {
+      "id": "reconciler-to-kernel",
+      "from": "reconciler",
+      "to": "kernel",
+      "label": "candidate E3",
+      "variant": "security",
+      "fromSide": "left",
+      "toSide": "right"
+    },
+    {
+      "id": "reconciler-to-ship",
+      "from": "reconciler",
+      "to": "ship",
+      "label": "proven E2",
+      "variant": "emphasis",
+      "fromSide": "right",
+      "toSide": "left"
+    },
+    {
+      "id": "ship-to-ledger",
+      "from": "ship",
+      "to": "ledger",
+      "label": "OBSERVING ok / drift",
+      "variant": "dashed",
+      "fromSide": "top",
+      "toSide": "right"
+    },
+    {
+      "id": "ledger-to-cockpit",
+      "from": "ledger",
+      "to": "cockpit",
+      "label": "L2 / blocked / timeout",
+      "variant": "security",
+      "fromSide": "top",
+      "toSide": "top",
+      "via": [[931, 68], [157.5, 68]]
+    }
+  ]
+}
