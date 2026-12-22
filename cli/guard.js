@@ -1,5 +1,5 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, writeFileSync, rmSync, readFileSync, renameSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { dirname, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, resolve } from "node:path";
 import { keyPath, readKeyed, writeKeyed } from "./store.js";
 import { bare, isOrchestrator, markerOf, nameTerminal, readMarker, validSession, writeMarker } from "./registry.js";
 import { readEvents, repoOfCwd } from "./ledger.js";
@@ -7,16 +7,19 @@ import { foldThreads } from "../core/ledger.js";
 import { energyOf, foldAutoState, stopReason } from "../core/reconciler.js";
 import { decisionOf } from "./config.js";
 
-export const HOOK_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash";
+export const HOOK_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash|Read|Grep|Glob";
 export const BRIEF_MATCHER = "compact|clear";
 export const AGENT_HOOKS = {
-  agy: { key: "loomr-guard", matcher: "edit_file|write_file|run_command|ask_question", stop: true },
+  agy: { key: "loomr-guard", matcher: "edit_file|write_file|run_command|ask_question|read_file", stop: true },
   codex: { key: "hooks", matcher: "apply_patch|Bash" },
 };
 export const STOP_WINDOW_MS = 600_000;
 export const STOP_REASON = "You asked the human in chat, but nothing is in the Inbox. Make reversible decisions yourself and keep going. If the human must decide, run loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\" first, then stop.";
 export const ASK_QUESTION_REASON = "A lead does not ask the human through ask_question: the web and mobile Inbox cannot reliably answer an AGY terminal picker (flockbook-modfeed rejects multi-question and wrapped prompts). Make reversible decisions yourself and keep going. If the human must decide, put it in the Loomr Inbox: loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option \"<A>\" --option \"<B>\" --recommend \"<A>\" \"<context>\" (no thread fits: loomr post one first), then stop.";
 export const PIPELINE_REASON = "Pipeline still has ready/active goals (E > 0) with no irreversible barrier. Management by Exception: do not ask whether to continue \u2014 push the pipeline forward or record a real blocked exception.";
+export const LEAD_READ_SLICE_MAX = 80;
+export const LEAD_READ_REASON = "A lead's context is for decisions, not source code. Delegate source investigation to a lightweight read-only subagent (e.g. flash/haiku) and have it return only the conclusion. To check one spot yourself, read a slice of at most " + LEAD_READ_SLICE_MAX + " lines (Read with limit, read_file with StartLine and EndLine). Docs, logs and manifests such as package.json stay open in full.";
+const MANIFESTS = new Set(["package.json", "mod.json", "tsconfig.json", "jsconfig.json", "biome.json"]);
 const CODE = new Set("js mjs cjs jsx ts mts cts tsx py rb go rs java kt kts swift c h cc cpp hpp m mm cs php sh bash zsh fish sql vue svelte css scss sass less html lua dart scala ex exs zig ipynb json jsonc yaml yml toml".split(" "));
 const ASKS = /\u7b49\u4f60[:\uff1a]|\u7b49\u4f60(\u6765)?(\u62cd\u677f|\u5b9a|\u51b3\u5b9a|\u786e\u8ba4|\u9009|\u56de\u590d)|\u8bf7(\u4f60)?\u62cd\u677f|\u4f60(\u6765)?\u5b9a[\u5427\u3002\uff1f?\uff01!]|\u7531\u4f60(\u6765)?\u5b9a|\u9009\s*\S{1,20}?\s*\u8fd8\u662f|[AB12\u4e00\u4e8c]\s*\u8fd8\u662f\s*[AB12\u4e00\u4e8c]|\u4f60\u56de[\u300c"\u201c]|\u786e\u8ba4\u4e00\u4e0b|\u8981\u4e0d\u8981|\u662f\u5426\u9700\u8981\u4f60|\bwaiting (for|on) your\b|\byour call\b|\bshould I\b|\bdo you want me to\b|\bwhich (one|option) (do|would|should) you\b|\blet me know (which|whether|if)\b/i;
 const GO_ON = "(?:(?:just|now|also|then|still)\\s+)?(?:continue|proceed|resume|move\\s+(?:on|forward|ahead)|go\\s+(?:on|ahead)|carry\\s+on|keep\\s+(?:going|pushing)|(?:start|begin|launch|dispatch|do|run|take)\\s+(?:on\\s+|with\\s+)?(?:the\\s+)?(?:next|step|phase|stage))\\b";
@@ -32,14 +35,15 @@ const CONTINUE = new RegExp([
 export const asksHuman = (text) => typeof text === "string" && ASKS.test(text);
 export const asksToContinue = (text) => typeof text === "string" && text.search(CONTINUE) >= 0;
 
-export function isRepoCode(path, home) {
-  if (!CODE.has(extname(path).slice(1).toLowerCase())) return false;
-  for (let dir = dirname(path); dir !== "/"; dir = dirname(dir)) {
-    if (dir === home || dir === home + "/.claude") return false;
-    if (existsSync(dir + "/.git")) return true;
+function repoRoot(from, home) {
+  for (let dir = from; dir !== "/"; dir = dirname(dir)) {
+    if (dir === home || dir === home + "/.claude") return null;
+    if (existsSync(dir + "/.git")) return dir;
   }
-  return false;
+  return null;
 }
+export const isRepoCode = (path, home) => CODE.has(extname(path).slice(1).toLowerCase()) && repoRoot(dirname(path), home) !== null;
+const isManifest = (path, home) => MANIFESTS.has(basename(path)) || path.startsWith(repoRoot(dirname(path), home) + "/.loomr/");
 
 const HEREDOC = /<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2(?=\n|$)/g;
 
@@ -176,9 +180,27 @@ function targets(tool, ti) {
   }
 }
 
+const isCount = (n) => Number.isInteger(n) && n > 0;
+const isSlice = (n) => isCount(n) && n <= LEAD_READ_SLICE_MAX;
+
+function readsRepo(tool, ti, { abs, cwd, home }) {
+  const opens = (path, sliced) => typeof path === "string" && path !== "" && !sliced && isRepoCode(abs(path), home) && !isManifest(abs(path), home);
+  switch (tool) {
+    case "Read": return opens(ti.file_path, isSlice(ti.limit));
+    case "read_file": return opens(ti.Path, isCount(ti.StartLine) && isCount(ti.EndLine) && isSlice(ti.EndLine - ti.StartLine + 1));
+    case "Grep": case "Glob": {
+      if (typeof ti.path !== "string" || !ti.path) return true;
+      const dir = abs(ti.path), within = tool === "Glob" && typeof ti.pattern === "string" ? resolve(dir, ti.pattern) : dir;
+      return Boolean(repoRoot(dir, home) || repoRoot(within, home) || repoRoot(cwd, home)?.startsWith(dir === "/" ? dir : dir + "/"));
+    }
+    default: return false;
+  }
+}
+
 export function verdict(input, home) {
   const tool = input.tool_name, cwd = input.cwd || "/";
-  const abs = (p) => resolve(cwd, p.startsWith("~/") ? home + p.slice(1) : p);
+  const abs = (p) => resolve(cwd, p === "~" || p.startsWith("~/") ? home + p.slice(1) : p);
+  if (readsRepo(tool, input.tool_input ?? {}, { abs, cwd, home })) return LEAD_READ_REASON;
   const hits = targets(tool, input.tool_input ?? {});
   const path = hits.map(abs).find((p) => isRepoCode(p, home));
   return path ? "A lead session does not edit repo code (" + tool + " → " + path + "). Dispatch a worker: loomr post --repo <r> --title <t> --launch --model <m> --repo-dir <dir> --body -. To edit it yourself, run loomr guard off first." : null;
@@ -223,6 +245,8 @@ export function preToolUse(text, feedFile, home, env = {}, agent = null, shared 
   const on = (...keys) => keys.some((k) => isOrchestrator(feedFile, k));
   if (!on(input.session_id, input.conversationId, input.rootConversationId) && !(on(env.HC_TERMINAL_ID, env.REX_BLOCK) && (agy || !shared()))) return null;
   if (agy && call?.name === "ask_question") return { reason: ASK_QUESTION_REASON, agy };
+  const subagent = input.conversationId && input.rootConversationId && input.conversationId !== input.rootConversationId;
+  if (agy && subagent && call?.name === "read_file") return null;
   const reason = verdict(agy ? { tool_name: call?.name, tool_input: call?.args, cwd: input.cwd } : input, home);
   return reason && { reason, agy };
 }

@@ -35,6 +35,7 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 - A ship that `serve` starts runs in its own session (`handoffShip`), because shipping Loomr restarts `serve`. Do not move it back into the `serve` process.
 - `loomr serve` has no login. The tailnet is the access boundary. Keep the host check (an IP, `localhost`, a bare MagicDNS name or `*.ts.net`) and the 403 for a foreign `Origin` on every write.
 - A guarded Lead does not edit code. The guard hook refuses the edit, so dispatch a worker.
+- A guarded Claude or AGY Lead reads repo source only in slices of at most 80 lines, and a Claude Lead does not `Grep` or `Glob` a repo. Docs, manifests (`package.json`, `.loomr/`) and its subagents are not limited, so delegate the reading. The rule is stateless: it judges one call by its own arguments, keeps no counter and does not parse shell reads.
 - A message that one agent sends another with `hc send` starts with `<hc>` or `<loomr>`, or passes `--from`. The guard refuses a bare one.
 - `skills/`, `cli/`, `mods/`, `web/src`, `web/index.html`, `AGENT.md` and `README.md` stay in English (`tests/public-surface.test.js`). Chinese goes in `README.zh-CN.md`.
 - `mods/loomr` is built on [Flockbook](https://github.com/minchenlee/flockbook) under its MIT license (`mods/loomr/LICENSE`). Keep that credit.
@@ -49,7 +50,7 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 | `cli/feed.js` | CLI adapter: argv, routing and the `ls` and `show` views; `reply` and `brief` parse their flags and call `cli/commands.js`. Only `cli/main.js` imports it (`tests/layers.test.js`) |
 | `cli/runtime.js` | `hc` and `rex` adapter: live terminals and send |
 | `cli/launch.js`, `cli/retire.js` | `dispatch --launch` (worktree, worker start, first prompt) and its inverse |
-| `cli/guard.js`, `cli/registry.js` | Hooks for Claude, AGY and Codex: Lead edit guard, `hc send` envelope, stop and brief; the Lead marker registry they read |
+| `cli/guard.js`, `cli/registry.js` | Hooks for Claude, AGY and Codex: Lead edit guard and read slice, `hc send` envelope, stop and brief; the Lead marker registry they read |
 | `cli/store.js` | One small JSON file per key beside the log, with a per-key lock: lead cursors, watchdog arms, the Stop gate's breaker |
 | `cli/terminals.js` | The live terminals as `hc` lists them, the repo each one is filed under, and the live Leads among them |
 | `cli/orch.js`, `cli/orch-bridge.js`, `cli/config.js` | `loomr lead`, the bridge to a live Lead, agent and model choice |

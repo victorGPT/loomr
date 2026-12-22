@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { readEvents } from "../cli/ledger.js";
 import { foldThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
-import { installPi, piExtension, hook, verdict, bashTargets, bareHcSend, install, asksHuman, asksToContinue, pseudoPromptVerdict, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, PIPELINE_REASON, STOP_REASON, preToolUse, stopGate, evidenceReason, WAITING_REASON, EVIDENCE_WINDOW_MS, BREAKER_DIR, breakerPath, owedEvidence, ASK_QUESTION_REASON, brainBulkCopy, BRAIN_WATCH_REASON, installAgent, uninstall, homeBin, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER } from "../cli/guard.js";
+import { installPi, piExtension, hook, verdict, bashTargets, bareHcSend, install, asksHuman, asksToContinue, pseudoPromptVerdict, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, PIPELINE_REASON, STOP_REASON, preToolUse, stopGate, evidenceReason, WAITING_REASON, EVIDENCE_WINDOW_MS, BREAKER_DIR, breakerPath, owedEvidence, ASK_QUESTION_REASON, brainBulkCopy, BRAIN_WATCH_REASON, installAgent, uninstall, homeBin, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER, LEAD_READ_REASON, LEAD_READ_SLICE_MAX } from "../cli/guard.js";
 import { isOrchestrator, customNames, guardedTerminals, markerOf, nameTerminal } from "../cli/registry.js";
 import { checkWaitingForHuman, WAITING_QUESTION } from "../cli/decide.js";
 
@@ -69,7 +69,7 @@ test("lead: loomr/hc/git/gh/bun/read-only commands, docs and non-repo files pass
     ["Write", { file_path: join(b.home, ".claude/hooks/x.sh") }],
     ["Write", { file_path: join(b.home, "scratch/tool.py") }],
     ["Edit", { file_path: "/tmp/elsewhere/a.js" }],
-    ["Read", { file_path: join(b.repo, "cli/a.js") }],
+    ["Read", { file_path: join(b.repo, "README.md") }],
   ];
   for (const [tool, ti] of ok) expect([ti.file_path, hook(call(b, tool, ti), b.feed, b.home)]).toEqual([ti.file_path, null]);
 });
@@ -665,7 +665,7 @@ test("AGY: an armed lead's edit_file, write_file and shell writes are denied by 
   expect((await check(agy(b, ...agyEdits(b)[0], { conversationId: "A2" }))).out).toContain("deny");
   for (const env of [{ HC_TERMINAL_ID: "t43" }, {}]) expect((await check(agy(b, ...agyEdits(b)[0]), env)).out).toBe("");
   const ok = [...duties, "hc send t1 rebase onto main"].map((CommandLine) => ["run_command", { CommandLine }]);
-  for (const [n, a] of [...ok, ["write_file", { Path: join(b.repo, "PLAN.md") }], ["write_file", { Path: "/tmp/elsewhere/a.js" }], ["read_file", { Path: join(b.repo, "cli/a.js") }], ["edit_file", {}], ["edit_file", undefined]]) expect([a, await check(agy(b, n, a))]).toEqual([a, { code: 0, out: "", err: "" }]);
+  for (const [n, a] of [...ok, ["write_file", { Path: join(b.repo, "PLAN.md") }], ["write_file", { Path: "/tmp/elsewhere/a.js" }], ["read_file", { Path: join(b.repo, "README.md") }], ["edit_file", {}], ["edit_file", undefined]]) expect([a, await check(agy(b, n, a))]).toEqual([a, { code: 0, out: "", err: "" }]);
   for (const junk of ["", "{", "null", "[]", "{}"]) expect(await check(junk)).toEqual({ code: 0, out: "", err: "" });
   await cli(b, ["guard", "off"], "", at);
   expect((await check(agy(b, ...agyEdits(b)[0]))).out).toBe("");
@@ -686,6 +686,72 @@ test("AGY: an armed lead's ask_question is denied and sent to the Loomr Inbox (a
   expect(preToolUse(call(b, "ask_question", {}), b.feed, b.home, at)).toBeNull();
   await cli(b, ["guard", "off"], "", at);
   expect((await check(ask)).out).toBe("");
+});
+
+const OPEN = ["package.json", "web/package.json", "mods/loomr/mod.json", "tsconfig.json", "jsconfig.json", "biome.json", ".loomr/contract.json", "README.md", "run.log", "notes.txt"];
+const SOURCE = ["cli/a.js", "src/x.ts", "app.py", "data.json", "ci.yml", "src/.loomr/a.js", ".loomr/../cli/a.js", ".loomrx/a.js", "my-package.json"];
+
+test("AGY: an armed lead's read_file takes repo source only as a slice of at most 80 lines; docs, manifests and files outside a repo are open", async () => {
+  const b = box(), at = { HC_TERMINAL_ID: "t42" };
+  const read = (Path, range = {}, extra = {}, env = at) => cli(b, ["guard", "check", "--agent", "agy"], agy(b, "read_file", { Path, ...range }, extra), env);
+  const pass = { code: 0, out: "", err: "" }, denied = { code: 0, out: JSON.stringify({ decision: "deny", reason: LEAD_READ_REASON }) + "\n", err: "" };
+  expect(LEAD_READ_SLICE_MAX).toBe(80);
+  for (const part of ["read-only subagent", "flash/haiku", "only the conclusion", "80 lines"]) expect(LEAD_READ_REASON).toContain(part);
+  expect(AGENT_HOOKS.agy.matcher.split("|")).toContain("read_file");
+  expect(await read(join(b.repo, "cli/a.js"))).toEqual(pass);
+  await cli(b, ["guard", "on"], "", at);
+  for (const f of SOURCE) for (const p of [b.repo + "/" + f, f, "~/proj/" + f]) expect([p, await read(p)]).toEqual([p, denied]);
+  const big = [{ StartLine: 1, EndLine: 81 }, { StartLine: 100, EndLine: 5000 }, { StartLine: 1 }, { EndLine: 40 }, { StartLine: 0, EndLine: 40 }, { StartLine: -10, EndLine: 5 }, { StartLine: 50, EndLine: 49 }, { StartLine: 1.5, EndLine: 9.5 }, { StartLine: "1", EndLine: "40" }, { StartLine: 1, EndLine: null }];
+  for (const r of big) expect([r, await read("cli/a.js", r)]).toEqual([r, denied]);
+  for (const r of [{ StartLine: 1, EndLine: 80 }, { StartLine: 401, EndLine: 480 }, { StartLine: 7, EndLine: 7 }]) expect([r, await read("cli/a.js", r)]).toEqual([r, pass]);
+  for (const f of OPEN) expect([f, await read(join(b.repo, f))]).toEqual([f, pass]);
+  for (const p of ["/tmp/elsewhere/a.js", join(b.home, "scratch/tool.py"), join(b.home, ".claude/hooks/x.sh"), "", undefined]) expect([p, await read(p)]).toEqual([p, pass]);
+  expect(await read("cli/a.js", {}, {}, { HC_TERMINAL_ID: "t43" })).toEqual(pass);
+});
+
+test("AGY: a lead's subagent reads repo source in full and still cannot write it", async () => {
+  const b = box(), at = { HC_TERMINAL_ID: "t42" }, sub = { conversationId: "A2", rootConversationId: "A1" };
+  const check = (name, args, extra) => preToolUse(agy(b, name, args, extra), b.feed, b.home, at, "agy");
+  const file = { Path: join(b.repo, "cli/a.js") };
+  await cli(b, ["guard", "on"], "", at);
+  await cli(b, ["guard", "on", "--session", "A1"]);
+  expect(check("read_file", file, sub)).toBeNull();
+  for (const [n, a] of agyEdits(b)) expect(check(n, a, sub)?.reason).toContain("loomr post");
+  for (const ids of [{}, { conversationId: undefined }, { rootConversationId: undefined }]) expect([ids, check("read_file", file, ids)]).toEqual([ids, { reason: LEAD_READ_REASON, agy: true }]);
+});
+
+test("Claude: an armed lead's Read takes repo source only with limit at most 80; docs, manifests, subagents and other sessions are open", async () => {
+  const b = box();
+  const read = (file_path, ti = {}, extra = {}) => cli(b, ["guard"], call(b, "Read", { file_path, ...ti }, extra));
+  const pass = { code: 0, out: "", err: "" }, denied = { code: 2, out: "", err: LEAD_READ_REASON };
+  for (const t of ["Read", "Grep", "Glob"]) expect(HOOK_MATCHER.split("|")).toContain(t);
+  expect(await read("cli/a.js")).toEqual(pass);
+  await cli(b, ["guard", "on", "--session", "S1"]);
+  for (const f of SOURCE) for (const p of [b.repo + "/" + f, f]) expect([p, await read(p)]).toEqual([p, denied]);
+  for (const ti of [{ limit: 100 }, { limit: 81 }, { limit: 0 }, { limit: -5 }, { limit: 2.5 }, { limit: "50" }, { limit: null }, { offset: 10 }]) expect([ti, await read("cli/a.js", ti)]).toEqual([ti, denied]);
+  for (const ti of [{ limit: 50 }, { limit: 80 }, { offset: 4000, limit: 80 }, { limit: 1 }]) expect([ti, await read("cli/a.js", ti)]).toEqual([ti, pass]);
+  for (const f of OPEN) expect([f, await read(join(b.repo, f))]).toEqual([f, pass]);
+  for (const p of ["/tmp/elsewhere/a.js", join(b.home, "scratch/tool.py"), undefined]) expect([p, await read(p)]).toEqual([p, pass]);
+  for (const extra of [{ agent_id: "agent-1", agent_type: "Explore" }, { session_id: "S2" }]) expect([extra, await read("cli/a.js", {}, extra)]).toEqual([extra, pass]);
+  for (const command of ["cat cli/a.js", "sed -n 1,400p cli/a.js", "rg foo cli", "git diff main"]) expect([command, hook(call(b, "Bash", { command }), b.feed, b.home)]).toEqual([command, null]);
+});
+
+test("Claude: an armed lead's Grep and Glob are refused with no path, in a repo or above the lead's own; a path outside every repo and subagents pass", async () => {
+  const b = box(), outside = join(b.home, "scratch");
+  const search = (tool, ti, extra) => hook(call(b, tool, { pattern: "foo", ...ti }, extra), b.feed, b.home);
+  await cli(b, ["guard", "on", "--session", "S1"]);
+  for (const tool of ["Grep", "Glob"]) {
+    for (const path of [undefined, "", ".", "..", "cli", "README.md", b.repo, join(b.repo, "cli"), "~/proj", "~", b.home, "/", join(outside, "../proj")]) {
+      expect([tool, path, search(tool, { path })]).toEqual([tool, path, LEAD_READ_REASON]);
+      expect([tool, path, search(tool, { path }, { agent_id: "agent-1" })]).toEqual([tool, path, null]);
+      expect([tool, path, search(tool, { path }, { session_id: "S2" })]).toEqual([tool, path, null]);
+    }
+    for (const path of [outside, "~/scratch", "/tmp/elsewhere", join(b.home, ".claude/skills")]) expect([tool, path, search(tool, { path })]).toEqual([tool, path, null]);
+  }
+  for (const pattern of [b.repo + "/**/*.js", "../proj/cli/*.js"]) expect([pattern, search("Glob", { path: outside, pattern })]).toEqual([pattern, LEAD_READ_REASON]);
+  expect(search("Glob", { path: outside, pattern: "**/*.js" })).toBeNull();
+  expect(search("Grep", { path: outside, pattern: b.repo + "/x" })).toBeNull();
+  expect((await cli(b, ["guard"], call(b, "Grep", { pattern: "foo" }))).code).toBe(2);
 });
 
 test("Codex: an armed lead's apply_patch and shell writes exit 2 with the reason; nobody else is stopped", async () => {
