@@ -49,6 +49,7 @@ export default function App() {
   const [answered, setAnswered] = createSignal(new Map()), [drawer, setDrawer] = createSignal(false), [radial, setRadial] = createSignal(false);
   const [dismissErr, setDismissErr] = createSignal({});
   const [refreshing, setRefreshing] = createSignal(false), [settings, setSettings] = createSignal(false);
+  const [chatFocus, setChatFocus] = createSignal(false);
   let search;
   const drafts = {};
   let started = false;
@@ -239,7 +240,7 @@ export default function App() {
   const cols = () => (sideOpen() ? 3 : 2);
   const grid = () => (sideOpen() ? "grid-cols-[clamp(224px,17.5vw,252px)_minmax(0,1fr)_clamp(360px,30vw,428px)]" : "grid-cols-[minmax(0,1fr)_clamp(360px,36vw,420px)]");
   const chatThreads = createMemo(() => (feed.all()?.threads ?? []).filter((t) => t.repo === chat.repo));
-  const chatView = () => <Chat chat={chat} orch={orch} threads={chatThreads()} act={act} repos={d()?.repos ?? []} label={tree.label} quote={quote()} onQuoted={() => setQuote(null)} lead={expandBtn()} phone={!wide()} picker={wide() && !sideOpen()} />;
+  const chatView = () => <Chat chat={chat} orch={orch} threads={chatThreads()} act={act} repos={d()?.repos ?? []} label={tree.label} quote={quote()} onQuoted={() => setQuote(null)} lead={expandBtn()} phone={!wide()} picker={wide() && !sideOpen()} focus={chatFocus()} onToggleFocus={() => setChatFocus((f) => !f)} onShowAll={() => setChatFocus(false)} />;
   const center = () => <Show when={focus()} keyed fallback={chatView()}>{(f) => <WorkerView id={f.id ?? f} thread={f.thread} data={feed.all()} onBack={() => setFocus(null)} act={act} lead={expandBtn()} />}</Show>;
   const here = () => { const r = (tab() === "chat" && !focus() && chat.repo) || feed.repo(); return r ? tree.label(r) : "All"; };
   const themeBtn = () => (

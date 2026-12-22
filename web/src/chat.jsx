@@ -98,6 +98,13 @@ function fitHeight(el, max) {
   el.style.height = to + "px";
 }
 
+const FocusRingIcon = (props) => (
+  <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class={cn("icon", props.class)}>
+    <circle cx="12" cy="12" r="7" />
+    <Show when={props.active}><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none" /></Show>
+  </svg>
+);
+
 export function Composer(props) {
   const label = () => props.label ?? "Ask Lead", placeholder = () => props.placeholder ?? "Ask Lead…";
   const [text, setText] = createSignal(""), [atts, setAtts] = createSignal([]), [note, setNote] = createSignal("");
@@ -210,7 +217,7 @@ export function Composer(props) {
       <div data-cbox class="min-w-0 rounded-2xl bg-fill transition-[background-color,box-shadow] duration-150 focus-within:bg-[var(--focus)] focus-within:shadow-[var(--shadow-focus)]">
         <Attachments items={atts()} onRemove={remove} />
         <Show when={props.anchor}>{(q) => <QuoteChip quote={q()} onClear={() => { props.onAnchor?.(null); ta?.focus(); }} />}</Show>
-        <div class={cn("flex min-w-0 items-end gap-1 py-2 pr-2", props.attach || props.onPrompts ? "pl-1.5" : "pl-3")}>
+        <div class={cn("flex min-w-0 items-end gap-1 py-2 pr-2", props.attach || props.onPrompts || props.onToggleFocus ? "pl-1.5" : "pl-3")}>
           <Show when={props.attach}>
             <input ref={(el) => (pick = el)} type="file" accept="image/*" multiple hidden data-attach-input onChange={(e) => { addFiles(e.currentTarget.files); e.currentTarget.value = ""; }} />
             <button type="button" disabled={props.disabled} aria-label="Attach images" title="Attach images · or paste / drop them"
@@ -218,6 +225,21 @@ export function Composer(props) {
           </Show>
           <Show when={props.onPrompts}>
             <button type="button" data-prompts-open aria-label="Prompts" title="Prompts" aria-haspopup="dialog" onClick={() => props.onPrompts()} class={cn("icon-btn size-8 rounded-full", props.attach && "-ml-1")}><PromptsIcon class="size-4" /></button>
+          </Show>
+          <Show when={props.onToggleFocus}>
+            <button type="button" data-chat-focus-toggle aria-pressed={props.focus ? "true" : "false"}
+              aria-label={props.focus ? "Focus on \u00b7 show all" : "Focus: hide background updates"}
+              title={props.focus ? "Focus on \u00b7 show all" : "Focus: hide background updates"}
+              onClick={() => props.onToggleFocus()}
+              class={cn(
+                "inline-flex h-8 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none transition-[background-color,color,opacity] focus-visible:ring-2 focus-visible:ring-ring/40",
+                props.focus ? cn("bg-ink text-sheet hover:opacity-88", props.hiddenCount > 0 ? "gap-1 px-2" : "w-8") : "icon-btn size-8"
+              )}>
+              <FocusRingIcon active={props.focus} class="size-4 shrink-0" />
+              <Show when={props.focus && props.hiddenCount > 0}>
+                <span data-focus-hidden class="font-mono text-[11.5px] leading-none font-[600] tabular-nums">{props.hiddenCount}</span>
+              </Show>
+            </button>
           </Show>
           <textarea ref={(el) => (ta = el)} rows={1} value={text()} name="text" enterkeyhint="send" aria-label={label()} placeholder={props.disabled ? "Pick a project first" : placeholder()} disabled={props.disabled}
             data-composer title="Enter to send · Shift+Enter for newline"
@@ -588,8 +610,10 @@ export function Chat(props) {
   });
   const names = createMemo(() => [...new Set([...props.repos.map((r) => r.repo), chat.repo].filter(Boolean))]);
   const rows = createMemo(() => (herdr() ? withPending(orch.rows, orch.pending) : []));
-  const cardRow = createMemo(() => cardRowId(rows(), orch.card));
-  const cardHost = createMemo(() => cardRow() ?? (orch.card ? null : rows().filter((r) => r.k === "question" && isPending(r)).at(-1)?.id ?? null));
+  const visibleRows = createMemo(() => (props.focus ? rows().filter((r) => !r.bg) : rows()));
+  const hiddenCount = createMemo(() => rows().length - visibleRows().length);
+  const cardRow = createMemo(() => cardRowId(visibleRows(), orch.card));
+  const cardHost = createMemo(() => cardRow() ?? (orch.card ? null : visibleRows().filter((r) => r.k === "question" && isPending(r)).at(-1)?.id ?? null));
   const stale = () => herdr() && orchStale(orch, rows().length);
   const link = createMemo(() => {
     if (stale()) return ORCH_STALE;
@@ -688,7 +712,14 @@ export function Chat(props) {
                   <Hello title={<>{orchKind(orch.live)} <Show when={orch.live?.custom_name} fallback={<>· <span class="font-mono">{orchAgent(orch.live?.agent)}</span></>}>{(n) => n()}</Show></>} hint={(plain() ? "A session" : "The Lead") + " live in Herdr. Same conversation as on the desk; what you send goes straight to it."} />
                 </Show>
                 <Show when={!rows().length && !orch.fed && !orch.error}><div class="flex h-24 items-center justify-center text-xs text-dim">Reading {orchKind(orch.live)}…</div></Show>
-                <For each={rows()} keyed={(r) => r.id}>{(r) => <OrchRow r={r()} orch={orch} card={cardRow() === r().id ? orch.card : null} onOpen={openPics} onQuote={cite} onRetry={(id) => { scroller.toBottom(); orch.retry(id); }} onDiscard={(id) => orch.discard(id)} />}</For>
+                <Show when={rows().length > 0 && visibleRows().length === 0}>
+                  <div data-focus-empty class="flex items-center justify-center gap-2 py-12 text-[12.5px] whitespace-nowrap text-ink-3">
+                    <span>Only background updates here</span>
+                    <button type="button" data-focus-show-all onClick={() => props.onShowAll?.()}
+                      class="inline-flex h-7 shrink-0 cursor-pointer items-center rounded-full bg-soft px-2.5 text-[12px] font-[560] text-ink transition-colors hover:bg-soft-2 max-lg:h-8">Show all</button>
+                  </div>
+                </Show>
+                <For each={visibleRows()} keyed={(r) => r.id}>{(r) => <OrchRow r={r()} orch={orch} card={cardRow() === r().id ? orch.card : null} onOpen={openPics} onQuote={cite} onRetry={(id) => { scroller.toBottom(); orch.retry(id); }} onDiscard={(id) => orch.discard(id)} />}</For>
                 <Show when={!cardHost() && (orch.card || orch.cardNote)}><div data-lead-standalone class="min-w-0"><LeadCard orch={orch} card={orch.card} /></div></Show>
               </Match>
               <Match when={mode() === "loading"}><div class="flex h-24 items-center justify-center text-xs text-dim">Looking for a live lead…</div></Match>
@@ -708,6 +739,7 @@ export function Chat(props) {
       <div data-composer-foot class={cn("shrink-0 px-3 pt-1.5 lg:px-8 lg:pb-[18px]", props.phone ? "pb-2" : "pb-[max(0.75rem,env(safe-area-inset-bottom))]")}>
         <PinnedPrompts prompts={prompts.list} disabled={off()} onPick={usePrompt} />
         <Composer bind={(h) => (composer = h)} slashRepo={chat.repo} prompts={prompts.list} onPrompts={() => setLibrary(true)} attach={canAttach()} disabled={off()} onSend={send}
+          focus={props.focus} hiddenCount={hiddenCount()} onToggleFocus={herdr() ? props.onToggleFocus : undefined}
           working={herdr() && leadState({ mode: mode(), status: orch.status }).tone === "working"} onStop={() => orch.interrupt()}
           onSent={() => scroller.toBottom()} quote={props.quote} onQuoted={props.onQuoted} anchor={anchor()} onAnchor={setAnchor}
           label={plain() ? "Message " + title() : undefined} placeholder={herdr() ? "Message " + title() + "…" : "Ask Lead…"} />

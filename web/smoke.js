@@ -4644,6 +4644,75 @@ scenes.dock = async () => {
       await page.screenshot({ path: join(out, "phone-dock-inbox-dark.png") });
     } finally { await page.context().close(); }
   });
+  await step("phone 390px: visible Focus ring button in composer toggles Focus (ring + hidden count, hides bg rows, keeps human/pending cards, persists across tab switch but not reload, PhoneDock stays pure nav, zero overflow at 320/375/390)", async () => {
+    const page = await open({ ...PHONE, colorScheme: "light", before: onChat });
+    try {
+      const chatTab = page.locator('[data-dock] [data-tab="chat"]');
+      const focusBtn = page.locator("[data-chat-focus-toggle]");
+      const pane = page.locator('section[aria-label="Lead chat"]');
+      await pane.locator('[data-quiet="quiet-tl1"]').waitFor();
+      await pane.getByText("Worked 50s").waitFor();
+      await pane.locator("[data-chat-card]").first().waitFor();
+      same(await focusBtn.isVisible(), true, "Focus ring button visible by default");
+      same(await focusBtn.getAttribute("aria-pressed"), "false", "aria-pressed false initially");
+      same(await focusBtn.getAttribute("aria-label"), "Focus: hide background updates", "default aria-label");
+      same(await focusBtn.getAttribute("title"), "Focus: hide background updates", "default title");
+      same(await focusBtn.locator("circle").count(), 1, "hollow ring icon initially");
+      same(await focusBtn.locator("[data-focus-hidden]").count(), 0, "no hidden count initially");
+
+      await chatTab.click();
+      same(await focusBtn.getAttribute("aria-pressed"), "false", "tapping active Chat tab does not toggle Focus");
+      same(await chatTab.innerText(), "Chat", "Chat tab label stays Chat");
+      same(await pane.locator('[data-quiet="quiet-tl1"]').isVisible(), true, "bg row stays visible after Chat tab re-tap");
+
+      await focusBtn.click();
+      await pane.locator('[data-quiet="quiet-tl1"]').waitFor({ state: "detached" });
+      same(await focusBtn.getAttribute("aria-pressed"), "true", "aria-pressed true when Focus active");
+      same(await focusBtn.getAttribute("aria-label"), "Focus on \u00b7 show all", "active aria-label");
+      same(await focusBtn.getAttribute("title"), "Focus on \u00b7 show all", "active title");
+      same(await focusBtn.locator("circle").count(), 2, "double ring + dot icon when Focus active");
+      const hidden = Number(await focusBtn.locator("[data-focus-hidden]").innerText());
+      same(hidden >= 3, true, "hidden count badge reflects hidden bg rows: " + hidden);
+      same(await chatTab.innerText(), "Chat", "PhoneDock Chat tab stays pure nav");
+      same(await pane.getByText("O-WEB 现在进展怎么样？").isVisible(), true, "human row visible in Focus");
+      same(await pane.getByText("是的，右侧差 1px").isVisible(), true, "human-turn assistant reply visible in Focus");
+      same(await pane.locator('[data-quiet="quiet-tl0"]').isVisible(), true, "human-turn tool quiet chip visible in Focus");
+      same(await pane.getByText("Worked 50s").count(), 0, "background footer hidden in Focus");
+      same((await pane.locator("[data-chat-card]").count()) > 0, true, "bottom pending cards stay visible in Focus");
+      await assertNoOverflow(page);
+      await assertInkOnly(page, "390 composer focus");
+      await assertAllWhite(page, "390 composer focus");
+      await settle(page);
+      await page.screenshot({ path: join(out, "phone-dock-focus-light.png") });
+      for (const w of [375, 360, 320]) {
+        await page.setViewportSize({ width: w, height: 700 });
+        await assertNoOverflow(page);
+        same(await focusBtn.isVisible(), true, w + "px: Focus ring button visible");
+        same(await page.locator("[data-dock]").evaluate((el) => [...el.querySelectorAll(".pd-lbl")].every((l) => l.scrollWidth <= l.clientWidth) && el.getBoundingClientRect().right <= innerWidth), true, w + "px: dock labels whole");
+      }
+      await page.screenshot({ path: join(out, "phone-320-dock-focus.png") });
+      await page.setViewportSize({ width: 390, height: 844 });
+
+      await page.locator("[data-dock]").getByRole("tab", { name: /Inbox/ }).click();
+      await page.locator('[data-panel="pending"]').waitFor();
+      await chatTab.click();
+      await pane.locator("[data-composer]").waitFor();
+      same(await focusBtn.getAttribute("aria-pressed"), "true", "returning to Chat keeps Focus on");
+      same(await pane.locator('[data-quiet="quiet-tl1"]').count(), 0, "bg rows stay hidden on return to Chat");
+
+      await focusBtn.click();
+      await pane.locator('[data-quiet="quiet-tl1"]').waitFor();
+      same(await focusBtn.getAttribute("aria-pressed"), "false", "second Focus button click turns Focus off");
+      same(await focusBtn.locator("[data-focus-hidden]").count(), 0, "hidden count cleared");
+      same(await pane.getByText("Worked 50s").isVisible(), true, "background footer restored");
+
+      await focusBtn.click();
+      await pane.locator('[data-quiet="quiet-tl1"]').waitFor({ state: "detached" });
+      await page.reload();
+      await pane.locator('[data-quiet="quiet-tl1"]').waitFor();
+      same(await page.locator("[data-chat-focus-toggle]").getAttribute("aria-pressed"), "false", "Focus is not persisted across reload");
+    } finally { await page.context().close(); }
+  });
   await step("phone 390px: the Inbox dot goes once no card waits", async () => {
     const page = await open({ ...PHONE, colorScheme: "light" });
     try {
@@ -4658,17 +4727,114 @@ scenes.dock = async () => {
       same(await page.locator('[data-dock] [data-tab="pending"]').getAttribute("aria-label"), "Inbox", "the Inbox tab with nothing waiting");
     } finally { await page.context().close(); }
   });
-  await step("desktop 1440px and 1080px: no dock and no centred top bar; the rail keeps Inbox | Threads | Outline and the composer its 18px", async () => {
+  await step("phone 390px dark: Focus ring button and count badge stay ink-only with zero overflow", async () => {
+    const page = await open({ ...PHONE, colorScheme: "dark", theme: "dark", before: onChat });
+    try {
+      const focusBtn = page.locator("[data-chat-focus-toggle]");
+      const pane = page.locator('section[aria-label="Lead chat"]');
+      await pane.locator('[data-quiet="quiet-tl1"]').waitFor();
+      await focusBtn.click();
+      await pane.locator('[data-quiet="quiet-tl1"]').waitFor({ state: "detached" });
+      same(await focusBtn.getAttribute("aria-pressed"), "true", "dark Focus active");
+      same(Number(await focusBtn.locator("[data-focus-hidden]").innerText()) >= 3, true, "dark hidden count visible");
+      await assertNoOverflow(page);
+      await assertInkOnly(page, "390 composer focus dark");
+      await settle(page);
+      await page.screenshot({ path: join(out, "phone-dock-focus-dark.png") });
+    } finally { await page.context().close(); }
+  });
+  await step("phone 390px: all-background feed shows empty hint with Show all; decision notes stay visible; sending in Focus stays visible", async () => {
+    const runWith = async (initial, fn) => {
+      const fdir = mkdtempSync(join(tmpdir(), "loomr-focus-")), ffile = join(fdir, "feed-v2.jsonl");
+      copyFileSync(file, ffile);
+      setRole(ffile, "S-guard", true, { terminal: "t1", agent: "antigravity", repo: "alpha" });
+      let rows = [...initial];
+      const focusHc = { terminals: HC.terminals.filter((t) => t.address === "t1" || t.parent === "t1") };
+      const focusExec = async (cmd) => {
+        if (cmd[0] === MODFEED && cmd[1] === "feed") return helperOut("feed", { type: "log", agent: "claude", path: "/fake/focus/session.jsonl" }, ...rows.map((r) => ({ type: "row", ...r })));
+        if (cmd[0] === MODFEED && cmd[1] === "version") return helperOut("version", { type: "version", commands: ["version", "feed", "send"] });
+        if (cmd[0] === "hc" && cmd[1] === "send") { rows = [...rows, { id: "hu" + rows.length, k: "user", text: cmd[3], ts: rows.length + 1 }]; return { code: 0, stdout: "", stderr: "" }; }
+        if (cmd[0] === "hc" && cmd[1] === "ls") return { code: 0, stdout: JSON.stringify(focusHc), stderr: "" };
+        return { code: 0, stdout: "", stderr: "" };
+      };
+      const fserver = serve({ port: 0, env: { ...serveEnv, FEED_FILE: ffile }, exec: focusExec, chat });
+      const page = await open({ ...PHONE, url: "http://127.0.0.1:" + fserver.port, colorScheme: "light", before: onChat });
+      try { await fn(page); } finally { await page.context().close(); fserver.stop(true); rmSync(fdir, { recursive: true, force: true }); }
+    };
+    await runWith([
+      { id: "bn1", k: "user", text: "<loomr> X-1 evidence ready (ok)", ts: 1 },
+      { id: "ba1", k: "assistant", text: "X-1 logged.", ts: 2 },
+      { id: "bf1", k: "footer", text: "12:00 · bg only" },
+    ], async (page) => {
+      const focusBtn = page.locator("[data-chat-focus-toggle]");
+      const pane = page.locator('section[aria-label="Lead chat"]');
+      await pane.getByText("X-1 logged.").waitFor();
+      await focusBtn.click();
+      const empty = pane.locator("[data-focus-empty]");
+      await empty.waitFor();
+      same(await focusBtn.locator("[data-focus-hidden]").innerText(), "3", "hidden count equals all 3 folded bg rows");
+      same((await empty.innerText()).replace(/\s+/g, " ").trim(), "Only background updates here Show all", "empty hint text");
+      const oneLine = (el) => el.scrollWidth <= el.clientWidth + 1 && el.querySelector("span").getBoundingClientRect().height <= 24 && el.querySelector("button").getBoundingClientRect().height <= 36;
+      same(await empty.evaluate(oneLine), true, "390px: empty hint on one line");
+      await page.setViewportSize({ width: 320, height: 700 });
+      await assertNoOverflow(page);
+      same(await empty.evaluate(oneLine), true, "320px: empty hint on one line");
+      await page.setViewportSize({ width: 390, height: 844 });
+      await pane.locator("[data-focus-show-all]").click();
+      await pane.getByText("X-1 logged.").waitFor();
+      same(await focusBtn.getAttribute("aria-pressed"), "false", "Show all turns Focus off");
+
+      await focusBtn.click();
+      await empty.waitFor();
+      await pane.locator("[data-composer]").fill("Hello from Focus");
+      await pane.locator("[data-composer]").press("Enter");
+      await pane.getByText("Hello from Focus").waitFor();
+      same(await empty.count(), 0, "empty hint gone after sending");
+      same(await pane.getByText("X-1 logged.").count(), 0, "background row stays hidden after sending");
+    });
+    await runWith([
+      { id: "bg1", k: "user", text: "<loomr> Y-1 evidence ready (ok)", ts: 1 },
+      { id: "bga1", k: "assistant", text: "Y-1 background only.", ts: 2 },
+      { id: "dn1", k: "user", text: "<loomr> Z-1 BLOCKED:needs_input (A or B?)", ts: 3 },
+      { id: "dna1", k: "assistant", text: "Z-1 needs your decision.", ts: 4 },
+    ], async (page) => {
+      const focusBtn = page.locator("[data-chat-focus-toggle]");
+      const pane = page.locator('section[aria-label="Lead chat"]');
+      await pane.getByText("Y-1 background only.").waitFor();
+      await focusBtn.click();
+      await pane.getByText("Y-1 background only.").waitFor({ state: "detached" });
+      same(await focusBtn.locator("[data-focus-hidden]").innerText(), "2", "hidden count equals 2 bg rows while BLOCKED stays visible");
+      same(await pane.getByText("Z-1 needs your decision.").isVisible(), true, "BLOCKED decision turn stays visible in Focus");
+    });
+  });
+  await step("desktop 1440px and 1080px: no dock and no centred top bar; the rail keeps Inbox | Threads | Outline, composer keeps 18px, and shared Focus ring button works", async () => {
     const page = await open({ viewport: { width: 1440, height: 900 }, colorScheme: "light" });
     try {
+      const focusBtn = page.locator("[data-chat-focus-toggle]");
+      const pane = page.locator('section[aria-label="Lead chat"]');
+      await pane.locator('[data-quiet="quiet-tl1"]').waitFor();
       for (const w of [1440, 1080]) {
         await page.setViewportSize({ width: w, height: 900 });
         await page.locator("[data-composer]").waitFor();
         same(await page.locator("[data-dock], [data-topbar]").count(), 0, w + "px: phone chrome on a desk");
         same(await page.locator('[role="tablist"]').last().locator('[role="tab"]').evaluateAll((els) => els.map((e) => e.dataset.tab).join(" ")), "pending deliverables outline", w + "px: the rail's tabs");
         same(await page.locator("[data-composer]").evaluate((el) => getComputedStyle(el.closest("[data-composer-foot]")).paddingBottom), "18px", w + "px: the composer's foot");
+        same(await focusBtn.isVisible(), true, w + "px: Focus ring button visible on desktop");
         await assertNoOverflow(page);
       }
+      await page.setViewportSize({ width: 1440, height: 900 });
+      await focusBtn.click();
+      await pane.locator('[data-quiet="quiet-tl1"]').waitFor({ state: "detached" });
+      same(await focusBtn.getAttribute("aria-pressed"), "true", "desktop Focus active");
+      same(Number(await focusBtn.locator("[data-focus-hidden]").innerText()) >= 3, true, "desktop hidden count shown");
+      same(await pane.getByText("O-WEB 现在进展怎么样？").isVisible(), true, "desktop human row visible");
+      await assertInkOnly(page, "1440 composer focus");
+      await assertNoOverflow(page);
+      await settle(page);
+      await page.screenshot({ path: join(out, "desktop-focus-light.png") });
+      await focusBtn.click();
+      await pane.locator('[data-quiet="quiet-tl1"]').waitFor();
+      same(await focusBtn.getAttribute("aria-pressed"), "false", "desktop Focus toggled back off");
     } finally { await page.context().close(); }
   });
 };

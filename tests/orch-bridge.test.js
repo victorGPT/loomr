@@ -6,7 +6,7 @@ import { run } from "../cli/feed.js";
 import { setRole } from "../cli/guard.js";
 import { isOrchestrator, guardedTerminals, markerOf } from "../cli/registry.js";
 import { SEND_NOTE, makeRuntime, sendOutcome } from "../cli/runtime.js";
-import { readOrchFeed, sendToOrch, interruptOrch, sendKeysOrch, ALLOWED_KEYS, sendCode, parseModfeed, foldOrch, isNote, modfeedBin, herdrHome, readOrchCard, answerOrch, approveOrch, cleanAnswers, parseHelper } from "../cli/orch-bridge.js";
+import { readOrchFeed, sendToOrch, interruptOrch, sendKeysOrch, ALLOWED_KEYS, sendCode, parseModfeed, foldOrch, isNote, isDecisionNote, modfeedBin, herdrHome, readOrchCard, answerOrch, approveOrch, cleanAnswers, parseHelper } from "../cli/orch-bridge.js";
 import { listLiveOrchestrators } from "../cli/terminals.js";
 import { serve, handler, ORCH_FEED_TTL_MS, ORCH_FEED_MAX_AGE_MS } from "../cli/serve.js";
 
@@ -564,6 +564,110 @@ test("isNote + foldOrch: matches attributed and case-insensitive <hc>/<loomr> ta
   ]);
   expect(foldOrch([{ id: "b", k: "user", text: nested }])).toMatchObject([
     { id: "quiet-b", k: "quiet", count: 1, notes: 1, tools: 0, label: "Handled quietly: 1 worker note" },
+  ]);
+});
+
+test("isDecisionNote + foldOrch: tags background turns with bg: true and omits bg on human, question, decision and mixed runs", () => {
+  const digest = "[since last turn: B1 shipped abc1234]\n";
+  for (const text of [
+    "<loomr> T1 BLOCKED:needs_input (A or B?)",
+    "<loomr> T1 blocked waiting on approval",
+    "<loomr> OUTLINE: added node",
+    "<loomr> CONFIG: updated worker model",
+    digest + "<loomr> T1 BLOCKED:awaiting_approval",
+    digest + "<loomr> OUTLINE: queued 2 items",
+    digest + "<loomr> CONFIG: check",
+    "<LOOMR> outline: lowercase",
+  ]) {
+    expect(isDecisionNote({ k: "user", text })).toBe(true);
+  }
+  for (const text of [
+    "<loomr> X-1 evidence ready (bun test 9 pass)",
+    "<loomr> X-1 human answered",
+    '<hc from="t3b2">done</hc>',
+    "<hc> t9 finished",
+    digest + "<loomr> X-1 evidence ready (ok)",
+    "<loomr> X-1 unblocked",
+    "plain human text mentioning BLOCKED",
+  ]) {
+    expect(isDecisionNote({ k: "user", text })).toBe(false);
+  }
+
+  const folded = foldOrch([
+    { id: "t0", k: "tools", calls: [{ name: "Read" }] },
+    { id: "u1", k: "user", text: "status?" },
+    { id: "t1", k: "tools", calls: [{ name: "Grep" }] },
+    { id: "a1", k: "assistant", text: "all good" },
+    { id: "f1", k: "footer", text: "10:00" },
+    { id: "n1", k: "user", text: "<loomr> X-1 evidence ready (ok)" },
+    { id: "n2", k: "user", text: "<loomr> X-2 human answered" },
+    { id: "n3", k: "user", text: '<hc from="t9">ping</hc>' },
+    { id: "a2", k: "assistant", text: "noted" },
+    { id: "f2", k: "footer", text: "10:01" },
+    { id: "t2", k: "tools", calls: [{ name: "Bash" }] },
+    { id: "a3", k: "assistant", text: "follow-up" },
+    { id: "f3", k: "footer", text: "10:02" },
+    { id: "q1", k: "question", question: { state: "pending", questions: [{ text: "Which?" }] } },
+    { id: "t3", k: "tools", calls: [{ name: "Read" }] },
+    { id: "a4", k: "assistant", text: "after question" },
+    { id: "f4", k: "footer", text: "10:03" },
+    { id: "n4", k: "user", text: "<loomr> X-3 evidence ready" },
+    { id: "a5", k: "assistant", text: "bg before blocked" },
+    { id: "n5", k: "user", text: "<loomr> X-4 BLOCKED:needs_input" },
+    { id: "a6", k: "assistant", text: "need decision" },
+    { id: "f6", k: "footer", text: "10:04" },
+    { id: "n6", k: "user", text: "<loomr> X-5 evidence ready" },
+    { id: "n7", k: "user", text: digest + "<loomr> X-6 BLOCKED:awaiting_approval" },
+    { id: "a7", k: "assistant", text: "mixed run" },
+    { id: "n8", k: "user", text: "<loomr> OUTLINE: promote item" },
+    { id: "a8", k: "assistant", text: "outline note" },
+    { id: "n9", k: "user", text: "<loomr> CONFIG: model changed" },
+    { id: "a9", k: "assistant", text: "config note" },
+    { id: "n10", k: "user", text: '<hc from="t8">done</hc>' },
+    { id: "u2", k: "user", text: "back to human" },
+    { id: "a10", k: "assistant", text: "hi" },
+  ]);
+  expect(folded.map((r) => [r.id, r.bg === true, "bg" in r])).toEqual([
+    ["quiet-t0", false, false],
+    ["u1", false, false],
+    ["quiet-t1", false, false],
+    ["a1", false, false],
+    ["f1", false, false],
+    ["quiet-n1", true, true],
+    ["a2", true, true],
+    ["f2", true, true],
+    ["quiet-t2", true, true],
+    ["a3", true, true],
+    ["f3", true, true],
+    ["q1", false, false],
+    ["quiet-t3", false, false],
+    ["a4", false, false],
+    ["f4", false, false],
+    ["quiet-n4", true, true],
+    ["a5", true, true],
+    ["quiet-n5", false, false],
+    ["a6", false, false],
+    ["f6", false, false],
+    ["quiet-n6", false, false],
+    ["a7", false, false],
+    ["quiet-n8", false, false],
+    ["a8", false, false],
+    ["quiet-n9", false, false],
+    ["a9", false, false],
+    ["quiet-n10", true, true],
+    ["u2", false, false],
+    ["a10", false, false],
+  ]);
+
+  const rawRows = foldOrch([
+    { id: "n1", k: "user", text: "<loomr> X-1 evidence ready" },
+    { id: "p1", k: "perm", text: "Bash", perm: { state: "pending", toolUseId: "p1" } },
+    { id: "a1", k: "assistant", text: "waiting on approval" },
+  ]);
+  expect(rawRows.map((r) => [r.id, r.bg === true, "bg" in r])).toEqual([
+    ["quiet-n1", true, true],
+    ["p1", false, false],
+    ["a1", true, true],
   ]);
 });
 

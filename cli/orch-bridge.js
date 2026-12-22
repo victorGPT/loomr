@@ -45,8 +45,10 @@ export function parseModfeed(text) {
 }
 
 const NOTE_RE = /^\s*<(?:loomr|hc)(?:\s|>)/i;
+const DECISION_NOTE_RE = /^\s*<loomr>\s+(?:OUTLINE:|CONFIG:|.*\bBLOCKED\b)/i;
 export const DIGEST_LINE_RE = /^\s*\[since last turn: [^\n]*\]\r?\n/;
 export const isNote = (r) => r?.k === "user" && (r.from != null || NOTE_RE.test(String(r.text ?? "").replace(DIGEST_LINE_RE, "")));
+export const isDecisionNote = (r) => isNote(r) && DECISION_NOTE_RE.test(String(r.text ?? "").replace(DIGEST_LINE_RE, ""));
 export const isTool = (r) => r?.k === "tools" || r?.k === "tool" || r?.k === "tool_group";
 const blank = (r) => r?.k === "assistant" && !String(r.text ?? "").trim() && !r.pics?.length && !r.images;
 const calls = (r) => (r.chips?.length ? r.chips.reduce((n, c) => n + Math.max(1, c.calls?.length ?? 0), 0) : Math.max(1, r.calls?.length ?? 0));
@@ -55,22 +57,29 @@ export const quietLabel = (q) => "Handled quietly: " + [q.notes && count(q.notes
 
 export function foldOrch(rows) {
   const out = [];
-  let run = null;
+  let run = null, turnBg = false;
   const end = () => {
     if (!run) return;
     const q = { id: "quiet-" + run[0].id, k: "quiet", count: run.length, notes: 0, tools: 0, ts: run.at(-1).ts ?? null, label: "" };
     for (const r of run) isNote(r) ? q.notes++ : (q.tools += calls(r));
+    if (q.notes > 0) turnBg = !run.some(isDecisionNote);
     const pics = run.flatMap((r) => (Array.isArray(r.pics) ? r.pics : [])), images = run.reduce((n, r) => n + Math.max(Number(r.images) || 0, Array.isArray(r.pics) ? r.pics.length : 0), 0);
     if (pics.length) q.pics = pics;
     if (images) q.images = images;
     q.label = quietLabel(q);
+    if (turnBg) q.bg = true;
     out.push(q);
     run = null;
   };
   for (const r of rows) {
     if (blank(r)) continue;
     if (isNote(r) || isTool(r)) (run ??= []).push(r);
-    else { end(); out.push(r); }
+    else {
+      end();
+      if (r?.k === "user" || r?.k === "question") { turnBg = false; out.push(r); }
+      else if (r?.k === "assistant" || r?.k === "footer") out.push(turnBg ? { ...r, bg: true } : r);
+      else out.push(r);
+    }
   }
   end();
   return out;
