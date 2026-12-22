@@ -34,7 +34,7 @@
       "tag": "Tailscale · /v1 External Bots",
       "pos": [40, 148],
       "sources": [
-        { "path": "cli/serve.js", "line": 104, "end_line": 120, "label": "Web/mobile state & Tailscale host" },
+        { "path": "cli/serve.js", "line": 92, "end_line": 105, "label": "Web/mobile state & Tailscale host" },
         { "path": "mods/loomr/main.js", "line": 1, "end_line": 30, "label": "Herdr desktop mod" },
         { "path": "cli/bot.js", "line": 1, "end_line": 50, "label": "External /v1 bot contract" }
       ]

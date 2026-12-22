@@ -1,26 +1,24 @@
 import { basename, dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { realpathSync, statSync, watch } from "node:fs";
-import { readEvents, feedStamp, sortThreads, liveCandidates, fullBody, relTime, staleApproval, DEFAULT_FILE, Exit } from "./ledger.js";
-import { foldThreads, withStatus } from "../core/ledger.js";
-import { liveTerminals, executeBrief, executeReply, humanCaller, noticeOutboxPosts, tickObserveTimeouts } from "./commands.js";
+import { readEvents, feedStamp, sortThreads, liveCandidates, fullBody, staleApproval, DEFAULT_FILE, Exit } from "./ledger.js";
+import { foldThreads } from "../core/ledger.js";
+import { executeBrief, executeReply, humanCaller } from "./commands.js";
 import { configPath, discoverModels, readBots, readWebConfig, readWorkspaceRoot, saveWebConfig } from "./config.js";
-import { BotError, botHandler, workspaceVerdict, workspaceRevOf, workspacesOf, webhookTick, WEBHOOK_TICK_MS } from "./bot.js";
+import { BotError, botHandler, workspaceVerdict, workspaceRevOf, workspacesOf } from "./bot.js";
 import { askOf as workspaceAsk } from "../core/workspace.js";
 import { pendingRelay } from "../core/bot-contract.js";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
-import { flushNotifyQueue, tickWorkerWatchdog, writeServePid, clearServePid } from "./notify-queue.js";
+import { writeServePid, clearServePid } from "./notify-queue.js";
 import { chatHub, REPO_RE } from "./chat.js";
-import { guardedTerminals } from "./registry.js";
 import { readOrchFeed, sendToOrch, interruptOrch, sendKeysOrch, sendCode, liveTerminal, renameOrch, readOrchCard, answerOrch, approveOrch, modfeedBin, ORCH_TERMINAL_RE, FEED_LIMIT, PicRegistry, attachPics, helperCommands, readPicture, saveUpload, pasteFile, typeOfPath, IMAGE_TYPES, UPLOAD_MAX } from "./orch-bridge.js";
-import { terminalRepos, listLiveOrchestrators } from "./terminals.js";
+import { mapTerminals, terminalRepos, listLiveOrchestrators } from "./terminals.js";
 import { isDir, scanSkills } from "./skills.js";
 import { closeWorkspace, openWorkspace, workspaceList } from "./workspace.js";
 import { readPrompts, writePrompts } from "./prompts.js";
-import { runReconcileTick, autoStatus, drainOutboxes } from "./reconciler.js";
-import { outlineView, saveOutline, promoteOutlineNode, flushOutlineQueue, OUTLINE_FLUSH_MS } from "./outline.js";
-import { checkUpdate } from "./update.js";
-import { updateNotice } from "../core/version.js";
+import { autoStatus } from "./reconciler.js";
+import { outlineView, saveOutline, promoteOutlineNode } from "./outline.js";
+import { startLoops } from "./serve-loop.js";
 import { firstLine, isPending, isSettled, byActivity, compactThread, streamCards } from "../core/view.js";
 import PAGE from "../web/dist/index.html" with { type: "text" };
 
@@ -40,16 +38,6 @@ async function queryHc(exec = spawnExec) {
   const r = await exec(["hc", "ls", "--json"]).catch(() => null), raw = r?.code === 0 ? r.stdout : "";
   try { const list = JSON.parse(raw).terminals; return Array.isArray(list) ? { list, sig: String(Bun.hash(raw)) } : { list: [], sig: "0" }; }
   catch { return { list: [], sig: "0" }; }
-}
-
-function mapTerminals(list, identity) {
-  const out = [];
-  for (const t of list) {
-    if (t?.state !== "live" || !t.address) continue;
-    const { repo, thread, workspace } = identity(t);
-    out.push({ address: t.address, name: t.name ?? null, agent: t.agent ?? null, state: t.state, status: t.status ?? null, parent: t.parent ?? null, cwd: t.cwd ?? null, where: t.where ?? null, turn: t.turn ?? null, repo, workspace, thread });
-  }
-  return out;
 }
 
 const INDEX = new WeakMap();
@@ -126,57 +114,6 @@ export async function threadsPage(file, { repo = null, group = null, q = "", off
     list = list.filter((t) => hits.has(t.thread));
   }
   return { threads: list.slice(offset, offset + limit).map((t) => rowOf(ix, t, hits.get(t.thread))), total: list.length, offset, limit };
-}
-
-export const NUDGE_EVERY_MS = 600_000, DAY_MS = 24 * 3600 * 1000;
-const SHELLS = new Set(["zsh", "bash", "fish", "sh", "shell"]);
-export const nudgeText = (thread, age) => `<loomr> IDLE: ${thread} (${age}) has no live worker: re-dispatch, raise blocked, or withdraw`;
-
-export function idleThreads(snapshots, { now = Date.now(), minIdleMs = DAY_MS } = {}) {
-  const byId = new Map(snapshots.map((t) => [t.thread, t])), out = [];
-  for (const t of snapshots) {
-    if (t.parent_thread || t.retired || !/^(OPEN|STALE)$/.test(t.status)) continue;
-    let last = t.updated ?? "", busy = false;
-    const seen = new Set([t.thread]), stack = [...t.children];
-    while (stack.length && !busy) {
-      const c = byId.get(stack.pop());
-      if (!c || c.retired || seen.has(c.thread)) continue;
-      seen.add(c.thread);
-      busy = /^(LIVE|BLOCKED)/.test(c.status);
-      if ((c.updated ?? "") > last) last = c.updated;
-      stack.push(...c.children);
-    }
-    if (!busy && now - Date.parse(last) > minIdleMs) out.push({ thread: t.thread, repo: t.repo, last });
-  }
-  return out;
-}
-
-export async function nudgeIdle({ file, env = process.env, exec = spawnExec, chat = null, now = Date.now(), minIdleMs = DAY_MS, nudgedMap = new Map() } = {}) {
-  try {
-    const events = await readEvents(file), snaps = foldThreads(events);
-    withStatus(snaps, await liveTerminals(snaps, env, exec));
-    const due = idleThreads(snaps, { now, minIdleMs }).filter((t) => !(now - (nudgedMap.get(t.thread) ?? -Infinity) < DAY_MS));
-    if (!due.length) return 0;
-    let agents = null;
-    const hcAgents = async () => {
-      if (agents) return agents;
-      const bare = (a) => String(a ?? "").replace(/^hc:/, ""), guarded = new Set([...guardedTerminals(file)].map(bare));
-      const { list } = await queryHc(exec);
-      agents = mapTerminals(list, terminalRepos({ file, threads: snaps, terminals: list }))
-        .filter((t) => !t.parent && !t.thread && t.agent && !SHELLS.has(String(t.agent).toLowerCase()))
-        .sort((a, b) => Number(guarded.has(bare(b.address))) - Number(guarded.has(bare(a.address))));
-      return agents;
-    };
-    const hc = makeRuntime("hc", { env, exec });
-    const deliver = async (repo, text) => {
-      try { if (chat?.running?.(repo)) { await chat.ipc(repo, text); return true; } } catch {}
-      for (const t of (await hcAgents()).filter((a) => a.repo === repo)) if ((await hc.send(t.address, text)).ok) return true;
-      return false;
-    };
-    let sent = 0;
-    for (const t of due) if (await deliver(t.repo, nudgeText(t.thread, relTime(t.last, now)))) { nudgedMap.set(t.thread, now); sent++; }
-    return sent;
-  } catch { return 0; }
 }
 
 export const hostOk = (host) => {
@@ -688,59 +625,12 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
   return Object.assign(answer, { close: states.close });
 }
 
-export const NOTIFY_FLUSH_MS = 2000, AUTO_TICK_MS = 10_000, UPDATE_REFRESH_MS = 3600_000;
-export async function postOutboxes({ file, env, exec, state }) {
-  if (state.seen === undefined) state.seen = (await readEvents(file)).length;
-  await drainOutboxes(file);
-  const stamp = feedStamp(file);
-  if (stamp === state.stamp) return [];
-  state.stamp = stamp;
-  const events = await readEvents(file), posted = events.slice(state.seen).filter((e) => e.role === "worker" && String(e.idempotency_key ?? "").startsWith("outbox:"));
-  state.seen = events.length;
-  return noticeOutboxPosts({ file, env, exec, posted });
-}
-export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue, watchdog = tickWorkerWatchdog, outbox = postOutboxes, outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, autoTickMs = AUTO_TICK_MS, autoTick = runReconcileTick, observeMs = AUTO_TICK_MS, observeTick = tickObserveTimeouts, webhookMs = WEBHOOK_TICK_MS, webhook = webhookTick, updateMs = UPDATE_REFRESH_MS, updateCheck = checkUpdate, stateTickMs, buildId } = {}) => {
+export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, stateTickMs, buildId, ...loopOptions } = {}) => {
   const file = env.FEED_FILE || DEFAULT_FILE;
   chat ??= defaultChat(file, env, exec);
-  const watch = () => readEvents(file).then(chat.watch, () => {}), nudgedMap = new Map();
-  watch();
-  const timers = [setInterval(watch, 3000)];
-  if (nudgeEveryMs > 0) timers.push(setInterval(() => Promise.resolve().then(() => nudge({ file, env, exec, chat, now: Date.now(), nudgedMap })).catch(() => {}), nudgeEveryMs));
-  const every = (ms, job) => {
-    let busy = false;
-    timers.push(setInterval(() => {
-      if (busy) return;
-      busy = true;
-      Promise.resolve().then(job).catch(() => {}).finally(() => { busy = false; });
-    }, ms));
-  };
-  const outboxState = {};
-  if (notifyFlushMs > 0) every(notifyFlushMs, async () => {
-    try { await watchdog({ file, env, exec, now: Date.now() }); } catch {}
-    try { await outbox({ file, env, exec, state: outboxState }); } catch {}
-    await flush({ file, env, exec, now: Date.now() });
-  });
-  if (outlineFlushMs > 0) every(outlineFlushMs, () => outlineFlush({ file, env, exec, now: Date.now() }));
-  let autoError = null;
-  if (autoTickMs > 0) every(autoTickMs, async () => {
-    try { await autoTick({ file, env, exec }); autoError = null; }
-    catch (e) { const why = String(e?.message ?? e); if (why !== autoError) console.error("loomr auto: " + why); autoError = why; }
-  });
-  if (observeMs > 0) every(observeMs, () => observeTick({ file, now: Date.now() }));
-  const webhookMemo = {}, webhookErrors = new Map();
-  if (webhookMs > 0) every(webhookMs, async () => {
-    const r = await webhook({ file, bots: () => readBots(env), env, now: Date.now(), memo: webhookMemo });
-    for (const x of r.results) {
-      if (x.error && webhookErrors.get(x.id) !== x.error) console.error("loomr webhook " + x.id + ": " + x.error);
-      if (x.error) webhookErrors.set(x.id, x.error); else if (x.status) webhookErrors.delete(x.id);
-    }
-  });
-  let update = null;
-  const refreshUpdate = async () => { const r = await updateCheck({ file, env, now: Date.now() }); update = r ? updateNotice(r) : null; };
-  if (updateMs > 0) { every(updateMs, refreshUpdate); refreshUpdate().catch(() => {}); }
-  for (const t of timers) t.unref?.();
-  const handle = handler({ env, exec, chat, stateTickMs, buildId, update: () => update }), server = Bun.serve({ hostname: host, port, idleTimeout: 0, fetch: handle }), stop = server.stop.bind(server);
+  const loops = startLoops({ ...loopOptions, file, env, exec, chat });
+  const handle = handler({ env, exec, chat, stateTickMs, buildId, update: loops.update }), server = Bun.serve({ hostname: host, port, idleTimeout: 0, fetch: handle }), stop = server.stop.bind(server);
   try { writeServePid(file); } catch {}
-  server.stop = (...a) => { for (const t of timers) clearInterval(t); handle.close(); clearServePid(file); return stop(...a); };
+  server.stop = (...a) => { loops.stop(); handle.close(); clearServePid(file); return stop(...a); };
   return server;
 };

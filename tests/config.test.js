@@ -241,8 +241,8 @@ test("discoverModels asks agy and pi with a timeout, reads codex's cache, and ne
   const none = await discoverModels({ env: { HOME: home, PATH: "" }, exec: () => { throw new Error("never asked"); } });
   expect([none.models.agy, none.sources.agy, none.models.pi]).toEqual([[], "agy is not on PATH", []]);
   writeFileSync(join(bin, "agy"), "#!/bin/sh\necho 'gemini-real-1\tReal'\n");
-  writeFileSync(join(bin, "pi"), "#!/bin/sh\nsleep 5\n");
-  const real = await discoverModels({ env: { HOME: home, PATH: bin + ":/bin:/usr/bin" }, timeoutMs: 1000 });
+  writeFileSync(join(bin, "pi"), "#!/bin/sh\nsleep 10\n");
+  const real = await discoverModels({ env: { HOME: home, PATH: bin + ":/bin:/usr/bin" }, timeoutMs: 2500 });
   expect([real.models.agy, real.models.pi, real.sources.pi]).toEqual([["gemini-real-1"], [], expect.stringMatching(/^pi --list-models (timed out|exited)/)]);
 });
 

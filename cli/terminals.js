@@ -70,6 +70,16 @@ export function terminalRepos({ file = null, threads = [], terminals = [] } = {}
   return (t) => ({ repo: repoOf(t, new Set()), thread: owner.get(bare(t.address))?.thread ?? null, workspace: workspaceOf(t) });
 }
 
+export function mapTerminals(list, identity) {
+  const out = [];
+  for (const t of list) {
+    if (t?.state !== "live" || !t.address) continue;
+    const { repo, thread, workspace } = identity(t);
+    out.push({ address: t.address, name: t.name ?? null, agent: t.agent ?? null, state: t.state, status: t.status ?? null, parent: t.parent ?? null, cwd: t.cwd ?? null, where: t.where ?? null, turn: t.turn ?? null, repo, workspace, thread });
+  }
+  return out;
+}
+
 export async function listLiveOrchestrators({ file = DEFAULT_FILE, env = process.env, exec = spawnExec, repo = null, terminals = null } = {}) {
   try {
     const list = terminals ?? (await hcTerminals(exec));

@@ -3,7 +3,8 @@ import { mkdtempSync, existsSync, readFileSync, readdirSync, statSync } from "no
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { run } from "../cli/feed.js";
-import { nudgeIdle, nudgeText, serve, DAY_MS } from "../cli/serve.js";
+import { serve } from "../cli/serve.js";
+import { nudgeIdle, nudgeText, DAY_MS } from "../cli/serve-loop.js";
 import { setRole } from "../cli/guard.js";
 import { customNames, nameTerminal, markerOf } from "../cli/registry.js";
 import { AGENTS as LAUNCH_AGENTS } from "../cli/launch.js";
