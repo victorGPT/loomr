@@ -241,7 +241,7 @@ export function Composer(props) {
               </Show>
             </button>
           </Show>
-          <textarea ref={(el) => (ta = el)} rows={1} value={text()} name="text" enterkeyhint="send" aria-label={label()} placeholder={props.disabled ? "Pick a project first" : placeholder()} disabled={props.disabled}
+          <textarea ref={(el) => (ta = el)} rows={1} value={text()} name="text" enterkeyhint="send" aria-label={label()} placeholder={placeholder()} disabled={props.disabled}
             data-composer title="Enter to send · Shift+Enter for newline"
             aria-controls={matches().length ? "slash-menu" : undefined} aria-activedescendant={matches().length ? "slash-" + current() : undefined}
             onInput={(e) => { setText(e.currentTarget.value); setDismissed(false); track(); }} onKeyUp={track} onClick={track} onSelect={track}
@@ -742,7 +742,7 @@ export function Chat(props) {
           focus={props.focus} hiddenCount={hiddenCount()} onToggleFocus={herdr() ? props.onToggleFocus : undefined}
           working={herdr() && leadState({ mode: mode(), status: orch.status }).tone === "working"} onStop={() => orch.interrupt()}
           onSent={() => scroller.toBottom()} quote={props.quote} onQuoted={props.onQuoted} anchor={anchor()} onAnchor={setAnchor}
-          label={plain() ? "Message " + title() : undefined} placeholder={herdr() ? "Message " + title() + "…" : "Ask Lead…"} />
+          label={plain() ? "Message " + title() : undefined} placeholder={!chat.repo ? "Pick a project first" : mode() === "loading" ? "Connecting to Lead…" : herdr() ? "Message " + title() + "…" : "Ask Lead…"} />
       </div>
 
       <Show when={pill()}>{(p) => (

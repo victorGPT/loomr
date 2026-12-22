@@ -1475,6 +1475,122 @@ scenes.worker = async () => {
     await assertInkOnly(tree, "rail after reload");
     await tree.context().close();
   });
+  await step("workspace switch caches createOrch per repo without flashing, isolates feed etags per terminal, and shows Connecting to Lead… while loading an unvisited repo", async () => {
+    const defer = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };
+    const sw = await open({ viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+    const pane = sw.locator('section[aria-label="Lead chat"]'), ta = pane.locator("textarea[data-composer]");
+    const swRail = sw.locator(RAIL);
+    let listBetaGate = null, listAlphaGate = null, feedAlphaGate = null, listAlphaHits = 0, feedAlphaHits = 0;
+    const feedTags = new Map(), feedReqs = [];
+    const releaseGates = () => { listBetaGate?.resolve(); listBetaGate = null; listAlphaGate?.resolve(); listAlphaGate = null; feedAlphaGate?.resolve(); feedAlphaGate = null; };
+    try {
+      await sw.route("**/api/state", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ threads: [], repos: [], verified_total: 0, now: new Date().toISOString(), chat_repo: "" }) }));
+      await sw.route("**/api/terminals", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ terminals: [], live: {} }) }));
+      await sw.route("**/api/orch/list*", (r) => r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, orchestrators: [], workspaces: [] }) }));
+      await sw.reload();
+      await ta.waitFor();
+      await sw.waitForTimeout(100);
+      same([await ta.isDisabled(), await ta.getAttribute("placeholder")], [true, "Pick a project first"], "composer with no project picked");
+      await sw.unroute("**/api/state");
+      await sw.unroute("**/api/terminals");
+      await sw.unroute("**/api/orch/list*");
+
+      await sw.route("**/api/orch/list*", async (route) => {
+        const repo = new URL(route.request().url()).searchParams.get("repo");
+        if (repo === "beta" && listBetaGate) await listBetaGate.promise;
+        if (repo === "alpha" && listAlphaGate) { listAlphaHits++; await listAlphaGate.promise; }
+        await route.continue();
+      });
+      await sw.route("**/api/orch/feed*", async (route) => {
+        const req = route.request(), t = new URL(req.url()).searchParams.get("terminal");
+        const inm = req.headers()["if-none-match"] ?? null;
+        feedReqs.push({ t, inm });
+        if (t === "t1" && feedAlphaGate) { feedAlphaHits++; await feedAlphaGate.promise; }
+        if (t === "t4") {
+          if (inm === '"etag-t4"') return route.fulfill({ status: 304, headers: { etag: '"etag-t4"' } });
+          feedTags.set("t4", '"etag-t4"');
+          return route.fulfill({ status: 200, contentType: "application/json", headers: { etag: '"etag-t4"' }, body: JSON.stringify({ ok: true, rows: [{ id: "b1", k: "assistant", text: "beta cached row", ts: 1 }], status: "idle" }) });
+        }
+        const res = await route.fetch();
+        if (res.status() === 200) {
+          const tag = res.headers()["etag"];
+          if (t && tag) feedTags.set(t, tag);
+        }
+        await route.fulfill({ response: res });
+      });
+
+      await sw.reload();
+      await sw.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
+      await pane.getByText("O-WEB 进展").waitFor();
+      const t1Tag = feedTags.get("t1");
+      if (!t1Tag) throw new Error("missing etag for t1");
+
+      listBetaGate = defer();
+      await swRail.locator('[data-space="beta"]').click();
+      await sw.locator('[data-chat-mode="loading"]').waitFor();
+      if (!(await pane.innerText()).includes("Looking for a live lead…")) throw new Error("unvisited beta should show Looking for a live lead…");
+      same([await ta.isDisabled(), await ta.getAttribute("placeholder")], [true, "Connecting to Lead…"], "composer while loading an unvisited repo");
+      listBetaGate.resolve(); listBetaGate = null;
+
+      await sw.locator('[data-chat-mode="herdr"][data-orch="t4"]').waitFor();
+      await pane.getByText("beta cached row").waitFor();
+      const betaEnd = Date.now() + 5000;
+      while (!feedReqs.some((r) => r.t === "t4" && r.inm !== null) && Date.now() < betaEnd) await sw.waitForTimeout(50);
+      const t4Reqs = feedReqs.filter((r) => r.t === "t4");
+      if (!t4Reqs.some((r) => r.inm === '"etag-t4"')) throw new Error("t4 never polled with its own etag: " + JSON.stringify(t4Reqs));
+      if (t4Reqs.some((r) => r.inm === t1Tag)) throw new Error("t4 received t1's etag: " + JSON.stringify(t4Reqs));
+
+      const watchFlash = () => sw.evaluate(() => {
+        window.__chatFlashes = [];
+        const el = document.querySelector('section[aria-label="Lead chat"]');
+        const bad = ["Looking for a live lead…", "Reading Lead…", "Reading Session…"];
+        const check = () => {
+          const text = el.innerText;
+          for (const b of bad) if (text.includes(b)) window.__chatFlashes.push("text:" + b);
+          const ph = el.querySelector("textarea[data-composer]")?.getAttribute("placeholder") ?? "";
+          if (ph === "Pick a project first" || ph === "Connecting to Lead…") window.__chatFlashes.push("ph:" + ph);
+        };
+        window.__chatObs?.disconnect();
+        window.__chatObs = new MutationObserver(check);
+        window.__chatObs.observe(el, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["placeholder", "data-chat-mode"] });
+        check();
+      });
+      const stopWatch = () => sw.evaluate(() => { window.__chatObs?.disconnect(); return [...new Set(window.__chatFlashes ?? [])]; });
+
+      const preBack = feedReqs.length;
+      listAlphaHits = 0; feedAlphaHits = 0;
+      listAlphaGate = defer(); feedAlphaGate = defer();
+      await watchFlash();
+      await swRail.locator('[data-space="alpha"]').click();
+      await sw.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
+      await pane.getByText("O-WEB 进展").waitFor();
+      const gateEnd = Date.now() + 3000;
+      while ((listAlphaHits < 1 || feedAlphaHits < 1) && Date.now() < gateEnd) await sw.waitForTimeout(25);
+      same([listAlphaHits >= 1, feedAlphaHits >= 1], [true, true], "background refresh fired on cached switch to alpha");
+      same([await ta.isDisabled(), await ta.getAttribute("placeholder")], [false, "Message Lead · agy…"], "composer stays ready on cached switch to alpha");
+      same(await stopWatch(), [], "flashes during cached switch back to alpha");
+      listAlphaGate.resolve(); listAlphaGate = null; feedAlphaGate.resolve(); feedAlphaGate = null;
+
+      const alphaEnd = Date.now() + 5000;
+      while (!feedReqs.slice(preBack).some((r) => r.t === "t1" && r.inm !== null) && Date.now() < alphaEnd) await sw.waitForTimeout(50);
+      const t1Back = feedReqs.slice(preBack).filter((r) => r.t === "t1");
+      if (!t1Back.some((r) => r.inm === null)) throw new Error("t1 did not run a fresh background refresh after switch back: " + JSON.stringify(t1Back));
+      if (!t1Back.some((r) => r.inm === t1Tag)) throw new Error("t1 did not poll with its own etag after switch back: " + JSON.stringify(t1Back));
+      if (t1Back.some((r) => r.inm === '"etag-t4"')) throw new Error("t1 received t4's etag: " + JSON.stringify(t1Back));
+
+      listBetaGate = defer();
+      await watchFlash();
+      await swRail.locator('[data-space="beta"]').click();
+      await sw.locator('[data-chat-mode="herdr"][data-orch="t4"]').waitFor();
+      await pane.getByText("beta cached row").waitFor();
+      same(await stopWatch(), [], "flashes during cached switch back to beta");
+      listBetaGate.resolve(); listBetaGate = null;
+    } finally {
+      releaseGates();
+      await sw.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {});
+      await sw.context().close();
+    }
+  });
 };
 
 scenes.lead = async () => {
