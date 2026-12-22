@@ -535,6 +535,38 @@ test("isNote: a <loomr> notice with the Lead's Delta Digest as its first line is
   expect(foldOrch([{ id: "n", k: "user", text: digest + "<loomr> T evidence ready (x) · loomr show T" }]).map((r) => [r.k, r.notes])).toEqual([["quiet", 1]]);
 });
 
+test("isNote + foldOrch: matches attributed and case-insensitive <hc>/<loomr> tags, rejects lookalikes and plain text", () => {
+  const digest = "[since last turn: B1 shipped abc1234]\n";
+  const nested = '<hc from="t3b2"><hc from="t3b2 roubao-lead">done</hc></hc>';
+  for (const text of [
+    '<hc from="t3b2">ping</hc>',
+    nested,
+    "<hc from=t2> x",
+    '<HC from="t3b2">upper</HC>',
+    '<LOOMR from="t3b2">upper</LOOMR>',
+    digest + '<hc from="t3b2">ping</hc>',
+    digest + nested,
+    digest + "<hc from=t2> x",
+  ]) {
+    expect(isNote({ k: "user", text })).toBe(true);
+  }
+  for (const text of [
+    "<hcx> nope",
+    "<loomrx> nope",
+    "plain human text",
+    'check <hc from="t3b2"> later',
+    '[since last turn: B1 shipped abc1234] <hc from="t3b2"> inline',
+  ]) {
+    expect(isNote({ k: "user", text })).toBe(false);
+  }
+  expect(foldOrch([{ id: "a", k: "user", text: '<hc from="t3b2">ping</hc>' }])).toMatchObject([
+    { id: "quiet-a", k: "quiet", count: 1, notes: 1, tools: 0, label: "Handled quietly: 1 worker note" },
+  ]);
+  expect(foldOrch([{ id: "b", k: "user", text: nested }])).toMatchObject([
+    { id: "quiet-b", k: "quiet", count: 1, notes: 1, tools: 0, label: "Handled quietly: 1 worker note" },
+  ]);
+});
+
 test("sendKeysOrch: whitelisted keys reach hc keys on a live terminal; 400 bad input, 404 not live, 502 hc error", async () => {
   expect([...ALLOWED_KEYS]).toEqual(["up", "down", "left", "right", "enter", "esc", "tab", "space", "backspace", "ctrl+c", "ctrl+d", "1", "2", "3", "4", "5", "y", "n"]);
   const box = fakeExec(), sent = () => box.calls.filter((c) => c[1] === "keys");

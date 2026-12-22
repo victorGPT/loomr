@@ -44,7 +44,7 @@ export function parseModfeed(text) {
   return { rows, error, log, lost };
 }
 
-const NOTE_RE = /^\s*<(loomr|hc)>/;
+const NOTE_RE = /^\s*<(?:loomr|hc)(?:\s|>)/i;
 export const DIGEST_LINE_RE = /^\s*\[since last turn: [^\n]*\]\r?\n/;
 export const isNote = (r) => r?.k === "user" && (r.from != null || NOTE_RE.test(String(r.text ?? "").replace(DIGEST_LINE_RE, "")));
 export const isTool = (r) => r?.k === "tools" || r?.k === "tool" || r?.k === "tool_group";
