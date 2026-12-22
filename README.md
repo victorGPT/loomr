@@ -1,12 +1,12 @@
 <p align="right"><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
 
 <p align="center"><img src="assets/loomr-logo.svg" width="160" alt="Loomr"></p>
-<h2 align="center">Pure-code deterministic control plane for coding agents.</h2>
-<p align="center">Agents write code inside sandboxed clones — pure JS owns the DAG, verification kernel, state machine, and merge.</p>
+<h2 align="center">One pure-code harness for all your coding agents.</h2>
+<p align="center">Plug in Claude Code, Codex, AGY, and Pi to write code in isolated sandboxes — pure JS handles task routing, test verification, approvals, and merges.</p>
 
 <p align="center"><img src="assets/readme-hero.png" width="960" alt="Loomr workbench: workspaces and live workers left, Lead chat with a pending decision center, threads right"></p>
 
-<p align="center"><strong>Pure JS control plane · 4 engines (Claude / Codex / AGY / Pi) · 202-LOC merge kernel · OS sandbox · Live OBSERVING feedback · Zero DB/Docker · Native desktop + mobile cockpit</strong></p>
+<p align="center"><strong>Pure JS harness · 4 engines (Claude / Codex / AGY / Pi) · 202-LOC merge kernel · OS sandbox · Live OBSERVING feedback · Zero DB/Docker · Native desktop + mobile cockpit</strong></p>
 <p align="center">Built on <a href="https://herdr.dev">Herdr</a> (<a href="https://github.com/herdrdev/herdr-core"><code>hc</code></a>) · Desktop mod forked from <a href="https://github.com/minchenlee/flockbook">Flockbook</a> (MIT)</p>
 
 <p align="center"><a href="#see-loomr-in-action"><b>In Action</b></a> · <a href="#quickstart-3-minutes"><b>Quickstart</b></a> · <a href="#how-it-works"><b>Architecture</b></a> · <a href="#by-the-numbers"><b>Numbers</b></a> · <a href="#commands"><b>Commands</b></a> · <a href="#uninstall"><b>Uninstall</b></a></p>

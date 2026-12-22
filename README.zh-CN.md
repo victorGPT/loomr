@@ -1,12 +1,12 @@
 <p align="right"><a href="README.md">English</a> · <b>简体中文</b></p>
 
 <p align="center"><img src="assets/loomr-logo.svg" width="160" alt="Loomr"></p>
-<h2 align="center">面向编码 Agent 的纯代码确定性控制面。</h2>
-<p align="center">Agent 只在沙箱 clone 里写代码——DAG、验证内核、状态机与合并全由纯 JS 掌控。</p>
+<h2 align="center">一套纯代码驱动的多 Agent 编程 Harness。</h2>
+<p align="center">让 Claude Code、Codex、AGY 和 Pi 只管在沙箱里写代码——任务编排、跑测防作弊、人工审批与合并全由纯代码把关。</p>
 
 <p align="center"><img src="assets/readme-hero.png" width="960" alt="Loomr 工作台：左侧是工作区和运行中的 worker，中间是与 Lead 的对话和待决卡片，右侧是线程"></p>
 
-<p align="center"><strong>纯 JS 控制面 · 4 引擎（Claude / Codex / AGY / Pi）· 202 行合并内核 · OS 沙箱 · 线上 OBSERVING 反馈 · 零数据库/Docker · 原生桌面 + 移动驾驶舱</strong></p>
+<p align="center"><strong>纯 JS Harness · 4 引擎（Claude / Codex / AGY / Pi）· 202 行合并内核 · OS 沙箱 · 线上 OBSERVING 反馈 · 零数据库/Docker · 原生桌面 + 移动驾驶舱</strong></p>
 <p align="center">基于 <a href="https://herdr.dev">Herdr</a>（<a href="https://github.com/herdrdev/herdr-core"><code>hc</code></a>）构建 · 桌面端原生 mod fork 自 <a href="https://github.com/minchenlee/flockbook">Flockbook</a>（MIT）</p>
 
 <p align="center"><a href="#实战预览"><b>实战预览</b></a> · <a href="#三分钟上手"><b>快速上手</b></a> · <a href="#工作原理"><b>架构原理</b></a> · <a href="#硬数字"><b>硬数字</b></a> · <a href="#常用命令"><b>常用命令</b></a> · <a href="#零残留卸载"><b>卸载</b></a></p>
