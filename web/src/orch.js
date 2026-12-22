@@ -37,16 +37,29 @@ export const quietDetail = (q) => [
 ].filter(Boolean);
 
 const norm = (s) => String(s ?? "").replace(/\s+/g, " ").trim();
+const keepLines = (s) => String(s ?? "").replace(/\r\n?/g, "\n").trim();
+const normLines = (s) => keepLines(s).split("\n").map(norm).filter(Boolean).join("\n");
+const lineBounded = (s) => "\n" + s + "\n";
 
 export const splitDeltaDigest = (text) => {
   const s = String(text ?? ""), m = /^\[since last turn: ([^\n]*)\]\n/.exec(s);
   return m ? { digestLine: m[0].slice(0, -1), items: m[1].split(" · "), body: s.slice(m[0].length) } : { digestLine: null, items: [], body: s };
 };
-const userIds = (rows, text) => rows.filter((r) => r.k === "user" && norm(splitDeltaDigest(r.text).body) === text).map((r) => r.id);
+const userIds = (rows, text) => {
+  const flat = norm(text), lines = normLines(text), needle = lines ? lineBounded(lines) : "";
+  return rows.filter((r) => {
+    if (r.k !== "user") return false;
+    const body = splitDeltaDigest(r.text).body;
+    return norm(body) === flat || (Boolean(needle) && lineBounded(normLines(body)).includes(needle));
+  }).map((r) => r.id);
+};
 
 const allUserIds = (rows) => rows.filter((r) => r.k === "user").map((r) => r.id);
-export const pendingOf = (rows, text, now = Date.now(), files = []) => ({ id: "local-" + now + "-" + Math.random().toString(36).slice(2, 7), text: norm(text), at: now,
-  ...(files.length ? { files: files.map((f) => ({ path: f.path, url: f.url })), before: allUserIds(rows) } : { before: userIds(rows, norm(text)) }) });
+export const pendingOf = (rows, text, now = Date.now(), files = []) => {
+  const kept = keepLines(text);
+  return { id: "local-" + now + "-" + Math.random().toString(36).slice(2, 7), text: kept, at: now,
+    ...(files.length ? { files: files.map((f) => ({ path: f.path, url: f.url })), before: allUserIds(rows) } : { before: userIds(rows, kept) }) };
+};
 export const settled = (p, rows) => (p.files?.length ? allUserIds(rows) : userIds(rows, p.text)).some((id) => !p.before.includes(id));
 export const NO_ECHO = "No echo in the agent's chat after " + PENDING_TTL_MS / 60_000 + " min. Look at its terminal before you retry";
 export const prunePending = (pending, rows, now = Date.now()) => {

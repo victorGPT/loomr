@@ -283,6 +283,31 @@ test("web/src/orch.js: composing() holds Enter while an IME is composing, Safari
   expect([composing({ isComposing: true, keyCode: 13 }), composing({ isComposing: false, keyCode: 229 }), composing({ isComposing: false, keyCode: 13 }), composing({}), composing(null)]).toEqual([true, true, false, false, false]);
 });
 
+test("web/src/orch.js: rapid-fire and multi-line optimistic sends settle on newline-merged user rows without substring false positives", () => {
+  const base = [{ id: "u0", k: "user", text: "msg1\nmsg0" }, { id: "a0", k: "assistant", text: "ok" }];
+  const p1 = pendingOf(base, "msg1", 1000);
+  const p2 = pendingOf(base, "msg2", 1001);
+  expect([p1.before, p2.before]).toEqual([["u0"], []]);
+  expect([settled(p1, base), settled(p2, base)]).toEqual([false, false]);
+  const merged = [...base, { id: "u1", k: "user", text: "[since last turn: t1 shipped a]\nmsg1\nmsg2" }];
+  expect([settled(p1, merged), settled(p2, merged)]).toEqual([true, true]);
+  expect(prunePending([p1, p2], merged, 2000)).toEqual([]);
+
+  const multi = pendingOf(base, "a\r\nb", 1002);
+  expect(multi.text).toBe("a\nb");
+  expect(settled(multi, base)).toBe(false);
+  expect(settled(multi, [...base, { id: "u2", k: "user", text: "a\nb\nc" }])).toBe(true);
+  expect(settled(multi, [...base, { id: "u3", k: "user", text: "x\r\n a  \r\n\r\n b \r\n c" }])).toBe(true);
+  expect(withPending(base, [multi]).at(-1)).toMatchObject({ text: "a\nb", pending: true });
+
+  const one = pendingOf(base, "1", 1003);
+  const go = pendingOf(base, "go", 1004);
+  const nearMiss = [...base, { id: "u4", k: "user", text: "100x" }, { id: "u5", k: "user", text: "good" }, { id: "u6", k: "user", text: "100x\ngood\nlet's go" }];
+  expect([settled(one, nearMiss), settled(go, nearMiss)]).toEqual([false, false]);
+  const exactLine = [...nearMiss, { id: "u7", k: "user", text: "1\ngo" }];
+  expect([settled(one, exactLine), settled(go, exactLine)]).toEqual([true, true]);
+});
+
 test("GET /api/terminals lists hc's live terminals tied to threads and repos, and degrades to [] when hc fails", async () => {
   const { base, file } = await setup();
   const hcOut = { terminals: [
