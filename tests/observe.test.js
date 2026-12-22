@@ -3,7 +3,9 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { makeEvent, readEvents } from "../cli/ledger.js";
-import { observeExpired, tickObserveTimeouts } from "../cli/commands.js";
+import { BRIEF_BYTES, observeExpired, tickObserveTimeouts } from "../cli/commands.js";
+import { ROLE } from "../cli/chat.js";
+import { ORCH_ROLE } from "../cli/orch.js";
 import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 import { extendEvents, foldThreads, reduceThreads } from "../core/ledger.js";
@@ -333,5 +335,60 @@ describe("R5: the window", () => {
     const n = calls.length;
     await Bun.sleep(40);
     expect(calls).toHaveLength(n);
+  });
+});
+
+describe("lead discovery", () => {
+  test("ORCH_ROLE and ROLE both force-feed --setpoint and loomr observe", () => {
+    for (const prompt of [ORCH_ROLE("roubao"), ROLE("roubao")]) {
+      expect(prompt).toContain("--setpoint");
+      expect(prompt).toContain("loomr observe");
+    }
+  });
+
+  test("brief surfaces OBSERVING right after LIVE with setpoint and observe hint, omits it when empty, and stays within BRIEF_BYTES", async () => {
+    const r = rig();
+    await r.post("L");
+    expect(await r.cli("brief")).not.toContain("OBSERVING");
+    expect(JSON.parse(await r.cli("brief", "--json")).observing).toEqual([]);
+
+    const longSetpoint = "p95 latency under 200ms across all public routes in production";
+    await r.post("T", "--setpoint", longSetpoint, "--observe-window", "600");
+    await r.deliver(H1, "T");
+    await r.cli("post", "--repo", "other", "--title", "O", "--thread", "O", "--setpoint", "zero 5xx");
+    await r.cli("reply", "O", "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", H2, "done");
+    await r.cli("verify", "--thread", "O", "--cmd", "check", "--exit", "0");
+
+    const text = await r.cli("brief");
+    const lines = text.trimEnd().split("\n");
+    const liveIdx = lines.findIndex((l) => l.startsWith("LIVE "));
+    expect(lines[liveIdx + 1]).toBe("OBSERVING 2");
+    const obsLines = lines.slice(liveIdx + 2, liveIdx + 4);
+    const tLine = obsLines.find((l) => l.startsWith("  T "));
+    const oLine = obsLines.find((l) => l.startsWith("  O "));
+    expect(tLine).toContain(`T @${s7(H1)} app`);
+    expect(tLine).toContain("p95 latency under 200ms");
+    expect(tLine).toContain(`loomr observe ok|drift T --head ${s7(H1)}`);
+    expect(oLine).toBe(`  O @${s7(H2)} other zero 5xx · loomr observe ok|drift O --head ${s7(H2)}`);
+
+    const scoped = await r.cli("brief", "--repo", "app");
+    expect(scoped).toContain("OBSERVING 1\n");
+    expect(scoped).not.toContain("O @");
+    const view = JSON.parse(await r.cli("brief", "--repo", "app", "--json"));
+    expect(view.observing).toMatchObject([{ thread: "T", status: "OBSERVING:" + s7(H1), repo: "app", head: H1, setpoint: longSetpoint, observe_window_s: 600 }]);
+
+    await r.cli("observe", "ok", "T", "--head", H1);
+    expect(await r.cli("brief", "--repo", "app")).not.toContain("OBSERVING");
+
+    const big = rig();
+    for (let i = 0; i < 40; i++) {
+      const head = String(i + 10).padStart(2, "0").repeat(20);
+      await big.post("OBS-" + i, "--setpoint", "x".repeat(120));
+      await big.deliver(head, "OBS-" + i);
+    }
+    const capped = await big.cli("brief");
+    expect(Buffer.byteLength(capped)).toBeLessThanOrEqual(BRIEF_BYTES);
+    expect(capped).toContain("OBSERVING 40\n");
+    expect(capped).toMatch(/\+\d+ more/);
   });
 });

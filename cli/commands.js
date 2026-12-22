@@ -3,7 +3,7 @@ import { armWatchdog, classifyInterrupt, deliverToLead, enqueueNotification, hol
 import { terminalMarkers } from "./registry.js";
 import { clip } from "../core/view.js";
 import { evaluateRatchet, reworkRoundsOf, breakerRefusal, WINDOW_DAYS } from "../core/ratchet.js";
-import { fail, usage, WITNESS_BYTES, OBSERVE_SUMMARY_CHARS, witnessProblem, appendEvents, LEAD_ROLE, storedRole, shownRole, IDLE_MS, Exit, makeEvent, readEvents, externalize, appendEvent, liveCandidates, selectThreads, relTime, repoOfCwd, staleApproval } from "./ledger.js";
+import { fail, usage, WITNESS_BYTES, OBSERVE_SUMMARY_CHARS, witnessProblem, appendEvents, LEAD_ROLE, storedRole, shownRole, IDLE_MS, Exit, makeEvent, readEvents, externalize, appendEvent, liveCandidates, selectThreads, sortThreads, relTime, repoOfCwd, staleApproval } from "./ledger.js";
 import { awaitsObservation, foldThreads, withStatus, refusesApproval, sameHead, shortHead } from "../core/ledger.js";
 
 export const BRIEF_BYTES = 3072;
@@ -37,7 +37,9 @@ export function briefView(events, snapshots, { repo = null, now = Date.now() } =
   const queue = (filter) => { const all = pick(filter); return { count: all.length, top: all.slice(0, 5) }; };
   const idle = snapshots.filter((t) => (!repo || t.repo === repo) && (t.status === "OPEN" || t.status === "STALE") && !t.shell && now - Date.parse(t.updated) > IDLE_MS)
     .sort((a, b) => (a.updated < b.updated ? -1 : a.updated > b.updated ? 1 : 0)).map(row);
-  return { repo, idle, blocked: pick("blocked"), live: pick("live"), ready: queue("ready"), stale: queue("stale"), ratchet: ratchetRows(events, snapshots, { repo, now, cursor }) };
+  const observing = sortThreads(snapshots).filter((t) => (!repo || t.repo === repo) && t.observing)
+    .map((t) => ({ ...row(t), head: t.evidence_head, setpoint: t.setpoint, observe_window_s: t.observe_window_s, verified_at: t.verified_at }));
+  return { repo, idle, blocked: pick("blocked"), live: pick("live"), observing, ready: queue("ready"), stale: queue("stale"), ratchet: ratchetRows(events, snapshots, { repo, now, cursor }) };
 }
 const RATCHET_TOP = 5;
 function ratchetRows(events, snapshots, { repo, now, cursor }) {
@@ -62,12 +64,17 @@ function ratchetRows(events, snapshots, { repo, now, cursor }) {
 export function formatBrief(view, now = Date.now()) {
   const head = `L0 brief · ${view.repo ?? "all repos"}`;
   const tLine = (st) => (t) => "  " + [t.thread, st && t.status, !view.repo && t.repo, "cursor:" + t.cursor, relTime(t.updated, now), clip(t.title ?? "(no intent)", 28)].filter(Boolean).join(" ");
+  const obsLine = (t) => {
+    const sh = t.head ? shortHead(t.head) : null;
+    return "  " + [t.thread, "@" + (sh ?? "children"), !view.repo && t.repo, t.setpoint && clip(t.setpoint, 40), "· loomr observe ok|drift " + t.thread + " --head " + (sh ?? "<sha>")].filter(Boolean).join(" ");
+  };
   let out;
   for (let cap = 8; cap >= 0; cap--) {
     const fold = (rows, total, line) => { const shown = rows.slice(0, cap); return [...shown.map(line), ...(total > shown.length ? [`  +${total - shown.length} more`] : [])]; };
     const idle = [...view.idle.slice(0, cap).map((t) => `${t.thread}(${relTime(t.updated, now)})`), view.idle.length > cap && `+${view.idle.length - cap} more`].filter(Boolean);
+    const obs = view.observing ?? [];
     const rat = view.ratchet ?? [], ratchet = [...rat.slice(0, cap).map((t) => `${t.thread}(${clip(t.reasons.join("; "), 48)})`), rat.length > cap && `+${rat.length - cap} more`].filter(Boolean);
-    out = [head, ...(view.idle.length ? [`IDLE ${view.idle.length}: ${idle.join(", ")}`] : []), "BLOCKED " + view.blocked.length, ...fold(view.blocked, view.blocked.length, tLine(true)), "LIVE " + view.live.length, ...fold(view.live, view.live.length, tLine(true)), "ready " + view.ready.count, ...fold(view.ready.top, view.ready.count, tLine(false)), "stale " + view.stale.count, ...fold(view.stale.top, view.stale.count, tLine(false)), ...(rat.length ? [`RATCHET ${rat.length}: ${ratchet.join(", ")} · loomr ratchet <T>`] : []), BRIEF_HINT].join("\n") + "\n";
+    out = [head, ...(view.idle.length ? [`IDLE ${view.idle.length}: ${idle.join(", ")}`] : []), "BLOCKED " + view.blocked.length, ...fold(view.blocked, view.blocked.length, tLine(true)), "LIVE " + view.live.length, ...fold(view.live, view.live.length, tLine(true)), ...(obs.length ? ["OBSERVING " + obs.length, ...fold(obs, obs.length, obsLine)] : []), "ready " + view.ready.count, ...fold(view.ready.top, view.ready.count, tLine(false)), "stale " + view.stale.count, ...fold(view.stale.top, view.stale.count, tLine(false)), ...(rat.length ? [`RATCHET ${rat.length}: ${ratchet.join(", ")} · loomr ratchet <T>`] : []), BRIEF_HINT].join("\n") + "\n";
     if (Buffer.byteLength(out) <= BRIEF_BYTES) break;
   }
   return out;

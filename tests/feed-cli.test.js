@@ -1074,7 +1074,7 @@ test("brief never prints Force, active Os or loose, in text or --json, and loomr
     expect(r.out).not.toMatch(/Force|active Os|\(\d+ loose\)|◎|KR✓|okr/);
   }
   const view = JSON.parse((await feed(file, ["brief", "--json"], { live: "t5,t6" })).out);
-  expect(Object.keys(view).sort()).toEqual(["blocked", "idle", "live", "ratchet", "ready", "repo", "stale"]);
+  expect(Object.keys(view).sort()).toEqual(["blocked", "idle", "live", "observing", "ratchet", "ready", "repo", "stale"]);
   const n = lines(file).length;
   for (const [args, msg] of [[["okr"], "okr"], [["post", "--repo", "r", "--title", "x", "--thread", "X", "--okr"], "--okr"]]) {
     const r = await feed(file, args);
