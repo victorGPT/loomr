@@ -101,9 +101,9 @@ cd ~/your-repo && loomr init && loomr lead                                      
 | **5. 安静驾驶舱与 `/v1` Bot 契约** | 同一纯核 [`core/`](core) 驱动 CLI、Herdr 桌面 mod、Tailscale Web/移动台（跨源 403、`Edit with Lead` 配置、Lead 80 行源码读片上限）及冻结的 `/v1` HTTP/SSE/MCP 外部 Bot（5 动词、11 错误码、HMAC webhook，永不越权审批）。 |
 
 <details>
-<summary><b>仓库契约（<code>.loomr/contract.json</code> — 4 槽位、29 条关键路径）</b></summary>
+<summary><b>仓库契约（<code>.loomr/contract.json</code> — 5 槽位、29 条关键路径）</b></summary>
 
-[`cli/contract.js`](cli/contract.js) 永远只读 `main` 上的契约（`.loomr/contract.json` 恒为 `critical`）。可选 `"require_setpoint": true` 让 `loomr post` 与 `loomr apply` 拒绝没有设定点的线程。**Golden Path** 纪律：**Drift & Stop-the-line** 同提交修契约与测试，**Contract Ratcheting** 只紧不松，**Contract Pruning** 仅与测试同提交退场。
+[`cli/contract.js`](cli/contract.js) 永远只读 `main` 上的契约（`.loomr/contract.json` 恒为 `critical`）。可选 `"require_setpoint": true` 让 `loomr post` 与 `loomr apply` 拒绝没有设定点的线程；可选 `"observe": "<命令>"` 由 `loomr serve` 在每个已验 head 进入 `OBSERVING` 时自动启动一次。**Golden Path** 纪律：**Drift & Stop-the-line** 同提交修契约与测试，**Contract Ratcheting** 只紧不松，**Contract Pruning** 仅与测试同提交退场。
 
 ```json
 { "version": 1, "check": "./scripts/harness.sh check", "deliver": "./scripts/harness.sh ship --merge \"$LOOMR_BRANCH\" --retire", "probe": null,

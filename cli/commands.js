@@ -1,4 +1,7 @@
-import { makeRuntime, runtimeOf } from "./runtime.js";
+import { dirname, resolve } from "node:path";
+import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
+import { loadContract } from "./contract.js";
+import { readKeyed, updateKeyed } from "./store.js";
 import { armWatchdog, classifyInterrupt, deliverToLead, enqueueNotification, holds, liveSnapshot, serveAlive, workerNotice } from "./notify-queue.js";
 import { terminalMarkers } from "./registry.js";
 import { clip } from "../core/view.js";
@@ -305,4 +308,43 @@ export async function tickObserveTimeouts({ file, now = Date.now() }) {
   if (!due(await readEvents(file)).length) return [];
   return appendEvents(file, (events) => due(events).map(({ t, key }) => makeEvent({ kind: "blocked", blocked_kind: "observe_timeout", role: LEAD_ROLE, author: "loomr", thread: t.thread, repo: t.repo, idempotency_key: key, blocked_head: t.evidence_head,
     body: `No observation of ${t.evidence_head ? shortHead(t.evidence_head) : "its children"} arrived within ${t.observe_window_s}s of its verify. Setpoint: ${t.setpoint}. Check it, then run loomr observe ok|drift ${t.thread} --head <sha>; a new verify of the same head restarts the window.` }, now)));
+}
+
+const LAUNCHED = "observe-launched";
+const observeKey = (t) => [t.thread, shortHead(t.evidence_head), t.verify?.id ?? ""].join(":");
+function observerEnv({ env, file, t }) {
+  const { HC_TERMINAL_ID: _hc, REX_BLOCK: _rex, ...rest } = env;
+  return { ...rest, FEED_FILE: resolve(file), LOOMR_THREAD: t.thread, LOOMR_HEAD: t.evidence_head, LOOMR_SETPOINT: t.setpoint, LOOMR_REPO: t.repo, ...(t.observe_window_s ? { LOOMR_OBSERVE_WINDOW_S: String(t.observe_window_s) } : {}) };
+}
+function startObserver({ command, cwd, env, thread, spawn }) {
+  const failed = (why) => console.error("loomr observe " + thread + ": the observer " + why);
+  try {
+    const child = spawn(["sh", "-c", command], { cwd, env, detached: true, stdio: ["ignore", "inherit", "inherit"] });
+    child?.unref?.();
+    Promise.resolve(child?.exited).then((code) => { if (code) failed("exited " + code); }, (e) => failed("failed: " + (e?.message ?? e)));
+  } catch (e) { failed("did not start: " + (e?.message ?? e)); }
+}
+export async function tickObserveLaunch({ file, repos, env = process.env, exec = spawnExec, spawn = Bun.spawn, now = Date.now() }) {
+  const dir = dirname(file), before = readKeyed(dir, LAUNCHED) ?? {};
+  const waiting = foldThreads(await readEvents(file)).filter((t) => !t.retired && t.setpoint && t.evidence_head && awaitsObservation(t));
+  const current = new Set(waiting.map(observeKey)), gone = Object.keys(before).filter((k) => !current.has(k));
+  if (gone.length) updateKeyed(dir, LAUNCHED, (kept) => { const left = Object.entries(kept ?? {}).filter(([k]) => !gone.includes(k)); return left.length ? Object.fromEntries(left) : null; });
+  const seats = new Map(), launched = [];
+  const seatOf = async (repo) => {
+    const cwd = await repos(repo), read = cwd ? await loadContract(cwd, { exec }) : null;
+    return read?.contract?.observe ? { cwd, command: read.contract.observe } : null;
+  };
+  for (const t of waiting) {
+    const key = observeKey(t);
+    if (!t.observing || before[key]) continue;
+    if (!seats.has(t.repo)) seats.set(t.repo, await seatOf(t.repo).catch(() => null));
+    const seat = seats.get(t.repo);
+    if (!seat) continue;
+    let claimed = false;
+    updateKeyed(dir, LAUNCHED, (kept) => { if (kept?.[key]) return undefined; claimed = true; return { ...kept, [key]: new Date(now).toISOString() }; });
+    if (!claimed) continue;
+    startObserver({ ...seat, env: observerEnv({ env, file, t }), thread: t.thread, spawn });
+    launched.push({ thread: t.thread, head: t.evidence_head, verify: t.verify?.id ?? null });
+  }
+  return launched;
 }

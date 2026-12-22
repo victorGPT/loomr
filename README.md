@@ -101,9 +101,9 @@ Precedence: CLI flags → `LOOMR_*` env → `config.json` → `PATH`. `claude` w
 | **5. Quiet cockpit & `/v1` bots** | Shared [`core/`](core) powers CLI, Herdr desktop mod, Tailscale web/mobile (foreign-`Origin` 403, `Edit with Lead` config, 80-line Lead read slice), and frozen `/v1` HTTP/SSE/MCP bots (5 verbs, 11 error codes, HMAC webhooks; bots never approve). |
 
 <details>
-<summary><b>Repo contract (<code>.loomr/contract.json</code> — 4 slots, 29 critical paths)</b></summary>
+<summary><b>Repo contract (<code>.loomr/contract.json</code> — 5 slots, 29 critical paths)</b></summary>
 
-Read strictly from `main` by [`cli/contract.js`](cli/contract.js) (`.loomr/contract.json` is unconditionally `critical`). Optional `"require_setpoint": true` makes `loomr post` and `loomr apply` refuse a thread without a setpoint. **Golden Path** discipline: **Drift & Stop-the-line** fixes contract + test together, **Contract Ratcheting** only tightens, **Contract Pruning** drops rule + test in one commit.
+Read strictly from `main` by [`cli/contract.js`](cli/contract.js) (`.loomr/contract.json` is unconditionally `critical`). Optional `"require_setpoint": true` makes `loomr post` and `loomr apply` refuse a thread without a setpoint; optional `"observe": "<command>"` is started by `loomr serve` once per verified head that enters `OBSERVING`. **Golden Path** discipline: **Drift & Stop-the-line** fixes contract + test together, **Contract Ratcheting** only tightens, **Contract Pruning** drops rule + test in one commit.
 
 ```json
 { "version": 1, "check": "./scripts/harness.sh check", "deliver": "./scripts/harness.sh ship --merge \"$LOOMR_BRANCH\" --retire", "probe": null,

@@ -1,13 +1,13 @@
 import { readEvents, feedStamp, relTime } from "./ledger.js";
 import { foldThreads, withStatus } from "../core/ledger.js";
-import { liveTerminals, noticeOutboxPosts, tickObserveTimeouts } from "./commands.js";
+import { liveTerminals, noticeOutboxPosts, tickObserveLaunch, tickObserveTimeouts } from "./commands.js";
 import { readBots } from "./config.js";
 import { webhookTick, WEBHOOK_TICK_MS } from "./bot.js";
 import { makeRuntime, spawnExec } from "./runtime.js";
 import { flushNotifyQueue, tickWorkerWatchdog } from "./notify-queue.js";
 import { guardedTerminals } from "./registry.js";
 import { bare, hcTerminals, mapTerminals, terminalRepos } from "./terminals.js";
-import { runReconcileTick, drainOutboxes } from "./reconciler.js";
+import { checkoutOf, runReconcileTick, drainOutboxes } from "./reconciler.js";
 import { flushOutlineQueue, OUTLINE_FLUSH_MS } from "./outline.js";
 import { checkUpdate } from "./update.js";
 import { updateNotice } from "../core/version.js";
@@ -75,7 +75,7 @@ export async function postOutboxes({ file, env, exec, state }) {
   return noticeOutboxPosts({ file, env, exec, posted });
 }
 
-export function startLoops({ file, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue, watchdog = tickWorkerWatchdog, outbox = postOutboxes, outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, autoTickMs = AUTO_TICK_MS, autoTick = runReconcileTick, observeMs = AUTO_TICK_MS, observeTick = tickObserveTimeouts, webhookMs = WEBHOOK_TICK_MS, webhook = webhookTick, updateMs = UPDATE_REFRESH_MS, updateCheck = checkUpdate }) {
+export function startLoops({ file, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue, watchdog = tickWorkerWatchdog, outbox = postOutboxes, outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, autoTickMs = AUTO_TICK_MS, autoTick = runReconcileTick, observeMs = AUTO_TICK_MS, observeTick = tickObserveTimeouts, observeLaunch = tickObserveLaunch, webhookMs = WEBHOOK_TICK_MS, webhook = webhookTick, updateMs = UPDATE_REFRESH_MS, updateCheck = checkUpdate }) {
   const watch = () => readEvents(file).then(chat.watch, () => {}), nudgedMap = new Map();
   watch();
   const timers = [setInterval(watch, 3000)];
@@ -100,7 +100,10 @@ export function startLoops({ file, env = process.env, exec, chat, nudgeEveryMs =
     try { await autoTick({ file, env, exec }); autoError = null; }
     catch (e) { const why = String(e?.message ?? e); if (why !== autoError) console.error("loomr auto: " + why); autoError = why; }
   });
-  if (observeMs > 0) every(observeMs, () => observeTick({ file, now: Date.now() }));
+  if (observeMs > 0) {
+    every(observeMs, () => observeTick({ file, now: Date.now() }));
+    every(observeMs, () => observeLaunch({ file, repos: (repo) => checkoutOf({ file, repo, env, exec }), env, exec, now: Date.now() }));
+  }
   const webhookMemo = {}, webhookErrors = new Map();
   if (webhookMs > 0) every(webhookMs, async () => {
     const r = await webhook({ file, bots: () => readBots(env), env, now: Date.now(), memo: webhookMemo });

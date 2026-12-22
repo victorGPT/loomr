@@ -1,9 +1,13 @@
 import { test, expect, describe, afterAll } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { makeEvent, readEvents } from "../cli/ledger.js";
-import { BRIEF_BYTES, observeExpired, tickObserveTimeouts } from "../cli/commands.js";
+import { BRIEF_BYTES, observeExpired, tickObserveLaunch, tickObserveTimeouts } from "../cli/commands.js";
+import { checkoutOf } from "../cli/reconciler.js";
+import { spawnExec } from "../cli/runtime.js";
+import { readKeyed } from "../cli/store.js";
+import { CONTRACT_PATH } from "../core/contract.js";
 import { ROLE } from "../cli/chat.js";
 import { ORCH_ROLE } from "../cli/orch.js";
 import { run } from "../cli/feed.js";
@@ -417,4 +421,116 @@ describe("lead discovery", () => {
     expect(capped).toContain("OBSERVING 40\n");
     expect(capped).toMatch(/\+\d+ more/);
   });
+});
+
+describe("the contract's observer", () => {
+  const servers = [];
+  afterAll(() => { for (const s of servers) s.stop(true); });
+  const git = (dir, ...a) => { const r = Bun.spawnSync(["git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a]); if (r.exitCode) throw new Error(r.stderr.toString()); };
+  const checkout = (home, observe) => {
+    const dir = join(realpathSync(home), "app");
+    mkdirSync(join(dir, dirname(CONTRACT_PATH)), { recursive: true });
+    git(dir, "init", "-q", "-b", "main");
+    const save = (command) => { writeFileSync(join(dir, CONTRACT_PATH), JSON.stringify({ version: 1, critical: [], check: "true", deliver: "true", observe: command })); git(dir, "add", "-A"); git(dir, "commit", "-q", "-m", "c"); };
+    save(observe);
+    return { dir, save };
+  };
+  const launcher = (observe = "./scripts/observe.sh") => {
+    const r = rig(), app = checkout(r.env.HOME, observe), spawned = [], state = dirname(r.file);
+    const env = { ...r.env, PATH: "/usr/bin:/bin", HC_TERMINAL_ID: "t42", REX_BLOCK: "b7" };
+    const marks = () => readKeyed(state, "observe-launched");
+    const tick = (o = {}) => tickObserveLaunch({ file: r.file, repos: async (repo) => (repo === "app" ? app.dir : null), env, spawn: (cmd, opts) => { spawned.push({ cmd, ...opts, marks: marks() }); }, ...o });
+    return { ...r, app, spawned, marks, tick, env };
+  };
+
+  test("it starts once per verified head, in the checkout, marked first, with the thread's facts and no Lead identity", async () => {
+    const r = launcher();
+    await r.post("T", "--setpoint", "no 5xx", "--observe-window", "600");
+    expect(await r.tick()).toEqual([]);
+    await r.deliver(H1);
+    const verify = (await r.thread()).verify.id, key = ["T", s7(H1), verify].join(":");
+    expect(await r.tick()).toEqual([{ thread: "T", head: H1, verify }]);
+    const [{ cmd, cwd, env, detached, marks }] = r.spawned;
+    expect([cmd, cwd, detached, Object.keys(marks)]).toEqual([["sh", "-c", "./scripts/observe.sh"], r.app.dir, true, [key]]);
+    const { HC_TERMINAL_ID, REX_BLOCK, ...plain } = r.env;
+    expect(env).toEqual({ ...plain, FEED_FILE: r.file, LOOMR_THREAD: "T", LOOMR_HEAD: H1, LOOMR_SETPOINT: "no 5xx", LOOMR_REPO: "app", LOOMR_OBSERVE_WINDOW_S: "600" });
+    expect([HC_TERMINAL_ID, REX_BLOCK]).toEqual(["t42", "b7"]);
+    for (let i = 0; i < 3; i++) expect(await r.tick()).toEqual([]);
+    expect((await Promise.all([1, 2, 3].map(() => r.tick()))).flat()).toEqual([]);
+    expect(r.spawned).toHaveLength(1);
+  });
+
+  test("concurrent ticks claim a head once, and a thread without a window gets no window variable", async () => {
+    const r = launcher();
+    await r.post("T", "--setpoint", "no 5xx"); await r.deliver(H1);
+    expect((await Promise.all([1, 2, 3].map(() => r.tick()))).flat()).toHaveLength(1);
+    expect(r.spawned).toHaveLength(1);
+    expect(r.spawned[0].env).not.toHaveProperty("LOOMR_OBSERVE_WINDOW_S");
+  });
+
+  test("a drift starts nothing; the next verified head starts it once more, and a ruling clears the mark", async () => {
+    const r = launcher();
+    await r.post("T", "--setpoint", "no 5xx"); await r.deliver(H1); await r.tick();
+    await r.cli("observe", "drift", "T", "--head", H1);
+    expect([await r.tick(), r.marks()]).toEqual([[], null]);
+    await r.deliver(H2); await r.tick(); await r.tick();
+    expect(r.spawned.map((s) => s.env.LOOMR_HEAD)).toEqual([H1, H2]);
+    expect(Object.keys(r.marks())).toEqual([["T", s7(H2), (await r.thread()).verify.id].join(":")]);
+    await r.cli("observe", "ok", "T", "--head", H2, ...SEEN);
+    expect([await r.tick(), r.marks(), r.spawned.length]).toEqual([[], null, 2]);
+  });
+
+  test("an answered timeout goes back under observation without a second start", async () => {
+    const r = launcher();
+    await r.post("T", "--setpoint", "no 5xx", "--observe-window", "60"); await r.deliver(H1); await r.tick();
+    await tickObserveTimeouts({ file: r.file, now: Date.parse((await r.thread()).verified_at) + 60_001 });
+    expect((await r.thread()).status).toBe("BLOCKED:observe_timeout");
+    expect(await r.tick()).toEqual([]);
+    await r.cli("reply", "T", "--kind", "reply", "--role", "human", "keep watching");
+    expect((await r.thread()).status).toBe("OBSERVING:" + s7(H1));
+    expect([await r.tick(), r.spawned.length]).toEqual([[], 1]);
+  });
+
+  test("no command on main, no known checkout or no setpoint starts and marks nothing; a command added later starts it", async () => {
+    const r = launcher(null);
+    await r.post("T", "--setpoint", "no 5xx"); await r.post("L"); await r.deliver(H1); await r.deliver(H1, "L");
+    expect([await r.tick(), await r.tick({ repos: async () => null }), await r.tick({ repos: async () => { throw new Error("no hc"); } }), r.marks()]).toEqual([[], [], [], null]);
+    r.app.save("./observe.sh");
+    expect((await r.tick()).map((l) => l.thread)).toEqual(["T"]);
+  });
+
+  test("a spawn that throws is not retried and does not stop the other threads", async () => {
+    const r = launcher(), tried = [], spawn = (_, { env }) => { tried.push(env.LOOMR_THREAD); throw new Error("ENOENT"); };
+    for (const id of ["T", "U"]) { await r.post(id, "--setpoint", "no 5xx"); await r.deliver(id === "T" ? H1 : H2, id); }
+    await r.tick({ spawn }); await r.tick({ spawn });
+    expect(tried.sort()).toEqual(["T", "U"]);
+  });
+
+  test("a worker's linked worktree resolves to the main checkout, so its branch never supplies the observer", async () => {
+    const r = rig(), app = checkout(r.env.HOME, "./observe.sh"), tree = join(r.env.HOME, "tree");
+    git(app.dir, "worktree", "add", "-q", "-b", "wt/x", tree);
+    await r.post("T", "--setpoint", "no 5xx");
+    writeFileSync(r.file, readFileSync(r.file, "utf8") + JSON.stringify(makeEvent({ kind: "dispatch", author: "x", role: "orchestrator", repo: "app", thread: "T", assignee: { worker: "w", terminal: "t9", runtime: "hc", worktree: tree } }, Date.now())) + "\n");
+    expect((await r.thread()).worktree).toBe(tree);
+    expect(await checkoutOf({ file: r.file, repo: "app", env: r.env, exec: (cmd) => (cmd[0] === "git" ? spawnExec(cmd) : r.exec(cmd)) })).toBe(app.dir);
+  });
+
+  test("end to end: serve starts the repo's own command, whose observe ok turns OBSERVING into VERIFIED", async () => {
+    const r = rig(), home = r.env.HOME, bin = join(home, "bin"), out = join(home, "launches");
+    mkdirSync(bin);
+    writeFileSync(join(bin, "loomr"), `#!/bin/sh\nexec "${process.execPath}" "${join(import.meta.dir, "../cli/main.js")}" "$@"\n`, { mode: 0o755 });
+    writeFileSync(join(bin, "hc"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
+    const app = checkout(home, 'echo "$PWD|${HC_TERMINAL_ID-none}|${REX_BLOCK-none}" >> "$HOME/launches"; loomr observe ok "$LOOMR_THREAD" --head "$LOOMR_HEAD" --summary "auto" --witness \'{"ok":true}\'');
+    await r.post("T", "--setpoint", "no 5xx"); await r.post("D", "--needs", "T"); await r.deliver(H1);
+    expect((await r.thread()).status).toBe("OBSERVING:" + s7(H1));
+    const s = serve({ port: 0, env: { ...r.env, PATH: bin + ":" + process.env.PATH, LOOM_NO_NOTIFY: "1", HC_TERMINAL_ID: "t42", REX_BLOCK: "b7" }, exec: (cmd) => (cmd[0] === "git" ? spawnExec(cmd) : r.exec(cmd)), chat: { watch() {}, async close() {} },
+      nudgeEveryMs: 0, notifyFlushMs: 0, outlineFlushMs: 0, autoTickMs: 0, webhookMs: 0, updateMs: 0, observeMs: 10 });
+    servers.push(s);
+    for (let i = 0; i < 800 && !(await r.thread()).status.startsWith("VERIFIED"); i++) await Bun.sleep(10);
+    expect(await r.thread()).toMatchObject({ status: "VERIFIED:" + s7(H1), observing: false, observed_ok_head: H1 });
+    expect((await r.events()).at(-1)).toMatchObject({ kind: "observe_ok", summary: "auto", witness: { ok: true }, terminal: "mon" });
+    expect((await r.thread("D")).needs_open).toEqual([]);
+    await Bun.sleep(60);
+    expect(existsSync(out) && readFileSync(out, "utf8")).toBe(app.dir + "|none|none\n");
+  }, 15_000);
 });

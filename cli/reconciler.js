@@ -153,6 +153,11 @@ async function findCheckout({ repo, threads, autoState, env, exec, root = null }
   return cut.find(here) ?? trees.find(here) ?? (await hcTerminals(exec)).map((t) => t.cwd).find(here) ?? [...(workspaceRootOr(env, root) ? [join(workspaceRootOr(env, root), repo)] : []), join(env.HOME || homedir(), repo)].find(here) ?? null;
 }
 
+export async function checkoutOf({ file, repo, env, exec }) {
+  const events = await readEvents(file), dir = await findCheckout({ repo, threads: foldThreads(events), autoState: foldAutoState(events), env, exec });
+  return dir && mainCheckout(dir, exec);
+}
+
 const WS_AUTHOR = "loomr-workspace";
 export async function liveLead({ file, repo, env, exec }) {
   const live = await makeRuntime("hc", { env, exec }).liveStatus(), alive = (t) => live.has(t) || live.has("hc:" + t) || live.has(t.replace(/^hc:/, ""));
