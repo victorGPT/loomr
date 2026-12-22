@@ -4,7 +4,7 @@
 
 <h2 align="center">The best Mod &amp; Layout for Herdr Core.</h2>
 
-<h3 align="center">The real Super Agent — plug every coding agent into one deterministic pure-code pipeline.</h3>
+<h3 align="center">A deterministic pure-code control plane — plug every coding agent into one pipeline.</h3>
 
 <div align="center">
 
@@ -27,19 +27,11 @@ Built on [Herdr](https://herdr.dev) ([herdr-core / hc](https://github.com/herdrd
 
 ---
 
-**Every Super Agent and Sub-Agent orchestrator lets Agents steer the pipeline. Loomr flips the world inside out: we never let an Agent control the pipeline — we plug Agents *into* a deterministic pure-code control plane as hot-swappable execution engines.**
+**Loomr is a deterministic pure-code control plane: coding agents never steer the pipeline — they plug *into* it strictly as hot-swappable, sandboxed execution engines, while pure code owns every stage from DAG to merge.**
 
 - **Extreme Purity (Agents write the code; pure code runs the pipeline):** Agents write code and emit facts inside isolated worktrees or OS-sandboxed private clones; pure deterministic code owns the DAG, the reconciler, the verification kernel, the state machine, and the one ledger bus every message rides. A model can hallucinate, compact, or stall without denting the pipeline.
 - **Extreme Universality (4 frontier coding CLIs on equal footing):** Zero vendor lock-in. **Claude Code, Codex, Antigravity (`agy`), and Pi** plug into the exact same pipeline — single-engine `L0` sprints or cross-engine `L1` races with Cancel-on-Win, unified under one quiet cockpit.
 - **Extreme Lightweight (Pure code, zero bloat):** No Docker stack, no database, no Redis, no message broker, no sprawling framework glue. The entire OS-grade control plane is **~9,860 lines of pure JS — a 2,289-line zero-I/O kernel (`core/`) and 7,573 lines of shells (`cli/`)** — plus one append-only JSONL ledger, a native desktop/mobile cockpit, and zero-residue uninstall.
-
-| Dimension | Sub-Agent Orchestrator | Super Agent | **Loomr (Pure-Code Control Plane)** |
-| --- | --- | --- | --- |
-| **Who drives the pipeline** | A manager LLM routing sub-agents via prompts | One monolithic agent loop planning and executing in-band | **Pure deterministic code** — atomic DAG, stateless reconciler, and unified state machine; Agents run strictly as sandboxed, swappable execution engines |
-| **Who certifies "Done"** | Agents self-report completion in prose or chat state | The same agent that wrote the code evaluates its own run | **Independent verification kernel (`cli/kernel.js`)** — 5 ordered deterministic gates + `HEAD`-bound cryptographic proof, re-judged on latest `main` before ship |
-| **Engine lock-in** | Coupled to one agent SDK or single-vendor harness | Single vendor CLI and model ecosystem | **Zero lock-in, 4-engine parity** — Claude Code, Codex, Antigravity (`agy`), and Pi on equal footing, with `L0` sprints and `L1` races + Cancel-on-Win |
-| **Crash / compaction resilience** | Context compaction or a dropped manager stalls the run | Session crash or compaction loses in-flight plan trajectory | **Stateless ledger folding** — kill the daemon, reboot, or compact any agent; the reconciler resumes from append-only `feed-v2.jsonl` with zero state loss |
-| **Footprint & human surface** | Heavy framework glue, brokers/DBs, noisy transcripts | Single terminal or chat window per task | **~9,860 LOC pure JS, zero DB/Docker/Redis** — native Herdr desktop mod + mobile/web cockpit, Quiet Lead Chat, and zero-residue uninstall |
 
 ---
 
@@ -73,51 +65,28 @@ Zero drag. Zero doubt. Pure electric lift. You lean back, look out over the hori
 
 Loomr splits autonomous software engineering along one electrifying seam: an **outer human-on-the-loop cockpit** where you rule only on intent, taste, and irreversible calls, and an **inner Pure Functional Control Plane** where deterministic code drives planning, multi-model racing, confinement, verification, caching, and delivery straight down to zero energy.
 
-```
-  +--------------------------------------------------------------------------+
-  |                      HUMAN-ON-THE-LOOP COCKPIT                           |
-  |   Quiet Lead Chat · One-Tap Decision Inbox · Per-Workspace Outline       |
-  |   Stop brake · Terminal keypad · Read-only Settings (Edit with Lead)     |
-  |   Desktop (Herdr native mod) · Mobile & Web (Tailscale boundary)         |
-  |   Workspaces: + Open / Close · External bots: /v1 · MCP · webhooks       |
-  +---------------------------+--------------------------------^-------------+
-                              | intent / approval              | high entropy only:
-                              v                                | L2, blocked, holds
-  +------------------------------------------------+           |
-  |  SINGLE GENERALIST LEAD (loomr lead --resume)  |           |
-  |  4-Engine Parity (Claude / Codex / AGY / Pi)   |           |
-  |  Edit guard · 2-layer momentum Stop gate       |           |
-  |  Turn Input + [since last turn: ...] digest    |           |
-  +-------------------+----------------------------+           |
-                      | loomr apply (atomic DAG)               |
-                      | or loomr post --auto --owns ...        |
-                      v                                        |
-  +--------------------------------------------------------------------------+
-  |     APPEND-ONLY LEDGER = THE ONE BUS (~/loomr/.state/feed-v2.jsonl)      |
-  |     intent · dispatch · progress · evidence · proof · verify · decision  |
-  |     reply/decision -> one notice to the live worker · 1-shot watchdog    |
-  +-------------------+---------------------------------------^--------------+
-                      | fold fresh every 10 s (stateless)     | outbox drafts
-                      v                                       |
-  +--------------------------------------------------------------------------+
-  |    STATELESS RECONCILER (cli/reconciler.js) — E4 -> E3 -> E2 -> E1 -> E0 |
-  |                                                                          |
-  |  L0 Fast Path (1 model) --[dead-end/fail]--> L1 Cross-Engine Race        |
-  |        |                                     + Cancel-on-Win             |
-  |  L2 Human Boundary --> Inbox     |   Orthogonal Concurrency (disjoint)   |
-  |  Workers: private clones under sandbox-exec / bwrap, write-deny default  |
-  +-------------------+---------------------------------------+--------------+
-                      | candidate commit (E3)                 | proven (E2)
-                      v                                       v
-  +---------------------------------------+   +------------------------------+
-  |  MINIMAL TCB (cli/kernel.js, 202 LOC) |   |  SHIP, CACHE & MEMORY        |
-  |  Reads main's .loomr/contract.json    |   |  Re-judge on latest main     |
-  |  1. 3-Tier Policy (27 critical paths) |   |  1-shot bounce to live worker|
-  |  2. Fail-Closed OWNS boundaries       |   |  Merkle action cache         |
-  |  3. Goodhart V2 + main's own tests    |   |  Serial contract.deliver     |
-  |  4. 5D Health Manifold + Purity Seal  |   |  Circuit breaker & auto_hold |
-  |  5. Optional monotonic semantic brake |   |  Tabu List + Auto-Ratchet    |
-  +---------------------------------------+   +------------------------------+
+```mermaid
+flowchart TD
+  COCKPIT["HUMAN-ON-THE-LOOP COCKPIT<br/>Quiet Lead Chat · One-Tap Decision Inbox · Per-Workspace Outline<br/>Stop brake · Terminal keypad · Read-only Settings (Edit with Lead)<br/>Desktop (Herdr native mod) · Mobile & Web (Tailscale boundary)<br/>Workspaces: + Open / Close · External bots: /v1 · MCP · webhooks"]
+  LEAD["SINGLE GENERALIST LEAD (loomr lead --resume)<br/>4-Engine Parity (Claude / Codex / AGY / Pi)<br/>Edit guard · 2-layer momentum Stop gate<br/>Turn Input + [since last turn: ...] digest"]
+  LEDGER["APPEND-ONLY LEDGER = THE ONE BUS (~/loomr/.state/feed-v2.jsonl)<br/>intent · dispatch · progress · evidence · proof · verify · decision<br/>reply/decision → one notice to the live worker · 1-shot watchdog"]
+  RECONCILER["STATELESS RECONCILER (cli/reconciler.js) — E4 → E3 → E2 → E1 → E0<br/>L0 Fast Path (1 model) → dead-end/fail → L1 Cross-Engine Race + Cancel-on-Win<br/>L2 Human Boundary → Inbox · Orthogonal Concurrency (disjoint)<br/>Workers: private clones under sandbox-exec / bwrap, write-deny default"]
+  KERNEL["MINIMAL TCB (cli/kernel.js, 202 LOC)<br/>Reads main's .loomr/contract.json<br/>1. 3-Tier Policy (29 critical paths)<br/>2. Fail-Closed OWNS boundaries<br/>3. Goodhart V2 + main's own tests<br/>4. 5D Health Manifold + Purity Seal<br/>5. Optional monotonic semantic brake"]
+  SHIP["SHIP, CACHE & MEMORY<br/>Re-judge on latest main<br/>1-shot bounce to live worker<br/>Merkle action cache<br/>Serial contract.deliver<br/>Circuit breaker & auto_hold<br/>Tabu List + Auto-Ratchet"]
+
+  COCKPIT -->|"intent / approval"| LEAD
+  LEAD -->|"loomr apply (atomic DAG)<br/>or loomr post --auto --owns ..."| LEDGER
+  LEDGER -->|"fold fresh every 10 s (stateless)"| RECONCILER
+  RECONCILER -.->|"outbox drafts"| LEDGER
+  RECONCILER -->|"candidate commit (E3)"| KERNEL
+  RECONCILER -->|"proven (E2)"| SHIP
+  LEDGER -.->|"high entropy only: L2, blocked, holds"| COCKPIT
+  RECONCILER -.->|"high entropy only: L2, blocked, holds"| COCKPIT
+
+  classDef wireframe fill:none,stroke:#8b949e,stroke-width:1.5px
+  classDef boundary fill:none,stroke:#8b949e,stroke-width:1.5px,stroke-dasharray:4 3
+  class COCKPIT boundary
+  class LEAD,LEDGER,RECONCILER,KERNEL,SHIP wireframe
 ```
 
 Everything code can enforce is enforced in pure code — the compiled binary, the hooks, the OS sandbox, and the test suite; two surgical skills ([`skills/lead`](skills/lead/SKILL.md) and [`skills/loomr`](skills/loomr/SKILL.md)) shape everything above it.
@@ -152,13 +121,13 @@ Autonomous workers share no `.git` and never write the ledger. [`cli/confine.js`
 
 [`cli/kernel.js`](cli/kernel.js) is a **202-line, zero-dependency** Trusted Computing Base reading strictly from git and declared scope — zero prose trust. Every candidate branch clears **five ordered gates** before signing a `proof`:
 
-1. **3-Tier Policy as Code ([`cli/policy.js`](cli/policy.js) + [`core/policy.js`](core/policy.js)):** Evaluated strictly against `main` before merge so no branch can downgrade its own tier. The **27-path critical TCB** is read from `.loomr/contract.json`:
+1. **3-Tier Policy as Code ([`cli/policy.js`](cli/policy.js) + [`core/policy.js`](core/policy.js)):** Evaluated strictly against `main` before merge so no branch can downgrade its own tier. The **29-path critical TCB** is read from `.loomr/contract.json`:
 
 | Tier | Matched Paths (in Loomr) | Gate |
 | --- | --- | --- |
 | **`docs`** | Root `*.md`, `docs/`, `preview.png` | Fast gate (`tests/public-surface.test.js`) |
 | **`standard`** | Everything else | Full `check` |
-| **`critical`** | `cli/guard.js`, `cli/registry.js`, `cli/policy.js`, `core/policy.js`, `cli/kernel.js`, `cli/contract.js`, `core/contract.js`, `core/manifold.js`, `cli/cache.js`, `cli/confine.js`, `scripts/harness.sh`, `install.sh`, `tests/acyclic.test.js`, `tests/purity.test.js`, `tests/layers.test.js`, `tests/cache.test.js`, `tests/dst.test.js`, `tests/comments.test.js`, `core/bot-contract.js`, `core/bot-contract.lock.json`, `tests/bot-contract.test.js`, `tests/bot-redteam.test.js`, `core/workspace.js`, `tests/workspace-phase.test.js`, `core/bot-spike.js`, `tests/bot-webhook.test.js`, `.loomr/contract.json` | Full `check` + human sign-off (`--ack-critical`); **hard-refused for autonomous merge** |
+| **`critical`** | `cli/guard.js`, `cli/registry.js`, `cli/policy.js`, `core/policy.js`, `cli/kernel.js`, `cli/contract.js`, `core/contract.js`, `core/manifold.js`, `cli/cache.js`, `cli/confine.js`, `scripts/harness.sh`, `install.sh`, `tests/acyclic.test.js`, `tests/purity.test.js`, `tests/layers.test.js`, `tests/cache.test.js`, `tests/dst.test.js`, `tests/comments.test.js`, `core/bot-contract.js`, `core/bot-contract.lock.json`, `tests/bot-contract.test.js`, `tests/bot-redteam.test.js`, `core/workspace.js`, `tests/workspace-phase.test.js`, `core/bot-spike.js`, `tests/bot-webhook.test.js`, `core/ledger.js`, `core/reconciler.js`, `.loomr/contract.json` | Full `check` + human sign-off (`--ack-critical`); **hard-refused for autonomous merge** |
 
 2. **Fail-Closed `OWNS` Boundaries:** Every modified path must stay within declared `OWNS`; missing or empty `OWNS` refuses every path on sight.
 3. **Goodhart V2 Test Invariants:** Strips comments and string literals across test diffs to reject skipped tests, empty stubs, tautology assertions, commented-out assertions, net test drops, unreplaced test deletions, and silent assertion erosion. Then it runs **`main`'s own version** of every changed test (and every suite using a changed helper) against the branch's code in a clean, confined overlay clone — a branch cannot disarm the tests that judge it.
@@ -176,7 +145,7 @@ Any repository plugs straight into Loomr through **4 declarative slots** in `.lo
 ```json
 {
   "version": 1,
-  "critical": ["cli/guard.js", "cli/registry.js", "cli/policy.js", "core/policy.js", "cli/kernel.js", "cli/contract.js", "core/contract.js", "core/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", "tests/acyclic.test.js", "tests/purity.test.js", "tests/layers.test.js", "tests/cache.test.js", "tests/dst.test.js", "tests/comments.test.js", "core/bot-contract.js", "core/bot-contract.lock.json", "tests/bot-contract.test.js", "tests/bot-redteam.test.js", "core/workspace.js", "tests/workspace-phase.test.js", "core/bot-spike.js", "tests/bot-webhook.test.js", ".loomr/contract.json"],
+  "critical": ["cli/guard.js", "cli/registry.js", "cli/policy.js", "core/policy.js", "cli/kernel.js", "cli/contract.js", "core/contract.js", "core/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", "tests/acyclic.test.js", "tests/purity.test.js", "tests/layers.test.js", "tests/cache.test.js", "tests/dst.test.js", "tests/comments.test.js", "core/bot-contract.js", "core/bot-contract.lock.json", "tests/bot-contract.test.js", "tests/bot-redteam.test.js", "core/workspace.js", "tests/workspace-phase.test.js", "core/bot-spike.js", "tests/bot-webhook.test.js", "core/ledger.js", "core/reconciler.js", ".loomr/contract.json"],
   "check": "./scripts/harness.sh check",
   "deliver": "./scripts/harness.sh ship --merge \"$LOOMR_BRANCH\" --retire",
   "probe": null

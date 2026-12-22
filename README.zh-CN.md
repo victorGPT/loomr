@@ -4,7 +4,7 @@
 
 <h2 align="center">Herdr Core 最强 Mod 与 Layout。</h2>
 
-<h3 align="center">真正的 Super Agent：把所有编码 Agent 接进一条纯代码确定性流水线。</h3>
+<h3 align="center">纯代码确定性控制面：把所有编码 Agent 接进同一条流水线。</h3>
 
 <div align="center">
 
@@ -27,19 +27,11 @@
 
 ---
 
-**所有的 Super Agent 和 Sub-Agent 编排器，都在让 Agent 当船长去开整条流水线。Loomr 把整个世界倒转过来：我们绝不让 Agent 控制链路——我们只把 Agent 当作可热插拔的执行引擎，接进一座纯代码的确定性控制面。**
+**Loomr 是一座纯代码确定性控制面：编码 Agent 从不操控流水线，只作为可热插拔、受沙箱约束的执行引擎接入其中；从 DAG 到合并的每一环，全部由纯代码掌控。**
 
 - **极致纯粹（Agent 只写代码，纯代码掌控流水线）：** Agent 只在隔离的 worktree 或 OS 沙箱私有 clone 中写代码、交事实；整条流水线的 DAG、无状态调谐器、验证内核、状态机，以及承载每一条消息的唯一账本总线，全部由纯确定性代码强约束。哪怕模型产生幻觉、压缩上下文或中途失速，流水线也毫发无损。
 - **极致通用（四大前沿编程 CLI 平起平坐）：** 零厂商绑定。**Claude Code、Codex、Antigravity（`agy`）与 Pi** 接在同一条流水线上——既能单引擎 `L0` 冲刺，也能跨引擎 `L1` 赛马并胜者即取消，统一收归一座安静的驾驶舱。
 - **极致轻量（纯代码，零冗余膨胀）：** 没有 Docker 全家桶，没有数据库，没有 Redis，没有消息队列，也没有十万行框架胶水。整座操作系统级控制面不过 **~9,860 行纯 JS——2,289 行零 I/O 纯核（`core/`）加 7,573 行外壳（`cli/`）** 加一份只追加 JSONL 账本，自带原生桌面/移动驾驶舱，并支持零残留一键卸载。
-
-| 对比维度 | Sub-Agent 编排器 | Super Agent | **Loomr（纯代码控制面）** |
-| --- | --- | --- | --- |
-| **谁来驱动流水线** | 主控 Agent 靠提示词逐步调度子 Agent | 单个全能 Agent 在同一对话循环里自规划自执行 | **纯确定性代码**——原子 DAG、无状态调谐器与统一状态机；Agent 只做沙箱内可热插拔的执行引擎 |
-| **谁来认证「Done」** | Agent 在对话或上下文中自行宣告完成 | 写代码的同一个 Agent 在环内自审输出 | **独立验证内核（`cli/kernel.js`）**——五道有序确定性门禁 + 绑定 `HEAD` 的密码学证明，ship 前在最新 `main` 上重判 |
-| **引擎锁定与协同** | 通常绑定单一框架 SDK 或单厂商运行时 | 绑定单一厂商 CLI 与模型生态 | **零绑定、四引擎平权**——Claude Code、Codex、Antigravity（`agy`）、Pi 共享同一条流水线，支持 `L0` 冲刺与 `L1` 赛马 + 胜者即取消 |
-| **崩溃与压缩韧性** | 上下文压缩或主控掉线易导致流程断档 | 会话重置或压缩会丢失进行中的推进轨迹 | **无状态账本折叠**——强杀进程、重启机器或任意 Agent 压缩上下文，调谐器从只追加 `feed-v2.jsonl` 无损续跑，零状态丢失 |
-| **体量与人类交互面** | 依赖框架胶水、数据库/队列与嘈杂的多路日志 | 单任务单终端或单聊天窗口 | **~9,860 行纯 JS，零数据库 / Docker / Redis**——原生 Herdr 桌面 mod + 移动/Web 驾驶舱，安静 Lead 对话，零残留卸载 |
 
 ---
 
@@ -73,51 +65,28 @@
 
 Loomr 沿着一道清澈到发亮的分界线重塑自主软件工程：**外环是人在环上（Human-on-the-Loop）的驾驶舱**，你只对意图、品味与不可逆决定拍板；**内环是纯函数控制面**，由确定性代码把规划、多模型赛马、隔离、验证、缓存与交付一路拉向零能量。
 
-```
-  +--------------------------------------------------------------------------+
-  |                    人在环上（HUMAN-ON-THE-LOOP）驾驶舱                   |
-  |   安静 Lead 对话 · 一键决策 Inbox · 工作区大纲                           |
-  |   Stop 刹车 · Terminal 小键盘 · 只读设置页（Edit with Lead）             |
-  |   桌面端 (Herdr 原生 mod) · 移动与 Web (Tailscale 访问边界)              |
-  |   工作区：+ 打开 / 关闭 · 外部 Bot：/v1 · MCP · webhook                  |
-  +---------------------------+--------------------------------^-------------+
-                              | 纯粹意图 / 拍板决定            | 只放高熵事件：
-                              v                                | L2、blocked、挂起
-  +------------------------------------------------+           |
-  |  单一全能 LEAD (loomr lead --resume)           |           |
-  |  四引擎平权 (Claude / Codex / AGY / Pi)        |           |
-  |  代码级禁改守卫 · 两层动量停机闸门             |           |
-  |  Turn Input + [since last turn: ...] 增量摘要  |           |
-  +-------------------+----------------------------+           |
-                      | loomr apply（原子化 DAG）              |
-                      | 或 loomr post --auto --owns ...        |
-                      v                                        |
-  +--------------------------------------------------------------------------+
-  |   只追加账本 = 唯一总线 (~/loomr/.state/feed-v2.jsonl)                   |
-  |   intent · dispatch · progress · evidence · proof · verify · decision    |
-  |   reply/decision -> 给在线 worker 的唯一通知 · 一次性空闲看门狗          |
-  +-------------------+---------------------------------------^--------------+
-                      | 每 10 秒从零折叠（无状态）            | outbox 草稿
-                      v                                       |
-  +--------------------------------------------------------------------------+
-  |    无状态调谐器 (cli/reconciler.js) — 势能 E4 -> E3 -> E2 -> E1 -> E0    |
-  |                                                                          |
-  |  L0 单模型快车道 --[死路/失败]--> L1 跨引擎多模型赛马（+ 胜者即取消）    |
-  |        |                                                                 |
-  |  L2 人工边界 --> Inbox         |   图论正交并发（闭包不相交可交换批）    |
-  |  Worker：sandbox-exec / bwrap 下的私有 clone，默认禁写                   |
-  +-------------------+---------------------------------------+--------------+
-                      | 候选提交 (E3)                         | 已证分支 (E2)
-                      v                                       v
-  +---------------------------------------+   +------------------------------+
-  | 最小可信计算基 (cli/kernel.js, 202行) |   | Ship、缓存与复利记忆         |
-  | 只读 main 上的 .loomr/contract.json   |   | 在最新 main 上重判           |
-  | 1. 三级策略 (27 条核心 TCB 路径)      |   | 一次性退回在线 worker        |
-  | 2. 默认拒绝 OWNS 能力边界             |   | Merkle 动作缓存              |
-  | 3. Goodhart V2 + main 自己的测试      |   | 串行 contract.deliver        |
-  | 4. 5 维健康流形 + 静态纯度封印        |   | 熔断器与 auto_hold 队列      |
-  | 5. 可选单调语义刹车                   |   | 禁忌表 + 自动棘轮            |
-  +---------------------------------------+   +------------------------------+
+```mermaid
+flowchart TD
+  COCKPIT["人在环上（Human-on-the-Loop）驾驶舱<br/>安静 Lead 对话 · 一键决策 Inbox · 工作区大纲<br/>Stop 刹车 · Terminal 小键盘 · 只读设置页（Edit with Lead）<br/>桌面端（Herdr 原生 mod）· 移动与 Web（Tailscale 访问边界）<br/>工作区：+ 打开 / 关闭 · 外部 Bot：/v1 · MCP · webhook"]
+  LEAD["单一全能 LEAD（loomr lead --resume）<br/>四引擎平权（Claude / Codex / AGY / Pi）<br/>代码级禁改守卫 · 两层动量停机闸门<br/>Turn Input + [since last turn: ...] 增量摘要"]
+  LEDGER["只追加账本 = 唯一总线（~/loomr/.state/feed-v2.jsonl）<br/>intent · dispatch · progress · evidence · proof · verify · decision<br/>reply/decision → 给在线 worker 的唯一通知 · 一次性空闲看门狗"]
+  RECONCILER["无状态调谐器（cli/reconciler.js）— 势能 E4 → E3 → E2 → E1 → E0<br/>L0 单模型快车道 → 死路/失败 → L1 跨引擎多模型赛马（+ 胜者即取消）<br/>L2 人工边界 → Inbox · 图论正交并发（闭包不相交可交换批）<br/>Worker：sandbox-exec / bwrap 下的私有 clone，默认禁写"]
+  KERNEL["最小可信计算基（cli/kernel.js, 202 行）<br/>只读 main 上的 .loomr/contract.json<br/>1. 三级策略（29 条核心 TCB 路径）<br/>2. 默认拒绝 OWNS 能力边界<br/>3. Goodhart V2 + main 自己的测试<br/>4. 5 维健康流形 + 静态纯度封印<br/>5. 可选单调语义刹车"]
+  SHIP["Ship、缓存与复利记忆<br/>在最新 main 上重判<br/>一次性退回在线 worker<br/>Merkle 动作缓存<br/>串行 contract.deliver<br/>熔断器与 auto_hold 队列<br/>禁忌表 + 自动棘轮"]
+
+  COCKPIT -->|"纯粹意图 / 拍板决定"| LEAD
+  LEAD -->|"loomr apply（原子化 DAG）<br/>或 loomr post --auto --owns ..."| LEDGER
+  LEDGER -->|"每 10 秒从零折叠（无状态）"| RECONCILER
+  RECONCILER -.->|"outbox 草稿"| LEDGER
+  RECONCILER -->|"候选提交（E3）"| KERNEL
+  RECONCILER -->|"已证分支（E2）"| SHIP
+  LEDGER -.->|"只放高熵事件：L2、blocked、挂起"| COCKPIT
+  RECONCILER -.->|"只放高熵事件：L2、blocked、挂起"| COCKPIT
+
+  classDef wireframe fill:none,stroke:#8b949e,stroke-width:1.5px
+  classDef boundary fill:none,stroke:#8b949e,stroke-width:1.5px,stroke-dasharray:4 3
+  class COCKPIT boundary
+  class LEAD,LEDGER,RECONCILER,KERNEL,SHIP wireframe
 ```
 
 凡代码能强制的，都由纯代码强制执行——编译后的原生二进制、钩子、OS 沙箱与测试套件；余下的心法浓缩在两份手术刀级 skill 中：[`skills/lead`](skills/lead/SKILL.md) 与 [`skills/loomr`](skills/loomr/SKILL.md)。
@@ -152,13 +121,13 @@ Loomr 沿着一道清澈到发亮的分界线重塑自主软件工程：**外环
 
 [`cli/kernel.js`](cli/kernel.js) 是一座 **202 行、零外部依赖**的最小可信计算基，只读 git 底层事实与线程声明边界，不看半句主观自述。每条候选分支在签出 `proof` 前，必须连闯**五道有序门禁**：
 
-1. **三级代码即策略（[`cli/policy.js`](cli/policy.js) + [`core/policy.js`](core/policy.js)）：** 严格在合并*前*按 `main` 规则定档，分支永远无法给自己降档。**27 条核心 TCB 路径**从 `.loomr/contract.json` 读取：
+1. **三级代码即策略（[`cli/policy.js`](cli/policy.js) + [`core/policy.js`](core/policy.js)）：** 严格在合并*前*按 `main` 规则定档，分支永远无法给自己降档。**29 条核心 TCB 路径**从 `.loomr/contract.json` 读取：
 
 | 档位 | 命中路径（以 Loomr 自身为例） | 门禁 |
 | --- | --- | --- |
 | **`docs`** | 仅根目录 `*.md`、`docs/`、`preview.png` | 快速门禁（`tests/public-surface.test.js`） |
 | **`standard`** | 其他代码改动 | 完整 `check` |
-| **`critical`** | `cli/guard.js`、`cli/registry.js`、`cli/policy.js`、`core/policy.js`、`cli/kernel.js`、`cli/contract.js`、`core/contract.js`、`core/manifold.js`、`cli/cache.js`、`cli/confine.js`、`scripts/harness.sh`、`install.sh`、`tests/acyclic.test.js`、`tests/purity.test.js`、`tests/layers.test.js`、`tests/cache.test.js`、`tests/dst.test.js`、`tests/comments.test.js`、`core/bot-contract.js`、`core/bot-contract.lock.json`、`tests/bot-contract.test.js`、`tests/bot-redteam.test.js`、`core/workspace.js`、`tests/workspace-phase.test.js`、`core/bot-spike.js`、`tests/bot-webhook.test.js`、`.loomr/contract.json` | 完整 `check` + 人工签批（`--ack-critical`）；**自主合并一律硬拒** |
+| **`critical`** | `cli/guard.js`、`cli/registry.js`、`cli/policy.js`、`core/policy.js`、`cli/kernel.js`、`cli/contract.js`、`core/contract.js`、`core/manifold.js`、`cli/cache.js`、`cli/confine.js`、`scripts/harness.sh`、`install.sh`、`tests/acyclic.test.js`、`tests/purity.test.js`、`tests/layers.test.js`、`tests/cache.test.js`、`tests/dst.test.js`、`tests/comments.test.js`、`core/bot-contract.js`、`core/bot-contract.lock.json`、`tests/bot-contract.test.js`、`tests/bot-redteam.test.js`、`core/workspace.js`、`tests/workspace-phase.test.js`、`core/bot-spike.js`、`tests/bot-webhook.test.js`、`core/ledger.js`、`core/reconciler.js`、`.loomr/contract.json` | 完整 `check` + 人工签批（`--ack-critical`）；**自主合并一律硬拒** |
 
 2. **默认拒绝的 `OWNS` 能力边界：** 每个变动路径都必须落在声明的 `OWNS` 之内；未声明或留空即全量拒放。
 3. **Goodhart V2 测试不变量：** 剥离测试 diff 两侧的注释与字符串字面量，硬性拦截新增跳过测试、空壳测试、重言式断言、注释掉断言、测试总数净下降、无替代删除测试文件以及静默缩水断言。随后在干净、受沙箱约束的叠加 clone 里，用 **`main` 自己版本**的每个被改测试（以及用到被改 helper 的套件）去跑分支代码——分支没法拆掉审判它的测试。
@@ -176,7 +145,7 @@ Loomr 沿着一道清澈到发亮的分界线重塑自主软件工程：**外环
 ```json
 {
   "version": 1,
-  "critical": ["cli/guard.js", "cli/registry.js", "cli/policy.js", "core/policy.js", "cli/kernel.js", "cli/contract.js", "core/contract.js", "core/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", "tests/acyclic.test.js", "tests/purity.test.js", "tests/layers.test.js", "tests/cache.test.js", "tests/dst.test.js", "tests/comments.test.js", "core/bot-contract.js", "core/bot-contract.lock.json", "tests/bot-contract.test.js", "tests/bot-redteam.test.js", "core/workspace.js", "tests/workspace-phase.test.js", "core/bot-spike.js", "tests/bot-webhook.test.js", ".loomr/contract.json"],
+  "critical": ["cli/guard.js", "cli/registry.js", "cli/policy.js", "core/policy.js", "cli/kernel.js", "cli/contract.js", "core/contract.js", "core/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", "tests/acyclic.test.js", "tests/purity.test.js", "tests/layers.test.js", "tests/cache.test.js", "tests/dst.test.js", "tests/comments.test.js", "core/bot-contract.js", "core/bot-contract.lock.json", "tests/bot-contract.test.js", "tests/bot-redteam.test.js", "core/workspace.js", "tests/workspace-phase.test.js", "core/bot-spike.js", "tests/bot-webhook.test.js", "core/ledger.js", "core/reconciler.js", ".loomr/contract.json"],
   "check": "./scripts/harness.sh check",
   "deliver": "./scripts/harness.sh ship --merge \"$LOOMR_BRANCH\" --retire",
   "probe": null
