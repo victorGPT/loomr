@@ -192,7 +192,8 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
       const snap = liveSnapshot({ file, env, exec }), summary = evidence?.summary || body;
       let note = routeReply({ kind, role, body, summary, blockedKind });
       if (role !== "worker" && (kind === "reply" || kind === "decision") && !toBot) {
-        const wt = target.terminal && bareId(target.terminal) !== bareId(caller.terminal) ? target.terminal : null;
+        const leadAsked = role === "human" && Boolean(target.blocked_kind) && target.blocked_role === LEAD_ROLE;
+        const wt = !leadAsked && target.terminal && bareId(target.terminal) !== bareId(caller.terminal) ? target.terminal : null;
         let miss = null;
         if (wt) {
           const rt = makeRuntime(target.runtime ?? runtimeOf(wt), { env, exec }), live = await snap.live(rt.name);
@@ -259,7 +260,7 @@ const observeRefusal = (t, verdict, head) =>
 
 export async function executeObserve({ file, caller, verdict, thread, head, summary = null, deadEnds = null, witness = null, url = null, role = null, idempotencyKey = null, env, exec, now = Date.now() }) {
   if (verdict !== "ok" && verdict !== "drift") usage("observe takes ok|drift <thread>");
-  if (caller.outbox) usage("a confined worker does not observe its own work: the lead, a human or a monitor does");
+  if (caller.outbox) usage("a confined worker does not observe its own work: a fresh-context observer, a human or a monitor does");
   if (!thread) usage("observe " + verdict + " needs <thread>");
   if (!/^[0-9a-z]{7,64}$/i.test(head ?? "")) usage("observe needs --head <sha>: the observed head, 7 to 64 letters and digits");
   if (deadEnds && (verdict !== "drift" || deadEnds.length > 1)) usage("--dead-end goes once, with observe drift only");
@@ -268,6 +269,8 @@ export async function executeObserve({ file, caller, verdict, thread, head, summ
   if (dead === "") usage("--dead-end needs a non-empty text");
   if (link === "") usage("--url needs a non-empty url or path");
   const by = pickRole("observe", role, LEAD_ROLE);
+  if (verdict === "ok" && !said) usage("observe ok needs --summary: what was seen in the running system");
+  if (verdict === "ok" && !link && !Object.keys(proof ?? {}).length) usage("observe ok needs proof: --witness <json object with what was measured> or --url <link to it>");
   let before = null;
   const found = foldThreads(await readEvents(file)).find((t) => t.thread === thread) ?? usage("unknown thread: " + thread);
   if (!found.setpoint || !sameHead(head, found.evidence_head)) usage(observeRefusal(found, verdict, head));
@@ -277,7 +280,7 @@ export async function executeObserve({ file, caller, verdict, thread, head, summ
     const no = observeRefusal(before, verdict, head);
     if (no) usage(no);
     return { kind, role: by, thread: before.thread, repo: before.repo, body: null, head: before.evidence_head, dead_end: dead ?? null, witness: proof, url: link ?? null,
-      summary: said ?? clip((verdict === "ok" ? "setpoint held: " : "setpoint missed: ") + before.setpoint, OBSERVE_SUMMARY_CHARS / 2 - 1) };
+      summary: said ?? clip("setpoint missed: " + before.setpoint, OBSERVE_SUMMARY_CHARS / 2 - 1) };
   });
   const after = foldThreads(await readEvents(file)).find((t) => t.thread === found.thread), notes = [after.thread + " is " + after.status];
   if (written.duplicate) return { event: written.event, duplicate: true, thread: after, notes, unlocked: [] };

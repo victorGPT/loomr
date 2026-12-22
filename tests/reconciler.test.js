@@ -1172,7 +1172,7 @@ test("setpoint: a shipped goal rests at E1 under observation and holds its depen
   const second = await round(2);
   expect(second).not.toBe(first);
   expect(r.hc.runs.at(-1).at(-1)).toContain("pool exhausted");
-  await r.cli(["observe", "ok", "S", "--head", second]);
+  await r.cli(["observe", "ok", "S", "--head", second, "--summary", "no 5xx for an hour", "--witness", '{"errors_5xx":0}']);
   expect(await energy()).toMatchObject({ energy: 0, state: "verified" });
   expect(await r.tick()).toMatchObject({ action: "launch", thread: "N" });
 }, 30000);

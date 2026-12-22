@@ -23,7 +23,7 @@ export function coversPath(pattern, filePath) {
 }
 export const matchesCritical = (filePath, patterns = CRITICAL) =>
   patterns.some((p) => coversPath(p, filePath) || (!WILD.test(p) && !unDot(p).endsWith("/") && unDot(p) !== "" && unDot(filePath).startsWith(unDot(p) + "/")));
-const KEYS = ["version", "critical", "check", "deliver", "probe"];
+const KEYS = ["version", "critical", "check", "deliver", "probe", "require_setpoint"];
 const isText = (v) => typeof v === "string" && v.trim().length > 0;
 
 export function parseContract(value) {
@@ -40,7 +40,8 @@ export function parseContract(value) {
   if (lost !== undefined) return no("critical paths are relative to the repo root: " + JSON.stringify(lost));
   for (const k of ["check", "deliver"]) if (!isText(c[k])) return no(k + " must be a shell command");
   if (c.probe != null && typeof c.probe !== "string") return no("probe must be a shell command or null");
-  return { ok: true, contract: { version: 1, critical: [...new Set([...critical, CONTRACT_PATH])], check: c.check, deliver: c.deliver, probe: isText(c.probe) ? c.probe : null } };
+  if (c.require_setpoint !== undefined && typeof c.require_setpoint !== "boolean") return no("require_setpoint must be true or false");
+  return { ok: true, contract: { version: 1, critical: [...new Set([...critical, CONTRACT_PATH])], check: c.check, deliver: c.deliver, probe: isText(c.probe) ? c.probe : null, require_setpoint: Boolean(c.require_setpoint) } };
 }
 
 export function contractCommand(dir, command, vars = {}) {

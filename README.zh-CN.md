@@ -103,7 +103,7 @@ cd ~/your-repo && loomr init && loomr lead                                      
 <details>
 <summary><b>仓库契约（<code>.loomr/contract.json</code> — 4 槽位、29 条关键路径）</b></summary>
 
-[`cli/contract.js`](cli/contract.js) 永远只读 `main` 上的契约（`.loomr/contract.json` 恒为 `critical`）。**Golden Path** 纪律：**Drift & Stop-the-line** 同提交修契约与测试，**Contract Ratcheting** 只紧不松，**Contract Pruning** 仅与测试同提交退场。
+[`cli/contract.js`](cli/contract.js) 永远只读 `main` 上的契约（`.loomr/contract.json` 恒为 `critical`）。可选 `"require_setpoint": true` 让 `loomr post` 与 `loomr apply` 拒绝没有设定点的线程。**Golden Path** 纪律：**Drift & Stop-the-line** 同提交修契约与测试，**Contract Ratcheting** 只紧不松，**Contract Pruning** 仅与测试同提交退场。
 
 ```json
 { "version": 1, "check": "./scripts/harness.sh check", "deliver": "./scripts/harness.sh ship --merge \"$LOOMR_BRANCH\" --retire", "probe": null,
@@ -140,7 +140,7 @@ cd ~/your-repo && loomr init && loomr lead                                      
 | `loomr reply <T> --kind evidence\|blocked\|decision\|progress\|reply` | 交证明、发 Inbox 审批卡或钉 `--dead-end` |
 | `loomr submit [<T>] -m "<msg>" --summary "<outcome>"` | worker 一步收尾：commit、check 并提交 `HEAD` 证明 |
 | `loomr verify --thread <T> --cmd "..." --exit 0 --retire` | 签发 evidence `head` 验收、触发自动棘轮并回收终端与 worktree |
-| `loomr observe ok\|drift <T> --head <sha>` | 裁决 `OBSERVING` 设定点（`ok` 转已验；`drift` 退回返工） |
+| `loomr observe ok\|drift <T> --head <sha>` | 裁决 `OBSERVING` 设定点（`ok` 转已验，须带 `--summary` 加 `--witness` 或 `--url`；`drift` 退回返工） |
 | `loomr auto status\|tick` · `auto hold\|resume <T>` · `auto pause\|unpause` | 查看/推进调谐器、挂起目标或暂停整仓 |
 | `loomr outline [read]` · `outline add <text> [--queue]` | 读或排队写入 `outlines/<repo>.md` |
 | `loomr config [--schema]` · `config set <k> <v>` · `config apply` | 查看或原子写入 agent、模型与档案配置 |

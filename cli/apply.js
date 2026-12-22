@@ -1,9 +1,9 @@
-import { AUTO_TIERS, Exit, LEAD_ROLE, appendEvents, externalize, makeEvent, newEventId, readEvents } from "./ledger.js";
+import { AUTO_TIERS, Exit, LEAD_ROLE, appendEvents, externalize, makeEvent, newEventId, readEvents, setpointProblem } from "./ledger.js";
 import { foldThreads } from "../core/ledger.js";
 import { oneLine } from "../core/view.js";
 import { parseOwns } from "./kernel.js";
 
-const PLAN_KEYS = new Set(["repo", "steps"]), STEP_KEYS = new Set(["id", "title", "body", "tier", "owns", "needs"]);
+const PLAN_KEYS = new Set(["repo", "steps"]), STEP_KEYS = new Set(["id", "title", "body", "tier", "owns", "needs", "setpoint"]);
 const refuse = (why) => { throw new Exit(2, "plan refused: " + why); };
 const isObject = (x) => x !== null && typeof x === "object" && !Array.isArray(x);
 const isText = (x) => typeof x === "string" && x.trim() !== "";
@@ -13,16 +13,17 @@ const onlyKeys = (o, keys, what) => { for (const k of Object.keys(o)) if (!keys.
 function parseStep(step, at) {
   if (!isObject(step)) refuse("step " + at + " is not an object");
   if (!isText(step.id)) refuse("step " + at + " needs a non-empty id");
-  const { id, title, body = null, tier = "L0", owns = [], needs = [] } = step, what = "step " + id;
+  const { id, title, body = null, tier = "L0", owns = [], needs = [], setpoint = null } = step, what = "step " + id;
   onlyKeys(step, STEP_KEYS, what);
   if (!isText(title)) refuse(what + " needs a non-empty title");
   if (body !== null && typeof body !== "string") refuse(what + ": body must be a string");
   if (!AUTO_TIERS.includes(tier)) refuse(what + ": tier must be " + AUTO_TIERS.join("|"));
   if (!isTexts(owns)) refuse(what + ": owns must be an array of paths");
   if (!isTexts(needs)) refuse(what + ": needs must be an array of step ids or threads");
+  if (setpoint !== null && setpointProblem(setpoint)) refuse(what + ": " + setpointProblem(setpoint));
   const paths = parseOwns({ owns });
   if (tier !== "L2" && !paths.length) refuse(what + " is " + tier + " and must declare owns, or the kernel would refuse every change");
-  return { id, title, body, tier, owns: paths, needs: [...new Set(needs)] };
+  return { id, title, body, tier, owns: paths, needs: [...new Set(needs)], setpoint: setpoint?.trim() ?? null };
 }
 
 function inOrder(steps) {
@@ -64,14 +65,16 @@ function bind(steps, events, idFor) {
 }
 const freshId = (now) => (_, taken) => { for (let at = now; ; at++) { const id = "t" + newEventId(at).slice(1, 11); if (!taken.has(id)) return id; } };
 
-export async function applyPlan({ text, repo: repoFlag = null, file, author, terminal = null, now = Date.now(), dryRun = false }) {
-  const { repo, steps } = parsePlan(text, repoFlag);
+export async function applyPlan({ text, repo: repoFlag = null, file, author, terminal = null, now = Date.now(), dryRun = false, setpointRule = async () => null }) {
+  const { repo, steps } = parsePlan(text, repoFlag), bare = steps.filter((s) => s.setpoint === null).map((s) => s.id);
+  const rule = bare.length ? await setpointRule(repo) : null;
+  if (rule) refuse("no setpoint on step " + bare.join(", ") + ": " + rule);
   if (dryRun) return { ok: true, repo, dryRun: true, planned: bind(steps, await readEvents(file), (s) => "<" + s.id + ">") };
   let created;
   await appendEvents(file, async (events) => {
     created = bind(steps, events, freshId(now));
-    return Promise.all(steps.map(async ({ title, body, tier, owns }, i) => makeEvent({
-      author, terminal, kind: "intent", role: LEAD_ROLE, thread: created[i].thread, repo, title, needs: created[i].needs, tier, owns: owns.length ? owns : null, ...(await externalize(file, { body })),
+    return Promise.all(steps.map(async ({ title, body, tier, owns, setpoint }, i) => makeEvent({
+      author, terminal, kind: "intent", role: LEAD_ROLE, thread: created[i].thread, repo, title, needs: created[i].needs, tier, owns: owns.length ? owns : null, setpoint, ...(await externalize(file, { body })),
     }, now)));
   });
   return { ok: true, repo, created };

@@ -10,6 +10,7 @@ test("withdraw on a thread with no terminal or worktree prints only the receipt 
   const r = (args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "orch" }, exec: async (cmd) => { calls.push(cmd); return { code: 0, stdout: "", stderr: "" }; }, stdin: () => "" });
   await r(["post", "--repo", "app", "--title", "a", "--thread", "T1"]);
   await r(["post", "--repo", "app", "--title", "b", "--thread", "T2"]);
+  calls.length = 0;
   const done = await r(["withdraw", "T1", "dropped"]);
   expect(done.code).toBe(0);
   expect(done.out).toMatch(/^ok e\w+ T1\n$/);

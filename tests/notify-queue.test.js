@@ -324,7 +324,7 @@ test("an orchestrator's own question: the human's answer reaches its terminal on
   await ctx.orch([...block("Q", "A or B?"), "--role", "orchestrator"]);
   expect(ctx.hc.sends()).toEqual([]);
   expect((await (await api(ctx))("Q", "A")).status).toBe(200);
-  expect(ctx.hc.sends()).toEqual([["send", "t1", await noticeOf(ctx, "A")]]);
+  expect(ctx.hc.sends()).toEqual([["send", "t1", "<loomr> Q human answered (A) · loomr show Q"]]);
 });
 
 test("worker blocked: told at once when the lead is idle, queued while it works", async () => {

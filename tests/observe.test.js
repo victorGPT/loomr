@@ -191,6 +191,7 @@ describe("the view", () => {
   });
 });
 
+const SEEN = ["--summary", "held for an hour", "--url", "https://dash.test/1"];
 const rig = ({ terms = {}, now } = {}) => {
   const file = join(mkdtempSync(join(tmpdir(), "observe-")), "feed-v2.jsonl"), sent = [];
   const exec = async (cmd) => {
@@ -214,20 +215,20 @@ describe("the command line", () => {
     expect(said).toContain("observing T @" + s7(H1));
     expect(said).not.toContain("unlocked");
     expect(await r.cli("show", "T")).toContain("Setpoint: p95 under 200ms · window 600s");
-    const out = JSON.parse(await r.cli("observe", "ok", "T", "--head", s7(H1), "--witness", '{"p95_ms":180}', "--url", "https://dash.test/1", "--json"));
+    const out = JSON.parse(await r.cli("observe", "ok", "T", "--head", s7(H1), "--summary", "p95 at 180ms", "--witness", '{"p95_ms":180}', "--url", "https://dash.test/1", "--json"));
     expect(out).toMatchObject({ duplicate: false, thread: "T", head: H1, status: "VERIFIED:" + s7(H1), unlocked: ["D"] });
-    expect((await r.events()).at(-1)).toMatchObject({ kind: "observe_ok", role: "orchestrator", head: H1, summary: "setpoint held: p95 under 200ms", witness: { p95_ms: 180 }, url: "https://dash.test/1" });
-    expect(JSON.parse(await r.cli("observe", "ok", "T", "--head", H1, "--json"))).toMatchObject({ id: out.id, duplicate: true, unlocked: [] });
-    expect(await r.cli("show", "T")).toContain("⊙ @" + s7(H1) + " · setpoint held: p95 under 200ms · {\"p95_ms\":180} · 🔗 https://dash.test/1");
+    expect((await r.events()).at(-1)).toMatchObject({ kind: "observe_ok", role: "orchestrator", head: H1, summary: "p95 at 180ms", witness: { p95_ms: 180 }, url: "https://dash.test/1" });
+    expect(JSON.parse(await r.cli("observe", "ok", "T", "--head", H1, ...SEEN, "--json"))).toMatchObject({ id: out.id, duplicate: true, unlocked: [] });
+    expect(await r.cli("show", "T")).toContain("⊙ @" + s7(H1) + " · p95 at 180ms · {\"p95_ms\":180} · 🔗 https://dash.test/1");
   });
 
   test("a head rolled back to is observed again: its earlier ok is not taken for a duplicate", async () => {
     const r = rig();
     await r.post("T", "--setpoint", "no 5xx");
-    for (const head of [H1, H2]) { await r.deliver(head); await r.cli("observe", "ok", "T", "--head", head); }
+    for (const head of [H1, H2]) { await r.deliver(head); await r.cli("observe", "ok", "T", "--head", head, ...SEEN); }
     await r.deliver(H1);
     expect((await r.thread()).status).toBe("OBSERVING:" + s7(H1));
-    expect(await r.cli("observe", "ok", "T", "--head", H1)).toContain("T is VERIFIED:" + s7(H1));
+    expect(await r.cli("observe", "ok", "T", "--head", H1, ...SEEN)).toContain("T is VERIFIED:" + s7(H1));
   });
 
   test("drift wakes the repo's Lead once below the breaker, and the second head goes to the Inbox instead", async () => {
@@ -250,11 +251,11 @@ describe("the command line", () => {
     const r = rig();
     await r.post("T", "--setpoint", "x"); await r.post("L");
     await r.cli("reply", "T", "--kind", "evidence", "--cmd", "c", "--exit", "0", "--head", H1, "done");
-    expect((await r.no("observe", "ok", "T", "--head", H1))[1]).toContain("not verified at " + s7(H1));
+    expect((await r.no("observe", "ok", "T", "--head", H1, ...SEEN))[1]).toContain("not verified at " + s7(H1));
     await r.cli("verify", "--thread", "T", "--cmd", "c", "--exit", "0"); await r.deliver(H1, "L");
     const n = (await r.events()).length;
     for (const [args, why] of [
-      [["ok", "T", "--head", H2], "stale observation"], [["drift", "T", "--head", H2], "stale observation"], [["ok", "L", "--head", H1], "no setpoint"], [["ok", "Z", "--head", H1], "unknown thread"],
+      [["ok", "T", "--head", H2, ...SEEN], "stale observation"], [["drift", "T", "--head", H2], "stale observation"], [["ok", "L", "--head", H1, ...SEEN], "no setpoint"], [["ok", "Z", "--head", H1, ...SEEN], "unknown thread"],
       [["maybe", "T", "--head", H1], "ok|drift"], [["ok", "T"], "--head"], [["ok", "T", "--head", "abc123"], "--head"], [["ok", "T", "--head", "../../etc"], "--head"],
       [["ok", "T", "--head", H1, "--dead-end", "x"], "--dead-end"], [["drift", "T", "--head", H1, "--dead-end", "x", "--dead-end", "y"], "--dead-end"], [["ok", "T", "--head", H1, "--role", "worker"], "--role"],
     ]) {
@@ -264,6 +265,31 @@ describe("the command line", () => {
     expect(await r.events()).toHaveLength(n);
     r.env.LOOMR_OUTBOX = dirname(r.file);
     expect((await r.no("observe", "ok", "T", "--head", H1))[1]).toContain("does not observe its own work");
+  });
+
+  test("ok is never empty-handed: without a summary, or without a witness or a url, it exits 2 and writes nothing", async () => {
+    const r = rig();
+    await r.post("T", "--setpoint", "no 5xx"); await r.deliver(H1);
+    const n = (await r.events()).length, ok = ["observe", "ok", "T", "--head", H1], witness = ["--witness", '{"p95_ms":180}'], url = ["--url", "https://dash.test/1"];
+    for (const [args, why] of [[[], "needs --summary"], [[...witness, ...url], "needs --summary"], [["--summary", " ", ...url], "--summary is 1 to 500"], [["--summary", "held"], "needs proof"], [["--summary", "held", "--witness", "{}"], "needs proof"], [["--summary", "held", "--url", " "], "--url needs"]]) {
+      const [exit, message] = await r.no(...ok, ...args);
+      expect([args, exit, message.includes(why)]).toEqual([args, 2, true]);
+    }
+    expect(await r.events()).toHaveLength(n);
+    expect((await r.thread()).status).toBe("OBSERVING:" + s7(H1));
+    for (const proof of [witness, url]) {
+      const one = rig();
+      await one.post("T", "--setpoint", "no 5xx"); await one.deliver(H1);
+      expect(await one.cli(...ok, "--summary", "held", ...proof)).toContain("T is VERIFIED:" + s7(H1));
+    }
+  });
+
+  test("drift stays easy: a dead end alone, or a summary alone, is enough", async () => {
+    for (const said of [["--dead-end", "retry storm"], ["--summary", "5xx at 2%"]]) {
+      const r = rig();
+      await r.post("T", "--setpoint", "no 5xx"); await r.deliver(H1);
+      expect(await r.cli("observe", "drift", "T", "--head", H1, ...said)).toContain("T is STALE");
+    }
   });
 
   test("R6: an oversized or non-object witness, a long summary or setpoint, and a bad window are refused", async () => {
@@ -315,7 +341,7 @@ describe("R5: the window", () => {
     expect(await tickObserveTimeouts({ file: r.file, now: late + 60_000 })).toEqual([]);
     await r.cli("verify", "--thread", "T", "--cmd", "check", "--exit", "0", "--summary", "again");
     expect(await tickObserveTimeouts({ file: r.file, now: Date.parse((await r.thread()).verified_at) + 60_001 })).toHaveLength(1);
-    expect(await r.cli("observe", "ok", "T", "--head", H1)).toContain("unlocked D");
+    expect(await r.cli("observe", "ok", "T", "--head", H1, ...SEEN)).toContain("unlocked D");
   });
 
   test("only serve files a timeout", async () => {
@@ -377,7 +403,7 @@ describe("lead discovery", () => {
     const view = JSON.parse(await r.cli("brief", "--repo", "app", "--json"));
     expect(view.observing).toMatchObject([{ thread: "T", status: "OBSERVING:" + s7(H1), repo: "app", head: H1, setpoint: longSetpoint, observe_window_s: 600 }]);
 
-    await r.cli("observe", "ok", "T", "--head", H1);
+    await r.cli("observe", "ok", "T", "--head", H1, ...SEEN);
     expect(await r.cli("brief", "--repo", "app")).not.toContain("OBSERVING");
 
     const big = rig();

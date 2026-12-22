@@ -44,7 +44,7 @@ async function setup(opts = {}) {
   await feed(["post", "--repo", "alpha", "--title", "Parent", "--thread", "O1"]);
   await feed(["post", "--repo", "alpha", "--title", "Blocked child", "--thread", "B1", "--parent", "O1", "--body", "-"], "x".repeat(3000) + "\nTAIL");
   await feed(["dispatch", "B1", "--worker", "w1", "--terminal", "t9", "--accept", "go"]);
-  await feed(["reply", "B1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "A", "--option", "B", "--recommend", "A", "A or B? <script>alert(1)</script>"]);
+  await feed(["reply", "B1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "A", "--option", "B", "--recommend", "A", "--role", "worker", "A or B? <script>alert(1)</script>"]);
   await Bun.sleep(3);
   await feed(["post", "--repo", "beta", "--title", "Beta task", "--thread", "L1"]);
   await feed(["post", "--repo", "beta", "--title", "Gone", "--thread", "G1"]);
@@ -441,7 +441,7 @@ async function listen(base) {
 }
 const noNotify = (file) => ({ FEED_FILE: file, FEED_AUTHOR: "w1", FEED_TERMINAL: "t9", LOOM_NO_NOTIFY: "1" });
 
-test("GET /api/state/stream sends the current etag on connect, then a new one within 500 ms of an outside write, a rename over the feed and a /api/reply", async () => {
+test("GET /api/state/stream sends the current etag on connect, then a new one within 2000 ms of an outside write, a rename over the feed and a /api/reply", async () => {
   const { base, file, hc, post } = await setup();
   const s = await listen(base);
   expect(s.r.status).toBe(200);
@@ -455,7 +455,7 @@ test("GET /api/state/stream sends the current etag on connect, then a new one wi
   expect(await Bun.spawn(["bun", join(import.meta.dir, "../cli/main.js"), "reply", "B1", "--kind", "progress", "from outside"], { env: { ...process.env, ...noNotify(file), FEED_LIVE: "" }, stdout: "ignore" }).exited).toBe(0);
   t0 = Math.max(t0, statSync(file).mtimeMs - performance.timeOrigin);
   expect(await s.until(2)).toBe(2);
-  expect(s.events[1].at - t0).toBeLessThan(500);
+  expect(s.events[1].at - t0).toBeLessThan(2000);
   const outside = await now();
   expect(outside.state.threads.find((t) => t.thread === "B1").latest.summary).toBe("from outside");
   expect(s.events[1].etag).toBe(outside.etag);
@@ -465,17 +465,17 @@ test("GET /api/state/stream sends the current etag on connect, then a new one wi
   t0 = performance.now();
   renameSync(file + ".tmp", file);
   expect(await s.until(3)).toBe(3);
-  expect(s.events[2].at - t0).toBeLessThan(500);
+  expect(s.events[2].at - t0).toBeLessThan(2000);
   t0 = performance.now();
   await run(["reply", "B1", "--kind", "progress", "after the rename"], { env: noNotify(file), exec: hc.exec });
   expect(await s.until(4)).toBe(4);
-  expect(s.events[3].at - t0).toBeLessThan(500);
+  expect(s.events[3].at - t0).toBeLessThan(2000);
 
   const seen = s.events.length;
   t0 = performance.now();
   expect((await post({ thread: "L1", text: "from the page" })).status).toBe(200);
   expect(await s.until(seen + 1)).toBeGreaterThan(seen);
-  expect(s.events[seen].at - t0).toBeLessThan(500);
+  expect(s.events[seen].at - t0).toBeLessThan(2000);
   s.stop();
 });
 

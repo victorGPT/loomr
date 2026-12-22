@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../cli/feed.js";
@@ -240,7 +240,8 @@ test("discoverModels asks agy and pi with a timeout, reads codex's cache, and ne
   expect([exit.models.agy, exit.sources.agy]).toEqual([[], "agy models exited 3"]);
   const none = await discoverModels({ env: { HOME: home, PATH: "" }, exec: () => { throw new Error("never asked"); } });
   expect([none.models.agy, none.sources.agy, none.models.pi]).toEqual([[], "agy is not on PATH", []]);
-  writeFileSync(join(bin, "agy"), "#!/bin/sh\necho 'gemini-real-1\tReal'\n");
+  rmSync(join(bin, "agy"));
+  symlinkSync(join(import.meta.dir, "fixtures/fake-agy.sh"), join(bin, "agy"));
   writeFileSync(join(bin, "pi"), "#!/bin/sh\nsleep 10\n");
   const real = await discoverModels({ env: { HOME: home, PATH: bin + ":/bin:/usr/bin" }, timeoutMs: 2500 });
   expect([real.models.agy, real.models.pi, real.sources.pi]).toEqual([["gemini-real-1"], [], expect.stringMatching(/^pi --list-models (timed out|exited)/)]);

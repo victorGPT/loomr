@@ -103,7 +103,7 @@ Precedence: CLI flags → `LOOMR_*` env → `config.json` → `PATH`. `claude` w
 <details>
 <summary><b>Repo contract (<code>.loomr/contract.json</code> — 4 slots, 29 critical paths)</b></summary>
 
-Read strictly from `main` by [`cli/contract.js`](cli/contract.js) (`.loomr/contract.json` is unconditionally `critical`). **Golden Path** discipline: **Drift & Stop-the-line** fixes contract + test together, **Contract Ratcheting** only tightens, **Contract Pruning** drops rule + test in one commit.
+Read strictly from `main` by [`cli/contract.js`](cli/contract.js) (`.loomr/contract.json` is unconditionally `critical`). Optional `"require_setpoint": true` makes `loomr post` and `loomr apply` refuse a thread without a setpoint. **Golden Path** discipline: **Drift & Stop-the-line** fixes contract + test together, **Contract Ratcheting** only tightens, **Contract Pruning** drops rule + test in one commit.
 
 ```json
 { "version": 1, "check": "./scripts/harness.sh check", "deliver": "./scripts/harness.sh ship --merge \"$LOOMR_BRANCH\" --retire", "probe": null,
@@ -140,7 +140,7 @@ Read strictly from `main` by [`cli/contract.js`](cli/contract.js) (`.loomr/contr
 | `loomr reply <T> --kind evidence\|blocked\|decision\|progress\|reply` | File proof, raise an Inbox card, or pin `--dead-end` |
 | `loomr submit [<T>] -m "<msg>" --summary "<outcome>"` | Worker one-step close-out: commit, check, and file `HEAD` evidence |
 | `loomr verify --thread <T> --cmd "..." --exit 0 --retire` | Attest evidence `head`, run Auto-Ratchet, and reclaim worktree/terminal |
-| `loomr observe ok\|drift <T> --head <sha>` | Rule on an `OBSERVING` setpoint (`ok` verifies; `drift` triggers rework) |
+| `loomr observe ok\|drift <T> --head <sha>` | Rule on an `OBSERVING` setpoint (`ok` verifies, and needs `--summary` + `--witness` or `--url`; `drift` triggers rework) |
 | `loomr auto status\|tick` · `auto hold\|resume <T>` · `auto pause\|unpause` | Inspect/advance reconciler, hold a goal, or pause a repo |
 | `loomr outline [read]` · `outline add <text> [--queue]` | Read or queue items in `outlines/<repo>.md` |
 | `loomr config [--schema]` · `config set <k> <v>` · `config apply` | Inspect or atomically update agent/model/profile config |

@@ -43,7 +43,7 @@ export const terminalRuntime = (id) => (id.startsWith("block:") ? "rex" : "hc");
 const blankThread = (thread, e) => ({
   thread, status: "OPEN", repo: e.repo, title: null, parent_thread: null, needs: [], needs_open: [], children: [], tier: null,
   author: e.author, created: e.ts, updated: e.ts, events: 0, terminal: null, runtime: null, worker: null, worktree: null, dispatcher_terminal: null,
-  blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_at: null, blocked_event_id: null, blocked_head: null, approval: null, approval_asked: false, dispatched_at: null, delivered_at: null, terminal_status: null, evidence_head: null, verified: false, verify: null, retired: null, needs_retired: {}, artifacts: [], dead_ends: [], owns: null, changed_files: [],
+  blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_at: null, blocked_event_id: null, blocked_head: null, blocked_role: null, approval: null, approval_asked: false, dispatched_at: null, delivered_at: null, terminal_status: null, evidence_head: null, verified: false, verify: null, retired: null, needs_retired: {}, artifacts: [], dead_ends: [], owns: null, changed_files: [],
   setpoint: null, observe_window_s: null, verified_at: null, observed_ok_head: null, observe_drift_heads: [], observing: false,
 });
 
@@ -64,7 +64,7 @@ function foldObserve(state, t, e) {
   t.observed_ok_head = null;
   pinDeadEnd(t, e, e.dead_end || e.summary);
   if (t.observe_drift_heads.length >= OBSERVE_BREAKER) {
-    Object.assign(t, { blocked_kind: "observe_breaker", blocked_reason: e.body || e.summary, blocked_options: null, blocked_at: e.ts, blocked_event_id: e.id, blocked_head: e.head, approval: null });
+    Object.assign(t, { blocked_kind: "observe_breaker", blocked_reason: e.body || e.summary, blocked_options: null, blocked_at: e.ts, blocked_event_id: e.id, blocked_head: e.head, blocked_role: null, approval: null });
     state.seq.set(t, ++state.n);
   } else if (t.blocked_kind === "observe_timeout") unblock(t);
 }
@@ -94,7 +94,7 @@ function foldOne(state, e) {
   else if (RETIRE_SET.has(k)) t.retired = { event: e.id, ts: e.ts, successor: e.successor };
   if (e.role !== "system") {
     if (k === "blocked") {
-      Object.assign(t, { blocked_kind: e.blocked_kind, blocked_reason: e.body, blocked_options: e.options, blocked_at: e.ts, blocked_event_id: e.id, blocked_head: e.blocked_head ?? null, approval: null });
+      Object.assign(t, { blocked_kind: e.blocked_kind, blocked_reason: e.body, blocked_options: e.options, blocked_at: e.ts, blocked_event_id: e.id, blocked_head: e.blocked_head ?? null, blocked_role: e.role ?? null, approval: null });
       if (e.blocked_kind === "awaiting_approval") t.approval_asked = true;
       state.seq.set(t, ++state.n);
     } else if (UNBLOCK_SET.has(k) && closesQuestion(t, e)) {
@@ -111,7 +111,7 @@ function foldOne(state, e) {
   }
 }
 
-const unblock = (t) => Object.assign(t, { blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_event_id: null, blocked_head: null });
+const unblock = (t) => Object.assign(t, { blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_event_id: null, blocked_head: null, blocked_role: null });
 
 function finalizeFold(state) {
   const byId = new Map(), baseSnaps = [], indexById = new Map();

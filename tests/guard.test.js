@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { readEvents } from "../cli/ledger.js";
 import { foldThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
-import { installPi, piExtension, hook, verdict, bashTargets, bareHcSend, install, asksHuman, asksToContinue, pseudoPromptVerdict, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, PIPELINE_REASON, STOP_REASON, preToolUse, stopGate, evidenceReason, WAITING_REASON, EVIDENCE_WINDOW_MS, BREAKER_DIR, breakerPath, owedEvidence, ASK_QUESTION_REASON, brainBulkCopy, BRAIN_WATCH_REASON, installAgent, uninstall, homeBin, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER, LEAD_READ_REASON, LEAD_READ_SLICE_MAX } from "../cli/guard.js";
+import { installPi, piExtension, hook, verdict, bashTargets, bareHcSend, install, asksHuman, asksToContinue, pseudoPromptVerdict, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, PIPELINE_REASON, STOP_REASON, preToolUse, stopGate, evidenceReason, WAITING_REASON, EVIDENCE_WINDOW_MS, BREAKER_DIR, breakerPath, owedEvidence, ASK_QUESTION_REASON, brainBulkCopy, BRAIN_WATCH_REASON, installAgent, uninstall, homeBin, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER, LEAD_READ_REASON, LEAD_READ_SLICE_MAX, LEAD_OBSERVE_OK_REASON, leadObserveOk } from "../cli/guard.js";
 import { isOrchestrator, customNames, guardedTerminals, markerOf, nameTerminal } from "../cli/registry.js";
 import { checkWaitingForHuman, WAITING_QUESTION } from "../cli/decide.js";
 
@@ -1107,4 +1107,52 @@ test("preToolUse refuses a bulk copy into brain/ to every agent, armed or not", 
   await cli(b, ["guard", "on", "--session", "another-lead"]);
   const r = await cli(b, ["guard"], call(b, "Bash", { command }));
   expect([r.code, r.err]).toEqual([2, BRAIN_WATCH_REASON]);
+});
+
+const observeOks = ["loomr observe ok T1 --head abc1234", "loom observe ok T1 --head abc1234", "feed observe ok T1 --head abc1234", "~/.local/bin/loomr observe ok T1 --head abc1234", '"$HOME/.local/bin/loomr" observe ok T1', "${HOME}/.local/bin/loomr observe ok T1",
+  "cd x && loomr observe ok T1 --head abc1234", "git status; loomr observe ok T1", "echo hi | loomr observe ok T1 2>&1 | tail -1", "FOO=1 loomr observe ok T1", "env FOO=1 /opt/bin/loomr observe ok T1", "loomr observe --head abc1234 ok T1", "loomr observe --head=abc1234 --json ok T1",
+  "loomr observe 'ok' T1 --summary \"drift is gone\"", "loomr observe ok \"$T\" --head \"$H\"", "loomr observe ok T1 --role human", "loomr observe \\\n  ok T1", "loomr observe drift T1; loomr observe ok T2"];
+const observeOthers = ["loomr observe drift T1 --head abc1234", "loomr observe drift T1 --summary ok", "loomr observe --summary ok drift T1", "loomr observe --help", "loomr observe ok --help", "loomr observe ok -h", "loomr observe", "loomr show T1", "loomr search observe ok",
+  'git commit -m "loomr observe ok T1"', "echo 'loomr observe ok T1'", "echo loomr observe ok T1", "loomr reply T1 --kind reply \"run loomr observe ok T1\"", "cat <<'EOF'\nloomr observe ok T1\nEOF", "# loomr observe ok T1\ngit status", "notloomr observe ok T1"];
+
+test("leadObserveOk: observe ok trips under every name, path, prefix and chain; drift, --help, prose and heredocs pass", () => {
+  for (const c of observeOks) expect([c, leadObserveOk(c)]).toEqual([c, true]);
+  for (const c of observeOthers) expect([c, leadObserveOk(c)]).toEqual([c, false]);
+});
+
+test("Claude: an armed lead cannot run observe ok; observe drift, its subagents and everybody else can", async () => {
+  const b = box(), pass = { code: 0, out: "", err: "" };
+  const check = (command, extra = {}) => cli(b, ["guard"], call(b, "Bash", { command }, extra));
+  expect(await check(observeOks[0])).toEqual(pass);
+  await cli(b, ["guard", "on", "--session", "S1"]);
+  for (const c of observeOks) expect([c, await check(c)]).toEqual([c, { code: 2, out: "", err: LEAD_OBSERVE_OK_REASON }]);
+  for (const c of observeOthers) expect([c, await check(c)]).toEqual([c, pass]);
+  for (const extra of [{ agent_id: "agent-1", agent_type: "Explore" }, { session_id: "S2" }]) expect([extra, await check(observeOks[0], extra)]).toEqual([extra, pass]);
+  for (const part of ["fresh-context read-only subagent", "monitor", "human", "setpoint", "observe drift"]) expect(LEAD_OBSERVE_OK_REASON).toContain(part);
+});
+
+test("AGY: an armed lead cannot run observe ok; its subagent can, and still cannot write repo code through run_command", async () => {
+  const b = box(), at = { HC_TERMINAL_ID: "t42" }, sub = { conversationId: "A2", rootConversationId: "A1" };
+  const check = (CommandLine, extra = {}, env = at) => cli(b, ["guard", "check", "--agent", "agy"], agy(b, "run_command", { CommandLine }, extra), env);
+  const pass = { code: 0, out: "", err: "" }, denied = { code: 0, out: JSON.stringify({ decision: "deny", reason: LEAD_OBSERVE_OK_REASON }) + "\n", err: "" };
+  expect(await check(observeOks[0])).toEqual(pass);
+  await cli(b, ["guard", "on"], "", at);
+  await cli(b, ["guard", "on", "--session", "A1"]);
+  for (const ids of [{}, { conversationId: "A1", rootConversationId: "A1" }, { conversationId: undefined }, { rootConversationId: undefined }]) expect([ids, await check(observeOks[0], ids)]).toEqual([ids, denied]);
+  expect(await check("loomr observe drift T1 --head abc1234")).toEqual(pass);
+  expect(await check(observeOks[0], sub)).toEqual(pass);
+  for (const c of ["echo x > cli/a.js", "loomr observe ok T1 > cli/a.js"]) expect(JSON.parse((await check(c, sub)).out).reason).toContain("loomr post");
+  expect(await check(observeOks[0], { conversationId: "B1", rootConversationId: "B1" }, { HC_TERMINAL_ID: "t43" })).toEqual(pass);
+});
+
+test("Codex and Pi: an armed lead cannot run observe ok; observe drift and everybody else pass", async () => {
+  for (const [agent, input] of [["codex", (b, c) => codex(b, "Bash", c)], ["pi", (b, c) => pi(b, "bash", { command: c })]]) {
+    const b = box(), at = { HC_TERMINAL_ID: "t42" }, pass = { code: 0, out: "", err: "" };
+    const check = (command, env = at) => cli(b, ["guard", "check", "--agent", agent], input(b, command), env);
+    expect([agent, await check(observeOks[0])]).toEqual([agent, pass]);
+    await cli(b, ["guard", "on"], "", at);
+    expect([agent, await check(observeOks[0])]).toEqual([agent, { code: 2, out: "", err: LEAD_OBSERVE_OK_REASON }]);
+    expect([agent, await check("loomr observe drift T1 --head abc1234")]).toEqual([agent, pass]);
+    expect([agent, await check(observeOks[0], { HC_TERMINAL_ID: "t43" })]).toEqual([agent, pass]);
+  }
 });

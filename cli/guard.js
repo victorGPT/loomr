@@ -98,9 +98,11 @@ export function shellCommands(command) {
   return cmds;
 }
 
+const programAt = (words) => words.findIndex((x) => x === null || !/^(sudo|env|command|exec|nohup|time|\w+=.*)$/.test(x));
+
 export function bareHcSend(command) {
   for (const words of shellCommands(command)) {
-    const at = words.findIndex((x) => x === null || !/^(sudo|env|command|exec|nohup|time|\w+=.*)$/.test(x));
+    const at = programAt(words);
     if (at < 0 || words[at] === null || !/(^|\/)hc$/.test(words[at])) continue;
     const args = words.slice(at + 1), sub = args.findIndex((x) => x === null || !x.startsWith("-"));
     if (sub < 0 || args[sub] !== "send") continue;
@@ -120,6 +122,24 @@ export function bareHcSend(command) {
   return false;
 }
 
+export const LEAD_OBSERVE_OK_REASON = "A lead does not self-certify observe ok. Delegate live verification against the setpoint to a fresh-context read-only subagent, an external monitor or a human, and let the observer file the ruling. You may still run loomr observe drift yourself.";
+const OBSERVE_VALUED = /^--(head|summary|dead-end|witness|url|role|idempotency-key)$/;
+
+export function leadObserveOk(command) {
+  return shellCommands(command.replace(/\$(\{HOME\}|HOME\b)/g, "~")).some((words) => {
+    const at = programAt(words);
+    if (at < 0 || !/(^|\/)(loomr|loom|feed)$/.test(words[at] ?? "")) return false;
+    const args = words.slice(at + 1), pos = [];
+    for (let i = 0; i < args.length; i++) {
+      const a = args[i];
+      if (a === "--help" || a === "-h") return false;
+      if (a === null || !a.startsWith("-")) pos.push(a);
+      else if (OBSERVE_VALUED.test(a)) i++;
+    }
+    return pos[0] === "observe" && pos[1] === "ok";
+  });
+}
+
 export const BRAIN_WATCH_REASON = "agy watches ~/.gemini/antigravity-cli/brain/<id> recursively with kqueue; recursive copy or node_modules into brain/ opens 90k+ FDs and crashes the session with EMFILE. Copy only specific files, put bulk trees in /tmp, or use rsync --exclude=node_modules --exclude=.git.";
 const BULK = /(^|\/)(node_modules|\.git)(\/|$)/;
 const RECURSIVE = { cp: /^-[a-zA-Z]*[rRaL]|^--(recursive|archive)$/, rsync: /^-[a-zA-Z]*[ar]|^--(recursive|archive)$/ };
@@ -132,7 +152,7 @@ export function brainBulkCopy(command, { cwd, home }) {
   let dir = cwd || "/";
   const abs = (p) => resolve(dir, p.replace(/^~(?=\/|$)/, () => home));
   for (const words of shellCommands(literal)) {
-    const at = words.findIndex((x) => x === null || !/^(sudo|env|command|exec|nohup|time|\w+=.*)$/.test(x));
+    const at = programAt(words);
     const name = words[at]?.split("/").pop(), args = words.slice(at + 1).filter((a) => a !== null);
     if (name === "cd") { dir = abs(args.find((a) => !a.startsWith("-")) ?? "~"); continue; }
     if (!/^(cp|mv|ln|rsync|ditto)$/.test(name ?? "")) continue;
@@ -197,10 +217,12 @@ function readsRepo(tool, ti, { abs, cwd, home }) {
   }
 }
 
-export function verdict(input, home) {
+export function verdict(input, home, { observer = false } = {}) {
   const tool = input.tool_name, cwd = input.cwd || "/";
   const abs = (p) => resolve(cwd, p === "~" || p.startsWith("~/") ? home + p.slice(1) : p);
   if (readsRepo(tool, input.tool_input ?? {}, { abs, cwd, home })) return LEAD_READ_REASON;
+  const shell = shellCall(input);
+  if (!observer && shell && leadObserveOk(shell.command)) return LEAD_OBSERVE_OK_REASON;
   const hits = targets(tool, input.tool_input ?? {});
   const path = hits.map(abs).find((p) => isRepoCode(p, home));
   return path ? "A lead session does not edit repo code (" + tool + " → " + path + "). Dispatch a worker: loomr post --repo <r> --title <t> --launch --model <m> --repo-dir <dir> --body -. To edit it yourself, run loomr guard off first." : null;
@@ -247,7 +269,7 @@ export function preToolUse(text, feedFile, home, env = {}, agent = null, shared 
   if (agy && call?.name === "ask_question") return { reason: ASK_QUESTION_REASON, agy };
   const subagent = input.conversationId && input.rootConversationId && input.conversationId !== input.rootConversationId;
   if (agy && subagent && call?.name === "read_file") return null;
-  const reason = verdict(agy ? { tool_name: call?.name, tool_input: call?.args, cwd: input.cwd } : input, home);
+  const reason = verdict(agy ? { tool_name: call?.name, tool_input: call?.args, cwd: input.cwd } : input, home, { observer: Boolean(agy && subagent) });
   return reason && { reason, agy };
 }
 

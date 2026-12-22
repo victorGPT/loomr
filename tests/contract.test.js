@@ -1,10 +1,11 @@
 import { test, expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { detectContract, initContract, loadContract, runContract } from "../cli/contract.js";
 import { CONTRACT_PATH, contractCommand, parseContract } from "../core/contract.js";
 import { run } from "../cli/feed.js";
+import { readEvents } from "../cli/ledger.js";
 import { spawnExec } from "../cli/runtime.js";
 
 const GOOD = { version: 1, critical: ["infra/"], check: "make check", deliver: "make deploy", probe: "curl -f x" };
@@ -20,13 +21,15 @@ function repo(files = {}, { commit = true } = {}) {
 }
 
 test("a contract is strict, and always guards itself", () => {
-  expect(parseContract(GOOD)).toEqual({ ok: true, contract: { ...GOOD, critical: ["infra/", CONTRACT_PATH] } });
+  expect(parseContract(GOOD)).toEqual({ ok: true, contract: { ...GOOD, critical: ["infra/", CONTRACT_PATH], require_setpoint: false } });
   expect(parseContract({ ...GOOD, critical: ["./a.sh", CONTRACT_PATH] }).contract.critical).toEqual(["a.sh", CONTRACT_PATH]);
+  for (const on of [true, false]) expect(parseContract({ ...GOOD, require_setpoint: on }).contract.require_setpoint).toBe(on);
   const { probe, ...plain } = GOOD;
   for (const c of [plain, { ...plain, probe: null }, { ...plain, probe: " " }]) expect(parseContract(JSON.stringify(c)).contract.probe).toBeNull();
   for (const [bad, why] of [["{", "not JSON"], ["[]", "must be an object"], [null, "must be an object"], [{ ...GOOD, version: 2 }, "version must be 1"], [{ ...GOOD, porbe: "x" }, "unknown key porbe"],
     [{ ...GOOD, critical: "a" }, "critical must be"], [{ ...GOOD, critical: [""] }, "critical must be"], [{ ...GOOD, critical: ["/etc/x"] }, "relative to the repo root"], [{ ...GOOD, critical: ["a/../b"] }, "relative to the repo root"],
-    [{ ...GOOD, check: "" }, "check must be"], [{ ...GOOD, deliver: undefined }, "deliver must be"], [{ ...GOOD, probe: ["x"] }, "probe must be"]])
+    [{ ...GOOD, check: "" }, "check must be"], [{ ...GOOD, deliver: undefined }, "deliver must be"], [{ ...GOOD, probe: ["x"] }, "probe must be"],
+    ...["yes", 1, null].map((v) => [{ ...GOOD, require_setpoint: v }, "require_setpoint must be"])])
     expect(parseContract(bad)).toEqual({ ok: false, missing: false, error: expect.stringContaining(why) });
 });
 
@@ -34,7 +37,7 @@ test("loomr's own contract is valid, ships through the harness and never pushes"
   const own = parseContract(readFileSync(join(import.meta.dir, "..", CONTRACT_PATH), "utf8"));
   expect(own).toEqual({ ok: true, contract: {
     version: 1, critical: ["cli/guard.js", "cli/registry.js", "cli/policy.js", "core/policy.js", "cli/kernel.js", "cli/contract.js", "core/contract.js", "core/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", "tests/acyclic.test.js", "tests/purity.test.js", "tests/layers.test.js", "tests/cache.test.js", "tests/dst.test.js", "tests/comments.test.js", "core/bot-contract.js", "core/bot-contract.lock.json", "tests/bot-contract.test.js", "tests/bot-redteam.test.js", "core/workspace.js", "tests/workspace-phase.test.js", "core/bot-spike.js", "tests/bot-webhook.test.js", "core/ledger.js", "core/reconciler.js", CONTRACT_PATH],
-    check: "./scripts/harness.sh check", deliver: './scripts/harness.sh ship --merge "$LOOMR_BRANCH" --retire', probe: null } });
+    check: "./scripts/harness.sh check", deliver: './scripts/harness.sh ship --merge "$LOOMR_BRANCH" --retire', probe: null, require_setpoint: false } });
   expect(JSON.stringify(own)).not.toMatch(/--push|--ack-critical/);
   for (const p of own.contract.critical) expect([p, existsSync(join(import.meta.dir, "..", p))]).toEqual([p, true]);
 });
@@ -43,7 +46,7 @@ test("the contract is main's, whatever a branch, the index or the working tree s
   const r = repo({ [CONTRACT_PATH]: GOOD });
   r.git("checkout", "-q", "-b", "wt/evil");
   r.save({ [CONTRACT_PATH]: { ...GOOD, critical: [], check: "true" } });
-  const want = { ok: true, contract: { ...GOOD, critical: ["infra/", CONTRACT_PATH] } };
+  const want = { ok: true, contract: { ...GOOD, critical: ["infra/", CONTRACT_PATH], require_setpoint: false } };
   expect(await loadContract(r.dir)).toEqual(want);
   r.put({ [CONTRACT_PATH]: "not even json" });
   expect(await loadContract(r.dir)).toEqual(want);
@@ -105,7 +108,7 @@ for (const [name, [files, check, deliver, critical]] of Object.entries(STACKS)) 
   if (files["scripts/harness.sh"]) chmodSync(join(r.dir, "scripts/harness.sh"), 0o755);
   expect((await run(["init"], { env: {}, cwd: r.dir })).out).toContain("wrote " + join(r.dir, CONTRACT_PATH));
   const got = JSON.parse(readFileSync(join(r.dir, CONTRACT_PATH), "utf8"));
-  expect(parseContract(got)).toEqual({ ok: true, contract: got });
+  expect(parseContract(got)).toEqual({ ok: true, contract: { ...got, require_setpoint: false } });
   expect(got).toEqual({ version: 1, critical: [...critical, CONTRACT_PATH], check, deliver: typeof deliver === "string" ? deliver : expect.stringMatching(deliver), probe: null });
 });
 
@@ -145,4 +148,31 @@ test("the scaffolded deliver merges the proven commit into main, twice is once, 
   const before = r.git("rev-parse", "HEAD");
   expect((await go(clash)).ok).toBe(false);
   expect([r.git("rev-parse", "HEAD"), r.git("status", "--porcelain")]).toEqual([before, ""]);
+});
+
+test("require_setpoint on main: post and apply refuse a thread without a setpoint, and write nothing", async () => {
+  const strict = repo({ [CONTRACT_PATH]: { ...GOOD, require_setpoint: true } }), name = basename(strict.dir), away = mkdtempSync(join(tmpdir(), "away-")), feed = join(away, "state/feed-v2.jsonl");
+  strict.put({ [CONTRACT_PATH]: GOOD });
+  const env = { HOME: away, FEED_FILE: feed, FEED_AUTHOR: "lead", FEED_LIVE: "" }, cli = (cwd, args, text = "") => run(args, { env, cwd, stdin: () => text });
+  const post = ["post", "--repo", name, "--title", "T"], plan = (more = {}) => JSON.stringify({ repo: name, steps: [{ id: "a", title: "A", owns: ["a.js"], setpoint: "no 5xx" }, { id: "b", title: "B", owns: ["b.js"], ...more }] });
+  const refused = { exit: 2, message: expect.stringContaining("require_setpoint: true") };
+  for (const [cwd, dir] of [[strict.dir, []], [away, ["--repo-dir", strict.dir]]]) {
+    await expect(cli(cwd, [...post, ...dir])).rejects.toMatchObject(refused);
+    for (const dry of [[], ["--dry-run"]]) await expect(cli(cwd, ["apply", "-", ...dir, ...dry], plan())).rejects.toMatchObject(refused);
+  }
+  await expect(cli(strict.dir, ["apply", "-"], plan())).rejects.toMatchObject({ message: expect.stringContaining("no setpoint on step b:") });
+  for (const setpoint of [" ", 1, "x".repeat(501)]) await expect(cli(strict.dir, ["apply", "-"], plan({ setpoint }))).rejects.toMatchObject({ exit: 2, message: expect.stringContaining("step b: setpoint is") });
+  expect(existsSync(feed)).toBe(false);
+  await cli(strict.dir, [...post, "--setpoint", "p95 under 200ms"]);
+  await cli(strict.dir, ["apply", "-"], plan({ setpoint: " queue drains " }));
+  expect((await readEvents(feed)).map((e) => e.setpoint)).toEqual(["p95 under 200ms", "no 5xx", "queue drains"]);
+});
+
+test("without require_setpoint, without a contract, or from another repo's folder, a thread needs no setpoint", async () => {
+  for (const [files, other] of [[{ [CONTRACT_PATH]: GOOD }], [{ [CONTRACT_PATH]: { ...GOOD, require_setpoint: false } }], [{}], [{ [CONTRACT_PATH]: { ...GOOD, require_setpoint: true } }, "other"]]) {
+    const r = repo(files), name = other ?? basename(r.dir), home = mkdtempSync(join(tmpdir(), "away-")), feed = join(home, "feed-v2.jsonl"), deps = { env: { HOME: home, FEED_FILE: feed, FEED_AUTHOR: "lead", FEED_LIVE: "" }, cwd: r.dir };
+    await run(["post", "--repo", name, "--title", "T"], { ...deps, stdin: () => "" });
+    await run(["apply", "-"], { ...deps, stdin: () => JSON.stringify({ repo: name, steps: [{ id: "a", title: "A", owns: ["a.js"] }] }) });
+    expect(await readEvents(feed)).toHaveLength(2);
+  }
 });

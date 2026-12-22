@@ -998,6 +998,40 @@ test("reply --kind evidence notifies the live lead terminal; reply --kind decisi
   expect(ctx.fake.calls.some((c) => c[0] === "send")).toBe(false);
 });
 
+test("a human's answer wakes who asked: the Lead for a card it filed, though the worker is live, and the live worker for its own", async () => {
+  const ctx = await repoWithThread("ASK-1");
+  ctx.fake.live.add("t1");
+  const as = (terminal, author) => (args) => run(args, { env: { FEED_FILE: ctx.file, FEED_AUTHOR: author, ...(terminal ? { FEED_TERMINAL: terminal } : {}) }, exec: ctx.fake.exec });
+  const lead = as("t1", "orch"), worker = as(ctx.terminal, "w"), human = as(null, "victor");
+  const snap = async () => reduceThreads(await readEvents(ctx.file)).find((t) => t.thread === "ASK-1");
+  const answer = async (text, kind = "reply") => {
+    ctx.fake.calls.length = 0;
+    const r = await human(["reply", "ASK-1", "--kind", kind, "--role", "human", text]);
+    expect(r.code).toBe(0);
+    return { out: r.out, sends: ctx.fake.calls.filter((c) => c[0] === "send").map((c) => c.slice(1, 3)) };
+  };
+  const ask = (by, kind, ...extra) => by(["reply", "ASK-1", "--kind", "blocked", "--blocked-kind", kind, ...extra, "ship it?"]);
+
+  for (const [kind, text, answerKind] of [["awaiting_approval", "Approve", "reply"], ["needs_input", "use B", "decision"]]) {
+    expect((await ask(lead, kind, "--role", "lead")).code).toBe(0);
+    expect(await snap()).toMatchObject({ blocked_kind: kind, blocked_role: "orchestrator" });
+    const toLead = await answer(text, answerKind);
+    expect(toLead.sends).toEqual([["t1", `<loomr> ASK-1 human answered (${text}) · loomr show ASK-1`]]);
+    expect(toLead.out).toContain("notified t1");
+    expect(await snap()).toMatchObject({ blocked_kind: null, blocked_role: null });
+  }
+
+  const after = await answer("one more thing");
+  expect(after.sends.map(([to]) => to)).toEqual([ctx.terminal]);
+
+  expect((await ask(worker, "awaiting_approval")).code).toBe(0);
+  expect(await snap()).toMatchObject({ blocked_kind: "awaiting_approval", blocked_role: "worker" });
+  const toWorker = await answer("Approve");
+  expect(toWorker.sends.map(([to]) => to)).toEqual([ctx.terminal]);
+  expect(toWorker.out).toContain("notified " + ctx.terminal);
+  expect(await snap()).toMatchObject({ blocked_kind: null, blocked_role: null });
+});
+
 test("ls --ready and ls --stale filter ready queue and stale threads accurately", async () => {
   const file = tempFile();
   await feed(file, ["post", "--repo", "app", "--title", "Ready now", "--thread", "R1"]);
