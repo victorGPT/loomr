@@ -1751,7 +1751,7 @@ scenes.inbox = async () => {
     await page.mouse.move(0, 0);
     await page.screenshot({ path: join(out, "desktop-pending.png") });
   });
-  const snoozeOf = () => page.evaluate(() => JSON.parse(localStorage.getItem("loomr.snooze") || "{}"));
+  const snoozeOf = (p = page) => p.evaluate(() => JSON.parse(localStorage.getItem("loomr.snooze") || "{}"));
   const badge = () => page.getByRole("tab", { name: /Inbox/ }).innerText();
   await step("Inbox 1d / 3d persist to localStorage, hide the card, and Threads Snoozed can Unsnooze them", async () => {
     const before = await badge();
@@ -1791,14 +1791,22 @@ scenes.inbox = async () => {
     await page.locator('[data-pending-card="WEB-DIST"]').waitFor();
     await page.locator('[data-pending-card="WEB-GPU"]').waitFor();
   });
-  await step("an expired snooze rebounds to Inbox by itself, also after a reload", async () => {
-    await page.evaluate(() => localStorage.setItem("loomr.snooze", JSON.stringify({ "WEB-DIST": Date.now() + 2500 })));
-    await page.reload();
-    await page.locator('[data-pending-card="WEB-GPU"]').waitFor();
-    if (await page.locator('[data-pending-card="WEB-DIST"]').count()) throw new Error("snoozed card still in Inbox after reload");
-    await page.locator('[data-pending-card="WEB-DIST"]').waitFor({ timeout: 8000 });
-    if (Object.keys(await snoozeOf()).length) throw new Error("expired entry kept");
-  });
+  await page.context().close();
+  const clocked = await open({ viewport: { width: 1440, height: 900 }, colorScheme: "dark", theme: "dark", before: (p) => p.clock.install() });
+  try {
+    await step("an expired snooze rebounds to Inbox by itself, also after a reload", async () => {
+      const snoozeMs = 600_000;
+      await clocked.evaluate((ms) => localStorage.setItem("loomr.snooze", JSON.stringify({ "WEB-DIST": Date.now() + ms })), snoozeMs);
+      await clocked.reload();
+      await clocked.locator('[data-pending-card="WEB-GPU"]').waitFor();
+      if (await clocked.locator('[data-pending-card="WEB-DIST"]').count()) throw new Error("snoozed card still in Inbox after reload");
+      await clocked.clock.fastForward(snoozeMs + 100);
+      await clocked.locator('[data-pending-card="WEB-DIST"]').waitFor();
+      if (Object.keys(await snoozeOf(clocked)).length) throw new Error("expired entry kept");
+    });
+  } finally {
+    await clocked.context().close();
+  }
 };
 
 scenes.threads = async () => {
