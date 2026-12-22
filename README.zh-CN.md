@@ -6,7 +6,7 @@
 
 <p align="center"><img src="assets/readme-hero.png" width="960" alt="Loomr 工作台：左侧是工作区和运行中的 worker，中间是与 Lead 的对话和待决卡片，右侧是线程"></p>
 
-<p align="center"><strong>纯 JS Harness · 4 引擎（Claude / Codex / AGY / Pi）· 202 行合并内核 · OS 沙箱 · 线上 OBSERVING 反馈 · 零数据库/Docker · 原生桌面 + 移动驾驶舱</strong></p>
+<p align="center"><strong>纯 JS Harness · 4 引擎（Claude / Codex / AGY / Pi）· 单文件内嵌 SQLite WAL · 零运维服务/Docker · FTS5 渐进披露 · 202 行合并内核 · OS 沙箱 · 线上 OBSERVING 反馈 · 原生桌面 + 移动驾驶舱</strong></p>
 <p align="center">基于 <a href="https://herdr.dev">Herdr</a>（<a href="https://github.com/herdrdev/herdr-core"><code>hc</code></a>）构建 · 桌面端原生 mod fork 自 <a href="https://github.com/minchenlee/flockbook">Flockbook</a>（MIT）</p>
 
 <p align="center"><a href="#实战预览"><b>实战预览</b></a> · <a href="#三分钟上手"><b>快速上手</b></a> · <a href="#工作原理"><b>架构原理</b></a> · <a href="#硬数字"><b>硬数字</b></a> · <a href="#常用命令"><b>常用命令</b></a> · <a href="#零残留卸载"><b>卸载</b></a></p>
@@ -45,7 +45,7 @@ cd ~/your-repo && loomr init && loomr lead                                      
 | --- | --- |
 | **Chat** | 与 Lead 的 1:1 专线（常规汇报与增量摘要默认折叠） |
 | **Inbox** | 只放等你拍板的决策与 `L2` 门禁 |
-| **Threads** | 全部工作线程，瞬时检索，一键引用到 Chat |
+| **Threads** | 全部工作线程，经 SQLite FTS5 瞬时检索，一键引用到 Chat |
 | **Outline** | 按工作区隔离的大纲（`outlines/<repo>.md`），支持 WIP 门控空闲拉取 |
 
 <details>
@@ -94,19 +94,22 @@ cd ~/your-repo && loomr init && loomr lead                                      
 
 | 层级 | 核心保障 |
 | --- | --- |
-| **1. 唯一只追加账本总线** | `loomr.db`（SQLite WAL：事件、正文与线程投影同一事务提交）承载全部事实：`HEAD` 绑定证明、一次性空闲看门狗与 ≤ 400 B 增量摘要（`[since last turn: ...]`），让 Lead 前缀缓存常热、零噪声打断。 |
-| **2. 无状态 `E4 → E0` 调谐器** | 每 10 秒从磁盘重折叠，零内存状态：`L0` 冲刺失败自动升格 `L1` 跨引擎赛马（胜者即取消）；`L2` 停泊 Inbox；正交分支可交换合批（`loomr apply` 原子 DAG）。 |
-| **3. OS 沙箱与 202 行内核** | `--no-hardlinks` 私有 clone 在 `sandbox-exec`/`bwrap` 下默认禁写、经单写者 outbox 回写。[`cli/kernel.js`](cli/kernel.js) 过五关：三级策略（29 条关键路径）、默认拒绝 `OWNS`、Goodhart V2 + `main` 测试、45 行 5D 流形、可选单向语义刹车。 |
-| **4. 线上 `OBSERVING` 与自动棘轮** | `--setpoint` 让已验线程停留 `OBSERVING`，直到 `loomr observe ok\|drift` 对该 `head` 裁决（超时升级 Inbox）；落后 `main` 的分支经 `git merge-tree` 零 LLM 重判；2-strike 自动棘轮把坑编译成回归测试。 |
-| **5. 安静驾驶舱与 `/v1` Bot 契约** | 同一纯核 [`core/`](core) 驱动 CLI、Herdr 桌面 mod、Tailscale Web/移动台（跨源 403、`Edit with Lead` 配置、Lead 80 行源码读片上限）及冻结的 `/v1` HTTP/SSE/MCP 外部 Bot（5 动词、11 错误码、HMAC webhook，永不越权审批）。 |
+| **1. 单文件内嵌 `bun:sqlite` WAL（`loomr.db`）** | `events` + `blobs` + 物化 `threads`/`verifies`/`seats` + `kv`/`notify_queue`/`locks` + `events_fts` 全部原子提交至单个内嵌 SQLite WAL 文件（零 JSONL、零 `flock`/`Atomics.wait`、零外部数据库/Docker/Redis）。`HEAD` 绑定证明、一次性空闲看门狗与 ≤ 400 B 增量摘要（`[since last turn: ...]`）让 Lead 前缀缓存常热、零噪声打断。 |
+| **2. SQLite 原生渐进披露** | **L0**：`loomr ls`（SQL 下推过滤排序，默认 30 行上限并显示隐藏计数，`--limit 0` 或 `--json` 无上限）与 `loomr brief`（纯 SQL 索引查询 + 无状态 `--after <seq>` 增量游标 + `seq <N>` 尾标）；**L1**：`loomr show <T>`（无论正文长短均显式输出 `OWNS:` 头、信号折叠隐藏被覆盖的 `progress` 事件并支持 `--kind progress` 下钻、`Dead ends:`）；**L2**：`loomr body <id>`（直读 `blobs` 表）与 `loomr search <q>`（SQLite FTS5 原生 C 级 `bm25()` + CJK 二元分词 + `snippet()` 覆盖事件与正文，零 JS 全表扫描）。 |
+| **3. 无锁 `E4 → E0` 调谐器与纯核合并** | 每 10 秒无状态重折叠，`launchFn` 移出持锁区并配 `abandon()` 竞态/失败清理；`L0` 冲刺失败升格 `L1` 跨引擎赛马（胜者即取消）；`L2` 停泊 Inbox；记忆化分支定界 `orthogonalBatch` 可交换合批正交分支（`loomr apply` 原子 DAG）；落后 `main` 的分支经 `git merge-tree` 零 LLM 重判且零盲目 flaky 重试。 |
+| **4. OS 沙箱与 202 行 TCB 内核** | `--no-hardlinks` 私有 clone 在 macOS `sandbox-exec` / Linux `bwrap` 下默认禁写，支持无 `-shm` 只读访问 `.state`，回复经宿主收割的单写者 outbox 落库。[`cli/kernel.js`](cli/kernel.js) 过五关：三级策略（29 条关键路径）、默认拒绝 `OWNS`、Goodhart V2 + `main` 测试、45 行 5D 流形、可选单向语义刹车。 |
+| **5. 选择性线上 `OBSERVING` 与自动棘轮** | [`.loomr/contract.json`](.loomr/contract.json)（`observe`、`observe_fanin`、`observe_paths`、[`scripts/observe.sh`](scripts/observe.sh)）让已验线程停留 `OBSERVING`，`verify` 按真实 git diff 复核 `observe_paths`，自动探测线上设定点直至 `loomr observe ok\|drift` 对该 `head` 裁决（超时升级 Inbox）；2-strike 自动棘轮把反复踩坑编译成先红后绿的回归测试。 |
+| **6. 安静驾驶舱与 `/v1` Bot 契约** | 同一纯核 [`core/`](core)（2,292 行，零 I/O）驱动 CLI、Herdr 桌面 mod、Tailscale Web/移动台（跨源 403、`Edit with Lead` 配置、Lead 80 行源码读片上限）及冻结的 `/v1` HTTP/SSE/MCP 外部 Bot（5 动词、11 错误码、HMAC webhook，永不越权审批）。 |
 
 <details>
-<summary><b>仓库契约（<code>.loomr/contract.json</code> — 5 槽位、29 条关键路径）</b></summary>
+<summary><b>仓库契约（<code>.loomr/contract.json</code> — 9 槽位、29 条关键路径、6 条观察路径）</b></summary>
 
-[`cli/contract.js`](cli/contract.js) 永远只读 `main` 上的契约（`.loomr/contract.json` 恒为 `critical`）。可选 `"require_setpoint": true` 让 `loomr post` 与 `loomr apply` 拒绝没有设定点的线程；`"observe_fanin": true` 只约束依赖 2 个及以上线程的线程，`"observe_paths": [...]` 只约束拥有所列路径的线程，且 `loomr verify` 会按真实 git diff 复核（`--setpoint` 让线程进入观察）；可选 `"observe": "<命令>"` 由 `loomr serve` 在每个已验 head 进入 `OBSERVING` 时自动启动一次。**Golden Path** 纪律：**Drift & Stop-the-line** 同提交修契约与测试，**Contract Ratcheting** 只紧不松，**Contract Pruning** 仅与测试同提交退场。
+[`cli/contract.js`](cli/contract.js) 永远只读 `main` 上的契约（`.loomr/contract.json` 恒为 `critical`）。`"require_setpoint": true` 要求每个线程均带设定点；`"observe_fanin": true` 只约束依赖 2 个及以上线程的扇入线程，`"observe_paths": [...]` 只约束拥有所列路径的线程，且 `loomr verify` 会按真实 git diff 复核（`--setpoint` 将线程送入观察）。`"observe": "./scripts/observe.sh"` 由 `loomr serve` 在每个已验 head 进入 `OBSERVING` 时自动启动一次。**Golden Path** 纪律：**Drift & Stop-the-line** 同提交修契约与测试，**Contract Ratcheting** 只紧不松，**Contract Pruning** 仅与测试同提交退场。
 
 ```json
 { "version": 1, "check": "./scripts/harness.sh check", "deliver": "./scripts/harness.sh ship --merge \"$LOOMR_BRANCH\" --retire", "probe": null,
+  "observe": "./scripts/observe.sh", "require_setpoint": false, "observe_fanin": true,
+  "observe_paths": ["cli/serve.js", "cli/orch-bridge.js", "cli/db.js", "cli/migrate.js", "web/src/chat.jsx", "web/src/data.js"],
   "critical": ["cli/guard.js", "cli/registry.js", "cli/policy.js", "core/policy.js", "cli/kernel.js", "cli/contract.js", "core/contract.js", "core/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", "tests/acyclic.test.js", "tests/purity.test.js", "tests/layers.test.js", "tests/cache.test.js", "tests/dst.test.js", "tests/comments.test.js", "core/bot-contract.js", "core/bot-contract.lock.json", "tests/bot-contract.test.js", "tests/bot-redteam.test.js", "core/workspace.js", "tests/workspace-phase.test.js", "core/bot-spike.js", "tests/bot-webhook.test.js", "core/ledger.js", "core/reconciler.js", ".loomr/contract.json"] }
 ```
 
@@ -116,15 +119,16 @@ cd ~/your-repo && loomr init && loomr lead                                      
 
 | 数字 | 含义 | 由谁守住 |
 | --- | --- | --- |
-| **~1.06 万行纯 JS** | `core/`（2,351 行，零 I/O/时钟/随机）+ `cli/`（8,299 行）；全部状态在一个内嵌 SQLite 文件里，不需要数据库服务、Docker、Redis 或消息队列 | [`tests/purity.test.js`](tests/purity.test.js) |
+| **~1.09 万行纯 JS** | `core/`（2,292 行，17 个文件，零 I/O/时钟/随机）+ `cli/`（8,565 行，39 个文件）；全部状态落在一个内嵌 SQLite WAL 文件（`loomr.db`）——零 JSONL、零 `flock`、零运维服务/Docker/Redis | [`tests/purity.test.js`](tests/purity.test.js)、[`cli/db.js`](cli/db.js) |
 | **4 引擎，1 条流水线** | Claude Code、Codex、AGY、Pi 共享 `L0`/`L1` 执行、Lead 禁改守卫与 80 行读片上限 | [`cli/reconciler.js`](cli/reconciler.js)、[`cli/guard.js`](cli/guard.js) |
-| **1,834+ 测试** | 完整测试 + 确定性构建 + 浏览器冒烟，统一由 `./scripts/harness.sh check` 把关 | [`scripts/harness.sh`](scripts/harness.sh) |
-| **3 × 2,000 轮种子仿真** | 自主闭环、不稳定 Bot webhook 与崩溃工作区 tick 的确定性故障仿真 | [`tests/dst.test.js`](tests/dst.test.js)、[`tests/bot-webhook.test.js`](tests/bot-webhook.test.js) |
-| **~80 ms Biome lint** | 构建前扫完全部源文件（仅 correctness、suspicious、security 规则） | [`biome.json`](biome.json) |
+| **1,845 通过 · 183/183 冒烟** | 完整测试（1,834 条核心/CLI/Web + 11 条真实 `sandbox-exec` 沙箱测试）、确定性构建与 183/183 浏览器冒烟，统一由 `./scripts/harness.sh check` 把关 | [`scripts/harness.sh`](scripts/harness.sh) |
+| **3 × 2,000 轮 DST 种子仿真** | 自主闭环（`122,535` 步、0 不变量违背）、不稳定 Bot webhook 与崩溃工作区 tick 的确定性故障仿真 | [`tests/dst.test.js`](tests/dst.test.js)、[`tests/bot-webhook.test.js`](tests/bot-webhook.test.js)、[`tests/workspace-phase.test.js`](tests/workspace-phase.test.js) |
+| **SQLite FTS5 + CJK 2-gram** | 原生 C 级 `bm25()` + `snippet()` 检索 `events` 与 `blobs`，SQL 下推 `ls`（30 行上限）与无状态 `brief --after <seq>` 增量游标——零 JS 全表扫描 | [`cli/db.js`](cli/db.js)、[`tests/search.test.js`](tests/search.test.js) |
+| **~210 ms Biome lint** | 构建前扫完全部 247 个源文件（仅 correctness、suspicious、security 规则） | [`biome.json`](biome.json) |
 | **0 · 0 · 0** | 环依赖、重复函数、不带 URL 的散文注释全部为零 | [`tests/acyclic.test.js`](tests/acyclic.test.js)、[`tests/layers.test.js`](tests/layers.test.js)、[`tests/comments.test.js`](tests/comments.test.js) |
 | **202 + 45 行** | 五关合并内核（`cli/kernel.js`）+ 零 import 5D 健康流形（`core/manifold.js`） | [`cli/kernel.js`](cli/kernel.js)、[`core/manifold.js`](core/manifold.js) |
-| **29 条关键路径** | 自主合并一律硬拒；每次改动须人工 `--ack-critical` 签批 | [`.loomr/contract.json`](.loomr/contract.json) |
-| **每次合并 0 次 LLM** | 落后 `main` 的分支经 `git merge-tree` 重判并允许一次 flaky 重跑；仅文本冲突退回 | [`tests/reconciler.test.js`](tests/reconciler.test.js) |
+| **29 条关键 · 6 条观察路径** | 关键路径自主合并一律硬拒（须人工 `--ack-critical`）；`observe_paths` 与 `observe_fanin` 按真实 git diff 强制线上设定点 | [`.loomr/contract.json`](.loomr/contract.json) |
+| **每次合并 0 次 LLM** | 落后 `main` 的分支经 `git merge-tree` 重判（零盲目 flaky 重试），记忆化分支定界 `orthogonalBatch` 合批正交分支；仅真实文本冲突退回 | [`tests/reconciler.test.js`](tests/reconciler.test.js)、[`core/reconciler.js`](core/reconciler.js) |
 | **5 动词 · 11 错误码** | 冻结的 `/v1` HTTP、SSE 与无状态 MCP `2026-07-28` Bot 契约 + 签名 webhook | [`tests/bot-redteam.test.js`](tests/bot-redteam.test.js) |
 | **1 内核 · 2 驾驶舱** | 同一份 `core/` 驱动 CLI、原生 Herdr 桌面 mod 与 Tailscale 移动/Web 工作台 | [`core/`](core) |
 
@@ -133,19 +137,22 @@ cd ~/your-repo && loomr init && loomr lead                                      
 | 命令 | 做什么 |
 | --- | --- |
 | `loomr init` · `loomr lead [--agent <cli>] [--resume [<id>]]` | 生成 `.loomr/contract.json`；启动或带守卫复活本仓 Lead |
-| `loomr ls [--filter blocked\|live\|all]` · `loomr show <T> [--full]` | 列出线程（blocked 置顶）；查看状态、死路与事件（`body <id>` 读 >1 KB） |
-| `loomr post --repo <r> --title "..." --launch [--worker <p>\|--model <m>]` | 开线程并在独立 worktree 启动 worker |
+| `loomr brief [--repo <r>] [--after <seq>]` | L0 SQL 索引简报，支持无状态增量游标（`seq <N>` 尾标） |
+| `loomr ls [--filter blocked\|live\|all] [--limit N]` | L0 SQL 下推线程列表（blocked 置顶，默认 30 行上限；`--limit 0` / `--json` 返回全部） |
+| `loomr show <T> [--since <id>] [--kind <k>] [--full]` | L1 详情：显式 `OWNS:`、`Dead ends:` 与信号折叠（`--kind progress` 下钻） |
+| `loomr body <id>` · `loomr search <q> [--repo <r>] [--all]` | L2 完整正文读取与 SQLite FTS5 `bm25()` + CJK 2-gram `snippet()` 检索 |
+| `loomr post --repo <r> --title "..." --launch [--worker <p>\|--model <m>]` | 开线程并在 OS 沙箱 worktree 启动 worker |
 | `loomr post --repo <r> --title "..." --auto --tier L0\|L1\|L2 --owns <p> [--setpoint "..."]` | 提交自主目标（可选线上设定点与 `--observe-window`） |
 | `loomr apply [<file>\|-] [--dry-run]` | 原子提交已批准的多步 JSON DAG |
-| `loomr reply <T> --kind evidence\|blocked\|decision\|progress\|reply` | 交证明、发 Inbox 审批卡或钉 `--dead-end` |
+| `loomr reply <T> --kind evidence\|blocked\|decision\|progress\|reply` | 交证明、发 Inbox 审批卡或钉 `--dead-end`（沙箱内经 outbox 回写） |
 | `loomr submit [<T>] -m "<msg>" --summary "<outcome>"` | worker 一步收尾：commit、check 并提交 `HEAD` 证明 |
-| `loomr verify --thread <T> --cmd "..." --exit 0 --retire` | 签发 evidence `head` 验收、触发自动棘轮并回收终端与 worktree |
-| `loomr observe ok\|drift <T> --head <sha>` | 裁决 `OBSERVING` 设定点（`ok` 转已验，须带 `--summary` 加 `--witness` 或 `--url`；`drift` 退回返工） |
-| `loomr auto status\|tick` · `auto hold\|resume <T>` · `auto pause\|unpause` | 查看/推进调谐器、挂起目标或暂停整仓 |
+| `loomr verify --thread <T> --cmd "..." --exit 0 [--setpoint "..."] --retire` | 签发 evidence `head` 验收（按真实 diff 复核 `observe_paths`）、跑自动棘轮并回收 |
+| `loomr observe ok\|drift <T> --head <sha>` | 裁决 `OBSERVING` 设定点（`ok` 须带 `--summary` 加 `--witness` 或 `--url`；`drift` 退回返工） |
+| `loomr auto status\|tick` · `auto hold\|resume <T>` · `auto pause\|unpause` | 查看/推进无锁调谐器、挂起目标或暂停整仓 |
 | `loomr outline [read]` · `outline add <text> [--queue]` | 读或排队写入 `outlines/<repo>.md` |
 | `loomr config [--schema]` · `config set <k> <v>` · `config apply` | 查看或原子写入 agent、模型与档案配置 |
 | `loomr bot add\|ls\|revoke` · `bot webhook set\|clear\|test <id>` | 管理外部 Bot 令牌与签名出站 webhook |
-| `loomr serve [--host 127.0.0.1] [--port 4200]` | 启动 Web/移动驾驶舱、大纲空闲拉取与 10 秒调谐循环 |
+| `loomr serve [--host 127.0.0.1] [--port 4200]` | 启动 Web/移动驾驶舱、线上 `OBSERVING` 自动探测、大纲空闲拉取与 10 秒调谐循环 |
 
 运行 `loomr --help` 查阅完整命令（`retire`、`ratchet`、`withdraw`、`supersede`、`prune`、`update`、`migrate` 及环境变量）。
 

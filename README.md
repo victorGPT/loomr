@@ -6,7 +6,7 @@
 
 <p align="center"><img src="assets/readme-hero.png" width="960" alt="Loomr workbench: workspaces and live workers left, Lead chat with a pending decision center, threads right"></p>
 
-<p align="center"><strong>Pure JS harness · 4 engines (Claude / Codex / AGY / Pi) · 202-LOC merge kernel · OS sandbox · Live OBSERVING feedback · Zero DB/Docker · Native desktop + mobile cockpit</strong></p>
+<p align="center"><strong>Pure JS harness · 4 engines (Claude / Codex / AGY / Pi) · Single embedded SQLite WAL · Zero server/Docker · FTS5 progressive disclosure · 202-LOC merge kernel · OS sandbox · Live OBSERVING feedback · Native desktop + mobile cockpit</strong></p>
 <p align="center">Built on <a href="https://herdr.dev">Herdr</a> (<a href="https://github.com/herdrdev/herdr-core"><code>hc</code></a>) · Desktop mod forked from <a href="https://github.com/minchenlee/flockbook">Flockbook</a> (MIT)</p>
 
 <p align="center"><a href="#see-loomr-in-action"><b>In Action</b></a> · <a href="#quickstart-3-minutes"><b>Quickstart</b></a> · <a href="#how-it-works"><b>Architecture</b></a> · <a href="#by-the-numbers"><b>Numbers</b></a> · <a href="#commands"><b>Commands</b></a> · <a href="#uninstall"><b>Uninstall</b></a></p>
@@ -45,7 +45,7 @@ Switch Herdr to the `loomr` layout on desktop, or run `loomr serve` (`http://127
 | --- | --- |
 | **Chat** | Direct 1:1 line to your Lead (routine chatter & delta digests stay collapsed) |
 | **Inbox** | Strictly decisions and `L2` gates awaiting your tap |
-| **Threads** | Every piece of work, searchable, with one-click quoting into Chat |
+| **Threads** | Every piece of work, searchable via SQLite FTS5, with one-click quoting into Chat |
 | **Outline** | Per-workspace scratchpad (`outlines/<repo>.md`) with WIP-gated idle pull |
 
 <details>
@@ -94,19 +94,22 @@ Precedence: CLI flags → `LOOMR_*` env → `config.json` → `PATH`. `claude` w
 
 | Layer | Guarantee |
 | --- | --- |
-| **1. One append-only ledger bus** | `loomr.db` (SQLite WAL: events, bodies and thread projections commit together) is the sole bus: `HEAD`-bound proofs, 1-shot watchdog, and ≤ 400 B delta digests (`[since last turn: ...]`) keep the Lead prompt prefix cache-warm with zero noise interrupts. |
-| **2. Stateless `E4 → E0` reconciler** | Folds the ledger fresh every 10 s with zero in-memory state: `L0` sprints elevate to `L1` cross-engine races (Cancel-on-Win); `L2` parks in Inbox; disjoint branches batch orthogonally (`loomr apply` atomic DAGs). |
-| **3. OS sandbox & 202-LOC kernel** | Private `--no-hardlinks` clones run write-denied under `sandbox-exec`/`bwrap` with a single-writer outbox. [`cli/kernel.js`](cli/kernel.js) enforces 5 gates: 3-tier policy (29 critical paths), fail-closed `OWNS`, Goodhart V2 + `main`'s own tests, 45-LOC 5D manifold, and optional one-way semantic brake. |
-| **4. Live `OBSERVING` & Auto-Ratchet** | `--setpoint` holds verified threads in `OBSERVING` until `loomr observe ok\|drift` rules on that `head` (timeout escalates to Inbox); behind-`main` branches re-judge via `git merge-tree` (0 LLM); 2-strike Auto-Ratchet compiles pitfalls into regression tests. |
-| **5. Quiet cockpit & `/v1` bots** | Shared [`core/`](core) powers CLI, Herdr desktop mod, Tailscale web/mobile (foreign-`Origin` 403, `Edit with Lead` config, 80-line Lead read slice), and frozen `/v1` HTTP/SSE/MCP bots (5 verbs, 11 error codes, HMAC webhooks; bots never approve). |
+| **1. Single `bun:sqlite` WAL store (`loomr.db`)** | Atomic `events` + `blobs` + materialized `threads` / `verifies` / `seats` + `kv` / `notify_queue` / `locks` + `events_fts` commit in one embedded SQLite WAL file (zero JSONL, zero `flock`/`Atomics.wait`, zero external DB/Docker/Redis). `HEAD`-bound proofs, 1-shot watchdog, and ≤ 400 B delta digests (`[since last turn: ...]`) keep Lead prompt prefixes cache-warm with zero noise interrupts. |
+| **2. SQLite-native progressive disclosure** | **L0** `loomr ls` (SQL pushdown, default 30-row cap with hidden count + `--limit 0`, unbounded `--json`) and `loomr brief` (pure SQL index query + stateless `--after <seq>` delta cursor + `seq <N>` footer); **L1** `loomr show <T>` (explicit `OWNS:` header regardless of body length, signal folding collapsing superseded `progress` events with `--kind progress` drill-down, `Dead ends:`); **L2** `loomr body <id>` (from `blobs`) and `loomr search <q>` (SQLite FTS5 native C-level `bm25()` + CJK 2-gram + `snippet()` across events & blobs, zero JS full-scan). |
+| **3. Lock-free `E4 → E0` reconciler & merge** | Stateless 10 s WAL fold with `launchFn` running outside the lock + `abandon()` cleanup on race/failure; `L0` sprints elevate to `L1` cross-engine races (Cancel-on-Win); `L2` parks in Inbox; memoized branch-and-bound `orthogonalBatch` commutes disjoint branches (`loomr apply` atomic DAGs); behind-`main` branches re-judge via `git merge-tree` (0 LLM, zero blind flaky retries). |
+| **4. OS sandbox & 202-LOC TCB kernel** | Private `--no-hardlinks` clones run write-denied under macOS `sandbox-exec` / Linux `bwrap` with read-only `.state` access (works without `-shm`) and a host-drained single-writer outbox. [`cli/kernel.js`](cli/kernel.js) enforces 5 gates: 3-tier policy (29 critical paths), fail-closed `OWNS`, Goodhart V2 + `main`'s own tests, 45-LOC 5D manifold, and optional one-way semantic brake. |
+| **5. Selective live `OBSERVING` & Auto-Ratchet** | [`.loomr/contract.json`](.loomr/contract.json) (`observe`, `observe_fanin`, `observe_paths`, [`scripts/observe.sh`](scripts/observe.sh)) holds verified threads in `OBSERVING`, re-checks `observe_paths` against the real git diff on `verify`, and runs live setpoint probes until `loomr observe ok\|drift` rules on that `head` (timeout escalates to Inbox); 2-strike Auto-Ratchet compiles repeat pitfalls into red-before-green regression tests. |
+| **6. Quiet cockpit & `/v1` bots** | Shared pure [`core/`](core) (2,292 LOC, zero I/O) powers CLI, Herdr desktop mod, Tailscale web/mobile (foreign-`Origin` 403, `Edit with Lead` config, 80-line Lead read slice), and frozen `/v1` HTTP/SSE/MCP bots (5 verbs, 11 error codes, HMAC webhooks; bots never approve). |
 
 <details>
-<summary><b>Repo contract (<code>.loomr/contract.json</code> — 5 slots, 29 critical paths)</b></summary>
+<summary><b>Repo contract (<code>.loomr/contract.json</code> — 9 slots, 29 critical paths, 6 observe paths)</b></summary>
 
-Read strictly from `main` by [`cli/contract.js`](cli/contract.js) (`.loomr/contract.json` is unconditionally `critical`). Optional `"require_setpoint": true` makes `loomr post` and `loomr apply` refuse a thread without a setpoint; `"observe_fanin": true` narrows that to threads with 2+ needs, and `"observe_paths": [...]` to threads that own a listed path, which `loomr verify` checks again against the real git diff (`--setpoint` puts the thread under observation); optional `"observe": "<command>"` is started by `loomr serve` once per verified head that enters `OBSERVING`. **Golden Path** discipline: **Drift & Stop-the-line** fixes contract + test together, **Contract Ratcheting** only tightens, **Contract Pruning** drops rule + test in one commit.
+Read strictly from `main` by [`cli/contract.js`](cli/contract.js) (`.loomr/contract.json` is unconditionally `critical`). `"require_setpoint": true` requires a setpoint on every thread; `"observe_fanin": true` narrows that to threads with 2+ `needs`, and `"observe_paths": [...]` to threads owning a listed path — which `loomr verify` checks again against the real git diff (`--setpoint` puts the thread under observation). `"observe": "./scripts/observe.sh"` is launched by `loomr serve` once per verified head entering `OBSERVING`. **Golden Path** discipline: **Drift & Stop-the-line** fixes contract + test together, **Contract Ratcheting** only tightens, **Contract Pruning** drops rule + test in one commit.
 
 ```json
 { "version": 1, "check": "./scripts/harness.sh check", "deliver": "./scripts/harness.sh ship --merge \"$LOOMR_BRANCH\" --retire", "probe": null,
+  "observe": "./scripts/observe.sh", "require_setpoint": false, "observe_fanin": true,
+  "observe_paths": ["cli/serve.js", "cli/orch-bridge.js", "cli/db.js", "cli/migrate.js", "web/src/chat.jsx", "web/src/data.js"],
   "critical": ["cli/guard.js", "cli/registry.js", "cli/policy.js", "core/policy.js", "cli/kernel.js", "cli/contract.js", "core/contract.js", "core/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", "tests/acyclic.test.js", "tests/purity.test.js", "tests/layers.test.js", "tests/cache.test.js", "tests/dst.test.js", "tests/comments.test.js", "core/bot-contract.js", "core/bot-contract.lock.json", "tests/bot-contract.test.js", "tests/bot-redteam.test.js", "core/workspace.js", "tests/workspace-phase.test.js", "core/bot-spike.js", "tests/bot-webhook.test.js", "core/ledger.js", "core/reconciler.js", ".loomr/contract.json"] }
 ```
 
@@ -116,15 +119,16 @@ Read strictly from `main` by [`cli/contract.js`](cli/contract.js) (`.loomr/contr
 
 | Number | What it holds | Enforced by |
 | --- | --- | --- |
-| **~10.6K LOC pure JS** | `core/` (2,351 LOC, zero I/O, no clock/random) + `cli/` (8,299 LOC); all state in one embedded SQLite file, with no database server, Docker, Redis, or broker | [`tests/purity.test.js`](tests/purity.test.js) |
+| **~10.9K LOC pure JS** | `core/` (2,292 LOC, 17 files, zero I/O/clock/random) + `cli/` (8,565 LOC, 39 files); all state in one embedded SQLite WAL file (`loomr.db`) — zero JSONL, zero `flock`, zero server/Docker/Redis | [`tests/purity.test.js`](tests/purity.test.js), [`cli/db.js`](cli/db.js) |
 | **4 engines, 1 pipeline** | Claude Code, Codex, AGY, and Pi share `L0`/`L1` execution, Lead edit guards, and 80-line source read slices | [`cli/reconciler.js`](cli/reconciler.js), [`cli/guard.js`](cli/guard.js) |
-| **1,834+ tests** | Full suite + deterministic build + browser smoke via `./scripts/harness.sh check` | [`scripts/harness.sh`](scripts/harness.sh) |
-| **3 × 2,000 seeded rounds** | Deterministic fault sims for autonomous loop, flaky bot webhooks, and crashing workspace ticks | [`tests/dst.test.js`](tests/dst.test.js), [`tests/bot-webhook.test.js`](tests/bot-webhook.test.js) |
-| **~80 ms Biome lint** | Correctness, suspicious, and security rules across all source files before build | [`biome.json`](biome.json) |
+| **1,845 pass · 183/183 smoke** | Full test suite (1,834 core/CLI/web + 11 live `sandbox-exec` confinement tests), deterministic web build, and 183/183 browser smoke checks via `./scripts/harness.sh check` | [`scripts/harness.sh`](scripts/harness.sh) |
+| **3 × 2,000 seeded DST rounds** | Autonomous loop (`122,535` steps, 0 invariant violations), flaky bot webhooks, and crashing workspace ticks | [`tests/dst.test.js`](tests/dst.test.js), [`tests/bot-webhook.test.js`](tests/bot-webhook.test.js), [`tests/workspace-phase.test.js`](tests/workspace-phase.test.js) |
+| **SQLite FTS5 + CJK 2-gram** | Native C-level `bm25()` + `snippet()` across `events` and `blobs`, SQL-pushdown `ls` (30-row cap), and stateless `brief --after <seq>` delta cursor — zero JS full-scan | [`cli/db.js`](cli/db.js), [`tests/search.test.js`](tests/search.test.js) |
+| **~210 ms Biome lint** | Correctness, suspicious, and security rules across 247 files before build | [`biome.json`](biome.json) |
 | **0 · 0 · 0** | Import cycles, duplicate helpers, and non-URL prose comments | [`tests/acyclic.test.js`](tests/acyclic.test.js), [`tests/layers.test.js`](tests/layers.test.js), [`tests/comments.test.js`](tests/comments.test.js) |
 | **202 + 45 LOC** | 5-gate merge kernel (`cli/kernel.js`) + zero-import 5D health manifold (`core/manifold.js`) | [`cli/kernel.js`](cli/kernel.js), [`core/manifold.js`](core/manifold.js) |
-| **29 critical paths** | Hard-refused for autonomous merge; every edit requires human `--ack-critical` | [`.loomr/contract.json`](.loomr/contract.json) |
-| **0 LLM calls / merge** | Behind-`main` branches re-judge via `git merge-tree` with 1-shot flaky retry; only text conflicts bounce | [`tests/reconciler.test.js`](tests/reconciler.test.js) |
+| **29 critical · 6 observe paths** | Critical paths hard-refused for autonomous merge (`--ack-critical` required); `observe_paths` + `observe_fanin` auto-enforce live setpoints on real git diffs | [`.loomr/contract.json`](.loomr/contract.json) |
+| **0 LLM calls / merge** | Behind-`main` branches re-judge via `git merge-tree` with zero blind flaky retries and memoized branch-and-bound `orthogonalBatch`; only real text conflicts bounce | [`tests/reconciler.test.js`](tests/reconciler.test.js), [`core/reconciler.js`](core/reconciler.js) |
 | **5 verbs · 11 error codes** | Frozen `/v1` HTTP, SSE & stateless MCP `2026-07-28` bot contract with signed webhooks | [`tests/bot-redteam.test.js`](tests/bot-redteam.test.js) |
 | **1 kernel · 2 cockpits** | Same `core/` powers CLI, native Herdr desktop mod, and Tailscale mobile/web workbench | [`core/`](core) |
 
@@ -133,19 +137,22 @@ Read strictly from `main` by [`cli/contract.js`](cli/contract.js) (`.loomr/contr
 | Command | Action |
 | --- | --- |
 | `loomr init` · `loomr lead [--agent <cli>] [--resume [<id>]]` | Generate `.loomr/contract.json`; start or resume the repo's guarded Lead |
-| `loomr ls [--filter blocked\|live\|all]` · `loomr show <T> [--full]` | List threads (blocked first); inspect status, dead ends, and events (`body <id>` for >1 KB) |
-| `loomr post --repo <r> --title "..." --launch [--worker <p>\|--model <m>]` | Open thread and launch an isolated worker |
+| `loomr brief [--repo <r>] [--after <seq>]` | L0 SQL-indexed brief with stateless delta cursor (`seq <N>` footer) |
+| `loomr ls [--filter blocked\|live\|all] [--limit N]` | L0 SQL-pushdown thread list (blocked first, default 30-row cap; `--limit 0` / `--json` for all) |
+| `loomr show <T> [--since <id>] [--kind <k>] [--full]` | L1 view: explicit `OWNS:`, `Dead ends:`, and signal folding (`--kind progress` drill-down) |
+| `loomr body <id>` · `loomr search <q> [--repo <r>] [--all]` | L2 full blob read & SQLite FTS5 `bm25()` + CJK 2-gram `snippet()` search |
+| `loomr post --repo <r> --title "..." --launch [--worker <p>\|--model <m>]` | Open thread and launch an OS-confined worker |
 | `loomr post --repo <r> --title "..." --auto --tier L0\|L1\|L2 --owns <p> [--setpoint "..."]` | Enqueue an autonomous goal (optional live setpoint & `--observe-window`) |
 | `loomr apply [<file>\|-] [--dry-run]` | Atomically post an approved multi-step JSON DAG |
-| `loomr reply <T> --kind evidence\|blocked\|decision\|progress\|reply` | File proof, raise an Inbox card, or pin `--dead-end` |
+| `loomr reply <T> --kind evidence\|blocked\|decision\|progress\|reply` | File proof, raise an Inbox card, or pin `--dead-end` (via outbox when confined) |
 | `loomr submit [<T>] -m "<msg>" --summary "<outcome>"` | Worker one-step close-out: commit, check, and file `HEAD` evidence |
-| `loomr verify --thread <T> --cmd "..." --exit 0 --retire` | Attest evidence `head`, run Auto-Ratchet, and reclaim worktree/terminal |
-| `loomr observe ok\|drift <T> --head <sha>` | Rule on an `OBSERVING` setpoint (`ok` verifies, and needs `--summary` + `--witness` or `--url`; `drift` triggers rework) |
-| `loomr auto status\|tick` · `auto hold\|resume <T>` · `auto pause\|unpause` | Inspect/advance reconciler, hold a goal, or pause a repo |
+| `loomr verify --thread <T> --cmd "..." --exit 0 [--setpoint "..."] --retire` | Attest evidence `head` (checking `observe_paths` on real diff), run Auto-Ratchet, and reclaim |
+| `loomr observe ok\|drift <T> --head <sha>` | Rule on an `OBSERVING` setpoint (`ok` verifies with `--summary` + `--witness` or `--url`; `drift` triggers rework) |
+| `loomr auto status\|tick` · `auto hold\|resume <T>` · `auto pause\|unpause` | Inspect/advance lock-free reconciler, hold a goal, or pause a repo |
 | `loomr outline [read]` · `outline add <text> [--queue]` | Read or queue items in `outlines/<repo>.md` |
 | `loomr config [--schema]` · `config set <k> <v>` · `config apply` | Inspect or atomically update agent/model/profile config |
 | `loomr bot add\|ls\|revoke` · `bot webhook set\|clear\|test <id>` | Manage external bot tokens and signed outbound webhooks |
-| `loomr serve [--host 127.0.0.1] [--port 4200]` | Run web/mobile cockpit, outline idle pull, and 10 s reconciler loop |
+| `loomr serve [--host 127.0.0.1] [--port 4200]` | Run web/mobile cockpit, live `OBSERVING` auto-probe, outline idle pull, and 10 s reconciler loop |
 
 Run `loomr --help` for the full reference (`retire`, `ratchet`, `withdraw`, `supersede`, `prune`, `update`, `migrate`, env vars).
 
