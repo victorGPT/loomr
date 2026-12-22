@@ -23,8 +23,21 @@ export function coversPath(pattern, filePath) {
 }
 export const matchesCritical = (filePath, patterns = CRITICAL) =>
   patterns.some((p) => coversPath(p, filePath) || (!WILD.test(p) && !unDot(p).endsWith("/") && unDot(p) !== "" && unDot(filePath).startsWith(unDot(p) + "/")));
-const KEYS = ["version", "critical", "check", "deliver", "probe", "observe", "require_setpoint"];
+const KEYS = ["version", "critical", "check", "deliver", "probe", "observe", "require_setpoint", "observe_fanin", "observe_paths"];
 const isText = (v) => typeof v === "string" && v.trim().length > 0;
+
+function repoPaths(key, list) {
+  if (!Array.isArray(list) || !list.every(isText)) return { error: key + " must be an array of paths" };
+  const paths = list.map(unDot), lost = paths.find((p) => !p || p.startsWith("/") || p.split("/").includes(".."));
+  return lost === undefined ? { paths: [...new Set(paths)] } : { error: key + " entries are relative to the repo root: " + JSON.stringify(lost) };
+}
+
+export function setpointTrigger(contract, { needs = [], owns = null } = {}) {
+  if (contract?.require_setpoint === true) return "require_setpoint: true covers every thread";
+  if (contract?.observe_fanin === true && needs.length >= 2) return "observe_fanin: true covers a thread that needs " + needs.length + " others (" + needs.join(", ") + ")";
+  const hit = contract?.observe_paths?.length && Array.isArray(owns) ? owns.find((p) => matchesCritical(p, contract.observe_paths)) : undefined;
+  return hit === undefined ? null : "observe_paths covers " + hit + ", which it owns";
+}
 
 export function parseContract(value) {
   const no = (why) => ({ ok: false, missing: false, error: CONTRACT_PATH + " is invalid: " + why });
@@ -34,14 +47,12 @@ export function parseContract(value) {
   const extra = Object.keys(c).filter((k) => !KEYS.includes(k));
   if (extra.length) return no("unknown key " + extra.join(", "));
   if (c.version !== 1) return no("version must be 1");
-  if (!Array.isArray(c.critical) || !c.critical.every(isText)) return no("critical must be an array of paths");
-  const critical = c.critical.map((p) => p.trim().replace(/^(\.\/)+/, ""));
-  const lost = critical.find((p) => !p || p.startsWith("/") || p.split("/").includes(".."));
-  if (lost !== undefined) return no("critical paths are relative to the repo root: " + JSON.stringify(lost));
+  const critical = repoPaths("critical", c.critical), observed = repoPaths("observe_paths", c.observe_paths === undefined ? [] : c.observe_paths);
+  for (const { error } of [critical, observed]) if (error) return no(error);
   for (const k of ["check", "deliver"]) if (!isText(c[k])) return no(k + " must be a shell command");
   for (const k of ["probe", "observe"]) if (c[k] != null && typeof c[k] !== "string") return no(k + " must be a shell command or null");
-  if (c.require_setpoint !== undefined && typeof c.require_setpoint !== "boolean") return no("require_setpoint must be true or false");
-  return { ok: true, contract: { version: 1, critical: [...new Set([...critical, CONTRACT_PATH])], check: c.check, deliver: c.deliver, probe: isText(c.probe) ? c.probe : null, observe: isText(c.observe) ? c.observe : null, require_setpoint: Boolean(c.require_setpoint) } };
+  for (const k of ["require_setpoint", "observe_fanin"]) if (c[k] !== undefined && typeof c[k] !== "boolean") return no(k + " must be true or false");
+  return { ok: true, contract: { version: 1, critical: [...new Set([...critical.paths, CONTRACT_PATH])], check: c.check, deliver: c.deliver, probe: isText(c.probe) ? c.probe : null, observe: isText(c.observe) ? c.observe : null, require_setpoint: Boolean(c.require_setpoint), observe_fanin: Boolean(c.observe_fanin), observe_paths: observed.paths } };
 }
 
 export function contractCommand(dir, command, vars = {}) {

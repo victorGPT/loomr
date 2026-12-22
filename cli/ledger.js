@@ -77,7 +77,8 @@ export function witnessProblem(v) {
 }
 function checkObserve(e) {
   if (e.setpoint !== undefined || e.observe_window_s !== undefined) {
-    if (e.kind !== "intent" || e.setpoint === undefined) fail("setpoint is set on intent events only, and observe_window_s next to it");
+    if (e.setpoint === undefined || (e.kind !== "intent" && e.kind !== "verify")) fail("setpoint is set on intent and verify events only, and observe_window_s next to it");
+    if (e.kind === "verify" && e.observe_window_s !== undefined) fail("observe_window_s is set on intent events only");
     const no = setpointProblem(e.setpoint) ?? (e.observe_window_s === undefined ? null : observeWindowProblem(e.observe_window_s));
     if (no) fail(no);
   }

@@ -8,6 +8,7 @@ import { formatRatchet, ratchetNotice, REWORK_LIMIT, RETHINK_MIN } from "../core
 import { fail, usage, setpointProblem, observeWindowProblem, LEAD_ROLE, shownRole, AUTO_TIERS, DEFAULT_FILE, Exit, newEventId, readEvents, sha256, preview, fullBody, cachedBody, parseDuration, pruneCandidates, sortThreads, FILTERS, selectThreads, relTime, fmtElapsed } from "./ledger.js";
 import { RETIRE_KINDS, shortHead, sameHead, expansions, foldThreads, threadStatus, withStatus } from "../core/ledger.js";
 import { BREAKER, confirmed, foldAutoState } from "../core/reconciler.js";
+import { CONTRACT_PATH, matchesCritical, setpointTrigger } from "../core/contract.js";
 import { decisionOf } from "./config.js";
 import { callerOf, appendAs, liveTerminals, loadLive, executeBrief, executeReply, headOf, pickRole, reworkGate, announceUnlocked, executeObserve } from "./commands.js";
 
@@ -90,14 +91,14 @@ export const USAGE = [
   "loomr lead rename <terminal> --name <label>   name a live lead, --name \"\" for its default again",
   "loomr bot add <id> --repos <r1,r2> [--host <url>] [--json] | bot ls [--json] | bot revoke <id> [--json] | bot webhook set <id> --url <https url> (--secret <s> | --secret-stdin) [--auth hmac-sha256|bearer|stripe] [--window <seconds>] | bot webhook clear|test <id> [--json]   the external chat bots that may call loomr serve's /v1 contract. add issues a bearer token, shown once (the config file keeps its sha256 only), with the remote MCP config to paste into the client (--host: the base URL it reaches serve at, default http://127.0.0.1:4200). webhook set: serve POSTs to the bot's URL (https, or http to localhost) when something new waits on its human, after a merge window (--window, default 10s), signed with the secret (--auth: hmac-sha256 X-Hub-Signature-256 by default, bearer, or stripe-style X-Loomr-Signature); the URL and secret go to a 0600 file of their own, and only the host is ever shown. test sends one signed loomr.test event. revoke and clear drop the webhook",
   "loomr config [--json] | config --schema [--json] | config apply [--file <path>] [--json] | config set lead.agent|lead.model|lead.effort|worker.agent|worker.model|worker.effort|decision.provider|decision.light_model|decision.heavy_model <value>   show which agent and model the lead and the workers get and where each comes from, or save one (\"\" clears it). Order: --agent/--model, env, config file, first agent CLI on PATH (lead: agy, claude, codex, pi; worker: claude, codex, agy, pi); another vendor's model is refused, except on pi. Optional decision model (off by default, needs its API key): with both tiers set, post|dispatch --launch without --model asks it light or heavy and takes that tier's model; any failure keeps the usual model. --schema: every section, field and rule the file takes, with live models, an example and the current values, written from the checks themselves. apply: a JSON object on stdin (or --file) with any of lead, worker, workers, auto, decision, each section whole; all of it holds or nothing is written (exit 2 names the refusal)",
-  "loomr post --repo <r> --title <t> [--thread <id>] [--parent <t>] [--needs <a,b>] [--body <t>|-] [--auto] [--tier L0|L1|L2] [--owns <p1,p2,...>] [--setpoint <1..500 chars> [--observe-window <60..86400>]] [--launch --model <m> ...]   --setpoint states what must hold in the running system: a passing verify then leaves the thread OBSERVING, not VERIFIED, and its dependents waiting, until loomr observe rules on that head; it is mandatory when .loomr/contract.json on main sets require_setpoint: true (read from --repo-dir, else from here when here is a checkout of --repo); --observe-window <seconds> has serve block the thread for a human when no ruling came in that time after the verify. --launch takes the flags of dispatch --launch: --worker <profile> takes a named profile's agent, model and effort from the config file's workers, each overridden by its own flag. --auto hands the goal to loomr auto: tier L0 (one worker) unless --tier says L1 (several models race, the first proven branch wins) or L2 (never launched, waits for your approval). --owns (or an \"OWNS:\" bullet list in the body) names the only paths its branch may change: dir/, an exact path, or a glob with *",
-  "loomr apply [<file>|-] [--repo <r>] [--dry-run] [--json] [--repo-dir <d>]   post an approved multi-step plan as autonomous goals, all of them or none. The plan is JSON, from a file or stdin: {\"repo\": \"app\", \"steps\": [{\"id\": \"a\", \"title\": \"...\", \"body\": \"...\", \"tier\": \"L0\", \"owns\": [\"src/a.js\"], \"needs\": [], \"setpoint\": \"...\"}, ...]}. id is local to the plan; needs names other ids of the plan or existing threads; tier is L0 unless set, and L0 and L1 must declare owns; setpoint is optional, unless the repo's contract sets require_setpoint (read as for post). An unknown key or reference, a duplicate id or a cycle refuses the whole plan. --repo wins over the plan's repo; --dry-run checks the plan and prints its order, and writes nothing",
+  "loomr post --repo <r> --title <t> [--thread <id>] [--parent <t>] [--needs <a,b>] [--body <t>|-] [--auto] [--tier L0|L1|L2] [--owns <p1,p2,...>] [--setpoint <1..500 chars> [--observe-window <60..86400>]] [--launch --model <m> ...]   --setpoint states what must hold in the running system: a passing verify then leaves the thread OBSERVING, not VERIFIED, and its dependents waiting, until loomr observe rules on that head; it is mandatory when .loomr/contract.json on main sets require_setpoint: true, or observe_fanin: true and the thread needs 2 or more others, or observe_paths and it owns one of them (read from --repo-dir, else from here when here is a checkout of --repo); --observe-window <seconds> has serve block the thread for a human when no ruling came in that time after the verify. --launch takes the flags of dispatch --launch: --worker <profile> takes a named profile's agent, model and effort from the config file's workers, each overridden by its own flag. --auto hands the goal to loomr auto: tier L0 (one worker) unless --tier says L1 (several models race, the first proven branch wins) or L2 (never launched, waits for your approval). --owns (or an \"OWNS:\" bullet list in the body) names the only paths its branch may change: dir/, an exact path, or a glob with *",
+  "loomr apply [<file>|-] [--repo <r>] [--dry-run] [--json] [--repo-dir <d>]   post an approved multi-step plan as autonomous goals, all of them or none. The plan is JSON, from a file or stdin: {\"repo\": \"app\", \"steps\": [{\"id\": \"a\", \"title\": \"...\", \"body\": \"...\", \"tier\": \"L0\", \"owns\": [\"src/a.js\"], \"needs\": [], \"setpoint\": \"...\"}, ...]}. id is local to the plan; needs names other ids of the plan or existing threads; tier is L0 unless set, and L0 and L1 must declare owns; setpoint is optional, unless the repo's contract demands one (require_setpoint, observe_fanin, observe_paths, read as for post). An unknown key or reference, a duplicate id or a cycle refuses the whole plan. --repo wins over the plan's repo; --dry-run checks the plan and prints its order, and writes nothing",
   "loomr auto status [--repo <r>] [--json] | auto tick [--repo <r>] [--repo-dir <d>] [--dry-run] [--json] | auto hold <t> --reason <s> | auto resume <t> | auto pause --repo <r> [--reason <s>] | auto unpause --repo <r>   autonomous delivery of the goals posted with --auto. tick takes one step, then exits: fail an attempt whose terminal died, probe a delivered branch, deliver a proven one, prove a finished one (critical paths, OWNS, weakened tests, then the check), or launch the next ready goal. The critical paths and the check, deliver and probe commands come from .loomr/contract.json on the repo's main (loomr init writes one); without it nothing launches. status shows each goal's energy: E4 open, E3 candidate, E2 proven, E1 delivered, E0 verified. A failed goal is held until resume; an L0 goal with a dead end or a failed attempt launches next as L1; a BLOCKED thread, a pause or 2 failed ships in a row stop the whole repo, and unpause also closes that circuit. Config file section: {\"auto\": {\"wip\": 2, \"l0\": [\"claude:opus\"], \"l1\": [\"claude:opus\", \"agy\"]}}",
-  "loomr init [--dir <path>] [--force] [--json]   write .loomr/contract.json for the git repo at --dir (default: here) from the stack found there: critical (paths only a human may merge), check (run before the proof in the branch's worktree, or on its merge with main in a private clone when the branch is behind main; a red check runs once more), deliver (run in the main checkout, must be safe to run twice), probe (optional, run after deliver; the goal is verified only when it exits 0), and by hand require_setpoint (optional, default false; true makes post and apply refuse a thread without a setpoint) and observe (optional; serve starts it once per verified head of a thread that enters OBSERVING, in the main checkout, to rule with loomr observe). deliver and probe get LOOMR_BRANCH, LOOMR_HEAD, LOOMR_THREAD and LOOMR_REPO; observe gets LOOMR_THREAD, LOOMR_HEAD, LOOMR_SETPOINT, LOOMR_REPO and, with a window, LOOMR_OBSERVE_WINDOW_S. Review it and commit it to main, the only place it is read from; an existing one is kept unless --force",
+  "loomr init [--dir <path>] [--force] [--json]   write .loomr/contract.json for the git repo at --dir (default: here) from the stack found there: critical (paths only a human may merge), check (run before the proof in the branch's worktree, or on its merge with main in a private clone when the branch is behind main; a red check runs once more), deliver (run in the main checkout, must be safe to run twice), probe (optional, run after deliver; the goal is verified only when it exits 0), and by hand require_setpoint (optional, default false; true makes post and apply refuse a thread without a setpoint), observe_fanin (optional, default false; true makes them refuse one that needs 2 or more others without a setpoint), observe_paths (optional paths, matched like critical; they refuse a thread that owns one without a setpoint, and verify refuses a commit that touches one) and observe (optional; serve starts it once per verified head of a thread that enters OBSERVING, in the main checkout, to rule with loomr observe). deliver and probe get LOOMR_BRANCH, LOOMR_HEAD, LOOMR_THREAD and LOOMR_REPO; observe gets LOOMR_THREAD, LOOMR_HEAD, LOOMR_SETPOINT, LOOMR_REPO and, with a window, LOOMR_OBSERVE_WINDOW_S. Review it and commit it to main, the only place it is read from; an existing one is kept unless --force",
   "loomr dispatch <t> (--worker <w> --terminal <id> --accept <t>|- | --launch [--worker <profile>] [--agent claude|agy|codex|pi] [--model <m>] [--effort <e>] [--repo-dir <d>] [--cmd <c>] [--sandbox|--no-sandbox]) [--runtime auto|hc|rex] [--force] [--rethink <reason>]   without --launch --worker names the worker; with it a profile from the config file's workers (loomr config lists them). --launch confines the worker to its worktree with sandbox-exec when macOS has it (its own branch only, no host secrets, replies through an outbox that serve posts within 2s); --no-sandbox or LOOMR_NO_SANDBOX=1 runs it unconfined, --sandbox refuses to launch without it. --rethink: see reply",
   "loomr reply <t> --kind progress|evidence|decision|blocked|reply [--role worker|lead|human] [--blocked-kind needs_input|awaiting_approval [--head <sha>]] [--option <a> ... [--recommend <a>]] [--for-event <id>] [--for-head <sha>] [--cmd <c> --exit <n> --head <h> | --file <p>] [--summary <s>] [--url <u>] [--dead-end <tried X; failed because Y> ...] [--rethink <reason>] [--to-bot] <text>|-   A lead's or a human's reply or decision reaches the thread's live worker as one notice naming the event (read it with loomr body <id>); a human's answer to a card the Lead filed, or one that no live worker takes, goes to the repo's Lead. --to-bot (a lead's --kind reply only) addresses the repo's external bots instead: serve's webhook pushes it to them, and no worker hears of it nor counts it as rework. Without --role, the thread's dispatcher or a guarded Lead of its repo writes as lead, and --kind defaults to reply. --dead-end records a failed path (not with --kind reply): show lists them all, --launch hands the worker the last 5. A blocked's --head pins the commit it asks about (awaiting_approval: the evidence head by default); a human reply approves that one question and head, and --for-event / --for-head refuse it (exit 2) once the thread asks something else. Rework breaker: after " + REWORK_LIMIT + " rounds of worker evidence answered by lead rework with no human ruling or passing verify, a lead's reply, decision, dispatch or send on the thread exits 2 and writes nothing; file a blocked card, retire the thread, or pass --rethink \"<root cause and new approach, >=" + RETHINK_MIN + " chars>\" (recorded on the event) to reset it",
   "loomr submit [<thread>] -m|--message <commit-msg> --summary <outcome> [--pre <fast-cmd>] [--cmd <check-cmd>] [--url <u>] [--body <notes>|-] [--json]   a worker's close-out in one step: --pre, git add -A and commit, the check (default: scripts/harness.sh check, else the contract's check), then the evidence reply naming HEAD. A red check undoes that commit (changes stay staged), writes nothing and exits with its code. <thread> defaults to FEED_THREAD; -m may be left out on a clean worktree",
-  "loomr verify --repo <r> --head <h> (--cmd <c> --exit <n> | --file <p>) [--summary <s>] [--retire] [--json] [--thread <t>]   --thread <t> may replace --repo and --head: both come from the thread's evidence head, and the verify binds to that thread alone; without it, every thread of the repo at that head is verified (exit 2 if it has none, or if a --repo or --head also given disagrees). a passing verify also runs the ratchet on the threads it verifies and prints one line for each that struck (--json: ratchet[])",
+  "loomr verify --repo <r> --head <h> (--cmd <c> --exit <n> | --file <p>) [--summary <s>] [--retire] [--json] [--thread <t>] [--setpoint <1..500 chars>] [--repo-dir <d>]   --thread <t> may replace --repo and --head: both come from the thread's evidence head, and the verify binds to that thread alone; without it, every thread of the repo at that head is verified (exit 2 if it has none, or if a --repo or --head also given disagrees). When the repo's contract sets observe_paths, a passing --cmd verify reads the files the head really touches from git (the whole branch when it is ahead of main; checkout: --repo-dir, here, else the one loomr finds for the repo): if one matches and a thread it names has no setpoint, or git cannot tell, it exits 2 and writes nothing. --setpoint gives those threads one, so they go to OBSERVING. a passing verify also runs the ratchet on the threads it verifies and prints one line for each that struck (--json: ratchet[])",
   "loomr observe ok|drift <t> --head <sha> [--summary <1..500 chars>] [--dead-end <text>] [--witness <json object, 2KB at most>] [--url <u>] [--role lead|human] [--json]   rule on the setpoint of a verified thread at the head it runs; any other head exits 2 and writes nothing. ok: the thread is VERIFIED and unlocks its dependents; it needs --summary and proof, a non-empty --witness or a --url, else it exits 2 and writes nothing. drift: needs neither; that head never counts as verified again, --dead-end (else the summary) is pinned as a dead end, and the repo's Lead is told to rework it; drift on a second head blocks the thread (observe_breaker) for a ruling. The same ruling on the same head counts once. --witness holds aggregates such as {\"p95_ms\": 180}: arrays are refused, so no raw rows reach the ledger",
   "loomr ratchet <t> [--files <a,b>] [--repo-dir <d>] [--json]   2-strike detector: the rework breaker ever tripped on the thread, a dead end, or 2+ lead rejections; or, on a fix thread only, one of its changed files (--files, else its evidence head's diff in --repo-dir) fixed 3+ times in 14 days (git log of --repo-dir, and fix threads); prints the verdict and, when it strikes, a worker brief to lock the pitfall into a red-before-green test",
   "loomr withdraw|supersede|reparent <t> [--by <t>|--parent <t>|none] [<reason>|-] | retire [<t>|--all] [--dry-run] [--force] | prune [--repo <r>] [--older-than 48h] [--dry-run]",
@@ -145,6 +146,13 @@ async function evidenceFrom(v) {
   }
   return ["cmd", "exit", "head", "summary", "url"].some((k) => v[k] !== undefined)
     ? { cmd: v.cmd ?? null, exit: parseExit(v.exit), head: v.head ?? null, summary: v.summary ?? null, ...url } : null;
+}
+async function touchedFiles(dir, head, exec) {
+  const git = async (...args) => { const r = await exec(["git", "-C", dir, ...args]); if (r.code !== 0) throw new Error("git " + args[0] + ": " + (oneLine(r.stderr || r.stdout) || "exited " + r.code)); return String(r.stdout); };
+  const commit = (await git("rev-parse", "--verify", "--end-of-options", head + "^{commit}")).trim();
+  const [, ...parents] = (await git("rev-list", "--parents", "-n", "1", commit)).trim().split(" "), base = (await git("merge-base", "refs/heads/main", commit)).trim();
+  const range = base !== commit ? [base, commit] : parents.length > 1 ? [parents[0], commit] : ["--no-commit-id", "--root", commit];
+  return (await git("diff-tree", "-r", "--name-only", "--no-renames", "-z", ...range)).split("\0").filter(Boolean);
 }
 let guardMod;
 async function runGuard(rest, { env, stdin, now, exec }) {
@@ -379,11 +387,27 @@ export async function run(argv, deps = {}) {
       return all.filter((r) => r.trigger).map((r) => ({ ...r, notice: ratchetNotice(r.thread, r) }));
     } catch { return []; }
   };
-  const setpointRule = async (repo) => {
+  const contractOf = async (repo) => {
     const [{ loadContract }, { cwdRepo }] = await Promise.all([import("./contract.js"), import("./outline.js")]);
     const cwd = deps.cwd ?? process.cwd(), dir = v["repo-dir"] ?? ((await cwdRepo(cwd, exec)) === repo ? cwd : null);
     const read = dir === null ? null : await loadContract(dir, { exec });
-    return read?.contract?.require_setpoint === true ? "the .loomr/contract.json of " + repo + " sets require_setpoint: true, so every thread must declare --setpoint \"<what must hold live>\" (in a plan: the step's setpoint)" : null;
+    return read?.contract ?? null;
+  };
+  const observedFiles = async (repo, head) => {
+    const [{ loadContract }, { cwdRepo }] = await Promise.all([import("./contract.js"), import("./outline.js")]);
+    const cwd = deps.cwd ?? process.cwd(), given = v["repo-dir"];
+    if (given !== undefined && (await cwdRepo(given, exec)) !== repo) usage("--repo-dir is not a checkout of " + repo + ": " + given);
+    const dir = given ?? ((await cwdRepo(cwd, exec)) === repo ? cwd : await (await import("./reconciler.js")).checkoutOf({ file, repo, env, exec }));
+    if (!dir) return [];
+    const read = await loadContract(dir, { exec });
+    if (!read.ok) {
+      const there = !read.missing && (await Promise.resolve().then(() => exec(["git", "-C", dir, "cat-file", "-e", "refs/heads/main:" + CONTRACT_PATH])).catch(() => null))?.code === 0;
+      return there ? usage("verify refused, observe_paths cannot be read: " + read.error) : [];
+    }
+    const paths = read.contract.observe_paths;
+    if (!paths.length) return [];
+    const files = await touchedFiles(dir, head, exec).catch((e) => usage("verify refused: " + repo + " sets observe_paths, and the files " + shortHead(head) + " touches cannot be read in " + dir + " (" + e.message + ")"));
+    return files.filter((f) => matchesCritical(f, paths));
   };
   const signed = (ev, done) => { if (v.file !== undefined && ev.exit) throw new Exit(1, `${ev.summary}, not ${ev.head} (${v.file}); recorded ${done.out.trim()}`); return done; };
   if (v.rethink !== undefined && command !== "reply" && command !== "dispatch" && command !== "send") usage("--rethink goes with a lead's reply, decision, dispatch or send");
@@ -455,25 +479,26 @@ export async function run(argv, deps = {}) {
   if (command === "post") {
     if (positionals.length) usage(`post takes no positional arguments — pass --thread <id> (got: ${positionals.join(" ")})`);
     if (!v.repo || !v.title) usage("post needs --repo and --title");
-    const rule = v.setpoint === undefined ? await setpointRule(v.repo) : null;
-    if (rule) usage("post has no --setpoint: " + rule);
-    const body = await textArg(v.body, stdin), picked = v.launch ? await launchAgent(async () => ({ title: v.title, body: [body, v.accept && v.accept !== "-" ? v.accept : null].filter(Boolean).join("\n\n") })) : null;
-    const list = (s) => (s ?? "").split(",").map((t) => t.trim()).filter(Boolean);
-    const tier = v.tier ?? (v.auto ? "L0" : null), owns = v.owns === undefined ? null : list(v.owns);
+    const list = (s) => [...new Set((s ?? "").split(",").map((t) => t.trim()).filter(Boolean))];
+    const needs = list(v.needs), owns = v.owns === undefined ? null : list(v.owns), body = await textArg(v.body, stdin), { parseOwns } = await import("./kernel.js"), scope = parseOwns({ owns, body });
+    const trigger = v.setpoint === undefined ? setpointTrigger(await contractOf(v.repo), { needs, owns: scope }) : null;
+    if (trigger) usage("post has no --setpoint: " + trigger + " (the .loomr/contract.json of " + v.repo + "). Pass --setpoint \"<what must hold live>\"");
+    const picked = v.launch ? await launchAgent(async () => ({ title: v.title, body: [body, v.accept && v.accept !== "-" ? v.accept : null].filter(Boolean).join("\n\n") })) : null;
+    const tier = v.tier ?? (v.auto ? "L0" : null);
     if (tier !== null && !AUTO_TIERS.includes(tier)) usage("--tier must be " + AUTO_TIERS.join("|"));
     if (owns && !owns.length) usage("--owns needs at least one path");
     const setpoint = v.setpoint?.trim() ?? null, observeWindow = v["observe-window"] === undefined ? null : /^\d+$/.test(v["observe-window"]) ? Number(v["observe-window"]) : NaN;
     if (setpoint !== null && setpointProblem(setpoint)) usage("--" + setpointProblem(setpoint));
     if (observeWindow !== null && setpoint === null) usage("--observe-window goes with --setpoint");
     if (observeWindow !== null && observeWindowProblem(observeWindow)) usage("--observe-window: " + observeWindowProblem(observeWindow));
-    const needs = list(v.needs), thread = v.thread ?? "t" + newEventId(now).slice(1, 11);
+    const thread = v.thread ?? "t" + newEventId(now).slice(1, 11);
     const posted = await write((events) => {
       const known = new Set(foldThreads(events).map((t) => t.thread));
       for (const ref of [v.parent, ...needs].filter(Boolean)) if (!known.has(ref)) usage("unknown thread: " + ref);
       if (known.has(thread)) usage("thread exists: " + thread);
       return { kind: "intent", role: pickRole("post", v.role, LEAD_ROLE), thread, repo: v.repo, title: v.title, parent_thread: v.parent ?? null, needs, body, tier, owns, setpoint, observe_window_s: observeWindow };
     });
-    if (tier && tier !== "L2" && !(await import("./kernel.js")).parseOwns({ owns, body })) posted.out += "note: no OWNS declared, so the kernel will refuse every change; supersede it with one that has --owns\n";
+    if (tier && tier !== "L2" && !scope) posted.out += "note: no OWNS declared, so the kernel will refuse every change; supersede it with one that has --owns\n";
     if (!v.launch) return posted;
     const launched = await launchThread(posted.event.thread, v.accept && v.accept !== "-" ? v.accept : null, picked, key ? key + ":dispatch" : null);
     return { code: 0, out: posted.out + launched.out };
@@ -481,7 +506,7 @@ export async function run(argv, deps = {}) {
   if (command === "apply") {
     if (positionals.length > 1) usage("apply takes one plan file, or - for stdin");
     const src = positionals[0] ?? "-", text = src === "-" ? await stdin() : await Bun.file(src).text().catch(() => usage("cannot read the plan " + src));
-    const { applyPlan, formatApply } = await import("./apply.js"), r = await applyPlan({ text, repo: v.repo ?? null, file, author, terminal, now, dryRun: Boolean(v["dry-run"]), setpointRule });
+    const { applyPlan, formatApply } = await import("./apply.js"), r = await applyPlan({ text, repo: v.repo ?? null, file, author, terminal, now, dryRun: Boolean(v["dry-run"]), contractOf });
     return emit(r, formatApply(r));
   }
   if (command === "dispatch") {
@@ -527,9 +552,16 @@ export async function run(argv, deps = {}) {
       if (full.length > 1) usage("--head " + v.head + " is ambiguous in " + v.repo + ": it abbreviates " + full.join(", ") + "; give the full sha");
       if (full.length === 1) v.head = full[0];
     }
+    const setpoint = v.setpoint?.trim() ?? null;
+    if (setpoint !== null && setpointProblem(setpoint)) usage("--" + setpointProblem(setpoint));
     const evidence = await evidenceFrom(v);
     if (v.retire && evidence.exit !== 0) usage("--retire needs a passing verify");
-    const written = await write(() => ({ kind: "verify", role: "system", thread: v.thread ?? null, repo: v.repo, evidence, body: null }));
+    const observed = evidence.exit === 0 && v.file === undefined ? await observedFiles(v.repo, evidence.head) : [];
+    const written = await write((events) => {
+      const bare = observed.length && setpoint === null ? foldThreads(events).filter((t) => t.setpoint === null && (v.thread === undefined ? t.repo === v.repo && sameHead(t.evidence_head, evidence.head) : t.thread === v.thread)) : [];
+      if (bare.length) usage("verify refused: " + shortHead(evidence.head) + " touches observe_paths and " + bare.map((t) => t.thread).join(", ") + " has no setpoint: " + observed.join(", ") + ". Revert the touch if it was unintended, or run this verify again with --setpoint \"<what must hold live>\"");
+      return { kind: "verify", role: "system", thread: v.thread ?? null, repo: v.repo, evidence, setpoint, body: null };
+    });
     const events = evidence.exit === 0 ? await readEvents(file) : [], snapshots = foldThreads(events);
     const named = snapshots.filter((t) => t.verified && t.verify?.id === written.event.id);
     const done = signed(evidence, written), struck = await ratchetsOf(named, snapshots, events);

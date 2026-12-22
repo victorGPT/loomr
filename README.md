@@ -103,7 +103,7 @@ Precedence: CLI flags → `LOOMR_*` env → `config.json` → `PATH`. `claude` w
 <details>
 <summary><b>Repo contract (<code>.loomr/contract.json</code> — 5 slots, 29 critical paths)</b></summary>
 
-Read strictly from `main` by [`cli/contract.js`](cli/contract.js) (`.loomr/contract.json` is unconditionally `critical`). Optional `"require_setpoint": true` makes `loomr post` and `loomr apply` refuse a thread without a setpoint; optional `"observe": "<command>"` is started by `loomr serve` once per verified head that enters `OBSERVING`. **Golden Path** discipline: **Drift & Stop-the-line** fixes contract + test together, **Contract Ratcheting** only tightens, **Contract Pruning** drops rule + test in one commit.
+Read strictly from `main` by [`cli/contract.js`](cli/contract.js) (`.loomr/contract.json` is unconditionally `critical`). Optional `"require_setpoint": true` makes `loomr post` and `loomr apply` refuse a thread without a setpoint; `"observe_fanin": true` narrows that to threads with 2+ needs, and `"observe_paths": [...]` to threads that own a listed path, which `loomr verify` checks again against the real git diff (`--setpoint` puts the thread under observation); optional `"observe": "<command>"` is started by `loomr serve` once per verified head that enters `OBSERVING`. **Golden Path** discipline: **Drift & Stop-the-line** fixes contract + test together, **Contract Ratcheting** only tightens, **Contract Pruning** drops rule + test in one commit.
 
 ```json
 { "version": 1, "check": "./scripts/harness.sh check", "deliver": "./scripts/harness.sh ship --merge \"$LOOMR_BRANCH\" --retire", "probe": null,

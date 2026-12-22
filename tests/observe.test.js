@@ -199,6 +199,7 @@ const SEEN = ["--summary", "held for an hour", "--url", "https://dash.test/1"];
 const rig = ({ terms = {}, now } = {}) => {
   const file = join(mkdtempSync(join(tmpdir(), "observe-")), "feed-v2.jsonl"), sent = [];
   const exec = async (cmd) => {
+    if (cmd[0] === "git") return spawnExec(cmd);
     if (cmd[1] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: Object.entries(terms).map(([address, status]) => ({ address, state: "live", status })) }), stderr: "" };
     if (cmd[1] === "send") sent.push(cmd.slice(2));
     return { code: 0, stdout: "{}", stderr: "" };
@@ -317,7 +318,8 @@ describe("the command line", () => {
   test("R6: the log refuses the same events whoever writes them", () => {
     const base = { thread: "T", repo: "app", author: "x", role: "human" }, seen = { ...base, kind: "observe_ok", head: H1, summary: "s" };
     const bad = [{ ...seen, witness: [1] }, { ...seen, witness: { a: "x".repeat(2048) } }, { ...seen, summary: "x".repeat(501) }, { ...seen, summary: undefined }, { ...seen, head: "abc" }, { ...seen, dead_end: "x" }, { ...base, kind: "progress", body: "b", head: H1 },
-      { ...base, kind: "progress", body: "b", setpoint: "x" }, { ...base, kind: "intent", title: "t", setpoint: "x".repeat(501) }, { ...base, kind: "intent", title: "t", setpoint: "x", observe_window_s: 59 }, { ...base, kind: "intent", title: "t", observe_window_s: 60 }, { ...seen, role: "bot", author: "bot:b" }];
+      { ...base, kind: "progress", body: "b", setpoint: "x" }, { ...base, kind: "intent", title: "t", setpoint: "x".repeat(501) }, { ...base, kind: "intent", title: "t", setpoint: "x", observe_window_s: 59 }, { ...base, kind: "intent", title: "t", observe_window_s: 60 },
+      ...[{ setpoint: " " }, { setpoint: "x", observe_window_s: 60 }].map((o) => ({ ...base, kind: "verify", role: "system", evidence: { cmd: "c", exit: 0, head: H1, summary: null }, ...o })), { ...seen, role: "bot", author: "bot:b" }];
     for (const e of bad) expect(() => makeEvent(e)).toThrow();
     expect(makeEvent(seen)).toMatchObject({ kind: "observe_ok", head: H1 });
   });
@@ -533,4 +535,121 @@ describe("the contract's observer", () => {
     await Bun.sleep(60);
     expect(existsSync(out) && readFileSync(out, "utf8")).toBe(app.dir + "|none|none\n");
   }, 15_000);
+});
+
+describe("selective triggers", () => {
+  const gated = (rules = {}) => {
+    const r = rig(), dir = join(realpathSync(r.env.HOME), "app");
+    const git = (...a) => { const p = Bun.spawnSync(["git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a]); if (p.exitCode) throw new Error(p.stderr.toString()); return p.stdout.toString().trim(); };
+    const commit = (files) => { for (const [p, text] of Object.entries(files)) { mkdirSync(dirname(join(dir, p)), { recursive: true }); writeFileSync(join(dir, p), text); } git("add", "-A"); git("commit", "-q", "-m", "c"); return git("rev-parse", "HEAD"); };
+    mkdirSync(dir); git("init", "-q", "-b", "main");
+    commit({ [CONTRACT_PATH]: JSON.stringify({ version: 1, critical: [], check: "true", deliver: "true", ...rules }), "db/old.sql": "1\n2\n3\n" });
+    const evidence = (head, id = "T") => r.cli("reply", id, "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", head, "done");
+    const refused = async (why, ...args) => {
+      const n = (await r.events()).length, [exit, message] = await r.no(...args);
+      expect([exit, message]).toEqual([2, expect.stringContaining(why)]);
+      expect(await r.events()).toHaveLength(n);
+      return message;
+    };
+    const pass = ["--cmd", "check", "--exit", "0"];
+    return { ...r, dir, git, commit, evidence, refused, pass, here: ["--repo-dir", dir] };
+  };
+  const PATHS = { observe_paths: ["db/"] };
+
+  test("post and apply refuse a fan-in of 2 without a setpoint; a repeated need counts once", async () => {
+    const r = gated({ observe_fanin: true }), apply = async (step) => { const plan = join(r.env.HOME, "plan.json"); writeFileSync(plan, JSON.stringify({ repo: "app", steps: [{ id: "a", title: "A", owns: ["a"] }, { id: "b", title: "B", owns: ["b"] }, { id: "c", title: "C", owns: ["c"], ...step }] })); return ["apply", plan, ...r.here]; };
+    await r.post("t1"); await r.post("t2");
+    await r.refused("observe_fanin: true", "post", "--repo", "app", "--title", "F", "--needs", "t1,t2", ...r.here);
+    await r.refused("no setpoint on step c: observe_fanin: true", ...(await apply({ needs: ["a", "b"] })));
+    await r.post("one", "--needs", "t1,t1", ...r.here);
+    expect((await r.events()).at(-1).needs).toEqual(["t1"]);
+    await r.post("two", "--needs", "t1,t2", "--setpoint", "no 5xx", ...r.here);
+    await r.cli(...(await apply({ needs: ["a", "a"] })));
+    await r.cli(...(await apply({ needs: ["a", "b"], setpoint: "no 5xx" })));
+  });
+
+  test("post and apply refuse owns that hit observe_paths without a setpoint, declared by flag or in the body", async () => {
+    const r = gated(PATHS), plan = join(r.env.HOME, "plan.json");
+    await r.refused("observe_paths covers db/x.sql", "post", "--repo", "app", "--title", "F", "--owns", "src/,db/x.sql", ...r.here);
+    await r.refused("observe_paths covers db/x.sql", "post", "--repo", "app", "--title", "F", "--body", "OWNS:\n- db/x.sql", ...r.here);
+    writeFileSync(plan, JSON.stringify({ repo: "app", steps: [{ id: "a", title: "A", owns: ["src/"] }, { id: "b", title: "B", owns: ["db/x.sql"] }] }));
+    await r.refused("no setpoint on step b: observe_paths covers db/x.sql", "apply", plan, ...r.here);
+    await r.post("T", "--owns", "src/", ...r.here);
+  });
+
+  test("verify reads git, not the thread: an earlier commit, a rename, a merge or a repo-wide verify that hits observe_paths is refused", async () => {
+    const r = gated(PATHS);
+    await r.post(); await r.post("U");
+    r.git("checkout", "-q", "-b", "wt/t"); r.commit({ "db/x.sql": "1" });
+    const two = r.commit({ "README.md": "x" });
+    await r.evidence(two); await r.evidence(two, "U");
+    expect(await r.thread()).toMatchObject({ owns: null, changed_files: [], setpoint: null });
+    const said = await r.refused("touches observe_paths", "verify", "--thread", "T", ...r.pass);
+    for (const part of ["db/x.sql", "Revert", "--setpoint"]) expect(said).toContain(part);
+    expect(said).not.toContain("README.md");
+    expect(await r.refused("db/x.sql", "verify", "--repo", "app", "--head", two, ...r.pass)).toContain("T, U has no setpoint");
+    r.git("checkout", "-q", "main"); r.git("merge", "-q", "--no-ff", "-m", "m", "wt/t");
+    const merged = r.git("rev-parse", "HEAD");
+    await r.evidence(merged);
+    await r.refused("db/x.sql", "verify", "--thread", "T", ...r.pass);
+    r.git("mv", "db/old.sql", "old.sql");
+    const moved = r.commit({});
+    await r.evidence(moved);
+    await r.refused("db/old.sql", "verify", "--thread", "T", ...r.pass);
+    await r.cli("verify", "--thread", "T", "--cmd", "check", "--exit", "1");
+  });
+
+  test("a clean head passes, and so does a branch that only merged a main whose own commits hit observe_paths", async () => {
+    const r = gated(PATHS);
+    await r.post(); await r.post("U");
+    r.git("checkout", "-q", "-b", "wt/t");
+    const clean = r.commit({ "src/a.js": "1" });
+    r.git("checkout", "-q", "main"); r.commit({ "db/main.sql": "1" });
+    r.git("checkout", "-q", "wt/t"); r.git("merge", "-q", "-m", "m", "main");
+    for (const [head, id] of [[clean, "T"], [r.git("rev-parse", "HEAD"), "U"]]) { await r.evidence(head, id); await r.cli("verify", "--thread", id, ...r.pass); expect((await r.thread(id)).status).toBe("VERIFIED:" + s7(head)); }
+    r.commit({ "db/late.sql": "1" }); r.git("merge", "-q", "--no-edit", "main");
+    await r.evidence(r.git("rev-parse", "HEAD"));
+    await r.refused("db/late.sql", "verify", "--thread", "T", ...r.pass);
+  });
+
+  test("verify fails closed when git, the checkout or the contract cannot tell; a file's digest is no commit", async () => {
+    const r = gated(PATHS), plan = join(r.env.HOME, "report.txt");
+    await r.post(); await r.evidence(H1);
+    await r.refused("cannot be read in " + r.dir, "verify", "--thread", "T", ...r.pass);
+    await r.refused("--repo-dir is not a checkout of app", "verify", "--thread", "T", ...r.pass, "--repo-dir", join(r.env.HOME, "gone"));
+    writeFileSync(plan, "x");
+    await r.post("F"); await r.cli("reply", "F", "--kind", "evidence", "--file", plan, "done");
+    await r.cli("verify", "--thread", "F", "--file", plan);
+    expect((await r.thread("F")).verified).toBe(true);
+    r.commit({ [CONTRACT_PATH]: "{" });
+    await r.refused("observe_paths cannot be read", "verify", "--thread", "T", ...r.pass);
+  });
+
+  test("verify --setpoint starts the observation, holds dependents, and a rework after drift needs no second one", async () => {
+    const r = gated(PATHS);
+    await r.post(); await r.post("D", "--needs", "T");
+    r.git("checkout", "-q", "-b", "wt/t");
+    const one = r.commit({ "db/x.sql": "1" });
+    await r.evidence(one);
+    for (const s of [" ", "x".repeat(501)]) await r.refused("--setpoint", "verify", "--thread", "T", ...r.pass, "--setpoint", s);
+    expect(await r.cli("verify", "--thread", "T", ...r.pass, "--setpoint", " no 5xx ")).toContain("observing T @" + s7(one));
+    expect((await r.events()).at(-1)).toMatchObject({ kind: "verify", setpoint: "no 5xx" });
+    expect(await r.thread()).toMatchObject({ status: "OBSERVING:" + s7(one), setpoint: "no 5xx" });
+    expect((await r.thread("D")).needs_open).toEqual(["T"]);
+    await r.cli("observe", "drift", "T", "--head", one, "--summary", "5xx at 2%");
+    const next = r.commit({ "db/x.sql": "2" });
+    await r.evidence(next); await r.cli("verify", "--thread", "T", ...r.pass);
+    expect(await r.thread()).toMatchObject({ status: "OBSERVING:" + s7(next), setpoint: "no 5xx" });
+    expect((await r.thread("D")).needs_open).toEqual(["T"]);
+    await r.cli("observe", "ok", "T", "--head", next, ...SEEN);
+    expect((await r.thread("D")).needs_open).toEqual([]);
+  });
+
+  test("a verify's setpoint reaches only the threads it names, and never replaces an intent's", () => {
+    const l = log().intent().intent({ thread: "B", setpoint: undefined }).intent({ thread: "O", setpoint: undefined }).evidence(H1).evidence(H1, { thread: "B" }).evidence(H2, { thread: "O" }).verify(H1, { setpoint: "queue drains" });
+    expect(["T", "B", "O"].map((id) => l.at(id).setpoint)).toEqual(["p95 under 200ms", "queue drains", null]);
+    let grown = [];
+    for (const e of l.events) { grown = extendEvents(grown, [e]); foldThreads(grown); }
+    expect(foldThreads(grown)).toEqual(foldThreads([...l.events]));
+  });
 });

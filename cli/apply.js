@@ -1,5 +1,6 @@
 import { AUTO_TIERS, Exit, LEAD_ROLE, appendEvents, externalize, makeEvent, newEventId, readEvents, setpointProblem } from "./ledger.js";
 import { foldThreads } from "../core/ledger.js";
+import { setpointTrigger } from "../core/contract.js";
 import { oneLine } from "../core/view.js";
 import { parseOwns } from "./kernel.js";
 
@@ -65,10 +66,10 @@ function bind(steps, events, idFor) {
 }
 const freshId = (now) => (_, taken) => { for (let at = now; ; at++) { const id = "t" + newEventId(at).slice(1, 11); if (!taken.has(id)) return id; } };
 
-export async function applyPlan({ text, repo: repoFlag = null, file, author, terminal = null, now = Date.now(), dryRun = false, setpointRule = async () => null }) {
-  const { repo, steps } = parsePlan(text, repoFlag), bare = steps.filter((s) => s.setpoint === null).map((s) => s.id);
-  const rule = bare.length ? await setpointRule(repo) : null;
-  if (rule) refuse("no setpoint on step " + bare.join(", ") + ": " + rule);
+export async function applyPlan({ text, repo: repoFlag = null, file, author, terminal = null, now = Date.now(), dryRun = false, contractOf = async () => null }) {
+  const { repo, steps } = parsePlan(text, repoFlag), bare = steps.filter((s) => s.setpoint === null);
+  const contract = bare.length ? await contractOf(repo) : null, held = bare.map((s) => [s.id, setpointTrigger(contract, s)]).filter(([, why]) => why);
+  if (held.length) refuse(held.map(([id, why]) => "no setpoint on step " + id + ": " + why).join("; ") + " (the .loomr/contract.json of " + repo + "). Give each its setpoint: what must hold live");
   if (dryRun) return { ok: true, repo, dryRun: true, planned: bind(steps, await readEvents(file), (s) => "<" + s.id + ">") };
   let created;
   await appendEvents(file, async (events) => {

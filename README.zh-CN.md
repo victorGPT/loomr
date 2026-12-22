@@ -103,7 +103,7 @@ cd ~/your-repo && loomr init && loomr lead                                      
 <details>
 <summary><b>仓库契约（<code>.loomr/contract.json</code> — 5 槽位、29 条关键路径）</b></summary>
 
-[`cli/contract.js`](cli/contract.js) 永远只读 `main` 上的契约（`.loomr/contract.json` 恒为 `critical`）。可选 `"require_setpoint": true` 让 `loomr post` 与 `loomr apply` 拒绝没有设定点的线程；可选 `"observe": "<命令>"` 由 `loomr serve` 在每个已验 head 进入 `OBSERVING` 时自动启动一次。**Golden Path** 纪律：**Drift & Stop-the-line** 同提交修契约与测试，**Contract Ratcheting** 只紧不松，**Contract Pruning** 仅与测试同提交退场。
+[`cli/contract.js`](cli/contract.js) 永远只读 `main` 上的契约（`.loomr/contract.json` 恒为 `critical`）。可选 `"require_setpoint": true` 让 `loomr post` 与 `loomr apply` 拒绝没有设定点的线程；`"observe_fanin": true` 只约束依赖 2 个及以上线程的线程，`"observe_paths": [...]` 只约束拥有所列路径的线程，且 `loomr verify` 会按真实 git diff 复核（`--setpoint` 让线程进入观察）；可选 `"observe": "<命令>"` 由 `loomr serve` 在每个已验 head 进入 `OBSERVING` 时自动启动一次。**Golden Path** 纪律：**Drift & Stop-the-line** 同提交修契约与测试，**Contract Ratcheting** 只紧不松，**Contract Pruning** 仅与测试同提交退场。
 
 ```json
 { "version": 1, "check": "./scripts/harness.sh check", "deliver": "./scripts/harness.sh ship --merge \"$LOOMR_BRANCH\" --retire", "probe": null,

@@ -79,6 +79,7 @@ function foldOne(state, e) {
     const v = { id: e.id, thread: e.thread, ts: e.ts, head: e.evidence.head, exit: e.evidence.exit, cmd: e.evidence.cmd };
     state.seq.set(v, ++state.n);
     b.list.push(v); if (v.head.length >= 7) b.byShort.set(shortKey(v.thread, v.head), v);
+    if (isSetpoint(e.setpoint)) for (const t of state.threads.values()) if (t.repo === e.repo && (!e.thread || e.thread === t.thread) && sameHead(t.evidence_head, v.head)) t.setpoint ??= e.setpoint;
     return;
   }
   if (!e.thread) return;

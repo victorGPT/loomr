@@ -668,8 +668,16 @@ const greyIs = async (p, want, when, park) => {
   if (cur !== got.length) throw new Error(when + ": " + cur + " aria-current rows for " + got.length + " grey");
 };
 const same = (got, want, what) => { if (JSON.stringify(got) !== JSON.stringify(want)) throw new Error(what + ": " + JSON.stringify(got) + ", want " + JSON.stringify(want)); };
-const quoteSays = async (b, want) => { // the label, its icon and an unmoving width
-  const end = Date.now() + 3000, read = () => b.evaluate((e) => [e.innerText.trim(), e.dataset.quoted === "true"]);
+// "Quoted" shows for 1.2 s only, which a busy machine can miss: the page itself notes what the button read when it turned.
+const cite = async (b) => {
+  await b.evaluate((e) => {
+    e.smokeCited = null;
+    new MutationObserver((_, o) => { if (e.dataset.quoted === "true") { e.smokeCited = [e.innerText.trim(), true]; o.disconnect(); } }).observe(e, { attributes: true, attributeFilter: ["data-quoted"] });
+  });
+  await b.click();
+};
+const quoteSays = async (b, want) => { // the label and its icon: "Quoted" as cite() caught it, "Quote" as it reads now
+  const end = Date.now() + 3000, read = () => b.evaluate((e, past) => (past ? e.smokeCited : null) ?? [e.innerText.trim(), e.dataset.quoted === "true"], want === "Quoted");
   let got = await read();
   while (got[0] !== want && Date.now() < end) { await b.page().waitForTimeout(40); got = await read(); }
   if (got[0] !== want || got[1] !== (want === "Quoted")) throw new Error("Quote button reads " + JSON.stringify(got) + ", want " + want);
@@ -1737,7 +1745,7 @@ scenes.inbox = async () => {
     await page.locator('section[data-worker="t9"]').waitFor();
     await page.getByRole("tab", { name: /Inbox/ }).click();
     const pendingQuote = page.locator('[data-pending-card="WEB-DIST"] [data-cite]');
-    await pendingQuote.click();
+    await cite(pendingQuote);
     await quoteSays(pendingQuote, "Quoted");
     await composer.waitFor();
     const want = 'Re: "确认构建产物入库方式" (@t7): ';
@@ -1900,7 +1908,7 @@ scenes.threads = async () => {
     if (await apiCard.locator("[data-card-foot] [data-verified-mark]").count() || /✓|verified/i.test(await apiCard.locator("[data-card-foot]").innerText())) throw new Error("the footer repeats Verified");
     if (((await apiCard.innerText()).match(/verified/gi) ?? []).length !== 1) throw new Error("Verified should be said once: " + (await apiCard.innerText()));
     await assertCardFoot(page);
-    await apiCard.locator("[data-cite]").click();
+    await cite(apiCard.locator("[data-cite]"));
     await quoteSays(apiCard.locator("[data-cite]"), "Quoted");
     await page.screenshot({ path: join(out, "desktop-verified-card.png") });
     await quoteSays(apiCard.locator("[data-cite]"), "Quote");
