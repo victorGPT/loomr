@@ -16,6 +16,7 @@ import { SEND_NOTE } from "../cli/runtime.js";
 import { CODEX_FALLBACK, DECISION_PROVIDERS, EFFORT_LEVELS } from "../cli/config.js";
 import { AUTO_DEFAULTS } from "../core/reconciler.js";
 import { API_FORMATS } from "../cli/decide.js";
+import { VERSION } from "../cli/update.js";
 
 function fakeHc() {
   const calls = [];
@@ -1111,4 +1112,27 @@ test("the page's write() keeps one key across its retries: a reply whose answer 
   const k = writeKey();
   expect(k).toMatch(/^[0-9a-z]{26}$/);
   expect(writeKey()).not.toBe(k);
+});
+
+test("GET /api/health returns 200 JSON with ok, version, and observing count across repos, respecting host boundary", async () => {
+  const { base, file, hc } = await setup();
+  const r0 = await fetch(base + "/api/health");
+  expect(r0.status).toBe(200);
+  expect(r0.headers.get("content-type")).toBe("application/json; charset=utf-8");
+  expect(r0.headers.get("cache-control")).toBe("no-store");
+  expect(await r0.json()).toEqual({ ok: true, version: VERSION, observing: 0 });
+  expect((await fetch(base + "/api/health", { headers: { host: "evil.example:4200" } })).status).toBe(403);
+
+  const env = { FEED_FILE: file, FEED_AUTHOR: "lead", FEED_TERMINAL: "t1", LOOM_NO_NOTIFY: "1" };
+  const head = "a1".repeat(20);
+  const feed = (args) => run(args, { env, exec: hc.exec, stdin: () => "" });
+  expect((await feed(["post", "--repo", "gamma", "--title", "Observed task", "--thread", "OBS1", "--setpoint", "p95 under 200ms"])).code).toBe(0);
+  expect((await feed(["reply", "OBS1", "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", head, "done"])).code).toBe(0);
+  expect((await feed(["verify", "--thread", "OBS1", "--cmd", "check", "--exit", "0"])).code).toBe(0);
+  const r1 = await fetch(base + "/api/health");
+  expect(r1.status).toBe(200);
+  expect(r1.headers.get("content-type")).toBe("application/json; charset=utf-8");
+  expect(r1.headers.get("cache-control")).toBe("no-store");
+  expect(await r1.json()).toEqual({ ok: true, version: VERSION, observing: 1 });
+  expect((await fetch(base + "/api/health", { method: "POST" })).status).toBe(404);
 });

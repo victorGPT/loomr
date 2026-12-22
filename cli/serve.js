@@ -19,6 +19,7 @@ import { readPrompts, writePrompts } from "./prompts.js";
 import { autoStatus } from "./reconciler.js";
 import { outlineView, saveOutline, promoteOutlineNode } from "./outline.js";
 import { startLoops } from "./serve-loop.js";
+import { VERSION } from "./update.js";
 import { firstLine, isPending, isSettled, byActivity, compactThread, streamCards } from "../core/view.js";
 import PAGE from "../web/dist/index.html" with { type: "text" };
 
@@ -368,6 +369,10 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
     try {
       if (path === "/v1" || path.startsWith("/v1/")) return await v1(req);
       if (req.method === "GET" && path === "/") return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...buildHeader } });
+      if (req.method === "GET" && path === "/api/health") {
+        const ix = await feedIndex(file);
+        return json({ ok: true, version: VERSION, observing: ix.current.filter((t) => t.observing).length }, 200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+      }
       if (req.method === "GET" && path === "/api/state") {
         const repo = url.searchParams.get("repo") || null, hit = await stateOf(repo);
         if (!hit) return bad(404, "unknown repo: " + repo);
