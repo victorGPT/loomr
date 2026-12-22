@@ -1,58 +1,11 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync } from "node:fs";
+import { chmodSync, mkdtempSync, readdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { search, tokenize } from "../core/search.js";
+import { buildFtsQuery, cjk2gram, closeDb, openDb, rebuild, writeTx } from "../cli/db.js";
 import { run } from "../cli/feed.js";
 import { readEvents } from "../cli/ledger.js";
 import { change } from "./store-fixture.js";
-
-const NOW = Date.parse("2026-12-07T00:00:00Z");
-const doc = (id, over = {}) => ({ id, ts: "2026-12-07T00:00:00Z", title: "", meta: "", body: "", exact: [id], ...over });
-const ids = (hits) => hits.map((h) => h.id);
-
-test("tokenize splits CJK into chars and adjacent pairs, keeps latin/digit runs whole", () => {
-  const t = tokenize("左栏 感叹号 t256 Feed");
-  for (const tok of ["左", "栏", "左栏", "感叹", "叹号", "t256", "feed"]) expect(t).toContain(tok);
-});
-
-test("multi-word CJK query ranks the doc that has both words first", () => {
-  const docs = [doc("A", { title: "左栏 感叹号" }), doc("B", { body: "左栏 只提了一次" }), doc("C", { title: "无关" })];
-  const hits = search(docs, "左栏 感叹号", { now: NOW });
-  expect(ids(hits)[0]).toBe("A");
-  expect(ids(hits)).not.toContain("C");
-});
-
-test("title match outweighs the same term in body", () => {
-  const docs = [doc("body", { body: "alpha beta" }), doc("title", { title: "alpha beta" })];
-  expect(ids(search(docs, "alpha", { now: NOW }))[0]).toBe("title");
-});
-
-test("exact thread id and evidence SHA prefix rank first", () => {
-  const docs = [
-    doc("t9", { title: "t256 t256 t256 mentioned", body: "t256" }),
-    doc("t256", { title: "unrelated" }),
-    doc("S", { exact: ["S", "88a9a9a1234abcdef"], title: "nothing" }),
-    doc("O", { body: "88a9a9a is in the body text only" }),
-  ];
-  expect(ids(search(docs, "t256", { now: NOW }))[0]).toBe("t256");
-  expect(ids(search(docs, "88a9a9a", { now: NOW }))[0]).toBe("S");
-});
-
-test("older docs decay: same text, newer doc wins", () => {
-  const docs = [doc("old", { title: "rail ssot", ts: "2025-01-01T00:00:00Z" }), doc("new", { title: "rail ssot" })];
-  const hits = search(docs, "rail ssot", { now: NOW });
-  expect(ids(hits)).toEqual(["new", "old"]);
-  expect(hits[0].score).toBeGreaterThan(hits[1].score);
-});
-
-test("empty query, no hits and limit", () => {
-  const docs = [doc("A", { title: "alpha" }), doc("B", { title: "alpha beta" })];
-  expect(search(docs, "   ", { now: NOW })).toEqual([]);
-  expect(search(docs, "zzz", { now: NOW })).toEqual([]);
-  expect(search([], "alpha", { now: NOW })).toEqual([]);
-  expect(search(docs, "alpha", { now: NOW, limit: 1 })).toHaveLength(1);
-});
 
 const tempFile = () => join(mkdtempSync(join(tmpdir(), "feed-search-")), "loomr.db");
 async function feed(file, args, { author = "orch", input = "" } = {}) {
@@ -73,55 +26,125 @@ async function seedSearch(file) {
   await feed(file, ["withdraw", "T4", "retired"]);
 }
 
-test("feed search: top hit, --repo, --limit, --all, --json, usage errors", async () => {
+test("cjk2gram splits Han runs into overlapping 2-grams and keeps ASCII/code intact", () => {
+  expect(cjk2gram("切库")).toBe("切库");
+  expect(cjk2gram("渐进式披露 SQLite t256")).toBe("渐进 进式 式披 披露 sqlite t256");
+  expect(cjk2gram("切库SQLite")).toBe("切库 sqlite");
+  expect(cjk2gram("rate-limit foo:bar")).toBe("rate-limit foo:bar");
+  expect(buildFtsQuery("rate-limit foo:bar \"AND\" 切库")).toBe('"rate-limit" "foo:bar" """and""" "切库"');
+  expect(buildFtsQuery("   ")).toBe("");
+});
+
+test("I2_FTS_SAFE_QUERY: punctuation, FTS operators, 2-char CJK, mixed CJK+ASCII and long blobs never throw syntax error and return snippet + event_id", async () => {
+  const file = tempFile();
+  await feed(file, ["post", "--repo", "app", "--title", "rate-limit 切库SQLite 方案", "--thread", "T-SAFE", "--body", 'handles foo:bar and "quoted" AND OR NOT tokens']);
+  await feed(file, ["post", "--repo", "app", "--title", "Other", "--thread", "T-OTHER", "--body", "unrelated"]);
+  const big = "intro preview line\n" + "filler content row\n".repeat(80) + "deepblob_rate-limit 切库marker at end\n";
+  await feed(file, ["reply", "T-OTHER", "--kind", "progress", "-"], { input: big });
+  const blobEvent = readEvents(file).at(-1);
+  expect(blobEvent.body_ref.bytes).toBeGreaterThan(1024);
+
+  for (const q of ["rate-limit", "foo:bar", '"quoted"', "AND", "OR", "NOT", "AND OR NOT", "切库", "切库SQLite", "deepblob_rate-limit", "切库marker", "-", '"""', ":::"]) {
+    const r = await feed(file, ["search", q]);
+    expect([q, r.code]).toEqual([q, 0]);
+  }
+  expect((await feed(file, ["search", "--", "---"])).code).toBe(0);
+
+  const rateHit = JSON.parse((await feed(file, ["search", "rate-limit", "--json"])).out);
+  expect(rateHit[0].thread).toBe("T-SAFE");
+  expect(rateHit[0].event_id).toMatch(/^e\w+/);
+  expect(rateHit[0].snippet).toContain("[rate-limit]");
+
+  const cjkHit = await feed(file, ["search", "切库"]);
+  expect(cjkHit.code).toBe(0);
+  expect(cjkHit.out).toContain("T-SAFE ");
+  expect(cjkHit.out).toContain("[切库]");
+  expect(cjkHit.out).toMatch(/\n {2}e\w+ · /);
+
+  const mixedHit = JSON.parse((await feed(file, ["search", "切库SQLite", "--json"])).out);
+  expect(mixedHit[0].thread).toBe("T-SAFE");
+
+  const blobHit = JSON.parse((await feed(file, ["search", "deepblob_rate-limit", "--json"])).out);
+  expect(blobHit[0].thread).toBe("T-OTHER");
+  expect(blobHit[0].event_id).toBe(blobEvent.id);
+  expect(blobHit[0].snippet).toContain("deepblob_rate");
+});
+
+test("feed search: top hit, --repo, --limit, --all, --json, exact id/hex priority, usage errors", async () => {
   const file = tempFile();
   await seedSearch(file);
+  await feed(file, ["post", "--repo", "nawaban", "--title", "T2 T2 mentioned", "--thread", "T9", "--body", "mentions T2 and 88a9a9a"]);
+
   const top = (await feed(file, ["search", "左栏", "感叹号"])).out.split("\n");
   expect(top[0].startsWith("T1 ")).toBe(true);
+  expect(top[1]).toMatch(/^ {2}e\w+ · /);
   expect(top.join("\n")).not.toContain("T4");
   expect((await feed(file, ["search", "左栏 感叹号", "--all"])).out).toContain("T4");
-  const repo = (await feed(file, ["search", "左栏 感叹号", "--repo", "roubao"])).out.trim().split("\n");
-  expect(repo).toHaveLength(1);
-  expect(repo[0].startsWith("T3 ")).toBe(true);
-  expect((await feed(file, ["search", "左栏 感叹号", "--limit", "1"])).out.trim().split("\n")).toHaveLength(1);
-  const json = JSON.parse((await feed(file, ["search", "88a9a9a", "--json"])).out);
-  expect(json[0].thread).toBe("T2");
-  expect(typeof json[0].score).toBe("number");
+
+  const repoJson = JSON.parse((await feed(file, ["search", "左栏 感叹号", "--repo", "roubao", "--json"])).out);
+  expect(repoJson).toHaveLength(1);
+  expect(repoJson[0].thread).toBe("T3");
+
+  const limJson = JSON.parse((await feed(file, ["search", "左栏 感叹号", "--limit", "1", "--json"])).out);
+  expect(limJson).toHaveLength(1);
+
+  const byId = JSON.parse((await feed(file, ["search", "T2", "--json"])).out);
+  expect(byId[0].thread).toBe("T2");
+
+  const byHex = JSON.parse((await feed(file, ["search", "88a9a9a", "--json"])).out);
+  expect(byHex[0].thread).toBe("T2");
+  expect(typeof byHex[0].score).toBe("number");
+  expect(byHex[0].event_id).toMatch(/^e\w+/);
+
   expect((await feed(file, ["search", "zzzz无此词"])).out).toContain("no hits");
   expect((await feed(file, ["search"])).code).toBe(2);
   expect((await feed(file, ["search", "x", "--limit", "0"])).code).toBe(2);
 });
 
-test("dead_ends is a BM25 field at 2x body: the doc whose dead end names the term outranks one whose body does", () => {
-  const docs = [doc("body", { body: "flock deadlock on rename" }), doc("dead", { dead_ends: "flock deadlock on rename" }), doc("title", { title: "flock deadlock on rename" })];
-  expect(ids(search(docs, "flock deadlock", { now: NOW }))).toEqual(["title", "dead", "body"]);
-});
-
-test("feed search reads the whole >1KB body from blobs/<sha256>: a word past the 280-char preview is found, and a missing blob falls back to the preview", async () => {
+test("feed search indexes >1KB blobs and falls back to preview on rebuild when a blob is missing", async () => {
   const file = tempFile();
   await feed(file, ["post", "--repo", "app", "--title", "Long log", "--thread", "LONG"]);
   await feed(file, ["post", "--repo", "app", "--title", "Other", "--thread", "OTHER", "--body", "nothing here"]);
   const big = "head preview words\n" + "filler line about nothing\n".repeat(80) + "zircontail marker at the end\n";
   expect((await feed(file, ["reply", "LONG", "--kind", "progress", "-"], { input: big })).code).toBe(0);
-  const e = (await readEvents(file)).at(-1);
+  const e = readEvents(file).at(-1);
   expect(e.body_ref.bytes).toBeGreaterThan(1024);
   expect(e.body).not.toContain("zircontail");
-  expect(big.indexOf("zircontail")).toBeGreaterThan(280);
   expect((await feed(file, ["search", "zircontail"])).out.split("\n")[0].startsWith("LONG ")).toBe(true);
 
   await feed(file, ["post", "--repo", "app", "--title", "Lost blob", "--thread", "LOST"]);
   const lost = "lostpreview first line\n" + "padding row for size\n".repeat(80) + "quartzhidden word\n";
   await feed(file, ["reply", "LOST", "--kind", "progress", "-"], { input: lost });
   expect(change(file, "DELETE FROM blobs WHERE sha = ?", readEvents(file).at(-1).body_ref.sha256)).toBe(1);
+  writeTx(openDb(file), () => rebuild(openDb(file)));
   expect((await feed(file, ["search", "quartzhidden"])).out).toContain("no hits");
   expect((await feed(file, ["search", "lostpreview"])).out.split("\n")[0].startsWith("LOST ")).toBe(true);
 });
 
-test("feed search ranks a thread by its dead ends above one that only mentions the term in a body", async () => {
+test("feed search ranks title > dead_ends > body via BM25 column weights", async () => {
   const file = tempFile();
   await feed(file, ["post", "--repo", "app", "--title", "Alpha", "--thread", "MENTION", "--body", "we looked at sqlite cache once"]);
   await feed(file, ["post", "--repo", "app", "--title", "Beta", "--thread", "TRIED"]);
   await feed(file, ["reply", "TRIED", "--kind", "progress", "--dead-end", "tried sqlite cache; failed because the human refuses a db file", "note"], { author: "w" });
-  const out = (await feed(file, ["search", "sqlite cache"])).out.trim().split("\n");
-  expect(out.map((l) => l.split(" ")[0])).toEqual(["TRIED", "MENTION"]);
+  await feed(file, ["post", "--repo", "app", "--title", "sqlite cache design", "--thread", "TITLE"]);
+  const ranked = JSON.parse((await feed(file, ["search", "sqlite cache", "--json"])).out);
+  expect(ranked.map((t) => t.thread)).toEqual(["TITLE", "TRIED", "MENTION"]);
+});
+
+test.skipIf(process.getuid() === 0)("readonly search fails closed with exit 2 when events_fts is missing or fold_version is stale", async () => {
+  const file = tempFile(), dir = join(file, "..");
+  await feed(file, ["post", "--repo", "app", "--title", "Alpha", "--thread", "T1"]);
+  change(file, "UPDATE meta SET value = '1' WHERE key = 'fold_version'");
+  closeDb(file);
+  const files = readdirSync(dir).map((n) => join(dir, n));
+  for (const f of files) chmodSync(f, 0o444);
+  chmodSync(dir, 0o555);
+  try {
+    const r = await feed(file, ["search", "Alpha"]);
+    expect(r.code).toBe(2);
+    expect(r.err).toContain("search index is missing or stale");
+  } finally {
+    chmodSync(dir, 0o755);
+    for (const f of files) chmodSync(f, 0o644);
+  }
 });

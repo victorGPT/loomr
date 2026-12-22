@@ -12,6 +12,8 @@ export const STORE_FILE = "loomr.db", DEFAULT_FILE = process.env.HOME + "/loomr/
 const STORE_NAME = /\.(db|sqlite|sqlite3)$/, OPEN_MAX = 16, WAL_TRIES = 10, WAL_WAIT_MS = 50;
 const READ_ONLY = constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI, NO_INDEX = /^SQLITE_(CANTOPEN|READONLY)/;
 
+const EVENTS_FTS_SQL = "CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(event_id UNINDEXED, thread UNINDEXED, repo UNINDEXED, kind UNINDEXED, title, dead_ends, body, tokenize='unicode61')";
+
 const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
   "CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL UNIQUE, ts TEXT NOT NULL, thread TEXT, repo TEXT NOT NULL, kind TEXT NOT NULL, role TEXT NOT NULL, idempotency_key TEXT, payload TEXT NOT NULL)",
@@ -32,7 +34,30 @@ const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS notify_queue(id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending','claimed')) DEFAULT 'pending', claim_owner_pid INTEGER, claim_token TEXT, claimed_at INTEGER, enqueued_at TEXT NOT NULL)",
   "CREATE INDEX IF NOT EXISTS idx_notify_state ON notify_queue(state, id)",
   "CREATE TABLE IF NOT EXISTS locks(name TEXT PRIMARY KEY, owner_pid INTEGER NOT NULL, token TEXT NOT NULL, acquired_at INTEGER NOT NULL)",
+  EVENTS_FTS_SQL,
 ];
+
+const HAN_RUN = /\p{Script=Han}+/gu;
+const HEX_PREFIX = /^[0-9a-f]{7,}$/i;
+
+export function cjk2gram(s) {
+  return String(s ?? "").toLowerCase().replace(HAN_RUN, (run) => {
+    const chars = [...run];
+    if (chars.length < 2) return " " + run + " ";
+    const grams = [];
+    for (let i = 0; i < chars.length - 1; i++) grams.push(chars[i] + chars[i + 1]);
+    return " " + grams.join(" ") + " ";
+  }).replace(/\s+/g, " ").trim();
+}
+
+export function buildFtsQuery(raw) {
+  const text = cjk2gram(raw);
+  if (!text) return "";
+  const tokens = text.split(/\s+/).filter(Boolean);
+  return tokens.length ? tokens.map((t) => '"' + t.replaceAll('"', '""') + '"').join(" ") : "";
+}
+
+export const hasEventsFts = (db) => Boolean(db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'events_fts'").get());
 
 export function storePath(path) {
   const file = resolve(path);
@@ -155,7 +180,11 @@ function readDb(file) {
   if (slot.frozen && !slot.reader?.inTransaction) dropReader(slot);
   if (slot.reader) return slot.reader;
   let got = connectReader(file);
-  if (got && !got.frozen && !foldCurrent(got.db)) { got.db.close(); openDb(file); got = connectReader(file); }
+  if (got && !got.frozen && !foldCurrent(got.db)) {
+    got.db.close();
+    try { openDb(file); } catch (e) { if (!(e instanceof Exit)) throw e; }
+    got = connectReader(file);
+  }
   if (!got) return null;
   slot.frozen = got.frozen;
   return hold(slot, "reader", got.db);
@@ -203,19 +232,117 @@ function sqlStore(db) {
   };
 }
 
+const resolveFtsBody = (db, e) => {
+  if (!e.body_ref?.sha256) return e.body ?? "";
+  return db.query("SELECT body FROM blobs WHERE sha = ?").get(e.body_ref.sha256)?.body ?? e.body ?? "";
+};
+function indexEventFts(db, e) {
+  if (!e.thread) return;
+  const dead = [...(e.dead_ends ?? []), ...(e.dead_end ? [e.dead_end] : [])];
+  const body = [
+    resolveFtsBody(db, e),
+    e.evidence?.cmd,
+    e.evidence?.summary,
+    e.evidence?.head,
+    e.evidence?.head && shortHead(e.evidence.head),
+    e.summary,
+    ...(e.options ?? []).map((o) => o.label),
+  ].filter(Boolean);
+  db.query("INSERT INTO events_fts(event_id, thread, repo, kind, title, dead_ends, body) VALUES (?, ?, ?, ?, ?, ?, ?)")
+    .run(e.id, e.thread, e.repo, e.kind, cjk2gram(e.title ?? ""), cjk2gram(dead.join("\n")), cjk2gram(body.join("\n")));
+}
+
 export function rebuild(db) {
-  for (const table of ["threads_raw", "threads", "verifies", "seats"]) db.run("DELETE FROM " + table);
+  db.run(EVENTS_FTS_SQL);
+  for (const table of ["threads_raw", "threads", "verifies", "seats", "events_fts"]) db.run("DELETE FROM " + table);
   const entries = db.query("SELECT seq, payload FROM events ORDER BY seq").all().map((r) => ({ seq: r.seq, event: JSON.parse(r.payload) }));
   const memory = foldLedger(entries), store = sqlStore(db);
   for (const raw of memory.raws.values()) { store.put(raw); store.putSnapshot(memory.snapshots.get(raw.thread), raw.last_seq); }
   for (const { repo, ...entry } of memory.checks) store.addVerify(repo, entry);
   for (const [thread, seats] of memory.seats) for (const [attempt, seat] of seats) store.putSeat(thread, attempt, seat);
+  for (const { event } of entries) indexEventFts(db, event);
   setMeta(db, "fold_version", FOLD_VERSION);
 }
 export const insertEvent = (db, e) => Number(db.query("INSERT INTO events(id, ts, thread, repo, kind, role, idempotency_key, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(e.id, e.ts, e.thread, e.repo, e.kind, e.role, e.idempotency_key || null, JSON.stringify(e)).lastInsertRowid);
 export function recordEvents(db, events) {
   if (!foldCurrent(db)) rebuild(db);
-  return advance(sqlStore(db), events.map((event) => ({ event, seq: insertEvent(db, event) })));
+  return advance(sqlStore(db), events.map((event) => {
+    const seq = insertEvent(db, event);
+    indexEventFts(db, event);
+    return { event, seq };
+  }));
+}
+
+export function searchFts(db, rawQuery, { repo = null, all = false, limit = 5 } = {}) {
+  if (!db) return { hits: [], total: 0 };
+  if (!foldCurrent(db) || !hasEventsFts(db)) fail("search index is missing or stale (fold_version mismatch): reopen the store writable to rebuild");
+  const allFlag = all ? 1 : 0;
+  const total = db.query("SELECT COUNT(*) AS n FROM threads WHERE (?1 IS NULL OR repo = ?1) AND (?2 = 1 OR retired = 0)").get(repo, allFlag).n;
+  const ftsQuery = buildFtsQuery(rawQuery);
+  if (!ftsQuery || !total) return { hits: [], total };
+
+  const merged = new Map();
+  const words = String(rawQuery ?? "").trim().split(/\s+/).filter(Boolean);
+  for (const w of words) {
+    const byId = db.query("SELECT thread, updated, snapshot FROM threads WHERE thread = ?1 AND (?2 IS NULL OR repo = ?2) AND (?3 = 1 OR retired = 0)").get(w, repo, allFlag);
+    if (byId && !merged.has(byId.thread)) {
+      const ev = db.query("SELECT id FROM events WHERE thread = ? ORDER BY seq DESC LIMIT 1").get(byId.thread);
+      const snap = JSON.parse(byId.snapshot);
+      merged.set(byId.thread, { thread: snap, score: 1000, event_id: ev?.id ?? null, snippet: snap.title ?? "", updated: byId.updated });
+    }
+    if (HEX_PREFIX.test(w)) {
+      const short = w.slice(0, 7).toLowerCase(), low = w.toLowerCase();
+      const headRows = repo === null
+        ? db.query("SELECT r.thread, t.updated, t.snapshot, json_extract(r.data, '$.evidence_head') AS head FROM threads_raw r JOIN threads t ON t.thread = r.thread WHERE substr(json_extract(r.data, '$.evidence_head'), 1, 7) = ?1 AND (?2 = 1 OR t.retired = 0)").all(short, allFlag)
+        : db.query("SELECT r.thread, t.updated, t.snapshot, json_extract(r.data, '$.evidence_head') AS head FROM threads_raw r JOIN threads t ON t.thread = r.thread WHERE r.repo = ?1 AND substr(json_extract(r.data, '$.evidence_head'), 1, 7) = ?2 AND (?3 = 1 OR t.retired = 0)").all(repo, short, allFlag);
+      for (const r of headRows) {
+        if (!r.head || !String(r.head).toLowerCase().startsWith(low) || merged.has(r.thread)) continue;
+        const ev = db.query("SELECT id, json_extract(payload, '$.evidence.summary') AS summary, json_extract(payload, '$.evidence.cmd') AS cmd FROM events WHERE thread = ? AND kind = 'evidence' ORDER BY seq DESC LIMIT 1").get(r.thread)
+          ?? db.query("SELECT id FROM events WHERE thread = ? ORDER BY seq DESC LIMIT 1").get(r.thread);
+        const snap = JSON.parse(r.snapshot);
+        merged.set(r.thread, { thread: snap, score: 1000, event_id: ev?.id ?? null, snippet: [r.head, ev?.summary || ev?.cmd].filter(Boolean).join(" · "), updated: r.updated });
+      }
+    }
+  }
+
+  const ftsRows = db.query(`
+    WITH ranked AS MATERIALIZED (
+      SELECT
+        events_fts.event_id,
+        events_fts.thread,
+        bm25(events_fts, 0.0, 0.0, 0.0, 0.0, 3.0, 2.0, 1.0) AS rank,
+        snippet(events_fts, -1, '[', ']', '…', 16) AS snippet,
+        t.snapshot,
+        t.updated
+      FROM events_fts
+      JOIN threads t ON t.thread = events_fts.thread
+      WHERE events_fts MATCH ?1
+        AND (?2 IS NULL OR t.repo = ?2)
+        AND (?3 = 1 OR t.retired = 0)
+    )
+    SELECT event_id, thread, MIN(rank) AS rank, snippet, snapshot, updated
+    FROM ranked
+    GROUP BY thread
+    ORDER BY rank ASC, updated DESC
+    LIMIT ?4
+  `).all(ftsQuery, repo, allFlag, limit + merged.size);
+
+  for (const r of ftsRows) {
+    const ftsScore = Math.max(1e-9, -r.rank);
+    const prev = merged.get(r.thread);
+    if (prev) {
+      prev.score += ftsScore;
+      if (r.snippet) prev.snippet = r.snippet;
+      if (r.event_id && !prev.event_id) prev.event_id = r.event_id;
+    } else {
+      merged.set(r.thread, { thread: JSON.parse(r.snapshot), score: ftsScore, event_id: r.event_id, snippet: r.snippet ?? "", updated: r.updated });
+    }
+  }
+
+  const hits = [...merged.values()]
+    .sort((a, b) => b.score - a.score || (a.updated < b.updated ? 1 : a.updated > b.updated ? -1 : 0))
+    .slice(0, limit);
+  return { hits, total };
 }
 
 const TOKENS = new Set(), CLOCK_SLACK_MS = 60_000, PS = { env: { ...process.env, LC_ALL: "C", TZ: "UTC" } }, bootedAt = () => Date.now() - uptime() * 1000;

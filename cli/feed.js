@@ -5,7 +5,7 @@ import { armWatchdog, serveAlive } from "./notify-queue.js";
 import { isOrchestrator } from "./registry.js";
 import { clip, oneLine, isLive, viewedThreads } from "../core/view.js";
 import { formatRatchet, ratchetNotice, REWORK_LIMIT, RETHINK_MIN } from "../core/ratchet.js";
-import { fail, usage, setpointProblem, observeWindowProblem, LEAD_ROLE, shownRole, AUTO_TIERS, DEFAULT_FILE, Exit, newEventId, look, readFeed, readThread, readThreads, sha256, preview, fullBody, bodyOrPreview, parseDuration, pruneCandidates, sortThreads, FILTERS, selectThreads, relTime, fmtElapsed } from "./ledger.js";
+import { fail, usage, setpointProblem, observeWindowProblem, KINDS, LEAD_ROLE, shownRole, AUTO_TIERS, DEFAULT_FILE, Exit, newEventId, look, readFeed, readThread, readThreads, sha256, preview, fullBody, parseDuration, pruneCandidates, sortThreads, FILTERS, selectThreads, relTime, fmtElapsed } from "./ledger.js";
 import { withLock } from "./db.js";
 import { RETIRE_KINDS, shortHead, sameHead, expansions, threadStatus, withStatus } from "../core/ledger.js";
 import { BREAKER, confirmed } from "../core/reconciler.js";
@@ -13,7 +13,7 @@ import { CONTRACT_PATH, matchesCritical, setpointTrigger } from "../core/contrac
 import { decisionOf } from "./config.js";
 import { callerOf, appendAs, liveTerminals, liveThreads, executeBrief, executeReply, headOf, pickRole, reworkGate, announceUnlocked, executeObserve } from "./commands.js";
 
-export const SHOW_TAIL = 3;
+export const SHOW_TAIL = 3, LS_DEFAULT_LIMIT = 30;
 const writtenLine = (event, duplicate) => `${duplicate ? "dup " : "ok "}${event.id} ${event.thread ?? event.repo}\n`;
 export function workerClockLine(t, now = Date.now(), prevUpdated = t?.updated) {
   if (!t?.dispatched_at) return null;
@@ -29,38 +29,48 @@ export const formatLsLine = (t, now = Date.now()) => [
   t.terminal && FILTERS.open(t) && !isLive(t) && "@" + t.terminal,
   verifyTag(t), relTime(t.updated, now), clip(t.title ?? "(no intent)", 40), t.blocked_kind && "⟂ " + clip(t.blocked_reason, 36),
 ].filter(Boolean).join(" ");
-export function formatLs(shown, now = Date.now(), hidden = 0) {
+export function formatLs(shown, now = Date.now(), hidden = 0, clipped = 0) {
   const c = (p) => shown.filter((t) => t.status.startsWith(p)).length;
-  return [`${shown.length} threads · blocked ${c("BLOCKED")} · live ${c("LIVE")} · open ${shown.filter(FILTERS.open).length}${hidden ? ` · ${hidden} retired hidden, --all shows them` : ""}`, ...shown.map((t) => formatLsLine(t, now))].join("\n") + "\n";
+  return [
+    `${shown.length} threads · blocked ${c("BLOCKED")} · live ${c("LIVE")} · open ${shown.filter(FILTERS.open).length}${hidden ? ` · ${hidden} retired hidden, --all shows them` : ""}`,
+    ...shown.map((t) => formatLsLine(t, now)),
+    ...(clipped ? [`⋯ ${clipped} more threads hidden · loomr ls --limit 0`] : []),
+  ].join("\n") + "\n";
 }
 
-export function threadDocs(events, threads, { file }) {
-  const by = new Map(threads.map((t) => [t.thread, { id: t.thread, ts: t.updated, title: t.title ?? "", dead_ends: t.dead_ends.map((d) => d.text).join("\n"), meta: [t.repo, t.worker, t.terminal, t.parent_thread].filter(Boolean).join(" "), body: [], exact: [t.thread] }]));
-  for (const e of events) {
-    const d = by.get(e.thread); if (!d) continue;
-    if (e.body) d.body.push(bodyOrPreview(file, e));
-    if (e.evidence) { d.body.push([e.evidence.cmd, e.evidence.summary].filter(Boolean).join(" ")); if (e.evidence.head) d.exact.push(e.evidence.head); }
-  }
-  return by.size ? [...by.values()].map((d) => ({ ...d, body: d.body.join("\n") })) : [];
+function formatSearchHit(t, now = Date.now()) {
+  const head = formatLsLine(t, now);
+  const detail = [t.event_id, t.snippet && clip(oneLine(t.snippet), 160)].filter(Boolean).join(" · ");
+  return detail ? head + "\n  " + detail : head;
 }
-function threadView(feed, id, since) {
+
+function threadView(feed, id, since, kind = null) {
   const thread = feed.thread(id) ?? usage("unknown thread: " + id), own = feed.timeline(id), at = since ? own.findIndex((e) => e.id === since) : -1;
   if (since && at < 0) usage(`event ${since} is not in thread ${id}`);
-  return { thread, events: own.slice(at + 1), cursor: own.at(-1).id };
+  const sliced = own.slice(at + 1);
+  return { thread, events: kind ? sliced.filter((e) => e.kind === kind) : sliced, cursor: own.at(-1).id };
 }
-const KEEP_KINDS = new Set(["intent", "dispatch", "decision"]);
-export function formatShow({ thread: t, events, cursor }, { since = null, now = Date.now(), full = false, workerThread = null } = {}) {
+const KEEP_KINDS = new Set(["intent", "dispatch", "decision", "evidence", "blocked", "verify", "observe_ok", "observe_drift"]);
+export function formatShow({ thread: t, events, cursor }, { since = null, now = Date.now(), full = false, kind = null, workerThread = null } = {}) {
   const lines = [
     [t.thread, t.status, t.repo, t.parent_thread && "^" + t.parent_thread, needsTag(t), t.children.length && "children:" + t.children.join(","), verifyTag(t), relTime(t.updated, now)].filter(Boolean).join(" "),
     "# " + (t.title ?? "(no intent)"),
   ];
+  if (t.owns?.length) lines.push("OWNS: " + t.owns.join(", "));
   if (t.setpoint) lines.push("Setpoint: " + oneLine(t.setpoint) + (t.observe_window_s ? " · window " + t.observe_window_s + "s" : "") + (t.observed_ok_head ? " · ok @" + shortHead(t.observed_ok_head) : "") + (t.observe_drift_heads.length ? " · drift @" + t.observe_drift_heads.join(", @") : ""));
   if (t.dead_ends.length) lines.push("Dead ends:", ...t.dead_ends.map((d) => "- " + (full ? oneLine(d.text) : clip(d.text, 200)) + " (" + d.author + " " + d.id + ")"));
-  let cut = 0, hiddenBytes = 0;
+  const collapse = !full && !kind, tailStart = Math.max(0, events.length - SHOW_TAIL);
+  let cut = 0, hiddenBytes = 0, hiddenProgress = 0, hiddenSlot = -1, shownCount = 0;
   events.forEach((e, i) => {
+    if (collapse && e.kind === "progress" && i < tailStart) {
+      if (hiddenSlot < 0) { hiddenSlot = lines.length; lines.push(""); }
+      hiddenProgress++;
+      return;
+    }
+    shownCount++;
     lines.push([e.id, relTime(e.ts, now), `[${shownRole(e.role)}/${e.kind}]`, e.author + (e.terminal ? "@" + e.terminal : ""), e.blocked_kind, e.blocked_head && "@" + shortHead(e.blocked_head), e.approval_of && "approves " + e.approval_of + (e.approved_head ? "@" + shortHead(e.approved_head) : ""), e.assignee && "→ " + e.assignee.worker + (e.assignee.terminal ? "@" + e.assignee.terminal : ""), e.successor && "→ " + e.successor, e.kind === "reparent" && "→ ^" + (e.parent_thread ?? "none")].filter(Boolean).join(" "));
     if (e.body) {
-      const kept = KEEP_KINDS.has(e.kind) || i >= events.length - SHOW_TAIL;
+      const kept = KEEP_KINDS.has(e.kind) || i >= tailStart;
       const total = !full && e.body_ref ? e.body_ref.bytes : Buffer.byteLength(e.body);
       const text = full ? e.body : kept ? preview(e.body, 12, 1200) : clip(e.body, 100);
       const hidden = text === e.body && (full || !e.body_ref) ? 0 : Math.max(0, total - Buffer.byteLength(text));
@@ -72,8 +82,9 @@ export function formatShow({ thread: t, events, cursor }, { since = null, now = 
     if (e.options) lines.push("  options: " + e.options.map((o) => o.label + (o.recommended ? " (recommended)" : "")).join(" | "));
     if (e.evidence) { const ev = e.evidence; lines.push("  ⊢ " + [ev.cmd && "$ " + ev.cmd, ev.exit !== null && "exit " + ev.exit, ev.head && "@" + shortHead(ev.head), ev.summary, ev.url && "🔗 " + ev.url].filter(Boolean).join(" · ")); }
   });
-  if (!events.length) lines.push(`(no events after ${since})`);
-  if (cut) lines.push(`⋯ ${cut} of ${events.length} bodies cut, ${hiddenBytes}B hidden · all: feed show ${t.thread} --full · one: feed body <id>`);
+  if (hiddenProgress > 0) lines[hiddenSlot] = `⋯ ${hiddenProgress} progress events hidden · loomr show ${t.thread} --kind progress`;
+  if (!events.length) lines.push(kind ? `(no ${kind} events${since ? ` after ${since}` : ""})` : `(no events after ${since})`);
+  if (cut) lines.push(`⋯ ${cut} of ${shownCount} bodies cut, ${hiddenBytes}B hidden · all: feed show ${t.thread} --full · one: feed body <id>`);
   const clock = workerThread === t.thread && workerClockLine(t, now);
   if (clock) lines.push(clock);
   return [...lines, "cursor " + cursor].join("\n") + "\n";
@@ -81,9 +92,9 @@ export function formatShow({ thread: t, events, cursor }, { since = null, now = 
 
 export const USAGE = [
   "loomr skills [--cwd <dir>] [--json]",
-  "loomr ls [--repo <r>] [--filter current|open|ready|stale|blocked|live|all] [--ready|--stale|--all] [--json]",
-  "loomr show <thread> [--since <id>] [--full] [--json] | body <event_id> | search <query> [--repo <r>] [--limit N] [--all] [--json]",
-  "loomr brief [--repo <r>] [--json]",
+  "loomr ls [--repo <r>] [--filter current|open|ready|stale|blocked|live|all] [--ready|--stale|--all] [--limit N] [--json]",
+  "loomr show <thread> [--since <id>] [--kind <k>] [--full] [--json] | body <event_id> | search <query> [--repo <r>] [--limit N] [--all] [--json]",
+  "loomr brief [--repo <r>] [--after <seq>] [--json]",
   "loomr view [--repo <r>] [--filter ...|--ready|--stale|--all] [--threads <a,b>] [--json]   one read for a whole panel: {threads, events}. threads is what ls prints for the same flags; events maps each thread the panel streams (the newest non-retired ones) and each one --threads names to the events show prints for it",
   "loomr lead [--dir <path>] [--agent agy|claude|codex|pi] [--model <m>] [--repo <r>] [--print-cmd] [--force] [--name <label>] [--effort <e>] [--resume [<session-id>]]   start the repo's lead here (agent and model: see loomr config; --name: what the web and Herdr call it, at most 32 characters): L0 brief warm-start, guard on; claude, agy and pi also deny file edits, codex by its hook; refused while the repo has another live lead, unless --force. --resume: continue the agent's most recent session, or that one, with no new brief or prompt",
   "loomr lead rename <terminal> --name <label>   name a live lead, --name \"\" for its default again",
@@ -109,11 +120,12 @@ export const USAGE = [
 ].join("\n");
 
 const FLAGS = new Set(["json", "force", "help", "full", "all", "launch", "dry-run", "retire", "ready", "stale", "raw", "print-cmd", "queue", "auto", "schema", "secret-stdin", "to-bot", "sandbox", "no-sandbox", "allow-skip-bad"]);
-const VALUES = new Set(["repo", "filter", "since", "title", "thread", "parent", "needs", "role", "idempotency-key", "body", "worker", "terminal", "accept", "runtime", "kind", "blocked-kind", "cmd", "exit", "head", "summary", "file", "by", "repo-dir", "agent", "model", "limit", "option", "recommend", "dead-end", "session", "settings", "host", "port", "url", "message", "pre", "older-than", "cwd", "dir", "name", "files", "threads", "tier", "owns", "reason", "for-event", "for-head", "effort", "rethink", "repos", "secret", "auth", "window", "setpoint", "observe-window", "witness", "from", "to", "rollback"]);
+const VALUES = new Set(["repo", "filter", "since", "after", "title", "thread", "parent", "needs", "role", "idempotency-key", "body", "worker", "terminal", "accept", "runtime", "kind", "blocked-kind", "cmd", "exit", "head", "summary", "file", "by", "repo-dir", "agent", "model", "limit", "option", "recommend", "dead-end", "session", "settings", "host", "port", "url", "message", "pre", "older-than", "cwd", "dir", "name", "files", "threads", "tier", "owns", "reason", "for-event", "for-head", "effort", "rethink", "repos", "secret", "auth", "window", "setpoint", "observe-window", "witness", "from", "to", "rollback"]);
 export function parseArgv(args, short = {}) {
   const values = {}, positionals = [];
   for (let i = 0; i < args.length; i++) {
     const arg = short[args[i]] ?? args[i];
+    if (arg === "--") { positionals.push(...args.slice(i + 1)); break; }
     if (arg === "-h") { values.help = true; continue; }
     if (!arg.startsWith("--")) { positionals.push(arg); continue; }
     const eq = arg.indexOf("="), name = arg.slice(2, eq < 0 ? undefined : eq);
@@ -353,7 +365,7 @@ export async function run(argv, deps = {}) {
   };
   const launchThread = async (threadId, acceptText, picked, k = key) => {
     const { agent, model, effort = null } = picked, sandbox = await launchSandbox();
-    const [{ AGENTS, DEFAULT_ACCEPT, slugOf, nameOf, firstPrompt, relatedThreads, gitRoot, ensureWorktree, dropWorktree }, { resolve }] = await Promise.all([import("./launch.js"), import("node:path")]);
+    const [{ AGENTS, DEFAULT_ACCEPT, slugOf, nameOf, firstPrompt, relatedThreads, recallDeadEnds, gitRoot, ensureWorktree, dropWorktree }, { resolve }] = await Promise.all([import("./launch.js"), import("node:path")]);
     const runtime = (v.runtime ?? "auto") === "auto" ? (Bun.which("hc") ? "hc" : "rex") : pickRuntime("", v.runtime);
     const repo = await gitRoot(v["repo-dir"] ?? process.cwd()) ?? usage("--repo-dir is not inside a git repo: " + (v["repo-dir"] ?? process.cwd()));
     const body = acceptText || DEFAULT_ACCEPT, rt = makeRuntime(runtime, { env, exec });
@@ -362,7 +374,11 @@ export async function run(argv, deps = {}) {
       const slug = slugOf(t.thread), worker = `${agent}-${slug}`, tree = await ensureWorktree(repo, t.thread).catch((e) => { throw new Exit(1, e.message); });
       let seat = null;
       try {
-        const inner = ["env", "FEED_FILE=" + resolve(file), "FEED_THREAD=" + t.thread, "FEED_AUTHOR=" + worker, ...(v.cmd ? ["sh", "-c", v.cmd] : AGENTS[agent](model, firstPrompt(t.thread, body, relatedThreads(t, readThreads(file)), t.dead_ends), tree.worktree, effort))];
+        const promptRelated = v.cmd ? [] : look(file, (feed) => [
+          ...relatedThreads(t, feed.repoThreads(t.repo), 3, now, { includeDeadEnds: false }),
+          ...recallDeadEnds(t, feed.repoDeadEndCandidates(t.repo), now),
+        ]);
+        const inner = ["env", "FEED_FILE=" + resolve(file), "FEED_THREAD=" + t.thread, "FEED_AUTHOR=" + worker, ...(v.cmd ? ["sh", "-c", v.cmd] : AGENTS[agent](model, firstPrompt(t.thread, body, promptRelated, t.dead_ends, null, t.owns), tree.worktree, effort))];
         const argv = sandbox ? await confineLaunch({ sandbox, inner, tree, thread: t.thread, slug, worker, agent, repo: t.repo }).catch((e) => { throw new Exit(1, "cannot confine " + t.thread + ": " + e.message); }) : inner;
         seat = await rt.launch({ cwd: tree.worktree, argv, label: t.thread, name: nameOf(t.thread), parent: env.HC_TERMINAL_ID || null });
         if (!seat.ok) throw new Exit(1, `launch on ${runtime} failed: ${seat.note}`);
@@ -437,17 +453,24 @@ export async function run(argv, deps = {}) {
   if (command === "search") {
     const query = positionals.join(" ").trim() || usage("search needs <query>");
     const limit = v.limit === undefined ? 5 : /^[1-9]\d*$/.test(v.limit) ? Number(v.limit) : usage("--limit must be a positive integer");
-    const { search } = await import("../core/search.js"), { events, threads: snapshots } = readFeed(file);
-    const pool = snapshots.filter((t) => (v.all || !t.retired) && (!v.repo || t.repo === v.repo)), hits = search(threadDocs(events, pool, { file }), query, { now, limit });
-    if (hits.length) withStatus(snapshots, await liveTerminals(snapshots, env, exec));
-    const byId = new Map(snapshots.map((t) => [t.thread, t])), ranked = hits.map((h) => ({ ...byId.get(h.id), score: h.score }));
-    return emit(ranked, ranked.length ? ranked.map((t) => formatLsLine(t, now)).join("\n") + "\n" : `no hits for "${query}" in ${pool.length} threads (--all includes retired)\n`);
+    const { hits, total } = look(file, (feed) => feed.search(query, { repo: v.repo ?? null, all: Boolean(v.all), limit }));
+    const snaps = hits.map((h) => h.thread);
+    if (snaps.length) withStatus(snaps, await liveTerminals(snaps, env, exec));
+    const ranked = hits.map((h) => ({ ...h.thread, score: h.score, event_id: h.event_id, snippet: h.snippet }));
+    return emit(ranked, ranked.length ? ranked.map((t) => formatSearchHit(t, now)).join("\n") + "\n" : `no hits for "${query}" in ${total} threads (--all includes retired)\n`);
   }
   const lsFilter = () => (v.all ? "all" : v.ready ? "ready" : v.stale ? "stale" : v.filter ?? "current");
   if (command === "ls") {
-    const snapshots = await live(), repo = v.repo ?? null;
-    const shown = selectThreads(snapshots, { filter: lsFilter(), repo }), set = new Set(shown);
-    return emit(shown, formatLs(shown, now, snapshots.filter((t) => (!repo || t.repo === repo) && t.retired && !set.has(t)).length));
+    const filter = lsFilter(), repo = v.repo ?? null;
+    if (!FILTERS[filter]) usage("filter must be one of " + Object.keys(FILTERS).join("|"));
+    const limit = v.limit === undefined ? (v.json ? 0 : LS_DEFAULT_LIMIT) : /^\d+$/.test(v.limit) ? Number(v.limit) : usage("--limit must be a non-negative integer");
+    const candidates = look(file, (feed) => feed.lsLiveCandidates(repo));
+    const liveMap = await liveTerminals(candidates, env, exec);
+    const liveIds = [...(liveMap instanceof Map ? liveMap.keys() : liveMap)];
+    const { rows: shown, total, retiredHidden } = look(file, (feed) => feed.ls({ filter, repo, liveIds, limit }));
+    withStatus(shown, liveMap);
+    const clipped = Math.max(0, total - shown.length);
+    return emit(shown, formatLs(shown, now, retiredHidden, clipped));
   }
   if (command === "view") {
     if (positionals.length) usage("view takes no positional arguments: --threads <a,b> names threads");
@@ -456,12 +479,19 @@ export async function run(argv, deps = {}) {
     return emit({ threads, events: Object.fromEntries(own) }, formatLs(threads, now, 0) + `events of ${own.size} threads: --json prints them\n`);
   }
   if (command === "show") {
-    const id = positionals[0] || usage("show needs <thread>"), view = look(file, (feed) => threadView(feed, id, v.since ?? null));
+    const id = positionals[0] || usage("show needs <thread>");
+    const kind = v.kind ?? null;
+    if (kind !== null && !KINDS.includes(kind)) usage("--kind must be one of " + KINDS.join("|"));
+    const view = look(file, (feed) => threadView(feed, id, v.since ?? null, kind));
     withStatus([view.thread], await liveTerminals([view.thread], env, exec));
     if (v.full) view.events = view.events.map((e) => (e.body_ref ? { ...e, body: fullBody(file, e) } : e));
-    return emit(view, formatShow(view, { since: v.since ?? null, now, full: Boolean(v.full), workerThread: env.FEED_THREAD ?? null }));
+    return emit(view, formatShow(view, { since: v.since ?? null, now, full: Boolean(v.full), kind, workerThread: env.FEED_THREAD ?? null }));
   }
-  if (command === "brief") { const { view, text } = await executeBrief({ file, repo: v.repo ?? null, env, exec, now }); return emit(view, text); }
+  if (command === "brief") {
+    const after = v.after === undefined ? null : /^\d+$/.test(v.after) ? Number(v.after) : usage("--after must be a non-negative integer");
+    const { view, text } = await executeBrief({ file, repo: v.repo ?? null, after, env, exec, now });
+    return emit(view, text);
+  }
   if (command === "lead" || command === "orch") {
     if (positionals[0] === "rename") {
       if (!positionals[1] || positionals.length > 2 || v.name === undefined) usage("lead rename needs <terminal> and --name <label>");

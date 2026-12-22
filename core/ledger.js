@@ -6,7 +6,7 @@ const UNBLOCK_SET = new Set(["reply", "decision", "dispatch", "withdraw", "super
 const REFUSAL = /^(?:no|nope|nah|not|never|deny|denied|declined?|reject(?:ed)?|refused?|cancel(?:l?ed)?|abort(?:ed)?|stop|hold|wait|later|don'?t|do\s+not)\b/i;
 export const refusesApproval = (body) => REFUSAL.test(String(body ?? "").replace(/^[\s"'`*_>(\[-]+/, ""));
 const LINK = /https?:\/\/[^\s"'<>()[\]{}\uff0c\u3002\u3001\uff1b\uff01\uff1f]+/i;
-export const FOLD_VERSION = "1";
+export const FOLD_VERSION = "2";
 
 export const shortHead = (h) => (h ?? "").slice(0, 7);
 export const sameHead = (a, b) => Boolean(a && b) && (a.startsWith(b) || b.startsWith(a)) && Math.min(a.length, b.length) >= 7;

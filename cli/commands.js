@@ -6,7 +6,7 @@ import { armWatchdog, classifyInterrupt, deliverToLead, enqueueNotification, hol
 import { terminalMarkers } from "./registry.js";
 import { clip } from "../core/view.js";
 import { evaluateRatchet, reworkRoundsOf, breakerRefusal, WINDOW_DAYS } from "../core/ratchet.js";
-import { fail, usage, WITNESS_BYTES, OBSERVE_SUMMARY_CHARS, witnessProblem, appendEvents, LEAD_ROLE, storedRole, shownRole, IDLE_MS, Exit, look, makeEvent, readFeed, readThread, readThreads, externalize, appendEvent, liveCandidates, selectThreads, sortThreads, relTime, repoOfCwd, staleApproval } from "./ledger.js";
+import { fail, usage, WITNESS_BYTES, OBSERVE_SUMMARY_CHARS, witnessProblem, appendEvents, LEAD_ROLE, storedRole, shownRole, IDLE_MS, Exit, look, makeEvent, readThread, readThreads, externalize, appendEvent, liveCandidates, selectThreads, sortThreads, relTime, repoOfCwd, staleApproval } from "./ledger.js";
 import { askedHead, awaitsObservation, withStatus, refusesApproval, sameHead, shortHead } from "../core/ledger.js";
 
 export const BRIEF_BYTES = 3072;
@@ -31,14 +31,7 @@ export async function liveThreads({ file, env, exec }) {
   withStatus(threads, await liveTerminals(threads, env, exec));
   return { seq, threads };
 }
-export async function loadLive({ file, env, exec }) {
-  const { events, threads: snapshots } = readFeed(file);
-  withStatus(snapshots, await liveTerminals(snapshots, env, exec));
-  return { events, snapshots };
-}
-
-export function briefView(events, snapshots, { repo = null, now = Date.now() } = {}) {
-  const cursor = new Map(); for (const e of events) if (e.thread) cursor.set(e.thread, e.id);
+function buildBriefView(snapshots, { repo = null, now = Date.now(), seq = 0, after = null, cursor, ratchet }) {
   const row = (t) => ({ thread: t.thread, status: t.status, repo: t.repo, cursor: cursor.get(t.thread), updated: t.updated, title: t.title });
   const pick = (filter) => selectThreads(snapshots, { filter, repo }).map(row);
   const queue = (filter) => { const all = pick(filter); return { count: all.length, top: all.slice(0, 5) }; };
@@ -46,7 +39,12 @@ export function briefView(events, snapshots, { repo = null, now = Date.now() } =
     .sort((a, b) => (a.updated < b.updated ? -1 : a.updated > b.updated ? 1 : 0)).map(row);
   const observing = sortThreads(snapshots).filter((t) => (!repo || t.repo === repo) && t.observing)
     .map((t) => ({ ...row(t), head: t.evidence_head, setpoint: t.setpoint, observe_window_s: t.observe_window_s, verified_at: t.verified_at }));
-  return { repo, idle, blocked: pick("blocked"), live: pick("live"), observing, ready: queue("ready"), stale: queue("stale"), ratchet: ratchetRows(events, snapshots, { repo, now, cursor }) };
+  return { repo, seq, ...(after !== null ? { after } : {}), idle, blocked: pick("blocked"), live: pick("live"), observing, ready: queue("ready"), stale: queue("stale"), ratchet };
+}
+
+export function briefView(events, snapshots, { repo = null, now = Date.now(), seq = events.length } = {}) {
+  const cursor = new Map(); for (const e of events) if (e.thread) cursor.set(e.thread, e.id);
+  return buildBriefView(snapshots, { repo, now, seq, cursor, ratchet: ratchetRows(events, snapshots, { repo, now, cursor }) });
 }
 const RATCHET_TOP = 5;
 function ratchetRows(events, snapshots, { repo, now, cursor }) {
@@ -68,6 +66,26 @@ function ratchetRows(events, snapshots, { repo, now, cursor }) {
   }
   return rows;
 }
+function ratchetRowsTargeted({ cands, verifies, trails, now, cursor }) {
+  if (!cands.length) return [];
+  const ts = (t) => Date.parse(t.verify?.ts ?? ""), at = new Map(), byRepo = new Map();
+  for (const v of verifies) {
+    at.set(v.id, v.seq);
+    const ev = { seq: v.seq, event: { id: v.id, kind: "verify", repo: v.repo, thread: v.thread, ts: v.ts, evidence: { head: v.head, exit: v.exit, cmd: v.cmd } } };
+    if (!byRepo.has(v.repo)) byRepo.set(v.repo, []);
+    byRepo.get(v.repo).push(ev);
+  }
+  cands.sort((a, b) => ts(b) - ts(a) || (at.get(b.verify.id) ?? 0) - (at.get(a.verify.id) ?? 0));
+  const rows = [];
+  for (const t of cands) {
+    const own = trails.get(t.thread) ?? [], rv = byRepo.get(t.repo) ?? [];
+    const merged = [...own, ...rv].sort((a, b) => a.seq - b.seq).map((x) => x.event);
+    const r = evaluateRatchet({ thread: t, events: merged, now });
+    if (r.trigger) rows.push({ thread: t.thread, repo: t.repo, cursor: cursor.get(t.thread), verified: t.verify.ts, title: t.title, reasons: r.reasons });
+    if (rows.length === RATCHET_TOP) break;
+  }
+  return rows;
+}
 export function formatBrief(view, now = Date.now()) {
   const head = `L0 brief · ${view.repo ?? "all repos"}`;
   const tLine = (st) => (t) => "  " + [t.thread, st && t.status, !view.repo && t.repo, "cursor:" + t.cursor, relTime(t.updated, now), clip(t.title ?? "(no intent)", 28)].filter(Boolean).join(" ");
@@ -75,20 +93,36 @@ export function formatBrief(view, now = Date.now()) {
     const sh = t.head ? shortHead(t.head) : null;
     return "  " + [t.thread, "@" + (sh ?? "children"), !view.repo && t.repo, t.setpoint && clip(t.setpoint, 40), "· loomr observe ok|drift " + t.thread + " --head " + (sh ?? "<sha>")].filter(Boolean).join(" ");
   };
+  const seqLine = `seq ${view.seq ?? 0}`;
   let out;
   for (let cap = 8; cap >= 0; cap--) {
     const fold = (rows, total, line) => { const shown = rows.slice(0, cap); return [...shown.map(line), ...(total > shown.length ? [`  +${total - shown.length} more`] : [])]; };
     const idle = [...view.idle.slice(0, cap).map((t) => `${t.thread}(${relTime(t.updated, now)})`), view.idle.length > cap && `+${view.idle.length - cap} more`].filter(Boolean);
     const obs = view.observing ?? [];
     const rat = view.ratchet ?? [], ratchet = [...rat.slice(0, cap).map((t) => `${t.thread}(${clip(t.reasons.join("; "), 48)})`), rat.length > cap && `+${rat.length - cap} more`].filter(Boolean);
-    out = [head, ...(view.idle.length ? [`IDLE ${view.idle.length}: ${idle.join(", ")}`] : []), "BLOCKED " + view.blocked.length, ...fold(view.blocked, view.blocked.length, tLine(true)), "LIVE " + view.live.length, ...fold(view.live, view.live.length, tLine(true)), ...(obs.length ? ["OBSERVING " + obs.length, ...fold(obs, obs.length, obsLine)] : []), "ready " + view.ready.count, ...fold(view.ready.top, view.ready.count, tLine(false)), "stale " + view.stale.count, ...fold(view.stale.top, view.stale.count, tLine(false)), ...(rat.length ? [`RATCHET ${rat.length}: ${ratchet.join(", ")} · loomr ratchet <T>`] : []), BRIEF_HINT].join("\n") + "\n";
+    out = [head, ...(view.idle.length ? [`IDLE ${view.idle.length}: ${idle.join(", ")}`] : []), "BLOCKED " + view.blocked.length, ...fold(view.blocked, view.blocked.length, tLine(true)), "LIVE " + view.live.length, ...fold(view.live, view.live.length, tLine(true)), ...(obs.length ? ["OBSERVING " + obs.length, ...fold(obs, obs.length, obsLine)] : []), "ready " + view.ready.count, ...fold(view.ready.top, view.ready.count, tLine(false)), "stale " + view.stale.count, ...fold(view.stale.top, view.stale.count, tLine(false)), ...(rat.length ? [`RATCHET ${rat.length}: ${ratchet.join(", ")} · loomr ratchet <T>`] : []), BRIEF_HINT, seqLine].join("\n") + "\n";
     if (Buffer.byteLength(out) <= BRIEF_BYTES) break;
   }
   return out;
 }
-export async function executeBrief({ file, repo = null, cwd = undefined, env, exec, now = Date.now() }) {
-  const { events, snapshots } = await loadLive({ file, env, exec });
-  const view = briefView(events, snapshots, { repo: cwd === undefined ? repo : repoOfCwd(cwd, new Set(snapshots.map((t) => t.repo))), now });
+export async function executeBrief({ file, repo = null, cwd = undefined, after = null, env, exec, now = Date.now() }) {
+  const { seq, scope, rows, verifies, trails } = look(file, (feed) => {
+    const scope = cwd === undefined ? repo : repoOfCwd(cwd, new Set(feed.repos()));
+    const rows = feed.briefRows({ repo: scope, after });
+    const since = now - WINDOW_DAYS * 864e5;
+    const cands = rows.filter(({ snap: t }) => t.verified && !t.retired && Date.parse(t.verify?.ts ?? "") >= since);
+    const candRepos = [...new Set(cands.map(({ snap: t }) => t.repo))];
+    const verifies = feed.verifiesIn(candRepos);
+    const trails = new Map(cands.map(({ snap: t }) => [t.thread, feed.threadEventsWithSeq(t.thread)]));
+    return { seq: feed.seq(), scope, rows, verifies, trails };
+  });
+  const snapshots = rows.map((r) => r.snap);
+  const cursor = new Map(rows.map((r) => [r.snap.thread, r.cursor]));
+  withStatus(snapshots, await liveTerminals(snapshots, env, exec));
+  const since = now - WINDOW_DAYS * 864e5;
+  const cands = snapshots.filter((t) => t.verified && !t.retired && (!scope || t.repo === scope) && Date.parse(t.verify?.ts ?? "") >= since);
+  const ratchet = ratchetRowsTargeted({ cands, verifies, trails, now, cursor });
+  const view = buildBriefView(snapshots, { repo: scope, now, seq, after, cursor, ratchet });
   return { view, text: formatBrief(view, now) };
 }
 

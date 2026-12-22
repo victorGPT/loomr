@@ -145,6 +145,10 @@ test("mods/loomr-flockbook is gone: its pure helpers are core/herd.js", () => {
   expect(existsSync(join(ROOT, "mods/loomr-flockbook"))).toBe(false);
 });
 
+test("I5_SINGLE_SEARCH_ENGINE: core/search.js is deleted and replaced by SQLite FTS5", () => {
+  expect(existsSync(join(ROOT, "core/search.js"))).toBe(false);
+});
+
 test("the import scan sees static, re-exported, dynamic and required imports, and names each broken rule", () => {
   const fake = {
     "core/a.js": 'import { b } from "./b.js";\nimport fs from "node:fs";\nexport * from "../cli/c.js";',

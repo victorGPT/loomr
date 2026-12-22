@@ -2,7 +2,7 @@ import { isLive, isReady, isStale, isObj } from "../core/view.js";
 import { CHECKPOINT_BYTES, utf8Bytes } from "../core/checkpoint.js";
 import { TOKEN_KEYS } from "../core/telemetry.js";
 import { foldThreads, isObserveWindow, isSetpoint, sameHead, shortHead, OBSERVE_WINDOW, SETPOINT_CHARS } from "../core/ledger.js";
-import { fail, foldCurrent, memoOf, openDb, readTx, recordEvents, usage, writeTx, Exit } from "./db.js";
+import { fail, foldCurrent, memoOf, openDb, readTx, recordEvents, searchFts, usage, writeTx, Exit } from "./db.js";
 export { DEFAULT_FILE, Exit, fail, usage } from "./db.js";
 
 export const ROLES = ["orchestrator", "worker", "human", "system", "bot"], LEAD_ROLE = "orchestrator";
@@ -190,10 +190,69 @@ function threadOf(db, id) {
   const row = db.query("SELECT snapshot FROM threads WHERE thread = ?").get(id);
   return row ? JSON.parse(row.snapshot) : null;
 }
+function lsSql(db, { filter = "current", repo = null, liveIds = [], limit = 0 } = {}) {
+  if (!FILTERS[filter]) usage("filter must be one of " + Object.keys(FILTERS).join("|"));
+  if (!foldCurrent(db)) {
+    const snaps = threadsOf(db), liveSet = new Set(liveIds);
+    for (const t of snaps) if (!t.retired && !t.blocked_kind && t.terminal && liveSet.has(t.terminal)) t.status = "LIVE:" + t.terminal;
+    const all = selectThreads(snaps, { filter, repo });
+    const retiredHidden = filter === "all" ? 0 : snaps.filter((t) => (!repo || t.repo === repo) && t.retired).length;
+    return { rows: limit > 0 ? all.slice(0, limit) : all, total: all.length, retiredHidden };
+  }
+  const retiredHidden = filter === "all" ? 0 : db.query("SELECT COUNT(*) AS n FROM threads WHERE (?1 IS NULL OR repo = ?1) AND retired = 1").get(repo).n;
+  const termExpr = "json_extract(snapshot, '$.terminal')";
+  const placeholders = liveIds.map(() => "?").join(",");
+  const hasLive = liveIds.length > 0;
+  if (filter === "live" && !hasLive) return { rows: [], total: 0, retiredHidden };
+
+  const conds = [], params = [];
+  if (repo !== null) { conds.push("repo = ?"); params.push(repo); }
+  if (filter !== "all") conds.push("retired = 0");
+  if (filter === "open") {
+    if (hasLive) { conds.push(`(status NOT LIKE 'VERIFIED%' OR (blocked_kind IS NULL AND ${termExpr} IN (${placeholders})))`); params.push(...liveIds); }
+    else conds.push("status NOT LIKE 'VERIFIED%'");
+  } else if (filter === "blocked") {
+    conds.push("blocked_kind IS NOT NULL");
+  } else if (filter === "live") {
+    conds.push("blocked_kind IS NULL");
+    conds.push(`${termExpr} IN (${placeholders})`);
+    params.push(...liveIds);
+  } else if (filter === "ready") {
+    conds.push("status = 'OPEN'");
+    conds.push("json_extract(snapshot, '$.shell') = 0");
+    conds.push("json_array_length(json_extract(snapshot, '$.needs_open')) = 0");
+  } else if (filter === "stale") {
+    conds.push("status = 'STALE'");
+    if (hasLive) { conds.push(`(${termExpr} IS NULL OR ${termExpr} NOT IN (${placeholders}))`); params.push(...liveIds); }
+  }
+  const where = conds.length ? " WHERE " + conds.join(" AND ") : "";
+  const total = db.query("SELECT COUNT(*) AS n FROM threads" + where).get(...params).n;
+  if (!total) return { rows: [], total: 0, retiredHidden };
+
+  const liveWhen = hasLive ? `WHEN blocked_kind IS NULL AND ${termExpr} IN (${placeholders}) THEN 1` : "";
+  const rankExpr = `CASE WHEN retired = 1 THEN 4 WHEN blocked_kind IS NOT NULL THEN 0 ${liveWhen} WHEN verified = 1 AND observing = 0 THEN 3 ELSE 2 END`;
+  const orderParams = [...params, ...(hasLive ? liveIds : []), ...(limit > 0 ? [limit] : [])];
+  const sql = `SELECT snapshot FROM threads${where} ORDER BY ${rankExpr} ASC, updated DESC, rowid ASC${limit > 0 ? " LIMIT ?" : ""}`;
+  return { rows: db.query(sql).all(...orderParams).map((r) => JSON.parse(r.snapshot)), total, retiredHidden };
+}
+
+function briefRowsSql(db, { repo = null, after = null } = {}) {
+  if (foldCurrent(db)) {
+    return db.query("SELECT t.snapshot, e.id AS cursor FROM threads t LEFT JOIN events e ON e.seq = t.last_seq WHERE (?1 IS NULL OR t.repo = ?1) AND (?2 IS NULL OR t.last_seq > ?2) ORDER BY t.rowid")
+      .all(repo, after)
+      .map((r) => ({ snap: JSON.parse(r.snapshot), cursor: r.cursor }));
+  }
+  const events = eventsOf(db), cursor = new Map(), lastSeq = new Map();
+  events.forEach((e, i) => { if (e.thread) { cursor.set(e.thread, e.id); lastSeq.set(e.thread, i + 1); } });
+  return threadsOf(db)
+    .filter((t) => (!repo || t.repo === repo) && (after === null || (lastSeq.get(t.thread) ?? 0) > after))
+    .map((snap) => ({ snap, cursor: cursor.get(snap.thread) ?? null }));
+}
+
 const one = (row) => (row ? JSON.parse(row.payload) : null);
 const viewOf = (db) => ({
   db,
-  seq: () => db.query(HEAD).get()?.seq ?? 0,
+  seq: () => db.query("SELECT COALESCE(MAX(seq), 0) AS seq FROM events").get().seq,
   tail: () => { const head = db.query(HEAD).get(); return { id: head?.id ?? null, n: head?.seq ?? 0 }; },
   seqOf: (id) => db.query("SELECT seq FROM events WHERE id = ?").get(id)?.seq ?? null,
   idAt: (seq) => db.query("SELECT id FROM events WHERE seq = ?").get(seq)?.id ?? null,
@@ -205,9 +264,23 @@ const viewOf = (db) => ({
   trail: (thread) => parsed(db.query("SELECT payload FROM events WHERE thread = ?1 OR (kind = 'verify' AND thread IS NULL) ORDER BY seq").all(thread)),
   threads: () => threadsOf(db),
   thread: (id) => threadOf(db, id),
+  repos: () => (foldCurrent(db) ? db.query("SELECT DISTINCT repo FROM threads").values().flat() : [...new Set(threadsOf(db).map((t) => t.repo))]),
+  repoThreads: (repo) => (foldCurrent(db) ? db.query("SELECT snapshot FROM threads WHERE repo = ? ORDER BY rowid").all(repo).map((r) => JSON.parse(r.snapshot)) : threadsOf(db).filter((t) => t.repo === repo)),
+  repoDeadEndCandidates: (repo) => (foldCurrent(db) ? db.query("SELECT data FROM threads_raw WHERE repo = ? AND json_array_length(json_extract(data, '$.dead_ends')) > 0 ORDER BY rowid").all(repo).map((r) => JSON.parse(r.data)) : threadsOf(db).filter((t) => t.repo === repo && t.dead_ends?.length)),
+  lsLiveCandidates: (repo = null) => (foldCurrent(db) ? db.query("SELECT snapshot FROM threads WHERE (?1 IS NULL OR repo = ?1) AND retired = 0 AND blocked_kind IS NULL AND json_extract(snapshot, '$.terminal') IS NOT NULL").all(repo).map((r) => JSON.parse(r.snapshot)) : liveCandidates(threadsOf(db)).filter((t) => !repo || t.repo === repo)),
+  ls: (opts) => lsSql(db, opts),
+  briefRows: (opts) => briefRowsSql(db, opts),
+  verifiesIn: (repos) => {
+    if (!repos.length) return [];
+    if (foldCurrent(db)) return db.query("SELECT seq, id, repo, thread, head, exit, ts, cmd FROM verifies WHERE repo IN (" + repos.map(() => "?").join(",") + ") ORDER BY seq").all(...repos);
+    const set = new Set(repos);
+    return eventsOf(db).flatMap((e, i) => (e.kind === "verify" && set.has(e.repo) ? [{ seq: i + 1, id: e.id, repo: e.repo, thread: e.thread ?? null, head: e.evidence.head, exit: e.evidence.exit, ts: e.ts, cmd: e.evidence.cmd }] : []));
+  },
+  threadEventsWithSeq: (thread) => db.query("SELECT seq, payload FROM events WHERE thread = ? ORDER BY seq").all(thread).map((r) => ({ seq: r.seq, event: JSON.parse(r.payload) })),
+  search: (query, opts) => searchFts(db, query, opts),
 });
 const none = () => null, empty = () => [];
-const VOID = { db: null, seq: () => 0, tail: () => ({ id: null, n: 0 }), seqOf: none, idAt: none, event: none, keyed: none, events: empty, since: empty, timeline: empty, trail: empty, threads: empty, thread: none };
+const VOID = { db: null, seq: () => 0, tail: () => ({ id: null, n: 0 }), seqOf: none, idAt: none, event: none, keyed: none, events: empty, since: empty, timeline: empty, trail: empty, threads: empty, thread: none, repos: empty, repoThreads: empty, repoDeadEndCandidates: empty, lsLiveCandidates: empty, ls: () => ({ rows: [], total: 0, retiredHidden: 0 }), briefRows: empty, verifiesIn: empty, threadEventsWithSeq: empty, search: () => ({ hits: [], total: 0 }) };
 export const look = (path, fn) => readTx(path, (db) => fn(db ? viewOf(db) : VOID));
 export const readEvents = (path) => look(path, (feed) => feed.events());
 export const readThreads = (path) => look(path, (feed) => feed.threads());

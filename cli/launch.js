@@ -39,7 +39,7 @@ export function recallDeadEnds(target, threads, now = Date.now()) {
   }
   return out;
 }
-export function relatedThreads(target, threads, limit = 3, now = Date.now()) {
+export function relatedThreads(target, threads, limit = 3, now = Date.now(), { includeDeadEnds = true } = {}) {
   const byId = new Map(threads.map((t) => [t.thread, t]));
   const ok = (t) => t && t.repo === target.repo && t.thread !== target.thread && !t.retired;
   const out = [], seen = new Set();
@@ -50,18 +50,20 @@ export function relatedThreads(target, threads, limit = 3, now = Date.now()) {
     .filter((t) => t.parent_thread === target.parent_thread && (t.verified || t.evidence_head))
     .sort((a, b) => String(b.updated ?? "").localeCompare(String(a.updated ?? "")))
     .forEach((t) => add("sibling", t));
-  return [...out, ...recallDeadEnds(target, threads, now)];
+  return includeDeadEnds ? [...out, ...recallDeadEnds(target, threads, now)] : out;
 }
+export const ownsLines = (owns) => (owns?.length ? ["OWNS: " + owns.join(", ")] : []);
 export const relatedLines = (related) => {
   const doors = related.filter((r) => r.rel !== "dead_end");
   return doors.length ? ["Related threads (loomr show <ID> as needed):", ...doors.map((r) => "- [" + r.rel + "] " + r.thread + ": " + r.title)] : [];
 };
 export const deadEndLines = (deadEnds, recalled = []) => deadEnds.length || recalled.length ? ["Dead ends (do NOT retry these failed paths):", ...deadEnds.slice(-5).map((d) => "- " + clip(d.text, 500)), ...recalled.map(recallLine)] : [];
 export const checkpointLines = (checkpoint) => checkpoint ? ["The last attempt at this thread failed. Its checkpoint, derived from its branch and the gate that ended it; skip what it already tried:", checkpoint] : [];
-export const firstPrompt = (thread, accept, related = [], deadEnds = [], checkpoint = null) => [
+export const firstPrompt = (thread, accept, related = [], deadEnds = [], checkpoint = null, owns = null) => [
   WORKER_PROTOCOL,
   "You are the worker for thread " + thread + "." + (accept && accept !== DEFAULT_ACCEPT ? " Note: " + accept : ""),
   "Run loomr show " + thread + " first. Non-blocking environment or tool fault: log it with harness-friction --tool <name> \"<symptom>\" and keep going.",
+  ...ownsLines(owns),
   ...relatedLines(related),
   ...deadEndLines(deadEnds, related.filter((r) => r.rel === "dead_end")),
   ...checkpointLines(checkpoint),

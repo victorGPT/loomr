@@ -391,11 +391,15 @@ test("show folds routine history to one line, keeps intent, accept, decisions an
   const full = (await feed(file, ["show", "L", "--full"], { live: "" })).out;
   expect(Buffer.byteLength(def)).toBeLessThan(0.4 * Buffer.byteLength(full));
   for (const kept of ["  intent: keep the feed small", "  accept: default show is 60% smaller", "  decision: blobs beside the log", "  latest: 2 of 3 suites green", "  A or B?"]) expect(def).toContain(kept);
-  for (const e of events) expect(def).toContain(e.id + " ");
-  expect(def).toContain("⋯ 15 of 20 bodies cut");
+  expect(def).toContain("⋯ 9 progress events hidden · loomr show L --kind progress");
+  expect(def).not.toContain(legacy.id + " ");
+  expect(def).toContain("⋯ 6 of 11 bodies cut");
   expect(def).toContain("all: feed show L --full · one: feed body <id>");
   expect(def.trim().split("\n").at(-1)).toBe("cursor " + events.at(-1).id);
   for (const e of events) expect(full).toContain(e.body_ref ? (await feed(file, ["body", e.id])).out.split("\n").at(-1) : e.body.split("\n").at(-1));
+  const prog = (await feed(file, ["show", "L", "--kind", "progress"], { live: "" })).out;
+  expect(prog).toContain(legacy.id + " ");
+  expect(prog).not.toContain("progress events hidden");
   const tail = (await feed(file, ["show", "L", "--since", events.at(-3).id], { live: "" })).out;
   expect(tail).toContain("  latest: 2 of 3 suites green");
   expect(tail).not.toContain("legacy line");
@@ -1139,7 +1143,7 @@ test("brief never prints Force, active Os or loose, in text or --json, and loomr
     expect(r.out).not.toMatch(/Force|active Os|\(\d+ loose\)|◎|KR✓|okr/);
   }
   const view = JSON.parse((await feed(file, ["brief", "--json"], { live: "t5,t6" })).out);
-  expect(Object.keys(view).sort()).toEqual(["blocked", "idle", "live", "observing", "ratchet", "ready", "repo", "stale"]);
+  expect(Object.keys(view).sort()).toEqual(["blocked", "idle", "live", "observing", "ratchet", "ready", "repo", "seq", "stale"]);
   const n = lines(file).length;
   for (const [args, msg] of [[["okr"], "okr"], [["post", "--repo", "r", "--title", "x", "--thread", "X", "--okr"], "--okr"]]) {
     const r = await feed(file, args);
@@ -1317,7 +1321,8 @@ test("brief: BLOCKED/LIVE with cursor, ready/stale top 5 with +N more, --repo an
   expect(block("ready")[6]).toBe("  +3 more");
   expect(block("stale")[0]).toBe("stale 6");
   expect(block("stale")[6]).toBe("  +1 more");
-  expect(lines.at(-1)).toBe("L1: loomr show <T> --since <cursor> · L2: loomr body <event_id>");
+  expect(lines.at(-2)).toBe("L1: loomr show <T> --since <cursor> · L2: loomr body <event_id>");
+  expect(lines.at(-1)).toMatch(/^seq \d+$/);
   expect(out).not.toContain("half way");
 
   const scoped = (await feed(file, ["brief", "--repo", "other"], { live: "tlive" })).out;
@@ -1341,7 +1346,8 @@ test("brief: BLOCKED/LIVE with cursor, ready/stale top 5 with +N more, --repo an
     expect(Buffer.byteLength(text)).toBeLessThanOrEqual(3072);
     expect(text).toContain("BLOCKED 20\n");
     expect(text).toMatch(/\+\d+ more/);
-    expect(text.trimEnd().split("\n").at(-1)).toBe("L1: loomr show <T> --since <cursor> · L2: loomr body <event_id>");
+    expect(text.trimEnd().split("\n").at(-2)).toBe("L1: loomr show <T> --since <cursor> · L2: loomr body <event_id>");
+    expect(text.trimEnd().split("\n").at(-1)).toMatch(/^seq \d+$/);
   }
 });
 
@@ -2021,4 +2027,73 @@ test("view: the threads ls prints for the same flags, and the events show prints
   expect(text.out).toEndWith("events of 2 threads: --json prints them\n");
   expect(text.out).toContain("B1 BLOCKED:needs_input");
   expect(await feed(file, ["view", "B1"])).toMatchObject({ code: 2, err: expect.stringContaining("--threads <a,b> names threads") });
+});
+
+test("I3_OWNS_VISIBLE: 2000B+ intent with --owns still prints OWNS: in loomr show header and firstPrompt", async () => {
+  const file = tempFile(), rig = launchRig();
+  const longBody = "Detailed context paragraph.\n".repeat(120);
+  expect(Buffer.byteLength(longBody)).toBeGreaterThan(2000);
+  expect((await feed(file, ["post", "--repo", "app", "--title", "Big owned task", "--thread", "BIG-OWNS", "--owns", "cli/db.js,cli/feed.js", "--body", "-"], { input: longBody })).code).toBe(0);
+
+  const shown = (await feed(file, ["show", "BIG-OWNS"], { live: "" })).out;
+  const headerLines = shown.split("\n").slice(0, 4);
+  expect(headerLines[1]).toBe("# Big owned task");
+  expect(headerLines[2]).toBe("OWNS: cli/db.js, cli/feed.js");
+
+  const { firstPrompt } = await import("../cli/launch.js");
+  expect(firstPrompt("BIG-OWNS", "ship", [], [], null, ["cli/db.js", "cli/feed.js"])).toContain("\nOWNS: cli/db.js, cli/feed.js");
+
+  expect((await feed(file, ["dispatch", "BIG-OWNS", "--launch", "--runtime", "hc", "--repo-dir", rig.repo, "--model", "opus"], { exec: rig.exec })).code).toBe(0);
+  expect(rig.runs[0].at(-1)).toContain("\nOWNS: cli/db.js, cli/feed.js");
+});
+
+test("I4_BUDGET_NEVER_SILENT: clipped ls, collapsed show, and brief --after print exact counts / seq footer and exit 2 on invalid args", async () => {
+  const file = tempFile();
+  for (let i = 1; i <= 35; i++) await feed(file, ["post", "--repo", "app", "--title", "Task " + i, "--thread", "T" + String(i).padStart(2, "0")]);
+
+  const lsDef = (await feed(file, ["ls"], { live: "" })).out;
+  expect(lsDef).toContain("30 threads · ");
+  expect(lsDef.trimEnd().split("\n").at(-1)).toBe("⋯ 5 more threads hidden · loomr ls --limit 0");
+
+  const lsAll = (await feed(file, ["ls", "--limit", "0"], { live: "" })).out;
+  expect(lsAll).toContain("35 threads · ");
+  expect(lsAll).not.toContain("more threads hidden");
+
+  const lsFive = (await feed(file, ["ls", "--limit", "5"], { live: "" })).out;
+  expect(lsFive).toContain("5 threads · ");
+  expect(lsFive.trimEnd().split("\n").at(-1)).toBe("⋯ 30 more threads hidden · loomr ls --limit 0");
+
+  expect(JSON.parse((await feed(file, ["ls", "--json"], { live: "" })).out)).toHaveLength(35);
+  expect(JSON.parse((await feed(file, ["ls", "--json", "--limit", "5"], { live: "" })).out)).toHaveLength(5);
+
+  for (const bad of ["-1", "abc", "1.5", ""]) {
+    expect((await feed(file, ["ls", "--limit", bad], { live: "" })).code).toBe(2);
+    expect((await feed(file, ["brief", "--after", bad], { live: "" })).code).toBe(2);
+  }
+  expect((await feed(file, ["show", "T01", "--kind", "bogus"], { live: "" })).code).toBe(2);
+
+  for (let i = 1; i <= 6; i++) await feed(file, ["reply", "T01", "--kind", "progress", "step " + i]);
+  const showDef = (await feed(file, ["show", "T01"], { live: "" })).out;
+  expect(showDef).toContain("⋯ 3 progress events hidden · loomr show T01 --kind progress");
+  expect(showDef).toContain("  step 6");
+  expect(showDef).not.toContain("  step 1");
+  const showProg = (await feed(file, ["show", "T01", "--kind", "progress"], { live: "" })).out;
+  expect(showProg).toContain("  step 1");
+  expect(showProg).toContain("  step 6");
+  expect(showProg).not.toContain("progress events hidden");
+
+  const b1 = (await feed(file, ["brief"], { live: "" })).out;
+  const seq1 = Number(b1.trimEnd().split("\n").at(-1).match(/^seq (\d+)$/)[1]);
+  expect(seq1).toBe(41);
+
+  const b2 = (await feed(file, ["brief", "--after", String(seq1)], { live: "" })).out;
+  expect(b2).toContain("ready 0\n");
+  expect(b2.trimEnd().split("\n").at(-1)).toBe("seq " + seq1);
+  expect((await feed(file, ["brief", "--after", String(seq1)], { live: "" })).out).toBe(b2);
+
+  await feed(file, ["reply", "T02", "--kind", "progress", "new work"]);
+  const b3 = JSON.parse((await feed(file, ["brief", "--after", String(seq1), "--json"], { live: "" })).out);
+  expect(b3.seq).toBe(seq1 + 1);
+  expect(b3.ready.count).toBe(1);
+  expect(b3.ready.top[0].thread).toBe("T02");
 });

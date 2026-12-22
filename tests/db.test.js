@@ -148,9 +148,10 @@ test("a store opens in WAL with synchronous FULL, a 5 s busy timeout and the agr
   expect(Object.fromEntries(set.map((name) => [name, pragma(name)]))).toEqual({ journal_mode: "wal", synchronous: 2, busy_timeout: 5000, journal_size_limit: 67108864, wal_autocheckpoint: 1000, foreign_keys: 1 });
   expect(rows(file, "SELECT key, value FROM meta ORDER BY key")).toEqual([{ key: "fold_version", value: FOLD_VERSION }, { key: "schema_version", value: "2" }]);
   const columns = (table) => db.query("PRAGMA table_info(" + table + ")").all().map((c) => c.name).join(" ");
-  expect(rows(file, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name").map((t) => t.name + ": " + columns(t.name))).toEqual([
+  expect(rows(file, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'events_fts_%' ORDER BY name").map((t) => t.name + ": " + columns(t.name))).toEqual([
     "blobs: sha body",
     "events: seq id ts thread repo kind role idempotency_key payload",
+    "events_fts: event_id thread repo kind title dead_ends body",
     "kv: ns key value version updated_at",
     "locks: name owner_pid token acquired_at",
     "meta: key value",
@@ -292,7 +293,7 @@ test("a lock has one holder: the next in line waits, another process is told no,
 
 const texts = (list) => list.map((x) => JSON.stringify(x));
 test("after every batch the tables say what a whole fold of the log says, and a rebuild changes nothing", () => {
-  const tables = (db) => ["SELECT * FROM threads_raw ORDER BY rowid", "SELECT * FROM threads ORDER BY rowid", "SELECT * FROM verifies ORDER BY seq", "SELECT * FROM seats ORDER BY thread, attempt"].map((sql) => db.query(sql).all());
+  const tables = (db) => ["SELECT * FROM threads_raw ORDER BY rowid", "SELECT * FROM threads ORDER BY rowid", "SELECT * FROM verifies ORDER BY seq", "SELECT * FROM seats ORDER BY thread, attempt", "SELECT event_id, thread, repo, kind, title, dead_ends, body FROM events_fts ORDER BY rowid"].map((sql) => db.query(sql).all());
   for (let n = 1; n <= 60; n++) {
     const db = memoryStore(), events = history(n, 10 + n), r = rng(n * 7);
     for (let i = 0; i < events.length;) {
@@ -310,5 +311,60 @@ test("after every batch the tables say what a whole fold of the log says, and a 
 
 test("a fold that says something new carries a new FOLD_VERSION, or stores already on disk would keep the old words", () => {
   const words = sha256(Array.from({ length: 80 }, (_, i) => texts(foldThreads(history(i + 1, 70))).join("\n")).join("\n")).slice(0, 16);
-  expect([FOLD_VERSION, words]).toEqual(["1", "f834adea5674fa03"]);
+  expect([FOLD_VERSION, words]).toEqual(["2", "f834adea5674fa03"]);
+});
+
+test("I1_NO_FULL_SCAN_CLI: ls, brief, show and search never run a full events table scan", async () => {
+  const { file, loomr } = home();
+  await loomr(["post", "--repo", "app", "--title", "Alpha rate-limit 切库", "--thread", "T1", "--owns", "cli/db.js"]);
+  await loomr(["reply", "T1", "--kind", "progress", "step one"]);
+  await loomr(["reply", "T1", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "1234567abcdef", "--summary", "green", "done"]);
+  await loomr(["verify", "--repo", "app", "--head", "1234567", "--cmd", "bun test", "--exit", "0"]);
+  await loomr(["post", "--repo", "other", "--title", "Beta task", "--thread", "T2"]);
+
+  const seen = [];
+  const origQuery = Database.prototype.query;
+  const spy = spyOn(Database.prototype, "query").mockImplementation(function (sql, ...args) {
+    seen.push(String(sql));
+    return origQuery.call(this, sql, ...args);
+  });
+  try {
+    for (const args of [
+      ["ls"],
+      ["ls", "--repo", "app", "--limit", "10"],
+      ["ls", "--all", "--json"],
+      ["brief"],
+      ["brief", "--repo", "app"],
+      ["brief", "--after", "1"],
+      ["show", "T1"],
+      ["show", "T1", "--kind", "progress"],
+      ["search", "切库"],
+      ["search", "1234567"],
+    ]) {
+      seen.length = 0;
+      const r = await loomr(args);
+      expect(r.code).toBe(0);
+      const bad = seen.filter((sql) => /SELECT\s+payload\s+FROM\s+events\s+(?:ORDER\s+BY\s+seq|WHERE\s+seq\s*>)/i.test(sql));
+      expect([args, bad]).toEqual([args, []]);
+      const db = openDb(file);
+      for (const sql of seen.filter((s) => /\bFROM\s+events\b/i.test(s) && !/events_fts/i.test(s))) {
+        const plan = origQuery.call(db, "EXPLAIN QUERY PLAN " + sql).all().map((row) => row.detail);
+        expect([args, sql, plan.filter((d) => /\bSCAN\s+events\b/i.test(d))]).toEqual([args, sql, []]);
+      }
+    }
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+test("S1_WRITE: a failed writeTx rolls back events_fts together with events", () => {
+  const { file } = home(), db = openDb(file);
+  seed(file, goal("OK"));
+  expect(rows(file, "SELECT COUNT(*) AS n FROM events_fts")).toEqual([{ n: 1 }]);
+  expect(() => writeTx(db, () => {
+    recordEvents(db, [goal("ROLLBACK_ME")]);
+    throw new Error("boom");
+  })).toThrow("boom");
+  expect(rows(file, "SELECT thread FROM events_fts")).toEqual([{ thread: "OK" }]);
+  expect(rows(file, "SELECT thread FROM events")).toEqual([{ thread: "OK" }]);
 });
