@@ -18,7 +18,7 @@ const TERMS = [
 const hcOf = (terms) => async (cmd) => (cmd[0] === "hc" && cmd[1] === "ls" ? { code: 0, stdout: JSON.stringify({ terminals: terms }), stderr: "" } : { code: 1, stdout: "", stderr: "" });
 
 async function feed(terms = TERMS) {
-  const file = join(mkdtempSync(join(tmpdir(), "term-repo-")), "feed-v2.jsonl");
+  const file = join(mkdtempSync(join(tmpdir(), "term-repo-")), "loomr.db");
   const env = { FEED_FILE: file, FEED_AUTHOR: "lead", FEED_TERMINAL: "t2zq", FEED_LIVE: "" }, exec = hcOf(terms);
   await run(["post", "--repo", "roubao", "--title", "Fix", "--thread", "R1"], { env, exec });
   await run(["dispatch", "R1", "--worker", "w", "--terminal", "t9", "--accept", "go"], { env, exec });

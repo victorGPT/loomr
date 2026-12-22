@@ -1,5 +1,4 @@
-import { AUTO_TIERS, Exit, LEAD_ROLE, appendEvents, externalize, makeEvent, newEventId, readEvents, setpointProblem } from "./ledger.js";
-import { foldThreads } from "../core/ledger.js";
+import { AUTO_TIERS, Exit, LEAD_ROLE, appendEvents, externalize, look, makeEvent, newEventId, setpointProblem } from "./ledger.js";
 import { setpointTrigger } from "../core/contract.js";
 import { oneLine } from "../core/view.js";
 import { parseOwns } from "./kernel.js";
@@ -55,28 +54,28 @@ export function parsePlan(text, repoFlag = null) {
   return { repo, steps: inOrder(steps) };
 }
 
-function bind(steps, events, idFor) {
-  const known = new Set(foldThreads(events).map((t) => t.thread)), taken = new Set(known), threads = new Map();
-  for (const s of steps) { const id = idFor(s, taken); taken.add(id); threads.set(s.id, id); }
+function bind(steps, feed, idFor) {
+  const known = (id) => feed.thread(id) !== null, taken = new Set(), threads = new Map();
+  for (const s of steps) { const id = idFor(s, (x) => taken.has(x) || known(x)); taken.add(id); threads.set(s.id, id); }
   const refer = (s, ref) => {
-    if (threads.has(ref) && known.has(ref)) refuse("step " + s.id + " needs " + ref + ", which is both a step and an existing thread: rename the step");
-    return threads.get(ref) ?? (known.has(ref) ? ref : refuse("step " + s.id + " needs " + ref + ", which is neither a step of the plan nor an existing thread"));
+    if (threads.has(ref) && known(ref)) refuse("step " + s.id + " needs " + ref + ", which is both a step and an existing thread: rename the step");
+    return threads.get(ref) ?? (known(ref) ? ref : refuse("step " + s.id + " needs " + ref + ", which is neither a step of the plan nor an existing thread"));
   };
   return steps.map((s) => ({ alias: s.id, thread: threads.get(s.id), tier: s.tier, needs: s.needs.map((ref) => refer(s, ref)), owns: s.owns }));
 }
-const freshId = (now) => (_, taken) => { for (let at = now; ; at++) { const id = "t" + newEventId(at).slice(1, 11); if (!taken.has(id)) return id; } };
+const freshId = (now) => (_, taken) => { for (let at = now; ; at++) { const id = "t" + newEventId(at).slice(1, 11); if (!taken(id)) return id; } };
 
 export async function applyPlan({ text, repo: repoFlag = null, file, author, terminal = null, now = Date.now(), dryRun = false, contractOf = async () => null }) {
   const { repo, steps } = parsePlan(text, repoFlag), bare = steps.filter((s) => s.setpoint === null);
   const contract = bare.length ? await contractOf(repo) : null, held = bare.map((s) => [s.id, setpointTrigger(contract, s)]).filter(([, why]) => why);
   if (held.length) refuse(held.map(([id, why]) => "no setpoint on step " + id + ": " + why).join("; ") + " (the .loomr/contract.json of " + repo + "). Give each its setpoint: what must hold live");
-  if (dryRun) return { ok: true, repo, dryRun: true, planned: bind(steps, await readEvents(file), (s) => "<" + s.id + ">") };
+  if (dryRun) return { ok: true, repo, dryRun: true, planned: look(file, (feed) => bind(steps, feed, (s) => "<" + s.id + ">")) };
   let created;
-  await appendEvents(file, async (events) => {
-    created = bind(steps, events, freshId(now));
-    return Promise.all(steps.map(async ({ title, body, tier, owns, setpoint }, i) => makeEvent({
-      author, terminal, kind: "intent", role: LEAD_ROLE, thread: created[i].thread, repo, title, needs: created[i].needs, tier, owns: owns.length ? owns : null, setpoint, ...(await externalize(file, { body })),
-    }, now)));
+  appendEvents(file, (feed) => {
+    created = bind(steps, feed, freshId(now));
+    return steps.map(({ title, body, tier, owns, setpoint }, i) => makeEvent({
+      author, terminal, kind: "intent", role: LEAD_ROLE, thread: created[i].thread, repo, title, needs: created[i].needs, tier, owns: owns.length ? owns : null, setpoint, ...externalize(feed, { body }),
+    }, now));
   });
   return { ok: true, repo, created };
 }

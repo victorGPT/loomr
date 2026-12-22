@@ -1,20 +1,21 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, appendFileSync, openSync, closeSync, realpathSync, existsSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, realpathSync, existsSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { dlopen, FFIType } from "bun:ffi";
-import { makeEvent, appendEvent, readEvents, parseEvents, blobPath, INLINE_BYTES } from "../cli/ledger.js";
+import { makeEvent, appendEvent, readEvents, readThreads, INLINE_BYTES } from "../cli/ledger.js";
 import { reduceThreads, foldThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
 import { briefView, formatBrief, unlockedBy, BRIEF_BYTES } from "../cli/commands.js";
-import { pidPath, queuePath, buildDeltaDigest } from "../cli/notify-queue.js";
+import { pidPath, buildDeltaDigest } from "../cli/notify-queue.js";
+import { closeDb } from "../cli/db.js";
+import { change, queued, rows, seed as put } from "./store-fixture.js";
 import { makeRuntime, runtimeOf, spawnExec } from "../cli/runtime.js";
 import { worktreeGuard } from "../cli/retire.js";
 import { convertBoard } from "../cli/import-sample.js";
 import * as panel from "../core/view.js";
 
 const SRC = join(import.meta.dir, "../cli/main.js");
-const tempFile = () => join(mkdtempSync(join(tmpdir(), "feed-")), "feed-v2.jsonl");
+const tempFile = () => join(mkdtempSync(join(tmpdir(), "feed-")), "loomr.db");
 
 const listing = { hc: (live) => ({ terminals: live.map((address) => ({ address, state: "live" })).concat([{ address: "tdead", state: "finished" }]) }), rex: (live) => ({ blocks: live.map((block_id) => ({ block_id })) }) };
 function fakeRuntimes(live = { hc: [], rex: [] }) {
@@ -39,7 +40,7 @@ async function feed(file, args, { live, author = "orch", terminal = "t1", input 
 }
 
 const idOf = (r) => r.out.split(" ")[1];
-const lines = (file) => readFileSync(file, "utf8").trim().split("\n");
+const lines = (file) => rows(file, "SELECT payload FROM events ORDER BY seq").map((r) => r.payload);
 
 async function seed(file) {
   await feed(file, ["post", "--repo", "nawaban", "--title", "Parent work", "--thread", "P"]);
@@ -91,11 +92,11 @@ test("show --since prints only events after the cursor and rejects foreign curso
   expect((await feed(file, ["show", "C", "--since", parentEvent], { live: "" })).code).toBe(2);
 });
 
-test("24 concurrent processes under flock: same idempotency key lands once, distinct keys all land, no torn line", async () => {
+test("24 concurrent processes: same idempotency key lands once, distinct keys all land, every row whole", async () => {
   const file = tempFile();
   await seed(file);
   const filler = makeEvent({ thread: "P", repo: "nawaban", author: "w", role: "worker", kind: "progress", body: "filler" });
-  appendFileSync(file, Array.from({ length: 20000 }, (_, i) => JSON.stringify({ ...filler, id: "f" + i })).join("\n") + "\n");
+  put(file, Array.from({ length: 20000 }, (_, i) => ({ ...filler, id: "f" + i })));
   const before = lines(file).length;
   const spawnOne = (args) => Bun.spawn(["bun", SRC, ...args], { env: { ...process.env, FEED_FILE: file, FEED_LIVE: "", FEED_AUTHOR: "w" }, stdout: "pipe", stderr: "pipe" });
   const procs = [
@@ -113,27 +114,33 @@ test("24 concurrent processes under flock: same idempotency key lands once, dist
   expect((await readEvents(file)).filter((e) => e.idempotency_key === "race")).toHaveLength(1);
 });
 
-test("a writer blocks while another process holds the flock, and a torn tail never swallows the next event", async () => {
+test("a writer waits while another process holds the write lock, and a writer killed mid-transaction leaves nothing behind", async () => {
   const file = tempFile();
   await seed(file);
-  const libc = dlopen(process.platform === "darwin" ? "libc.dylib" : "libc.so.6", { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
-  const fd = openSync(file, "a");
-  expect(libc.symbols.flock(fd, 2)).toBe(0);
+  const holder = `import { Database } from "bun:sqlite";
+const db = globalThis.held = new Database(process.argv[2]);
+db.run("BEGIN IMMEDIATE");
+db.run("INSERT INTO events(id, ts, repo, kind, role, payload) VALUES ('torn', 't', 'r', 'progress', 'worker', '{')");
+console.log("held");
+setInterval(() => {}, 1e3);`, script = join(dirname(file), "hold.mjs");
+  writeFileSync(script, holder);
+  const hold = Bun.spawn(["bun", script, file], { cwd: dirname(file), stdout: "pipe" });
+  expect(new TextDecoder().decode((await hold.stdout.getReader().read()).value)).toBe("held\n");
   const child = Bun.spawn(["bun", SRC, "reply", "C", "--kind", "progress", "waited"], { env: { ...process.env, FEED_FILE: file, FEED_LIVE: "" } });
   await Bun.sleep(400);
-  expect(readFileSync(file, "utf8")).not.toContain("waited");
-  closeSync(fd);
+  expect([child.exitCode, lines(file).length]).toEqual([null, 3]);
+  hold.kill("SIGKILL");
   expect(await child.exited).toBe(0);
-  expect(readFileSync(file, "utf8")).toContain("waited");
-
-  appendFileSync(file, '{"torn":');
+  expect((await readEvents(file)).slice(3).map((e) => e.body)).toEqual(["waited"]);
   expect((await feed(file, ["reply", "C", "--kind", "progress", "after torn"])).code).toBe(0);
   expect((await readEvents(file)).at(-1).body).toBe("after torn");
 });
 
-test("reader drops torn lines and duplicate keys so output never repeats", () => {
-  const e = makeEvent({ thread: "X", repo: "r", author: "a", role: "orchestrator", kind: "intent", title: "x", idempotency_key: "k" });
-  expect(parseEvents([JSON.stringify(e), "{torn", JSON.stringify({ ...e, id: "other" }), JSON.stringify(e)].join("\n"))).toHaveLength(1);
+test("the store refuses a second event under one id or one idempotency key, so output never repeats", async () => {
+  const file = tempFile(), e = makeEvent({ thread: "X", repo: "r", author: "a", role: "orchestrator", kind: "intent", title: "x", idempotency_key: "k" });
+  put(file, e);
+  for (const twin of [{ ...e, id: "other" }, { ...e, idempotency_key: null }, e]) expect(() => put(file, twin)).toThrow("UNIQUE constraint failed");
+  expect(await readEvents(file)).toEqual([e]);
 });
 
 test("dispatch refuses to collide with a live hc terminal, lets --force take over, and frees the thread once the terminal exits", async () => {
@@ -288,7 +295,7 @@ test("ls stays one line per thread and under 5KB for 25 long-titled threads, 5 o
     events.push(makeEvent({ thread: "ROUBAO-LONG-THREAD-KEY-" + i, repo: "roubao", author: "o", role: "orchestrator", kind: "intent", title: "生产写入口装机前加固：cancel 未接、锁丢失与过期复查、40001 提示、stdin 上限", parent_thread: i ? "ROUBAO-LONG-THREAD-KEY-0" : null }));
     if (i % 5 === 0) events.push(makeEvent({ thread: "ROUBAO-LONG-THREAD-KEY-" + i, repo: "roubao", author: "w", role: "worker", kind: "blocked", blocked_kind: "needs_input", body: "要读生产：在生产跑一次只读 sayings --audit 数存量命中，批不批？".repeat(3) }));
   }
-  writeFileSync(file, events.map((e) => JSON.stringify(e)).join("\n") + "\n");
+  put(file, events);
   const out = (await feed(file, ["ls"], { live: "" })).out;
   expect(out.trim().split("\n")).toHaveLength(26);
   expect(Buffer.byteLength(out)).toBeLessThan(5120);
@@ -347,7 +354,7 @@ test("a long body lands in one write: the log line keeps a preview and body_ref,
   expect(e.body_ref).toEqual({ sha256: sha(log), bytes: Buffer.byteLength(log) });
   expect(e.body.startsWith("验收日志 ✓\nacceptance line 0")).toBe(true);
   expect(e.body.endsWith(" …")).toBe(true);
-  expect(sha(readFileSync(blobPath(file, e.body_ref.sha256)))).toBe(sha(log));
+  expect(rows(file, "SELECT body FROM blobs WHERE sha = ?", sha(log))).toEqual([{ body: log }]);
 
   const back = await feed(file, ["body", e.id]);
   expect(back.code).toBe(0);
@@ -359,7 +366,7 @@ test("a long body lands in one write: the log line keeps a preview and body_ref,
   expect((await feed(file, ["reply", "C", "--kind", "evidence", "--idempotency-key", "big", "-"], { input: log })).out).toBe("dup " + e.id + " C\n");
   expect(lines(file).at(-1)).toBe(line);
 
-  writeFileSync(blobPath(file, e.body_ref.sha256), log.replace("line 7", "line 8"));
+  expect(change(file, "UPDATE blobs SET body = ? WHERE sha = ?", log.replace("line 7", "line 8"), sha(log))).toBe(1);
   expect(await feed(file, ["body", e.id])).toMatchObject({ code: 1, err: expect.stringContaining("fails its sha256") });
   expect((await feed(file, ["body", "nope"])).code).toBe(2);
   expect((await feed(file, ["reply", "C", "--kind", "progress", "x".repeat(INLINE_BYTES)])).code).toBe(0);
@@ -371,10 +378,10 @@ test("show folds routine history to one line, keeps intent, accept, decisions an
   await feed(file, ["post", "--repo", "r", "--title", "Long thread", "--thread", "L", "--body", "intent: keep the feed small"]);
   await feed(file, ["dispatch", "L", "--worker", "w", "--terminal", "t9", "--accept", "accept: default show is 60% smaller"]);
   const { body_ref, ...legacy } = makeEvent({ thread: "L", repo: "r", author: "w", role: "worker", kind: "progress", body: bigLog("legacy", 3) });
-  appendFileSync(file, JSON.stringify(legacy) + "\n");
+  put(file, legacy);
   for (let i = 0; i < 8; i++) await feed(file, ["reply", "L", "--kind", "progress", "-"], { input: bigLog("run" + i, 2) });
   await feed(file, ["reply", "L", "--kind", "decision", "--role", "orchestrator", "decision: blobs beside the log"]);
-  for (let i = 0; i < 6; i++) appendFileSync(file, JSON.stringify(makeEvent({ thread: "L", repo: "r", author: "w", role: "worker", kind: "reply", body: bigLog("inline" + i, 2) })) + "\n");
+  for (let i = 0; i < 6; i++) put(file, makeEvent({ thread: "L", repo: "r", author: "w", role: "worker", kind: "reply", body: bigLog("inline" + i, 2) }));
   await feed(file, ["reply", "L", "--kind", "progress", "latest: 2 of 3 suites green"]);
   await feed(file, ["reply", "L", "--kind", "blocked", "--blocked-kind", "needs_input", "A or B?"]);
 
@@ -613,6 +620,30 @@ test("dispatch --launch leaves no event, worktree or branch when the runtime fai
   expect(rig.branches()).toEqual(["main"]);
 });
 
+test("dispatch --launch closes its terminal and drops its worktree when the thread went to someone else while it started", async () => {
+  const file = tempFile(), rig = launchRig(), closed = [];
+  await feed(file, ["post", "--repo", "app", "--title", "Ship it", "--thread", "SHIP-IT"]);
+  const exec = async (cmd) => {
+    if (cmd[1] === "run") put(file, makeEvent({ kind: "dispatch", repo: "app", thread: "SHIP-IT", author: "auto", role: "system", assignee: { worker: "other", terminal: "t9", runtime: "hc" } }));
+    if (cmd[1] === "kill" || cmd[1] === "rm") closed.push(cmd.slice(1, 3));
+    return rig.exec(cmd);
+  };
+  const r = await feed(file, ["dispatch", "SHIP-IT", "--launch", "--runtime", "hc", "--repo-dir", rig.repo, "--cmd", "cat"], { exec });
+  expect([r.code, r.err]).toEqual([1, "busy: SHIP-IT was dispatched to another terminal meanwhile"]);
+  expect(closed).toEqual([["kill", "tl1"], ["rm", "tl1"]]);
+  expect([rig.worktrees(), rig.branches()]).toEqual([[rig.repo], ["main"]]);
+  expect(readEvents(file).filter((e) => e.kind === "dispatch").map((e) => e.assignee.worker)).toEqual(["other"]);
+});
+
+test("two launches of one thread at once start one worker: the second waits, then finds the first one's terminal live", async () => {
+  const file = tempFile(), rig = launchRig(), slow = async (cmd) => { if (cmd[1] === "run") await Bun.sleep(30); return rig.exec(cmd); };
+  await feed(file, ["post", "--repo", "app", "--title", "Ship it", "--thread", "SHIP-IT"]);
+  const launch = () => feed(file, ["dispatch", "SHIP-IT", "--launch", "--runtime", "hc", "--repo-dir", rig.repo, "--cmd", "cat"], { exec: slow });
+  const [won, lost] = (await Promise.all([launch(), launch()])).sort((a, b) => a.code - b.code);
+  expect([won.code, lost.code, lost.err]).toEqual([0, 1, expect.stringMatching(/^busy: SHIP-IT is held by live hc terminal tl1/)]);
+  expect([rig.runs.length, readEvents(file).filter((e) => e.kind === "dispatch").length, rows(file, "SELECT * FROM locks")]).toEqual([1, 1, []]);
+});
+
 test("dispatch --launch rejects a retired thread, a non-repo dir, an unknown agent and an explicit --terminal", async () => {
   const file = tempFile();
   const rig = launchRig();
@@ -706,7 +737,7 @@ async function repoWithThread(thread = "T1") {
   const repo = dir + "/app";
   await git(["init", "-q", "-b", "main", repo]);
   await git(["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
-  const file = dir + "/feed.jsonl";
+  const file = dir + "/feed.db";
   const fake = fakeHc();
   const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" };
   const r = (args, exec = fake.exec) => run(args, { env, exec, stdin: () => "" }).catch((err) => ({ code: err.exit ?? 2, out: "", err: err.message }));
@@ -958,7 +989,7 @@ test("post --launch writes intent and dispatch in one command and starts the wor
   const repo = dir + "/app";
   await git(["init", "-q", "-b", "main", repo]);
   await git(["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
-  const file = dir + "/feed.jsonl";
+  const file = dir + "/feed.db";
   const fake = fakeHc();
   const res = await run(["post", "--repo", "app", "--title", "One-shot", "--thread", "ONE-SHOT", "--body", "deliver X", "--launch", "--runtime", "hc", "--repo-dir", repo, "--cmd", "true"],
     { env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t9" }, exec: fake.exec });
@@ -1084,7 +1115,7 @@ async function treeSeed(file) {
 test("a log from before OKR was removed still reads: goal: true on an old intent is ignored, and ls, show, brief, post and prune run on it", async () => {
   const file = tempFile(), now = Date.now(), then = now - 3 * 86400e3;
   const old = (thread, extra) => ({ ...makeEvent({ thread, repo: "r", author: "a", role: "orchestrator", kind: "intent", title: thread + " title", parent_thread: thread === "O" ? null : "O" }, then), ...extra });
-  appendFileSync(file, [old("O", { goal: true }), old("K", { goal: false }), old("ODD", { goal: "yes" })].map((e) => JSON.stringify(e)).join("\n") + "\n");
+  put(file, old("O", { goal: true }), old("K", { goal: false }), old("ODD", { goal: "yes" }));
   const events = await readEvents(file);
   expect(events.map((e) => e.thread)).toEqual(["O", "K", "ODD"]);
   for (const t of reduceThreads(events)) expect("goal" in t).toBe(false);
@@ -1323,7 +1354,7 @@ test("reply --kind evidence --url stores evidence.url sparsely, show prints it, 
   expect(raw[1].evidence).toEqual({ cmd: "c", exit: 0, head: "abcdef12", summary: "首页", url: "http://100.110.54.23:8765/" });
   expect("url" in raw[2].evidence).toBe(false);
   const old = makeEvent({ thread: "T", repo: "r", author: "a", role: "worker", kind: "evidence", body: "legacy", evidence: { cmd: "x", exit: 0, head: "abcdef14", summary: null } });
-  appendFileSync(file, JSON.stringify(old) + "\n");
+  put(file, old);
   expect((await readEvents(file)).filter((e) => e.kind === "evidence")).toHaveLength(3);
   const shown = (await feed(file, ["show", "T"])).out;
   expect(shown).toContain("⊢ $ c · exit 0 · @abcdef1 · 首页 · 🔗 http://100.110.54.23:8765/");
@@ -1359,10 +1390,9 @@ test("a thread's artifacts are its own latest 2 pins: explicit --url first, newe
 
 const CLI_DIR = join(import.meta.dir, "../cli");
 const specifiers = (file) => [...readFileSync(join(CLI_DIR, file), "utf8").matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s+)["'`]([^"'`]+)["'`]/gm)].map((m) => m[1]);
-test("cli/ledger.js imports no cli/ module, statically or dynamically: only node:, bun: and the pure kernel", () => {
-  const specs = specifiers("ledger.js");
-  expect(specs.length).toBeGreaterThan(0);
-  expect(specs.filter((s) => !s.startsWith("node:") && !s.startsWith("bun:") && !s.startsWith("../core/"))).toEqual([]);
+test("cli/db.js imports no cli/ module and cli/ledger.js only cli/db.js, statically or dynamically: the rest is node:, bun: and the pure kernel", () => {
+  const outside = (file) => { const specs = specifiers(file); expect(specs.length).toBeGreaterThan(0); return [...new Set(specs.filter((s) => !s.startsWith("node:") && !s.startsWith("bun:") && !s.startsWith("../core/")))]; };
+  expect([outside("db.js"), outside("ledger.js")]).toEqual([[], ["./db.js"]]);
 });
 test("no cli/ module but main.js imports cli/feed.js or cli/serve.js, none imports cli/main.js, and both adapters load cli/commands.js", () => {
   const importers = (name) => readdirSync(CLI_DIR).filter((f) => f.endsWith(".js") && specifiers(f).some((s) => new RegExp("(^|/)" + name + "\\.js$").test(s) && (s.startsWith("./") || s.includes("/cli/")))).sort();
@@ -1441,12 +1471,13 @@ test("prune rejects a malformed --older-than with exit 2 and writes nothing; Nm,
   expect((await feed(file, ["prune", "--older-than", "1m", "--dry-run"], { live: "", now: Date.now() + 120e3 })).out).toStartWith("would prune");
 });
 
-test("incremental cache matches full parse/fold across steady reads, trivial/structural appends, truncation, overwrite and deletion", async () => {
+test("incremental cache matches a full parse/fold across steady reads, appends here and elsewhere, a replaced store and a deleted one", async () => {
   const file = tempFile(), now = Date.parse("2026-12-09T10:00:00Z");
   const check = async (live = ["t9"]) => {
     const cached = await readEvents(file);
-    const cold = parseEvents(existsSync(file) ? readFileSync(file, "utf8") : "");
+    const cold = lines(file).map((l) => JSON.parse(l));
     expect(cached).toEqual(cold);
+    expect(readThreads(file)).toEqual(foldThreads(cold));
     expect(reduceThreads(cached, live)).toEqual(reduceThreads(cold, live));
     expect(briefView(cached, reduceThreads(cached, live), { now })).toEqual(briefView(cold, reduceThreads(cold, live), { now }));
     return cached;
@@ -1469,11 +1500,16 @@ test("incremental cache matches full parse/fold across steady reads, trivial/str
     await check(["t9"]);
     await check([]);
   }
-  const firstLine = readFileSync(file, "utf8").split("\n")[0] + "\n";
-  writeFileSync(file, firstLine);
+  expect(await Bun.spawn(["bun", SRC, "reply", "K1", "--kind", "progress", "from another process"], { env: { ...process.env, FEED_FILE: file, FEED_LIVE: "" }, stdout: "ignore" }).exited).toBe(0);
+  expect((await check()).at(-1).body).toBe("from another process");
+  const other = tempFile(), gone = () => { for (const end of ["", "-wal", "-shm"]) rmSync(file + end, { force: true }); };
+  put(other, JSON.parse(lines(file)[0]));
+  closeDb(other);
+  gone();
+  renameSync(other, file);
   expect((await check()).length).toBe(1);
-  rmSync(file);
-  expect(await readEvents(file)).toEqual([]);
+  gone();
+  expect([await readEvents(file), readThreads(file), existsSync(file)]).toEqual([[], [], false]);
 });
 
 
@@ -1779,7 +1815,7 @@ test("post rejects a stray positional (a thread id missing its --thread) with ex
     const res = await feed(file, args);
     expect([res.code, res.err]).toEqual([2, "post takes no positional arguments — pass --thread <id> (got: MY-THREAD)"]);
   }
-  expect(existsSync(file) ? readFileSync(file, "utf8").trim() : "").toBe("");
+  expect(existsSync(file)).toBe(false);
   const ok = await feed(file, ["post", "--repo", "r", "--title", "t", "--thread", "MY-THREAD"]);
   expect([ok.code, ok.out.trim().split(" ")[2]]).toEqual([0, "MY-THREAD"]);
 });
@@ -1898,7 +1934,7 @@ test("verify wakes the Lead with needs_unlocked exactly once per edge: A1+A2 -> 
   await quiet(["post", "--repo", "app", "--title", "B auto", "--thread", "B-AUTO", "--needs", "A1,A2", "--auto", "--owns", "src/"]);
   for (const id of ["A1", "A2"]) await quiet(["reply", id, "--kind", "evidence", "--role", "worker", "--cmd", "t", "--exit", "0", "--head", head[id], "done"]);
   const verify = (id, cmd = "bun test", extra = []) => human(["verify", "--repo", "app", "--head", head[id], "--cmd", cmd, "--exit", "0", ...extra]);
-  const unlocks = () => (existsSync(queuePath(file)) ? readFileSync(queuePath(file), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []).filter((i) => i.kind === "needs_unlocked");
+  const unlocks = () => queued(file).filter((i) => i.kind === "needs_unlocked");
 
   const v1 = await verify("A1");
   expect(v1.out.split("\n").filter((l) => l.startsWith("unlocked"))).toEqual(["unlocked C-SINGLE (needs A1 verified) · queued t1 (working)"]);
@@ -1924,8 +1960,8 @@ test("verify wakes the Lead with needs_unlocked exactly once per edge: A1+A2 -> 
 test("unlockedBy is the edge alone: needs all verified now, some open before; retired, verified and tier threads never", () => {
   const t = (thread, needs_open, extra = {}) => ({ thread, needs: ["A"], needs_open, retired: null, verified: false, tier: null, ...extra });
   const before = [t("B", ["A"]), t("R", ["A"]), t("V", ["A"]), t("L", ["A"]), t("S", [])], after = [t("B", []), t("R", [], { retired: { event: "e" } }), t("V", [], { verified: true }), t("L", [], { tier: "L0" }), t("S", [])];
-  expect(unlockedBy(before, after).map((x) => x.thread)).toEqual(["B"]);
-  expect(unlockedBy(after, after)).toEqual([]);
+  const edge = (was) => unlockedBy(after.map((t, i) => ({ thread: t.thread, before: was[i] ?? null, after: t }))).map((x) => x.thread);
+  expect([edge(before), edge(after), edge([])]).toEqual([["B"], [], []]);
 });
 
 test("brief sums up verified threads whose rework breaker tripped, newest first, at most 5, within 14 days and BRIEF_BYTES", async () => {

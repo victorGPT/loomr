@@ -58,7 +58,7 @@ test("GET /api/skills: built-ins plus the Skills of the user and of the repo's l
   skill(join(home, "beta/.agents/skills"), "betas", "Found under the home checkout");
   const terminals = [{ address: "t9", state: "live", parent: "t1", cwd: worker }, { address: "t1", state: "live", agent: "claude-code", cwd: work }];
   const exec = async () => ({ code: 0, stdout: JSON.stringify({ terminals }), stderr: "" });
-  const serve = handler({ env: { FEED_FILE: join(dir, "feed.jsonl"), HOME: home }, exec });
+  const serve = handler({ env: { FEED_FILE: join(dir, "feed.db"), HOME: home }, exec });
   const get = async (query) => { const r = await serve(new Request("http://localhost/api/skills" + query, { headers: { host: "localhost" } })); return { status: r.status, ...(await r.json()) }; };
   const local = (j) => j.skills.filter((s) => s.source === "skill").map((s) => s.name);
 

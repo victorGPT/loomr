@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { makeEvent, readEvents } from "../cli/ledger.js";
@@ -10,11 +10,12 @@ import { detectSandbox, drainOutbox, outboxRoot, prepareOutbox, writeOutboxDraft
 import { checkGoodhart, verifyCandidate } from "../cli/kernel.js";
 import { baseTestRunner, runReconcileTick } from "../cli/reconciler.js";
 import { foldAutoState } from "../core/reconciler.js";
+import { seed } from "./store-fixture.js";
 
 const HARNESS = '#!/usr/bin/env bash\necho "$*" >> "$(dirname "$0")/../../ship.log"\ngit -C "$(dirname "$0")/.." -c user.name=t -c user.email=t@t merge -q --no-edit "$3"\n';
 const CONTRACT = { version: 1, critical: ["scripts/harness.sh"], check: "test -d src", deliver: './scripts/harness.sh ship --merge "$LOOMR_BRANCH"', probe: null };
 function rig() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "p0-"))), dir = join(root, "app"), file = join(root, "state/feed-v2.jsonl");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "p0-"))), dir = join(root, "app"), file = join(root, "state/loomr.db");
   const git = (at, ...a) => { const r = Bun.spawnSync(["git", "-C", at, "-c", "user.name=t", "-c", "user.email=t@t", ...a]); if (r.exitCode) throw new Error(r.stderr.toString()); return r.stdout.toString().trim(); };
   const commit = (at, path, text) => { mkdirSync(dirname(join(at, path)), { recursive: true }); writeFileSync(join(at, path), text); git(at, "add", "-A"); git(at, "commit", "-q", "-m", path); return git(at, "rev-parse", "HEAD"); };
   Bun.spawnSync(["git", "init", "-q", "-b", "main", dir]);
@@ -122,7 +123,7 @@ test("a hand-written approval_of that names another question, or another head, a
   await r.worker("G", ["--kind", "blocked", "--blocked-kind", "awaiting_approval", "approve?"]);
   await r.tick();
   const asked = (await readEvents(r.file)).findLast((e) => e.kind === "blocked");
-  const reply = (o) => appendFileSync(r.file, JSON.stringify(makeEvent({ kind: "reply", role: "human", author: "v", repo: "app", thread: "G", body: "Approve", ...o })) + "\n");
+  const reply = (o) => seed(r.file, makeEvent({ kind: "reply", role: "human", author: "v", repo: "app", thread: "G", body: "Approve", ...o }));
   reply({ approval_of: "e-not-the-question", approved_head: asked.blocked_head });
   expect(await r.thread("G")).toMatchObject({ blocked_kind: null, approval: null });
   expect(await r.tick()).toMatchObject({ action: "stale_approval", reason: expect.stringMatching(/^approval needed/) });
@@ -211,7 +212,7 @@ test("C-a.5e: a worker's mkdir in its outbox stops no tick, in its repo or anoth
 
 const A1 = "abcdefa111" + "1".repeat(30), A2 = "abcdefa222" + "2".repeat(30);
 async function feedLog() {
-  const file = join(mkdtempSync(join(tmpdir(), "p0-feed-")), "feed-v2.jsonl"), env = { FEED_FILE: file, FEED_AUTHOR: "lead", LOOM_NO_NOTIFY: "1", FEED_LIVE: "" };
+  const file = join(mkdtempSync(join(tmpdir(), "p0-feed-")), "loomr.db"), env = { FEED_FILE: file, FEED_AUTHOR: "lead", LOOM_NO_NOTIFY: "1", FEED_LIVE: "" };
   const cli = async (...args) => { try { return { code: 0, out: (await run(args, { env, exec: async () => ({ code: 1, stdout: "", stderr: "" }), stdin: () => "" })).out }; } catch (e) { return { code: e.exit ?? 1, err: e.message }; } };
   const evidence = (t, head) => cli("reply", t, "--kind", "evidence", "--role", "worker", "--cmd", "check", "--exit", "0", "--head", head, "done");
   const threads = async () => Object.fromEntries(foldThreads(await readEvents(file)).map((t) => [t.thread, t]));
@@ -223,7 +224,7 @@ test("F-d: an abbreviation of two commits verifies neither, and verify refuses t
   const f = await feedLog();
   await f.evidence("T1", A1); await f.evidence("T2", A2);
   expect(await f.cli("verify", "--repo", "proj", "--head", "abcdefa", "--cmd", "check", "--exit", "0")).toMatchObject({ code: 2, err: expect.stringContaining("ambiguous") });
-  appendFileSync(f.file, JSON.stringify(makeEvent({ kind: "verify", role: "system", author: "ci", repo: "proj", thread: null, evidence: { cmd: "check", exit: 0, head: "abcdefa", summary: null } })) + "\n");
+  seed(f.file, makeEvent({ kind: "verify", role: "system", author: "ci", repo: "proj", thread: null, evidence: { cmd: "check", exit: 0, head: "abcdefa", summary: null } }));
   let t = await f.threads();
   expect([t.T1.verified, t.T2.verified]).toEqual([false, false]);
   expect((await f.cli("verify", "--repo", "proj", "--head", "abcdefa111", "--cmd", "check", "--exit", "0")).code).toBe(0);

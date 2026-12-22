@@ -1,8 +1,9 @@
-import { openSync, closeSync, readSync, writeSync, ftruncateSync, readFileSync, statSync, mkdirSync, existsSync, writeFileSync, renameSync } from "node:fs";
 import { isLive, isReady, isStale, isObj } from "../core/view.js";
 import { CHECKPOINT_BYTES, utf8Bytes } from "../core/checkpoint.js";
 import { TOKEN_KEYS } from "../core/telemetry.js";
-import { extendEvents, isObserveWindow, isSetpoint, sameHead, shortHead, OBSERVE_WINDOW, SETPOINT_CHARS } from "../core/ledger.js";
+import { foldThreads, isObserveWindow, isSetpoint, sameHead, shortHead, OBSERVE_WINDOW, SETPOINT_CHARS } from "../core/ledger.js";
+import { fail, foldCurrent, memoOf, openDb, readTx, recordEvents, usage, writeTx, Exit } from "./db.js";
+export { DEFAULT_FILE, Exit, fail, usage } from "./db.js";
 
 export const ROLES = ["orchestrator", "worker", "human", "system", "bot"], LEAD_ROLE = "orchestrator";
 export const storedRole = (r) => (r === "lead" ? LEAD_ROLE : r);
@@ -15,7 +16,6 @@ export const FIELDS = ["id", "ts", "thread", "parent_thread", "needs", "repo", "
 export const OPTIONAL_FIELDS = ["dead_ends", "tier", "owns", "attempt", "branch", "gate", "proof", "blocked_head", "approval_of", "approved_head", "rethink", "workspace", "to_bot", "usage", "checkpoint", "setpoint", "observe_window_s", "head", "summary", "dead_end", "witness", "url"], AUTO_TIERS = ["L0", "L1", "L2"];
 export const WITNESS_BYTES = 2048, OBSERVE_SUMMARY_CHARS = 500;
 export const INLINE_BYTES = 1024, IDLE_MS = 3600e3;
-export const DEFAULT_FILE = process.env.HOME + "/loomr/.state/feed-v2.jsonl";
 
 const BOT_KINDS = new Set(["reply", "decision", "intent"]), BOT_AUTHOR = /^bot:[a-z0-9][a-z0-9_-]{0,31}$/;
 const ROLE_SET = new Set(ROLES), KIND_SET = new Set(KINDS), BLOCKED_SET = new Set(BLOCKED_KINDS);
@@ -23,11 +23,6 @@ const FIELD_SET = new Set([...FIELDS, ...OPTIONAL_FIELDS]);
 const REPO_KINDS = new Set(["auto_pause", "auto_unpause"]), SYSTEM_KINDS = new Set(["attempt_fail", "attempt_bounce", "attempt_cancel", "proof", "auto_delivered", "auto_ship_fail", "auto_ship_ok", "workspace_hold", "workspace_ready"]);
 const ISO_FAST = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,6})?Z$/;
 const SHA64 = /^[0-9a-f]{64}$/;
-const dirname = (p) => p.slice(0, p.lastIndexOf("/")) || "/";
-
-export class Exit extends Error { constructor(code, message, usage = false) { super(message); this.exit = code; this.usage = usage; } }
-export const fail = (m) => { throw new Exit(2, m); };
-export const usage = (m) => { throw new Exit(2, m, true); };
 
 export const newEventId = (now = Date.now()) => "e" + now.toString(36) + [...crypto.getRandomValues(new Uint8Array(3))].map((b) => b.toString(16).padStart(2, "0")).join("");
 const isText = (v) => typeof v === "string" && v.length > 0;
@@ -168,136 +163,99 @@ export function makeEvent(input, now = Date.now()) {
   return checkEvent(event);
 }
 
-function parseInto(text, seenIds, seenKeys, out) {
-  for (let pos = 0, len = text.length; pos < len;) {
-    let nl = text.indexOf("\n", pos); if (nl < 0) nl = len;
-    if (nl > pos) {
-      let ev;
-      try { ev = checkEvent(JSON.parse(text.slice(pos, nl))); } catch { pos = nl + 1; continue; }
-      if (!seenIds.has(ev.id) && (!ev.idempotency_key || !seenKeys.has(ev.idempotency_key))) {
-        seenIds.add(ev.id); if (ev.idempotency_key) seenKeys.add(ev.idempotency_key); out.push(ev);
-      }
-    }
-    pos = nl + 1;
+const HEAD = "SELECT seq, id FROM events ORDER BY seq DESC LIMIT 1";
+const parsed = (rows) => rows.map((r) => JSON.parse(r.payload));
+const tailOf = (db) => (memoOf(db).tail ??= { seq: 0, id: null, events: [], foldedAt: undefined, snaps: [] });
+function eventsOf(db) {
+  const tail = tailOf(db), head = db.query(HEAD).get();
+  if ((head?.id ?? null) === tail.id) return tail.events;
+  if (tail.id !== null && db.query("SELECT id FROM events WHERE seq = ?").get(tail.seq)?.id !== tail.id) Object.assign(tail, { seq: 0, id: null, events: [] });
+  if (!head) return tail.events;
+  const fresh = parsed(db.query("SELECT payload FROM events WHERE seq > ? ORDER BY seq").all(tail.seq));
+  return Object.assign(tail, head, { events: [...tail.events, ...fresh] }).events;
+}
+function threadsOf(db) {
+  const tail = tailOf(db), at = db.query(HEAD).get()?.id ?? null;
+  if (tail.foldedAt !== at) {
+    const held = new Map(tail.snaps.map((s) => [s.thread, s]));
+    tail.snaps = foldCurrent(db)
+      ? db.query("SELECT thread, snapshot FROM threads ORDER BY rowid").all().map((r) => { const s = held.get(r.thread); return s?.text === r.snapshot ? s : { thread: r.thread, text: r.snapshot, snap: JSON.parse(r.snapshot) }; })
+      : foldThreads(eventsOf(db)).map((snap) => ({ thread: snap.thread, text: null, snap }));
+    tail.foldedAt = at;
   }
+  return tail.snaps.map((s) => ({ ...s.snap }));
 }
-export function parseEvents(text) { const out = []; parseInto(text ?? "", new Set(), new Set(), out); return out; }
+function threadOf(db, id) {
+  if (!foldCurrent(db)) return threadsOf(db).find((t) => t.thread === id) ?? null;
+  const row = db.query("SELECT snapshot FROM threads WHERE thread = ?").get(id);
+  return row ? JSON.parse(row.snapshot) : null;
+}
+const one = (row) => (row ? JSON.parse(row.payload) : null);
+const viewOf = (db) => ({
+  db,
+  seq: () => db.query(HEAD).get()?.seq ?? 0,
+  tail: () => { const head = db.query(HEAD).get(); return { id: head?.id ?? null, n: head?.seq ?? 0 }; },
+  seqOf: (id) => db.query("SELECT seq FROM events WHERE id = ?").get(id)?.seq ?? null,
+  idAt: (seq) => db.query("SELECT id FROM events WHERE seq = ?").get(seq)?.id ?? null,
+  event: (id) => one(db.query("SELECT payload FROM events WHERE id = ?").get(id)),
+  keyed: (key) => one(db.query("SELECT payload FROM events WHERE idempotency_key = ?").get(key)),
+  events: () => eventsOf(db),
+  since: (seq, repo) => parsed(repo === undefined ? db.query("SELECT payload FROM events WHERE seq > ? ORDER BY seq").all(seq) : db.query("SELECT payload FROM events WHERE repo = ? AND seq > ? ORDER BY seq").all(repo, seq)),
+  timeline: (thread, after = 0, upto = Number.MAX_SAFE_INTEGER) => parsed(db.query("SELECT payload FROM events WHERE thread = ? AND seq > ? AND seq <= ? ORDER BY seq").all(thread, after, upto)),
+  trail: (thread) => parsed(db.query("SELECT payload FROM events WHERE thread = ?1 OR (kind = 'verify' AND thread IS NULL) ORDER BY seq").all(thread)),
+  threads: () => threadsOf(db),
+  thread: (id) => threadOf(db, id),
+});
+const none = () => null, empty = () => [];
+const VOID = { db: null, seq: () => 0, tail: () => ({ id: null, n: 0 }), seqOf: none, idAt: none, event: none, keyed: none, events: empty, since: empty, timeline: empty, trail: empty, threads: empty, thread: none };
+export const look = (path, fn) => readTx(path, (db) => fn(db ? viewOf(db) : VOID));
+export const readEvents = (path) => look(path, (feed) => feed.events());
+export const readThreads = (path) => look(path, (feed) => feed.threads());
+export const readFeed = (path) => look(path, (feed) => ({ events: feed.events(), threads: feed.threads() }));
+export const readThread = (path, id) => look(path, (feed) => feed.thread(id));
+export const feedSeq = (path) => readTx(path, (db) => db?.query("SELECT COALESCE(MAX(seq), 0) AS seq FROM events").get().seq ?? 0);
 
-const FEED_CACHE = new Map();
-export function feedStamp(path) {
-  try { const st = statSync(path, { bigint: true }); return `${st.ino}:${st.size}:${st.mtimeNs}:${st.ctimeNs}`; }
-  catch (err) { if (err.code === "ENOENT") return "0"; throw err; }
+export function commitEvents(path, build) {
+  const db = openDb(path);
+  return writeTx(db, () => {
+    const made = build(viewOf(db));
+    if (!Array.isArray(made)) throw new TypeError("a build returns its events as an array, with no await inside the write transaction");
+    const events = made.map(checkEvent);
+    return { events, changes: events.length ? recordEvents(db, events) : [] };
+  });
 }
-function readCachedSync(path) {
-  let st;
-  try { st = statSync(path, { bigint: true }); }
-  catch (err) { if (err.code === "ENOENT") { FEED_CACHE.delete(path); return { events: [], size: 0n, endsWithNl: true }; } throw err; }
-  const c = FEED_CACHE.get(path);
-  if (c && c.ino === st.ino && c.size === st.size && c.mtimeNs === st.mtimeNs && c.ctimeNs === st.ctimeNs) return c;
-  if (c && c.ino === st.ino && st.size > c.size && c.size > 0n && c.tail.length > 0 && c.endsWithNl) {
-    const oldSize = Number(c.size), tLen = c.tail.length, want = tLen + (Number(st.size) - oldSize), buf = Buffer.allocUnsafe(want);
-    const fd = openSync(path, "r");
-    let got = 0;
-    try { got = readSync(fd, buf, 0, want, oldSize - tLen); } finally { closeSync(fd); }
-    if (got === want && buf.subarray(0, tLen).equals(c.tail)) {
-      const added = [];
-      parseInto(buf.subarray(tLen).toString("utf8"), c.seenIds, c.seenKeys, added);
-      const events = added.length ? extendEvents(c.events, added) : c.events;
-      c.size = st.size; c.mtimeNs = st.mtimeNs; c.ctimeNs = st.ctimeNs; c.events = events;
-      c.tail = Buffer.from(buf.subarray(Math.max(0, buf.length - 64))); c.endsWithNl = !c.tail.length || c.tail[c.tail.length - 1] === 10;
-      return c;
-    }
-  }
-  const buf = readFileSync(path), seenIds = new Set(), seenKeys = new Set(), events = [];
-  parseInto(buf.toString("utf8"), seenIds, seenKeys, events);
-  const tail = buf.length ? Buffer.from(buf.subarray(Math.max(0, buf.length - 64))) : Buffer.alloc(0);
-  if (FEED_CACHE.size >= 16) FEED_CACHE.delete(FEED_CACHE.keys().next().value);
-  const entry = { ino: st.ino, size: st.size, mtimeNs: st.mtimeNs, ctimeNs: st.ctimeNs, tail, endsWithNl: !tail.length || tail[tail.length - 1] === 10, seenIds, seenKeys, events };
-  FEED_CACHE.set(path, entry);
-  return entry;
+export const appendEvents = (path, build) => commitEvents(path, build).events;
+export function appendEvent(path, idempotencyKey, build, { scope = null, same = null } = {}) {
+  const key = idempotencyKey && scope ? scope + ":" + idempotencyKey : idempotencyKey;
+  let existing = null;
+  const { events: [event], changes } = commitEvents(path, (feed) => {
+    existing = key ? feed.keyed(key) : null;
+    return existing ? [] : [build(feed, key)];
+  });
+  if (!existing) return { event, duplicate: false, changes };
+  return same && !same(existing) ? { event: existing, duplicate: false, conflict: true, changes } : { event: existing, duplicate: true, changes };
 }
-export async function readEvents(path) { return readCachedSync(path).events; }
 
-export const blobPath = (file, sha) => dirname(file) + "/blobs/" + sha;
 export const sha256 = (data) => new Bun.CryptoHasher("sha256").update(data).digest("hex");
 export function preview(text, lines, chars) {
   const cut = [...text.split("\n").slice(0, lines).join("\n")].slice(0, chars).join("");
   return cut === text ? text : cut.trimEnd() + " …";
 }
-export async function externalize(file, fields) {
-  if (!fields.body || Buffer.byteLength(fields.body) <= INLINE_BYTES) return fields;
-  const bytes = Buffer.from(fields.body), sha = sha256(bytes), path = blobPath(file, sha);
-  if (!existsSync(path)) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path + "." + process.pid + ".tmp", bytes); renameSync(path + "." + process.pid + ".tmp", path); }
-  return { ...fields, body: preview(fields.body, 6, 280), body_ref: { sha256: sha, bytes: bytes.length } };
+export function externalize({ db }, fields) {
+  const bytes = fields.body ? Buffer.byteLength(fields.body) : 0;
+  if (bytes <= INLINE_BYTES) return fields;
+  const sha = sha256(fields.body);
+  db.query("INSERT OR IGNORE INTO blobs(sha, body) VALUES (?, ?)").run(sha, fields.body);
+  return { ...fields, body: preview(fields.body, 6, 280), body_ref: { sha256: sha, bytes } };
 }
-async function readBlob(file, sha) {
-  const path = blobPath(file, sha), data = await Bun.file(path).bytes().catch(() => null);
-  if (!data) return { text: null, why: "is missing at " + path };
-  return sha256(data) === sha ? { text: new TextDecoder().decode(data), why: null } : { text: null, why: "fails its sha256 at " + path };
-}
-export async function fullBody(file, e) {
+export function fullBody(path, e) {
   if (!e.body_ref) return e.body;
-  const { text, why } = await readBlob(file, e.body_ref.sha256);
-  if (text === null) throw new Exit(1, "body of " + e.id + " " + why);
-  return text;
+  const sha = e.body_ref.sha256, body = readTx(path, (db) => db?.query("SELECT body FROM blobs WHERE sha = ?").get(sha)?.body);
+  if (body === undefined) throw new Exit(1, "body of " + e.id + " is missing: no blob " + sha + " in " + path);
+  if (sha256(body) !== sha) throw new Exit(1, "body of " + e.id + " fails its sha256: blob " + sha + " in " + path);
+  return body;
 }
-const BLOB_TEXT = new Map();
-export async function cachedBody(file, e) {
-  if (!e.body_ref) return e.body;
-  const sha = e.body_ref.sha256;
-  if (!BLOB_TEXT.has(sha)) {
-    const { text } = await readBlob(file, sha);
-    if (text === null) return e.body;
-    BLOB_TEXT.set(sha, text);
-  }
-  return BLOB_TEXT.get(sha);
-}
-
-let libc;
-async function flock() {
-  if (!libc) {
-    const { dlopen, FFIType } = await import("bun:ffi");
-    libc = dlopen(process.platform === "darwin" ? "libc.dylib" : "libc.so.6", { flock: { args: [FFIType.i32, FFIType.i32], returns: FFIType.i32 } });
-  }
-  return libc.symbols.flock;
-}
-export async function lockExclusive(fd) { if ((await flock())(fd, 2) !== 0) fail("flock failed"); }
-export const tryLock = async (fd) => (await flock())(fd, 2 | 4) === 0;
-const writers = new Map();
-async function oneWriter(path, fn) {
-  const prev = writers.get(path) ?? null;
-  let done;
-  const mine = new Promise((r) => { done = r; });
-  writers.set(path, mine);
-  try { if (prev) await prev; return await fn(); }
-  finally { done(); if (writers.get(path) === mine) writers.delete(path); }
-}
-export const appendEvents = (path, build) => oneWriter(path, () => appendLocked(path, build));
-async function appendLocked(path, build) {
-  mkdirSync(dirname(path), { recursive: true });
-  const fd = openSync(path, "a");
-  try {
-    await lockExclusive(fd);
-    const { events, size, endsWithNl } = readCachedSync(path), added = (await build(events)).map(checkEvent);
-    if (!added.length) return added;
-    const data = Buffer.from((size > 0n && !endsWithNl ? "\n" : "") + added.map((e) => JSON.stringify(e) + "\n").join(""));
-    let wrote = 0;
-    try { wrote = writeSync(fd, data); } finally { if (wrote !== data.length) ftruncateSync(fd, Number(size)); }
-    if (wrote !== data.length) fail("the feed took only " + wrote + " of " + data.length + " bytes, nothing was recorded");
-    return added;
-  } finally { closeSync(fd); }
-}
-export async function appendEvent(path, idempotencyKey, build, { scope = null, same = null } = {}) {
-  const key = idempotencyKey && scope ? scope + ":" + idempotencyKey : idempotencyKey;
-  let existing = null;
-  const [event] = await appendEvents(path, async (events) => {
-    existing = (key && events.find((e) => e.idempotency_key === key)) || null;
-    return existing ? [] : [await build(events, key)];
-  });
-  if (!existing) return { event, duplicate: false };
-  return same && !same(existing) ? { event: existing, duplicate: false, conflict: true } : { event: existing, duplicate: true };
-}
-
+export const bodyOrPreview = (path, e) => { try { return fullBody(path, e); } catch (err) { if (err instanceof Exit && err.exit === 1) return e.body; throw err; } };
 
 export const parseDuration = (s) => { const m = /^([1-9]\d*)([mhd])$/.exec(s ?? ""); return m ? Number(m[1]) * { m: 60e3, h: 3600e3, d: 86400e3 }[m[2]] : null; };
 export function pruneCandidates(snapshots, { repo = null, olderThan, now = Date.now() }) {

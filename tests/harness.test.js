@@ -168,7 +168,7 @@ const ran = (b, what) => b.calls().some((c) => c.startsWith(what));
 
 test("check: all green in <= 1 KB, installs missing deps, writes nothing tracked, hides the session's feed from the suites", async () => {
   const b = sandbox(), before = b.state();
-  const r = await b.run(["check"], { FEED_FILE: "/real/feed.jsonl", HC_TERMINAL_ID: "t1" });
+  const r = await b.run(["check"], { FEED_FILE: "/real/feed.db", HC_TERMINAL_ID: "t1" });
   expectGreen(r, "check"); expectClean(b);
   expect(b.calls().slice(0, 4).map((c) => c.split(" --outDir")[0])).toEqual(["bun install --frozen-lockfile", "bun install --frozen-lockfile", "biome lint --error-on-warnings --colors=off", "bun run build"]);
   expect(r.out).toMatch(/^lint +Checked \d+ files? in [0-9.]+\S*s$/m);

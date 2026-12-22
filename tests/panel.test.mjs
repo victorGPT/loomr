@@ -126,7 +126,7 @@ test("loadFeed is one view call a refresh, and keeps a thread's cached entry whi
 
 test("against the real feed CLI, loadFeed reads 20 pending threads and the expanded ones in one feed process, as ls plus a show each did", async () => {
   const dir = await mkdtemp(join(tmpdir(), "spec01-view-"));
-  const env = { FEED_FILE: join(dir, "feed.jsonl"), FEED_LIVE: "", FEED_AUTHOR: "test", FEED_TERMINAL: "", LOOM_NO_NOTIFY: "1" };
+  const env = { FEED_FILE: join(dir, "feed.db"), FEED_LIVE: "", FEED_AUTHOR: "test", FEED_TERMINAL: "", LOOM_NO_NOTIFY: "1" };
   let clock = Date.now() - 3600e3;
   const feed = async (args) => {
     try { const r = await run(args, { env, stdin: () => "", now: (clock += 1000) }); return { code: r.code, stdout: r.out, stderr: "" }; }
@@ -168,7 +168,7 @@ test("badge click focuses the pane showing the terminal, else the agent, else pe
 
 test("against the real feed CLI, the panel's reply unblocks a thread with no terminal", async () => {
   const dir = await mkdtemp(join(tmpdir(), "spec01-panel-"));
-  const env = { ...process.env, FEED_FILE: join(dir, "feed.jsonl"), FEED_LIVE: "", FEED_AUTHOR: "test" };
+  const env = { ...process.env, FEED_FILE: join(dir, "feed.db"), FEED_LIVE: "", FEED_AUTHOR: "test" };
   const cli = new URL("../cli/main.js", import.meta.url).pathname;
   const feed = async (args) => {
     const proc = Bun.spawn(["bun", cli, ...args], { env, stdout: "pipe", stderr: "pipe" });
@@ -240,7 +240,7 @@ test("a blocked card's options are its answers, the recommended one marked; a cl
 
 test("against the real feed CLI, a recommended option answers a blocked thread and clears it from 待决", async () => {
   const dir = await mkdtemp(join(tmpdir(), "spec01-panel-opt-"));
-  const env = { ...process.env, FEED_FILE: join(dir, "feed.jsonl"), FEED_LIVE: "", FEED_AUTHOR: "test" };
+  const env = { ...process.env, FEED_FILE: join(dir, "feed.db"), FEED_LIVE: "", FEED_AUTHOR: "test" };
   const cli = new URL("../cli/main.js", import.meta.url).pathname;
   const feed = async (args) => {
     const proc = Bun.spawn(["bun", cli, ...args], { env, stdout: "pipe", stderr: "pipe" });

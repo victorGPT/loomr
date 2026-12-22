@@ -4,9 +4,12 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 
 ## Data invariants
 
-- The feed is one append-only JSONL log, `~/loomr/.state/feed-v2.jsonl` by default. Each line is one event. Never edit, reorder or delete a line.
-- Read and write the log only through `loomr` (aliases `loom` and `feed`). A write takes a `flock`, checks the idempotency key and appends. A hand edit skips both checks and can race another writer.
-- A body over 1 KB is stored in `blobs/<sha256>` beside the log, and the log line keeps a preview. Read the whole body with `loomr body <event_id>`.
+- The ledger is one SQLite database in WAL mode, `~/loomr/.state/loomr.db` by default. Its `events` table is an append-only log: one row is one event, in `seq` order. Never update, reorder or delete a row.
+- Read and write the log only through `loomr` (aliases `loom` and `feed`). A write is one `BEGIN IMMEDIATE` transaction that checks the idempotency key, appends and brings the projections up to date. A hand edit with `sqlite3` skips all of that.
+- `threads_raw`, `threads`, `verifies` and `seats` are projections of the log, never a second source. When the fold in `core/ledger.js` says something new, raise `FOLD_VERSION`: every database then rebuilds them from its log at the next write. `tests/db.test.js` fails a fold that changed under its old number.
+- A body over 1 KB is stored in the `blobs` table under its SHA-256, and the event keeps a preview. Read the whole body with `loomr body <event_id>`.
+- State that is not an event is a row too: `kv` (Lead cursors, watchdog arms, workspace folders, the Stop gate's breaker, webhook state, launched observers, prompts, the release check), `notify_queue` and `locks`. Only these stay files beside the database: `outbox/` (the one place a confined worker may write), `orchestrators/` (the Lead markers that the guard and the Herdr mod read), `outlines/<repo>.md`, `chat/` and `serve.pid`.
+- A store from before SQLite (`feed-v2.jsonl`, `blobs/` and the JSON files beside it) is refused with exit 2, never read in place. `loomr migrate` moves it over once, with `loomr serve` stopped, and `loomr migrate --rollback <backupDir>` puts every old file back byte for byte.
 - No event closes a thread. Status is derived from the events, the live terminals in `hc` or `rex`, and the repo's verify results.
 - Retirement is an event: `withdraw` or `supersede`. It is final. Post a new thread instead of reviving an old one.
 - `evidence.head` is a content address. It is the git commit for code and the SHA-256 of the file for anything else. A thread is verified only when a passing `verify` in its repo names that head.
@@ -15,7 +18,7 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 - No empty-handed pass: `loomr observe ok` needs `--summary` plus `--witness` or `--url` (`drift` needs neither), and `require_setpoint: true` in `.loomr/contract.json` makes `loomr post` and `loomr apply` refuse a thread without a setpoint. `observe_fanin: true` does so only for a thread with 2 or more `needs`, and `observe_paths` only for one that owns a listed path. `loomr verify` also reads the files the head really touches from git: on an `observe_paths` hit, a thread without a setpoint is refused until the touch is reverted or `verify --setpoint` puts it under observation.
 - An approval is versioned. A `blocked` event may pin `blocked_head` (an awaiting_approval one pins the evidence head by default), and the human reply that clears an awaiting_approval names it in `approval_of` and `approved_head`. A newer question voids the approval. An answer pinned with `--for-event` / `--for-head` (the web page always pins) is refused once the thread asks something else, and the reconciler does not ship a proof whose head differs from the approved one: it asks again and holds the goal.
 - A reader ignores a key it does not know, so old logs keep working. Never give an old key a new meaning. For that reason the Lead's stored `role` stays `orchestrator`.
-- `FEED_FILE` points every command at another log. Use a copy of the log for trial writes, never the real one.
+- `FEED_FILE` points every command at another database (`.db`, `.sqlite` or `.sqlite3`). Use a copy for trial writes, never the real one. Take the copy with `sqlite3 <db> ".backup <copy>"`: a plain `cp` silently misses every event still in the `-wal` file.
 - The CLI, the web page and the Herdr mods share the pure kernel in `core/`. A change there changes all of them.
 
 ## Hard rules
@@ -25,6 +28,7 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 - The product code (`core/`, `cli/`, `web/src/`, `mods/`) has no import cycle, static or dynamic (`tests/acyclic.test.js`). When a module needs one above it, split the module; a lazy `import()` does not break a cycle.
 - `core/` is the pure kernel (`tests/purity.test.js`): it imports only `core/`, and never touches the file system, processes, the network, the environment, timers, the DOM, the clock or chance. A caller passes `now` or `rand` in. Effects live in the shells: `cli/`, `web/src/`, `mods/`.
 - The layers point down only (`tests/layers.test.js`): `cli/` and `web/src/` never import `mods/`; logic two shells share moves into `core/`, with no re-export shell left behind. A mod imports only its own folder, because Herdr loads nothing outside it: it reads the kernel as `./core/<f>.js`, the copy `install.sh` makes of `core/<f>.js` (gitignored, like `kit/`). A top-level helper is written once: no two product files define the same name with the same body.
+- Storage goes through `cli/db.js`. A read runs in `readTx`, on a read-only connection, so `loomr show` works in a sandbox that denies writes. A write runs in `openDb` and `writeTx`, whose callback is synchronous: no `await`, subprocess or network call inside a transaction. A confined worker's `reply` (`LOOMR_OUTBOX`) opens no database: it writes a draft, and `serve` fills in and posts it. `tests/layers.test.js` refuses `bun:sqlite` in any other module but `cli/migrate.js` and `cli/import-sample.js`, and refuses the file locks, `Atomics.wait` and fold caches the database replaced in `cli/` and `core/`.
 - A comment in the JavaScript of `core/`, `cli/`, `web/src/`, `mods/` and `tests/` must name a URL (`https://...`); any other comment is refused by `tests/comments.test.js`.
 - `biome.json` is the static lint gate: `check` runs the pinned `./node_modules/.bin/biome lint` before the build and the suites, with only the correctness, suspicious and security rules. Fix what it finds; a rule that misfires on this code is turned off in `biome.json`, never silenced by an inline ignore comment.
 - `./scripts/harness.sh check` is the only acceptance path, and `./scripts/harness.sh ship` is the only release path. Do not assemble a substitute.
@@ -33,7 +37,7 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 - After a change under `web/`, run `cd web && bun run build` and commit `web/dist/index.html`. `cli/serve.js` embeds that file, and `check` fails a stale copy.
 - During development, do not write to installed state: the real feed under `~/loomr/.state`, `~/.claude/settings.json`, `~/.local/bin`, the Herdr mod folder or the launchd service `com.local.loomr-serve`. Only `install.sh`, `uninstall.sh` and `harness.sh ship` touch them. Tests use temp dirs and `FEED_FILE`.
 - One clone is the whole install. `install.sh` links the binary, the skills, the Herdr mods and the guard hooks. `uninstall.sh` removes only what points into a loomr checkout.
-- `loomr serve` ticks the autonomous goals of the log it reads, and a tick can launch workers and merge into `main`. Before you serve a copy of the real log, run `loomr auto pause --repo <r>` on that copy for every repo `loomr auto status` lists.
+- `loomr serve` ticks the autonomous goals of the log it reads, and a tick can launch workers and merge into `main`. Before you serve a copy of the real database, run `loomr auto pause --repo <r>` on that copy for every repo `loomr auto status` lists.
 - A ship that `serve` starts runs in its own session (`handoffShip`), because shipping Loomr restarts `serve`. Do not move it back into the `serve` process.
 - `loomr serve` has no login. The tailnet is the access boundary. Keep the host check (an IP, `localhost`, a bare MagicDNS name or `*.ts.net`) and the 403 for a foreign `Origin` on every write.
 - A guarded Lead does not edit code. The guard hook refuses the edit, so dispatch a worker.
@@ -47,14 +51,16 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 
 | Path | Holds |
 | --- | --- |
-| `cli/ledger.js` | The ledger leaf: event schema and checks, log I/O (`flock`, idempotency, blobs) and the read cache. Imports no other `cli/` module |
+| `cli/db.js` | The storage leaf: opens `loomr.db` (pragmas, schema, what it refuses), the read and write transactions, the projections and their rebuild, the named locks. Imports no other `cli/` module |
+| `cli/ledger.js` | The event schema and checks, the append (idempotency keys, bodies into `blobs`) and the reads of events and threads. Imports only `cli/db.js` of `cli/` |
+| `cli/migrate.js` | `loomr migrate`: the one-time move of a JSONL store into `loomr.db` (staging copy, checks, swap, a backup with a manifest), and `--rollback` |
 | `cli/main.js` | The entry, and the one module that loads both the router and the server: `serve` starts `cli/serve.js`, every other command goes to `cli/feed.js`. Nothing imports it |
 | `cli/commands.js` | The domain operations the CLI and the server share, with no argv: `executeReply`, `executeBrief`, `liveTerminals`. Imports neither adapter |
 | `cli/feed.js` | CLI adapter: argv, routing and the `ls` and `show` views; `reply` and `brief` parse their flags and call `cli/commands.js`. Only `cli/main.js` imports it (`tests/layers.test.js`) |
 | `cli/runtime.js` | `hc` and `rex` adapter: live terminals and send |
 | `cli/launch.js`, `cli/retire.js` | `dispatch --launch` (worktree, worker start, first prompt) and its inverse |
 | `cli/guard.js`, `cli/registry.js` | Hooks for Claude, AGY and Codex: Lead edit guard and read slice, `hc send` envelope, stop and brief; the Lead marker registry they read |
-| `cli/store.js` | One small JSON file per key beside the log, with a per-key lock: lead cursors, watchdog arms, the Stop gate's breaker |
+| `cli/store.js` | The `kv` table, one namespace per use: a versioned value that only moves forward (Lead cursors), a claim (launched observers), a plain value |
 | `cli/terminals.js` | The live terminals as `hc` lists them, the repo each one is filed under, and the live Leads among them |
 | `cli/orch.js`, `cli/orch-bridge.js`, `cli/config.js` | `loomr lead`, the bridge to a live Lead, agent and model choice |
 | `cli/serve.js`, `cli/serve-loop.js`, `cli/chat.js`, `cli/notify-queue.js` | `loomr serve` HTTP API and SSE (an HTTP adapter over `cli/commands.js`, never over `cli/feed.js`), its background loops behind `startLoops`, the web Chat process, queued Lead notices |
@@ -63,7 +69,7 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 | `core/` | The pure kernel: `ledger.js` (the thread fold and status rules), `reconciler.js` (the autonomous goal fold, energy and the one-step planner), `view.js` (thread, card and panel rules), `herd.js` (the Herdr sidebar and chat rules), `agylog.js`, `outline.js` (outline tree, history), `slash.js`, `search.js`, `manifold.js`, `contract.js`, `policy.js`, `ratchet.js`, `bot-contract.js`, `telemetry.js`, `checkpoint.js`. No I/O, no clock |
 | `cli/contract.js`, `core/contract.js`, `.loomr/contract.json` | The per-repo contract is the SSOT for critical paths and the check, deliver, probe and observe commands (`loomr serve` starts `observe` once per verified head under observation), read from `main`; `loomr init` writes it. `core/contract.js` holds CRITICAL and the pure parse |
 | `cli/apply.js` | `loomr apply`: an approved multi-step plan posted as autonomous goals, all or none |
-| `cli/prompts.js` | The web page's named prompts, one library beside the log |
+| `cli/prompts.js` | The web page's named prompts, one library in the `kv` table |
 | `cli/outline.js` | One outline per workspace, `outlines/<repo>.md`: read, add, queue |
 | `cli/policy.js`, `core/policy.js`, `cli/decide.js` | Ship tier (docs, standard, critical) from the changed paths; the optional decision model |
 | `cli/kernel.js` | Autonomous merge verdict, the minimal TCB: critical paths, OWNS, weakened tests, optional decision-model brake. Reads only git and the declared scope |

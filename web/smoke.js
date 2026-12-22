@@ -19,23 +19,24 @@
 // Pictures: the faked modfeed has `picture` (feed --pictures rows carry pics, `picture` writes real PNGs), so row thumbnails
 // load through the /api/orch/pic allowlist and open a lightbox; the composer uploads (picker, paste, drop) into a throwaway
 // HERDR_HOME paste folder and sends image-only and text+image messages as Herdr's withFiles text.
-// Prompts: the manager writes the one library (prompts.json beside the feed), a pinned prompt is a button over the composer
+// Prompts: the manager writes the one library (a row of the store), a pinned prompt is a button over the composer
 // that inserts or sends, and "/" expands any of them.
 // Settings: a read-only document of the config file (0 inputs, 0 selects): Lead, Worker, Worker profiles, the fleet's L0/L1,
 // the decision model, the CLIs on PATH and their live models (/api/models), the raw JSON. A change written to the file or
 // through /api/config shows on Refresh or reopen. Edit with Lead posts /api/config/handoff: the sheet closes, the Chat
 // opens, and the live Lead t1 gets the <loomr> CONFIG: request.
 // Uses Playwright's cached chrome-headless-shell (never the user's Chrome, so no keychain prompt); CHROME_PATH overrides.
-import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync, readdirSync, existsSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { deflateSync } from "node:zlib";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import { chromium, webkit } from "playwright-core";
-import { readEvents } from "../cli/ledger.js";
+import { appendEvents, readEvents } from "../cli/ledger.js";
 import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 import { chatHub, spawnAgent } from "../cli/chat.js";
 import { setRole } from "../cli/guard.js";
+import { readPrompts, writePrompts } from "../cli/prompts.js";
 import { hhmm } from "./src/quote.js";
 import { PENDING_TTL_MS } from "./src/orch.js";
 
@@ -68,7 +69,7 @@ const dir = mkdtempSync(join(tmpdir(), "loomr-web-feed-"));
 // The exit hook also covers a setup that throws before the scene's try; the screenshots in `out` stay.
 const dropDir = () => { try { rmSync(dir, { recursive: true, force: true }); } catch {} };
 process.on("exit", dropDir);
-const file = join(dir, "feed-v2.jsonl");
+const file = join(dir, "loomr.db");
 const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", FEED_LIVE: "t6,t7,t9" };
 // The server reads liveness and runtime status from the hc fixture (no FEED_LIVE), so terminal_status reaches the page.
 const MODFEED = "/fake/flockbook-modfeed";
@@ -188,17 +189,19 @@ const hcExec = (hc) => async (cmd) => {
 const exec = hcExec(HC);
 // Same desk without any live top-level agent: Chat falls back to the local /api/chat/* orchestrator.
 const execLocal = hcExec({ terminals: HC.terminals.filter((t) => t.parent || t.agent === "zsh") });
-const feed = async (args, input = "", as = {}, runExec = exec) => {
-  const r = await run(args, { env: { ...env, ...as }, exec: runExec, stdin: () => input });
+const feed = async (args, input = "", as = {}, runExec = exec, now = Date.now()) => {
+  const r = await run(args, { env: { ...env, ...as }, exec: runExec, stdin: () => input, now });
   if (r.code !== 0) throw new Error("seed " + args.join(" ") + ": " + (r.err || r.out));
 };
 const worker = (t) => ({ FEED_AUTHOR: "worker:" + t, FEED_TERMINAL: t });
+const copyLog = (from, to) => appendEvents(to, () => readEvents(from));
 
 await feed(["post", "--repo", "alpha", "--thread", "O-WEB", "--title", "把 Loomr Web 工作台做到产品级质感（信息架构瘦身、零溢出与暗亮色一致精致）", "--body", "React 19 + Vite + Tailwind v4 + shadcn/ReUI"]);
-// Five deliverables a worker handed in days ago (backdated below), so Unverified shows its 5 fresh rows, then +5 older.
+// Five deliverables a worker handed in five days ago: they wait behind Unverified's "+N older" row.
 for (let i = 1; i <= 5; i++) {
-  await feed(["post", "--repo", "alpha", "--thread", "DELIV-" + i, "--title", "交付物分组回归样本 " + i]);
-  await feed(["reply", "DELIV-" + i, "--kind", "evidence", "--cmd", "bun run build", "--exit", "0", "--head", "d" + i + "0000000000", "--summary", "样本成果 " + i, "--url", "https://example.com/loomr/deliv-" + i, "-"], "样本 " + i, worker("t3"));
+  const then = Date.now() - 5 * 86400e3 + i * 60e3;
+  await feed(["post", "--repo", "alpha", "--thread", "DELIV-" + i, "--title", "交付物分组回归样本 " + i], "", {}, exec, then);
+  await feed(["reply", "DELIV-" + i, "--kind", "evidence", "--cmd", "bun run build", "--exit", "0", "--head", "d" + i + "0000000000", "--summary", "样本成果 " + i, "--url", "https://example.com/loomr/deliv-" + i, "-"], "样本 " + i, worker("t3"), exec, then + 1000);
 }
 await feed(["post", "--repo", "alpha", "--parent", "O-WEB", "--thread", "WEB-UI", "--title", "React + Vite 重做工作台：统一顶栏与三栏节奏、消除重复项目选择器", "--body", "-"], "用 **React 19 + Vite** 重做工作台：\n\n- 对话、待决、动态三格\n- 单文件产物内联进 `loomr serve`");
 await feed(["dispatch", "WEB-UI", "--worker", "claude-web-ui", "--terminal", "t9", "--accept", "照完成标准贴证据"]);
@@ -229,13 +232,6 @@ await feed(["post", "--repo", "alpha", "--thread", "WEB-HIST", "--title", "前�
 await feed(["reply", "WEB-HIST", "--kind", "progress", "-"], "排查历史唯一锚点 Safari 封面黑屏问题", worker("t9"));
 for (let i = 1; i <= 11; i++) await feed(["reply", "WEB-HIST", "--kind", "progress", "-"], `常规阶段进展 ${i}`, worker("t9"));
 await feed(["reply", "WEB-HIST", "--kind", "evidence", "--cmd", "bun test tests/panel.test.mjs", "--exit", "0", "--head", "f00ba4123456", "--summary", "前十明星候选页做完了，动态批加载全绿", "--url", "https://example.com/loomr/stars-preview", "-"], "前十明星候选页做完了，已过回归", worker("t9"));
-// Age DELIV-1..5 by five days: an old unverified thread waits behind Unverified's "+N older" row.
-{
-  const aged = (iso) => new Date(Date.parse(iso) - 5 * 86400e3).toISOString();
-  // A fresh file (new inode), so the feed's read cache cannot serve the pre-edit events.
-  writeFileSync(file + ".aged", readFileSync(file, "utf8").split("\n").map((l) => { if (!l) return l; const e = JSON.parse(l); return /^DELIV-/.test(e.thread ?? "") ? JSON.stringify({ ...e, ts: aged(e.ts) }) : l; }).join("\n"));
-  renameSync(file + ".aged", file);
-}
 
 mkdirSync(join(dir, "chat"), { recursive: true });
 const ts = (m) => new Date(Date.now() - m * 60000).toISOString();
@@ -255,9 +251,9 @@ const baseLocal = "http://127.0.0.1:" + serverLocal.port;
 
 // Lead mode's desk: a copy of the feed with beta blocked on the human, and an hc that swallows sends (the main one logs them).
 mkdirSync(join(dir, "orch-mode"));
-const fileOrch = join(dir, "orch-mode", "feed-v2.jsonl"), HC_ORCH = { terminals: HC.terminals }, readOrch = hcExec(HC_ORCH);
+const fileOrch = join(dir, "orch-mode", "loomr.db"), HC_ORCH = { terminals: HC.terminals }, readOrch = hcExec(HC_ORCH);
 const execOrch = async (cmd) => (cmd[0] === "hc" && cmd[1] === "send" ? { code: 0, stdout: "", stderr: "" } : readOrch(cmd));
-copyFileSync(file, fileOrch);
+copyLog(file, fileOrch);
 await feed(["post", "--repo", "beta", "--thread", "BETA-ASK", "--title", "beta 没有 Lead 的待决"], "", { FEED_FILE: fileOrch }, execOrch);
 await feed(["reply", "BETA-ASK", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "发", "--option", "不发", "--recommend", "发", "-"], "要不要发？", { FEED_FILE: fileOrch }, execOrch);
 setRole(fileOrch, "S-guard", true, { terminal: "t1", agent: "antigravity", repo: "alpha" });
@@ -267,9 +263,9 @@ const baseOrch = "http://127.0.0.1:" + serverOrch.port;
 
 // The Chat's pending lane: a copy of the same feed with a third blocked thread in alpha and one in beta; its sends are kept apart.
 mkdirSync(join(dir, "chat-pending"));
-const fileDeck = join(dir, "chat-pending", "feed-v2.jsonl"), deckEnv = { FEED_FILE: fileDeck }, readDeck = hcExec(HC), deckSends = [];
+const fileDeck = join(dir, "chat-pending", "loomr.db"), deckEnv = { FEED_FILE: fileDeck }, readDeck = hcExec(HC), deckSends = [];
 const execDeck = async (cmd) => { if (cmd[0] === "hc" && cmd[1] === "send") { deckSends.push([cmd[2], cmd[3]]); return { code: 0, stdout: "", stderr: "" }; } return readDeck(cmd); };
-copyFileSync(fileOrch, fileDeck);
+copyLog(fileOrch, fileDeck);
 await feed(["post", "--repo", "alpha", "--thread", "WEB-NAME", "--title", "新入口叫什么名字"], "", deckEnv, execDeck);
 await feed(["reply", "WEB-NAME", "--kind", "blocked", "--blocked-kind", "needs_input", "-"], "没有候选项，直接写一个名字就行。", deckEnv, execDeck);
 setRole(fileDeck, "S-guard", true, { terminal: "t1", agent: "antigravity", repo: "alpha" });
@@ -280,8 +276,8 @@ const baseDeck = "http://127.0.0.1:" + serverDeck.port;
 // fake helper answers `card` from what waits now, and `answer` / `approve` move the log on the way the agent would. `cardSays`:
 // the next outcomes the helper reports instead of "sent" (a picker that moved on screen), one per call.
 mkdirSync(join(dir, "cards"));
-const fileCards = join(dir, "cards", "feed-v2.jsonl");
-copyFileSync(file, fileCards);
+const fileCards = join(dir, "cards", "loomr.db");
+copyLog(file, fileCards);
 setRole(fileCards, "S-guard", true, { terminal: "t1", agent: "antigravity", repo: "alpha" });
 const CARD_Q = { toolUseId: "toolu_q", agent: "claude", delivery: "picker", state: "pending", questions: [
   { id: "a", header: "Build", text: "web/dist/index.html 要不要随源码一起提交？", multi: false, options: [{ label: "提交产物", detail: "部署时不再现场构建", recommended: true }, { label: "只提交源码" }] },
@@ -2304,7 +2300,7 @@ scenes.sizes = async () => {
 // when somebody opens them, and nothing new in /api/state when only a terminal moved.
 scenes.lanes = async () => {
   mkdirSync(join(dir, "lanes"));
-  const fileL = join(dir, "lanes", "feed-v2.jsonl"), lEnv = { FEED_FILE: fileL }, hcL = { terminals: HC.terminals }, execL = hcExec(hcL), OLD = 45;
+  const fileL = join(dir, "lanes", "loomr.db"), lEnv = { FEED_FILE: fileL }, hcL = { terminals: HC.terminals }, execL = hcExec(hcL), OLD = 45;
   await feed(["post", "--repo", "alpha", "--thread", "LIVE-1", "--title", "A thread at work"], "", lEnv, execL);
   await feed(["dispatch", "LIVE-1", "--worker", "w", "--terminal", "t9", "--accept", "x"], "", lEnv, execL);
   for (let i = 1; i <= OLD; i++) {
@@ -3291,9 +3287,9 @@ scenes.sends = async () => {
 const outlineDesk = async (name) => {
   const tdir = join(dir, name);
   mkdirSync(tdir);
-  const fileT = join(tdir, "feed-v2.jsonl"), tEnv = { FEED_FILE: fileT }, outlineSends = [];
+  const fileT = join(tdir, "loomr.db"), tEnv = { FEED_FILE: fileT }, outlineSends = [];
   const execT = async (cmd) => { if (cmd[0] === "hc" && cmd[1] === "send") outlineSends.push([cmd[2], cmd[3]]); return exec(cmd); };
-  copyFileSync(file, fileT);
+  copyLog(file, fileT);
   await feed(["post", "--repo", "alpha", "--thread", "tmxsmoke1", "--title", "Outline chip target"], "", tEnv, execT);
   await feed(["dispatch", "tmxsmoke1", "--worker", "chip", "--terminal", "t2qm", "--accept", "x"], "", tEnv, exec);
   await feed(["reply", "tmxsmoke1", "--kind", "blocked", "--blocked-kind", "needs_input", "-"], "Which name?", tEnv, execT);
@@ -4006,11 +4002,11 @@ scenes.slash = async () => {
 };
 
 scenes.prompts = async () => {
-  const library = () => JSON.parse(readFileSync(join(dir, "prompts.json"), "utf8"));
+  const library = () => readPrompts(file);
   const SIMPLER = "Could this be simpler?\nShow me the smallest change that still works.", GO = "Looks good, go ahead.";
   for (const [name, opts] of [["desktop", { viewport: { width: 1440, height: 900 }, colorScheme: "light" }], ["phone", { viewport: { width: 390, height: 844 }, colorScheme: "light", isMobile: true, hasTouch: true }]]) {
     const phone = name === "phone";
-    writeFileSync(join(dir, "prompts.json"), "[]");
+    writePrompts(file, []);
     const page = await open(opts);
     if (phone) await page.locator('[role="tab"][data-tab="chat"]').click();
     const chatPane = page.locator('section[aria-label="Lead chat"][data-chat-mode="herdr"]');
@@ -4042,7 +4038,7 @@ scenes.prompts = async () => {
       await page.screenshot({ path: join(out, name + "-prompt-form.png") });
       await press(form.locator("[data-prompt-save]"));
       await row("could-be-simpler").getByText("Could be simpler?").waitFor();
-      same(library(), [{ id: "could-be-simpler", label: "Could be simpler?", text: SIMPLER, pin: true, autoSend: false }], "prompts.json");
+      same(library(), [{ id: "could-be-simpler", label: "Could be simpler?", text: SIMPLER, pin: true, autoSend: false }], "the library");
       await press(manager.locator("[data-prompt-new]"));
       await form.getByLabel("Label").fill("就这么做");
       await form.getByLabel("Slug").fill("Go Ahead");
@@ -4107,14 +4103,14 @@ scenes.prompts = async () => {
       await press(row("go-ahead").locator("[data-prompt-pin]"));
       await row("go-ahead").locator('[data-prompt-pin][aria-pressed="false"]').waitFor();
       await pill("go-ahead").waitFor({ state: "detached" });
-      writeFileSync(join(dir, "prompts.json"), JSON.stringify([...library(), { id: "elsewhere", label: "Elsewhere", text: "Written in another tab", pin: false, autoSend: false }]));
+      writePrompts(file, [...library(), { id: "elsewhere", label: "Elsewhere", text: "Written in another tab", pin: false, autoSend: false }]);
       await press(row("could-be-simpler").locator("[data-prompt-edit]"));
       await form.getByLabel("Label").fill("Simpler?");
       await page.keyboard.press("Escape");
       await form.getByText("Unsaved changes").waitFor();
       await press(form.locator("[data-prompt-save]"));
       await row("could-be-simpler").getByText("Simpler?", { exact: true }).waitFor();
-      same(library().map((p) => [p.id, p.label, p.pin]), [["could-be-simpler", "Simpler?", true], ["go-ahead", "就这么做", false], ["elsewhere", "Elsewhere", false]], "prompts.json");
+      same(library().map((p) => [p.id, p.label, p.pin]), [["could-be-simpler", "Simpler?", true], ["go-ahead", "就这么做", false], ["elsewhere", "Elsewhere", false]], "the library");
       await press(row("could-be-simpler").locator("[data-prompt-delete]"));
       same(library().length, 3, "prompts before the second press");
       await press(row("could-be-simpler").locator("[data-prompt-delete]"));
@@ -4122,14 +4118,14 @@ scenes.prompts = async () => {
       await strip.waitFor({ state: "detached" });
       await page.keyboard.press("Escape");
       await manager.waitFor({ state: "detached" });
-      same(library().map((p) => p.id), ["go-ahead", "elsewhere"], "prompts.json");
+      same(library().map((p) => p.id), ["go-ahead", "elsewhere"], "the library");
     });
     await page.context().close();
   }
 };
 
 scenes.workspaces = async () => {
-  const wsDir = join(dir, "workspaces"), fileWs = join(wsDir, "feed-v2.jsonl"), root = join(wsDir, "root"), cfg = join(wsDir, "config.json");
+  const wsDir = join(dir, "workspaces"), fileWs = join(wsDir, "loomr.db"), root = join(wsDir, "root"), cfg = join(wsDir, "config.json");
   const alphaDir = join(wsDir, "alpha"), betaDir = join(root, "beta");
   const gitInit = (d) => { mkdirSync(d, { recursive: true }); if (Bun.spawnSync(["git", "init", "--quiet", "--", d]).exitCode !== 0) throw new Error("git init " + d); };
   gitInit(alphaDir); gitInit(betaDir);
@@ -4861,8 +4857,8 @@ scenes.dock = async () => {
   });
   await step("phone 390px: all-background feed shows empty hint with Show all; decision notes stay visible; sending in Focus stays visible", async () => {
     const runWith = async (initial, fn) => {
-      const fdir = mkdtempSync(join(tmpdir(), "loomr-focus-")), ffile = join(fdir, "feed-v2.jsonl");
-      copyFileSync(file, ffile);
+      const fdir = mkdtempSync(join(tmpdir(), "loomr-focus-")), ffile = join(fdir, "loomr.db");
+      copyLog(file, ffile);
       setRole(ffile, "S-guard", true, { terminal: "t1", agent: "antigravity", repo: "alpha" });
       let rows = [...initial];
       const focusHc = { terminals: HC.terminals.filter((t) => t.address === "t1" || t.parent === "t1") };

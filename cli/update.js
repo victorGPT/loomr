@@ -1,6 +1,5 @@
-import { dirname } from "node:path";
 import pkg from "../package.json" with { type: "json" };
-import { readKeyed, writeKeyed } from "./store.js";
+import { kvGet, kvPut } from "./store.js";
 import { normalVersion, updateNotice, UPGRADE_COMMAND } from "../core/version.js";
 
 export const VERSION = pkg.version;
@@ -10,19 +9,21 @@ export const UPDATE_TTL_MS = 24 * 3600_000, UPDATE_TIMEOUT_MS = 2500, UPDATE_KEY
 
 const off = (env) => env.LOOMR_NO_UPDATE_CHECK === "1";
 const releaseUrl = (u) => (typeof u === "string" && u.startsWith("https://github.com/") ? u : RELEASES_PAGE);
-function cached(dir) {
-  const c = readKeyed(dir, UPDATE_KEY), latest = normalVersion(c?.latest);
+function cached(file) {
+  let c = null;
+  try { c = kvGet(file, "meta", UPDATE_KEY); } catch {}
+  const latest = normalVersion(c?.latest);
   return latest && Number.isFinite(c.checked_at) ? { latest, url: releaseUrl(c.url), checked_at: c.checked_at } : null;
 }
 const record = (c, current) => (c ? { current, ...c } : null);
 
 export function cachedUpdate({ file, env = process.env, current = VERSION } = {}) {
-  return off(env) ? null : record(cached(dirname(file)), current);
+  return off(env) ? null : record(cached(file), current);
 }
 
 export async function checkUpdate({ file, env = process.env, now = Date.now(), fetchFn, force = false, current = VERSION } = {}) {
   if (off(env)) return null;
-  const dir = dirname(file), c = cached(dir);
+  const c = cached(file);
   if (!force && c && now >= c.checked_at && now - c.checked_at < UPDATE_TTL_MS) return record(c, current);
   const get = fetchFn ?? (process.env.NODE_ENV === "test" ? null : globalThis.fetch);
   if (!get) return record(c, current);
@@ -34,7 +35,7 @@ export async function checkUpdate({ file, env = process.env, now = Date.now(), f
     if (!latest) return record(c, current);
     fresh = { latest, url: releaseUrl(body.html_url), checked_at: now };
   } catch { return record(c, current); }
-  try { writeKeyed(dir, UPDATE_KEY, fresh); } catch {}
+  try { kvPut(file, "meta", UPDATE_KEY, fresh); } catch {}
   return record(fresh, current);
 }
 

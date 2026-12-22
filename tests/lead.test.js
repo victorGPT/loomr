@@ -2,7 +2,9 @@ import { test, expect } from "bun:test";
 import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { parseEvents } from "../cli/ledger.js";
+import { readEvents } from "../cli/ledger.js";
+import { migrate } from "../cli/migrate.js";
+import { logText, rows } from "./store-fixture.js";
 import { run } from "../cli/feed.js";
 import { setRole } from "../cli/guard.js";
 import { customNames, guardedTerminals, isOrchestrator, markerOf } from "../cli/registry.js";
@@ -14,7 +16,7 @@ const TERMS = [
   { address: "t11", agent: "claude-code", cwd: "/w/alpha", state: "live", status: "idle" },
 ];
 function desk(env = {}) {
-  const dir = tmp(), file = join(dir, "feed-v2.jsonl");
+  const dir = tmp(), file = join(dir, "loomr.db");
   const exec = async (cmd) => (cmd[1] === "ls" ? { code: 0, stdout: JSON.stringify({ terminals: TERMS }), stderr: "" } : { code: 0, stdout: "", stderr: "" });
   const loomr = (...args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "me", FEED_LIVE: "", HOME: dir, LOOM_NO_NOTIFY: "1", ...env }, exec });
   return { dir, file, loomr };
@@ -47,21 +49,23 @@ test("--role lead and --role orchestrator store the same event; show reads lead"
   await loomr("post", "--repo", "alpha", "--title", "One", "--thread", "L1", "--role", "lead");
   await loomr("reply", "L1", "--kind", "decision", "--role", "lead", "new word");
   await loomr("reply", "L1", "--kind", "decision", "--role", "orchestrator", "old word");
-  expect(readFileSync(file, "utf8").trim().split("\n").map((l) => JSON.parse(l).role)).toEqual(["orchestrator", "orchestrator", "orchestrator"]);
+  expect(rows(file, "SELECT role, json_extract(payload, '$.role') AS written FROM events")).toEqual(Array(3).fill({ role: "orchestrator", written: "orchestrator" }));
   const { out } = await loomr("show", "L1", "--full");
   expect(out.match(/\[lead\/(intent|decision)\]/g)).toEqual(["[lead/intent]", "[lead/decision]", "[lead/decision]"]);
   expect(out).not.toContain("orchestrator");
 });
 
-test("a log with either role word reads the same, no line dropped", async () => {
+test("a JSONL log with either role word migrates to the same store, no line dropped", async () => {
   const { file, loomr } = desk();
   await loomr("post", "--repo", "alpha", "--title", "Old", "--thread", "L1");
   await loomr("reply", "L1", "--kind", "decision", "--role", "orchestrator", "kept");
-  const old = readFileSync(file, "utf8"), lead = old.replaceAll('"role":"orchestrator"', '"role":"lead"');
+  const old = logText(file), lead = old.replaceAll('"role":"orchestrator"', '"role":"lead"');
   expect(lead).not.toBe(old);
-  expect(parseEvents(lead)).toEqual(parseEvents(old));
-  writeFileSync(file, lead);
-  expect((await loomr("show", "L1")).out).toContain("[lead/decision]");
+  const moved = (text) => { const dir = tmp(); writeFileSync(join(dir, "feed-v2.jsonl"), text); migrate({ from: dir, feed: join(dir, "loomr.db") }); return join(dir, "loomr.db"); };
+  const [a, b] = [moved(old), moved(lead)];
+  expect(readEvents(b)).toEqual(readEvents(a));
+  expect(readEvents(b)).toHaveLength(2);
+  expect((await run(["show", "L1"], { env: { FEED_FILE: b, FEED_LIVE: "", HOME: dirname(b) } })).out).toContain("[lead/decision]");
 });
 
 test("loomr lead rename names a live Lead on its marker, clears it with an empty name, and never arms a guard", async () => {
@@ -95,7 +99,7 @@ read -r line; echo "agent got $line"
 exit 7
 `;
 function launch(cmd, agent, { env = {}, stub = STUB } = {}) {
-  const dir = tmp(), out = tmp(), bin = tmp(), repo = realpathSync(tmp()), file = join(dir, "feed-v2.jsonl");
+  const dir = tmp(), out = tmp(), bin = tmp(), repo = realpathSync(tmp()), file = join(dir, "loomr.db");
   if (stub) { writeFileSync(join(bin, agent), stub); chmodSync(join(bin, agent), 0o755); }
   const p = Bun.spawn([...cmd, "lead", "--agent", agent, "--dir", repo, "--repo", "alpha"], { stdin: Buffer.from("hello\n"), stdout: "pipe", stderr: "pipe",
     env: { PATH: bin + ":/usr/bin:/bin", HOME: dir, FEED_FILE: file, FEED_DIR: dir, FEED_LIVE: "t42,t43", OUT: out, ...env } });
@@ -149,7 +153,7 @@ test("a marker with a pid holds while that process lives, over guard on and a re
 test("agy and codex leads start disarmed for this session only: source and compiled binary print the same flags", async () => {
   const dir = tmp(), home = tmp(), bin = join(tmp(), "loomr");
   expect(Bun.spawnSync(["bun", "build", "--compile", "--minify", "--bytecode", SRC, "--outfile", bin], { cwd: dirname(bin) }).exitCode).toBe(0);
-  const env = { PATH: process.env.PATH, HOME: home, FEED_FILE: join(dir, "feed-v2.jsonl"), FEED_LIVE: "", HC_TERMINAL_ID: "t42" };
+  const env = { PATH: process.env.PATH, HOME: home, FEED_FILE: join(dir, "loomr.db"), FEED_LIVE: "", HC_TERMINAL_ID: "t42" };
   const plans = (agent, extra = {}) => [[process.execPath, SRC], [bin]].map((cmd) => JSON.parse(Bun.spawnSync([...cmd, "lead", "--agent", agent, "--dir", dir, "--repo", "alpha", "--print-cmd"], { env: { ...env, ...extra } }).stdout.toString()));
   for (const { cmd, args } of plans("agy")) {
     expect([cmd, args[0], JSON.parse(args[1]), args[2]]).toEqual(["agy", "--settings", { permissions: { deny: ["write_file(*)"] } }, "-i"]);

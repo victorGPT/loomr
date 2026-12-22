@@ -1,9 +1,8 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, writeFileSync, rmSync, readFileSync, renameSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
-import { keyPath, readKeyed, writeKeyed } from "./store.js";
+import { kvGet, kvPut } from "./store.js";
 import { bare, isOrchestrator, markerOf, nameTerminal, readMarker, validSession, writeMarker } from "./registry.js";
-import { readEvents, repoOfCwd } from "./ledger.js";
-import { foldThreads } from "../core/ledger.js";
+import { readFeed, repoOfCwd } from "./ledger.js";
 import { energyOf, foldAutoState, stopReason } from "../core/reconciler.js";
 import { decisionOf } from "./config.js";
 
@@ -283,7 +282,7 @@ async function leadOf({ ids, cwd }, feedFile, env, known) {
 }
 
 async function pipelineOf(feedFile, repo) {
-  const events = await readEvents(feedFile), threads = foldThreads(events), state = foldAutoState(events), byId = new Map(threads.map((t) => [t.thread, t]));
+  const { events, threads } = readFeed(feedFile), state = foldAutoState(events), byId = new Map(threads.map((t) => [t.thread, t]));
   const energy = (id) => energyOf(byId.get(id), state.threads.get(id)), goals = [...state.threads.values()].filter((g) => g.repo === repo && !byId.get(g.thread).retired);
   if (!goals.length) return null;
   const moving = (g) => {
@@ -331,7 +330,6 @@ function stopping(text, feedFile, env, agent) {
 }
 
 export const EVIDENCE_WINDOW_MS = 86_400_000;
-export const BREAKER_DIR = "guard-stop-breaker";
 export const evidenceReason = (threads) => "Worker evidence on " + threads.join(", ") + " is still unaddressed. Before you stop, verify it (loomr verify --repo <r> --head <sha> --cmd <c> --exit <n>), reply with the rework it needs, or put the decision in the Inbox: loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\".";
 export const WAITING_REASON = "You are holding the work for a human, but nothing is in the Inbox. Make reversible decisions yourself and keep going. If the human must decide, run loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\" on the thread it concerns (none fits: loomr post a thread for it first), then stop.";
 const TRANSITIONS = new Set(["intent", "dispatch", "verify", "decision", "reply", "withdraw", "supersede", "reparent", "auto_hold", "auto_resume", "auto_pause", "auto_unpause"]);
@@ -359,18 +357,17 @@ function transitioned(events, { repo, terminal }, now) {
   return false;
 }
 
-const breakerDir = (feedFile) => join(dirname(feedFile), BREAKER_DIR);
-export const breakerPath = (feedFile, key) => keyPath(breakerDir(feedFile), key);
-const breakerAt = (feedFile, key) => readKeyed(breakerDir(feedFile), key)?.cursor;
-function recordBreaker(feedFile, key, cursor) {
-  try { writeKeyed(breakerDir(feedFile), key, { cursor, ts: new Date().toISOString() }); return true; } catch { return false; }
+const BREAKER = "breaker";
+export const breakerAt = (feedFile, key) => kvGet(feedFile, BREAKER, key)?.cursor;
+export function recordBreaker(feedFile, key, cursor) {
+  try { kvPut(feedFile, BREAKER, key, { cursor, ts: new Date().toISOString() }); return true; } catch { return false; }
 }
 
 export async function stopGate(text, feedFile, env, now, agent = null, { settings, fetch, timeoutMs } = {}) {
   const s = stopping(text, feedFile, env, agent);
   if (!s) return null;
   const said = typeof s.said === "string" ? s.said : "", allow = (layer) => ({ allow: true, layer, reason: null, agy: s.agy }), block = (layer, reason) => ({ allow: false, layer, reason, agy: s.agy });
-  const events = await readEvents(feedFile), threads = foldThreads(events);
+  const { events, threads } = readFeed(feedFile);
   const lead = await leadOf(s, feedFile, env, new Set(threads.map((t) => t.repo)));
   const owed = lead.repo ? owedEvidence(events, threads, lead.repo, now) : [];
   if (owed.length) return block("L1_STRUCTURE", evidenceReason(owed));

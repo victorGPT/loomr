@@ -1,17 +1,19 @@
 import { test, expect, afterAll } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseSemver, isNewerVersion, normalVersion, updateNotice, UPGRADE_COMMAND } from "../core/version.js";
-import { VERSION, RELEASES_API, RELEASES_PAGE, UPDATE_TTL_MS, cachedUpdate, checkUpdate, versionText } from "../cli/update.js";
+import { VERSION, RELEASES_API, RELEASES_PAGE, UPDATE_KEY, UPDATE_TTL_MS, cachedUpdate, checkUpdate, versionText } from "../cli/update.js";
+import { kvGet, kvPut } from "../cli/store.js";
 import { run } from "../cli/feed.js";
 import { serve, handler } from "../cli/serve.js";
+import { change } from "./store-fixture.js";
 
 const ROOT = join(import.meta.dir, "..");
 const dirs = [];
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
-const tempFeed = () => { const d = mkdtempSync(join(tmpdir(), "loomr-version-")); dirs.push(d); return join(d, "feed-v2.jsonl"); };
-const cacheOf = (file) => join(file, "..", "update-check.json");
+const tempFeed = () => { const d = mkdtempSync(join(tmpdir(), "loomr-version-")); dirs.push(d); return join(d, "loomr.db"); };
+const cacheOf = (file) => kvGet(file, "meta", UPDATE_KEY), cache = (file, value) => kvPut(file, "meta", UPDATE_KEY, value);
 const NOW = Date.parse("2026-12-21T12:00:00Z");
 const RELEASE = { tag_name: "v0.2.0", html_url: "https://github.com/victorGPT/loomr/releases/tag/v0.2.0" };
 function fakeFetch(answer = () => Response.json(RELEASE)) {
@@ -59,7 +61,7 @@ test("updateNotice names current, latest and url only for a newer release", () =
   expect(UPGRADE_COMMAND).toBe("git pull && ./install.sh");
 });
 
-test("checkUpdate asks the GitHub releases API once, then answers from update-check.json for 24 hours", async () => {
+test("checkUpdate asks the GitHub releases API once, then answers from the store for 24 hours", async () => {
   const file = tempFeed(), fetchFn = fakeFetch(), env = {};
   const first = await checkUpdate({ file, env, now: NOW, fetchFn });
   expect(first).toEqual({ current: VERSION, latest: "0.2.0", url: RELEASE.html_url, checked_at: NOW });
@@ -69,7 +71,7 @@ test("checkUpdate asks the GitHub releases API once, then answers from update-ch
   expect(RELEASES_API).toBe("https://api.github.com/repos/victorGPT/loomr/releases/latest");
   expect(init.headers.accept).toBe("application/vnd.github+json");
   expect(init.signal).toBeInstanceOf(AbortSignal);
-  expect(JSON.parse(readFileSync(cacheOf(file), "utf8"))).toEqual({ latest: "0.2.0", url: RELEASE.html_url, checked_at: NOW });
+  expect(cacheOf(file)).toEqual({ latest: "0.2.0", url: RELEASE.html_url, checked_at: NOW });
   expect(await checkUpdate({ file, env, now: NOW + UPDATE_TTL_MS - 1, fetchFn })).toEqual(first);
   expect(fetchFn.calls.length).toBe(1);
   const later = await checkUpdate({ file, env, now: NOW + UPDATE_TTL_MS, fetchFn });
@@ -91,7 +93,7 @@ test("checkUpdate degrades in silence: offline, a timeout, a rate limit or a bad
     fakeFetch(() => Response.json({ tag_name: "v0.3.0-rc.1" })),
   ];
   for (const fetchFn of failures) expect(await checkUpdate({ file, env, now: NOW, fetchFn })).toBeNull();
-  expect(existsSync(cacheOf(file))).toBe(false);
+  expect([cacheOf(file), existsSync(file)]).toEqual([null, false]);
   await checkUpdate({ file, env, now: NOW, fetchFn: fakeFetch() });
   for (const fetchFn of failures) {
     expect(await checkUpdate({ file, env, now: NOW + 2 * UPDATE_TTL_MS, fetchFn })).toEqual({ current: VERSION, latest: "0.2.0", url: RELEASE.html_url, checked_at: NOW });
@@ -107,9 +109,9 @@ test("checkUpdate keeps only a github.com release link and a well-formed cache",
   const file = tempFeed();
   const r = await checkUpdate({ file, env: {}, now: NOW, fetchFn: fakeFetch(() => Response.json({ tag_name: "0.4.0", html_url: "javascript:alert(1)" })) });
   expect(r).toMatchObject({ latest: "0.4.0", url: RELEASES_PAGE });
-  writeFileSync(cacheOf(file), JSON.stringify({ latest: "zzz", checked_at: NOW }));
+  cache(file, { latest: "zzz", checked_at: NOW });
   expect(cachedUpdate({ file, env: {} })).toBeNull();
-  writeFileSync(cacheOf(file), "{");
+  change(file, "UPDATE kv SET value = '{'");
   expect(cachedUpdate({ file, env: {} })).toBeNull();
 });
 
@@ -138,7 +140,7 @@ test("loomr --version and -v print the version, plus a gentle line when the cach
   const out = "loomr " + VERSION + "\nupdate available: 9.0.0 \u00b7 run: git pull && ./install.sh\n";
   for (const flag of ["--version", "-v"]) expect(await run([flag], { env, fetch })).toEqual({ code: 0, out });
   expect(await run(["--version"], { env: { ...env, LOOMR_NO_UPDATE_CHECK: "1" }, fetch })).toEqual({ code: 0, out: "loomr " + VERSION + "\n" });
-  writeFileSync(cacheOf(file), JSON.stringify({ latest: VERSION, url: RELEASE.html_url, checked_at: NOW }));
+  cache(file, { latest: VERSION, url: RELEASE.html_url, checked_at: NOW });
   expect((await run(["-v"], { env, fetch })).out).toBe("loomr " + VERSION + "\n");
   expect(fetch.calls.length).toBe(0);
   expect(versionText(null, "1.2.3")).toBe("loomr 1.2.3\n");

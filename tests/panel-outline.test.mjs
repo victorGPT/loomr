@@ -183,7 +183,7 @@ test("state dir changes: the outlines dir and anything in it (a repo's file, its
   expect(O.stateChange([d + "outlines"])).toEqual({ outline: true, snooze: false, feed: false });
   expect(O.stateChange([d + "outlines/alpha.md"])).toEqual({ outline: true, snooze: false, feed: false });
   expect(O.stateChange([d + "outlines/alpha.md.123.abc.tmp", d + "outlines/.lock"])).toEqual({ outline: true, snooze: false, feed: false });
-  expect(O.stateChange([d + "snooze.json", d + "feed-v2.jsonl"])).toEqual({ outline: false, snooze: true, feed: true });
+  expect(O.stateChange([d + "snooze.json", d + "loomr.db"])).toEqual({ outline: false, snooze: true, feed: true });
   expect(O.stateChange([d + "outline.md"])).toEqual({ outline: false, snooze: false, feed: true });
 });
 
@@ -765,7 +765,7 @@ const realExec = async (cmd, args = []) => {
   return { code, stdout, stderr };
 };
 test("against a real loomr serve, per repo: read, save (marks kept), queue, cancel, a refused send and a sent one; beta's outline never sees alpha's", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "spec01-outline-serve-")), file = join(dir, "feed-v2.jsonl");
+  const dir = await mkdtemp(join(tmpdir(), "spec01-outline-serve-")), file = join(dir, "loomr.db");
   const sentTo = [], chat = { watch() {}, send: null };
   const hcExec = async () => ({ code: 0, stdout: "[]", stderr: "" });
   const s = serve({ port: 0, env: { FEED_FILE: file, FEED_AUTHOR: "t", LOOM_NO_NOTIFY: "1" }, exec: hcExec, chat, nudgeEveryMs: 0, notifyFlushMs: 0, outlineFlushMs: 0 });

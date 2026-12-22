@@ -30,7 +30,7 @@ function fakeHc(terminals) {
 }
 
 async function setup() {
-  const home = mkdtempSync(join(tmpdir(), "ws-web-")), file = join(home, "state", "feed-v2.jsonl"), root = join(home, "ws");
+  const home = mkdtempSync(join(tmpdir(), "ws-web-")), file = join(home, "state", "loomr.db"), root = join(home, "ws");
   const alpha = join(home, "alpha"), beta = join(home, "beta"), config = join(home, "config.json");
   mkdirSync(join(home, "state"), { recursive: true });
   for (const d of [alpha, beta]) { mkdirSync(d); await spawnExec(["git", "init", "--quiet", "--", d]); }

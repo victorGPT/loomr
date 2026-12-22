@@ -130,6 +130,17 @@ test("no product module but cli/main.js imports cli/feed.js, and cli/commands.js
   expect(importsOf("cli/commands.js", read("cli/commands.js")).map(([, , to]) => to).filter((to) => ["cli/feed.js", "cli/serve.js", "cli/main.js"].includes(to))).toEqual([]);
 });
 
+const REPLACED = { "Atomics.wait": /\bAtomics\.wait/, "bun:ffi": /\bbun:ffi\b/, dlopen: /\bdlopen\b/, flock: /\bflock\b/i, "prev.concat": /\bprev\.concat\b/, DELTA_PARENT: /\bDELTA_PARENT\b/, FOLD_CACHE: /\bFOLD_CACHE\b/, FEED_CACHE: /\bFEED_CACHE\b/, ".flushing": /\.flushing\b/ };
+const replaced = (files, readFile) => files.flatMap((f) => Object.entries(REPLACED).filter(([, re]) => re.test(readFile(f))).map(([name]) => f + ": " + name));
+test("cli/ and core/ hold none of the locks, caches and claim files the database replaced, and only the store, the migration and the sample import open SQLite", () => {
+  const owned = files.filter((f) => /^(?:cli|core)\//.test(f));
+  expect(owned.length).toBeGreaterThan(50);
+  expect(replaced(owned, read)).toEqual([]);
+  expect(files.filter((f) => importsOf(f, read(f)).some(([, spec]) => spec === "bun:sqlite"))).toEqual(["cli/db.js", "cli/import-sample.js", "cli/migrate.js"]);
+  const fake = { "cli/a.js": 'import { dlopen } from "bun:ffi";\nAtomics.wait(cell, 0, 0, 5);', "cli/b.js": 'const FOLD_CACHE = new WeakMap(), FEED_CACHE = {}, DELTA_PARENT = 1;\nconst next = prev.concat(events);', "cli/c.js": 'libc.symbols.flock(fd, 2); const claim = file + "." + pid + ".flushing";', "core/d.js": 'import { flockbook } from "./herd.js"; const all = previous.concat(flushing);' };
+  expect(replaced(Object.keys(fake), (f) => fake[f])).toEqual(["cli/a.js: Atomics.wait", "cli/a.js: bun:ffi", "cli/a.js: dlopen", "cli/b.js: prev.concat", "cli/b.js: DELTA_PARENT", "cli/b.js: FOLD_CACHE", "cli/b.js: FEED_CACHE", "cli/c.js: flock", "cli/c.js: .flushing"]);
+});
+
 test("mods/loomr-flockbook is gone: its pure helpers are core/herd.js", () => {
   expect(existsSync(join(ROOT, "mods/loomr-flockbook"))).toBe(false);
 });

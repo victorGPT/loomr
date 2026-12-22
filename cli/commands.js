@@ -1,13 +1,13 @@
-import { dirname, resolve } from "node:path";
+import { resolve } from "node:path";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 import { loadContract } from "./contract.js";
-import { readKeyed, updateKeyed } from "./store.js";
+import { kvClaim, kvDrop, kvKeys } from "./store.js";
 import { armWatchdog, classifyInterrupt, deliverToLead, enqueueNotification, holds, liveSnapshot, serveAlive, workerNotice } from "./notify-queue.js";
 import { terminalMarkers } from "./registry.js";
 import { clip } from "../core/view.js";
 import { evaluateRatchet, reworkRoundsOf, breakerRefusal, WINDOW_DAYS } from "../core/ratchet.js";
-import { fail, usage, WITNESS_BYTES, OBSERVE_SUMMARY_CHARS, witnessProblem, appendEvents, LEAD_ROLE, storedRole, shownRole, IDLE_MS, Exit, makeEvent, readEvents, externalize, appendEvent, liveCandidates, selectThreads, sortThreads, relTime, repoOfCwd, staleApproval } from "./ledger.js";
-import { awaitsObservation, foldThreads, withStatus, refusesApproval, sameHead, shortHead } from "../core/ledger.js";
+import { fail, usage, WITNESS_BYTES, OBSERVE_SUMMARY_CHARS, witnessProblem, appendEvents, LEAD_ROLE, storedRole, shownRole, IDLE_MS, Exit, look, makeEvent, readFeed, readThread, readThreads, externalize, appendEvent, liveCandidates, selectThreads, sortThreads, relTime, repoOfCwd, staleApproval } from "./ledger.js";
+import { askedHead, awaitsObservation, withStatus, refusesApproval, sameHead, shortHead } from "../core/ledger.js";
 
 export const BRIEF_BYTES = 3072;
 export const BRIEF_HINT = "L1: loomr show <T> --since <cursor> · L2: loomr body <event_id>";
@@ -19,16 +19,20 @@ export const callerOf = (env) => ({
 });
 export const humanCaller = (env) => ({ author: callerOf(env).author, terminal: null, outbox: null, thread: null, attempt: null });
 
-export async function appendAs({ file, caller, key = null, now = Date.now() }, build) {
-  return appendEvent(file, key, async (events) => makeEvent({ author: caller.author, terminal: caller.terminal, idempotency_key: key, ...(await externalize(file, await build(events))) }, now));
-}
+export const appendAs = ({ file, caller, key = null, now = Date.now() }, build) =>
+  appendEvent(file, key, (feed) => makeEvent({ author: caller.author, terminal: caller.terminal, idempotency_key: key, ...externalize(feed, build(feed)) }, now));
 
 export async function liveTerminals(snapshots, env, exec) {
   if (env.FEED_LIVE !== undefined) return env.FEED_LIVE.split(",").map((t) => t.trim()).filter(Boolean);
   return new Map((await Promise.all([...new Set(liveCandidates(snapshots).map((t) => t.runtime))].map((n) => makeRuntime(n, { env, exec }).liveStatus()))).flatMap((m) => [...m]));
 }
+export async function liveThreads({ file, env, exec }) {
+  const { seq, threads } = look(file, (feed) => ({ seq: feed.seq(), threads: feed.threads() }));
+  withStatus(threads, await liveTerminals(threads, env, exec));
+  return { seq, threads };
+}
 export async function loadLive({ file, env, exec }) {
-  const events = await readEvents(file), snapshots = foldThreads(events);
+  const { events, threads: snapshots } = readFeed(file);
   withStatus(snapshots, await liveTerminals(snapshots, env, exec));
   return { events, snapshots };
 }
@@ -95,13 +99,13 @@ function routeReply({ kind, role, body, summary, blockedKind }) {
   if (kind === "blocked" && role !== LEAD_ROLE) return { kind, lead: true, summary: short, text: `BLOCKED:${blockedKind} (${short})` };
   return null;
 }
-const routineOf = (events, thread) => events.some((e) => e.kind === "intent" && e.thread === thread && (e.tier === "L0" || e.tier === "L1"));
+const routineOf = (feed, thread) => feed.timeline(thread).some((e) => e.kind === "intent" && (e.tier === "L0" || e.tier === "L1"));
 export async function noticeOutboxPosts({ file, env, exec, posted }) {
   if (!posted.length || env.LOOM_NO_NOTIFY === "1") return [];
-  const events = await readEvents(file), threads = foldThreads(events), snap = liveSnapshot({ file, env, exec }), said = [];
+  const snap = liveSnapshot({ file, env, exec }), said = [];
   for (const e of posted) {
-    const target = threads.find((t) => t.thread === e.thread), note = target && routeReply({ kind: e.kind, role: e.role, body: e.body, summary: e.evidence?.summary || e.body, blockedKind: e.blocked_kind });
-    if (note && classifyInterrupt({ kind: note.kind, auto: routineOf(events, e.thread) }) !== "piggyback") said.push(await noticeToLead({ file, env, exec, snap, target, note, sender: null }).catch(() => null));
+    const { target, routine } = look(file, (feed) => ({ target: feed.thread(e.thread), routine: routineOf(feed, e.thread) })), note = target && routeReply({ kind: e.kind, role: e.role, body: e.body, summary: e.evidence?.summary || e.body, blockedKind: e.blocked_kind });
+    if (note && classifyInterrupt({ kind: note.kind, auto: routine }) !== "piggyback") said.push(await noticeToLead({ file, env, exec, snap, target, note, sender: null }).catch(() => null));
   }
   return said;
 }
@@ -149,10 +153,17 @@ function replyDeadEnds(kind, deadEnds) {
   return [...new Set(texts)];
 }
 
+export async function outboxMeta(caller, thread) {
+  const { readOutboxMeta } = await import("./confine.js"), meta = readOutboxMeta(caller.outbox);
+  if (!meta) fail("LOOMR_OUTBOX " + caller.outbox + " has no outbox meta beside it: nothing would post it");
+  if (thread !== meta.thread) usage("this outbox posts to " + meta.thread + " only, not " + thread);
+  return meta;
+}
+
 export async function executeReply({ file, caller, thread, kind, role, body, blockedKind = null, blockedHead = null, options = null, recommend = null, deadEnds = null, evidence = null,
   forEvent = null, forHead = null, idempotencyKey = null, rethink = null, toBot = false, noNotify = false, env, exec, now = Date.now() }) {
   if ((role === undefined || role === null) && caller.terminal && !caller.outbox && thread) {
-    const t = foldThreads(await readEvents(file)).find((x) => x.thread === thread);
+    const t = readThread(file, thread);
     if (t && bareId(caller.terminal) !== bareId(t.terminal) && (bareId(caller.terminal) === bareId(t.dispatcher_terminal) || (await isGuardedLead(file, caller.terminal, t.repo)))) { role = "lead"; kind ??= "reply"; }
   }
   if (!REPLY_KINDS.includes(kind)) usage("reply needs --kind " + REPLY_KINDS.join("|"));
@@ -167,25 +178,21 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
   const blocking = kind === "blocked", opts = replyOptions(kind, options, recommend), dead = replyDeadEnds(kind, deadEnds);
   if (!body) usage("reply needs a body (text or -)");
   if (caller.outbox) {
-    const { readOutboxMeta, writeOutboxDraft } = await import("./confine.js"), meta = readOutboxMeta(caller.outbox);
-    if (!meta) fail("LOOMR_OUTBOX " + caller.outbox + " has no outbox meta beside it: nothing would post it");
     if (role !== "worker") usage("an outbox posts as its worker: drop --role " + shownRole(role));
-    if (thread !== meta.thread) usage("this outbox posts to " + meta.thread + " only, not " + thread);
-    const target = threadOf(await readEvents(file), thread);
-    const path = writeOutboxDraft(caller.outbox, { kind, body, evidence, options: opts, dead_ends: dead, idempotency_key: idempotencyKey, blocked_kind: blockedKind ?? null,
-      blocked_head: blocking ? blockedHead ?? (blockedKind === "awaiting_approval" ? target.evidence_head : null) : null });
-    return { outbox: path, thread: target.thread };
+    await outboxMeta(caller, thread);
+    const { writeOutboxDraft } = await import("./confine.js"), path = writeOutboxDraft(caller.outbox, { kind, body, evidence, options: opts, dead_ends: dead, idempotency_key: idempotencyKey, blocked_kind: blockedKind ?? null, blocked_head: blocking ? blockedHead : null });
+    return { outbox: path, thread };
   }
   let target = null, prevUpdated = null, routine = false;
-  const written = await appendAs({ file, caller, key: idempotencyKey, now }, (events) => {
-    target = threadOf(events, thread); prevUpdated = target.updated;
-    if (rework) reworkGate(events, target.thread, rethink);
-    routine = routineOf(events, target.thread);
+  const written = appendAs({ file, caller, key: idempotencyKey, now }, (feed) => {
+    target = threadIn(feed, thread); prevUpdated = target.updated;
+    if (rework) reworkGate(feed.trail(target.thread), target.thread, rethink);
+    routine = routineOf(feed, target.thread);
     const stale = pinned && staleApproval(target, forEvent, forHead);
     if (stale) throw new Stale(stale);
     const approves = kind === "reply" && role === "human" && target.blocked_kind === "awaiting_approval" && !refusesApproval(body);
     return { kind, role, thread: target.thread, repo: target.repo, blocked_kind: blockedKind ?? null, body, evidence, options: opts, dead_ends: dead, attempt: caller.thread === target.thread ? caller.attempt : null,
-      blocked_head: blocking ? blockedHead ?? (blockedKind === "awaiting_approval" ? target.evidence_head : null) : null,
+      blocked_head: blocking ? blockedHead ?? askedHead(blockedKind, target) : null,
       approval_of: approves ? target.blocked_event_id : null, approved_head: approves ? target.blocked_head : null, rethink, to_bot: toBot || null };
   });
   const notes = [];
@@ -226,15 +233,12 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
   if (toBot && !written.duplicate) notes.push("for the bots of " + target.repo + ": serve's webhook pushes it");
   return { event: written.event, duplicate: written.duplicate, thread: target, prevUpdated, delivered, notes };
 }
-const threadOf = (events, id) => { if (!id) usage("reply needs <thread>"); return foldThreads(events).find((x) => x.thread === id) ?? usage("unknown thread: " + id); };
+const threadIn = (feed, id) => { if (!id) usage("reply needs <thread>"); return feed.thread(id) ?? usage("unknown thread: " + id); };
 
-export function unlockedBy(before, after) {
-  const was = new Map(before.map((t) => [t.thread, t]));
-  return after.filter((t) => !t.retired && !t.verified && !t.tier && t.needs.length > 0 && t.needs_open.length === 0 && (was.get(t.thread)?.needs_open.length ?? 0) > 0);
-}
-export async function announceUnlocked({ file, env, exec, sender, eventId }) {
-  const events = await readEvents(file), at = events.findIndex((e) => e.id === eventId);
-  const unlocked = at < 0 ? [] : unlockedBy(foldThreads(events.slice(0, at)), foldThreads(events)), lines = [];
+export const unlockedBy = (changes) => changes.filter(({ before, after: t }) => !t.retired && !t.verified && !t.tier && t.needs.length > 0 && t.needs_open.length === 0 && (before?.needs_open.length ?? 0) > 0)
+  .map((c) => c.after).sort((a, b) => (a.created < b.created ? -1 : a.created > b.created ? 1 : 0));
+export async function announceUnlocked({ file, env, exec, sender, changes }) {
+  const unlocked = unlockedBy(changes), lines = [];
   const snap = !unlocked.length || env.LOOM_NO_NOTIFY === "1" ? null : liveSnapshot({ file, env, exec });
   for (const t of unlocked) {
     const needs = t.needs.join(","), note = { kind: "needs_unlocked", summary: "needs " + needs + " verified", text: `needs_unlocked (needs ${needs} verified: ready to dispatch)` };
@@ -275,20 +279,20 @@ export async function executeObserve({ file, caller, verdict, thread, head, summ
   if (verdict === "ok" && !said) usage("observe ok needs --summary: what was seen in the running system");
   if (verdict === "ok" && !link && !Object.keys(proof ?? {}).length) usage("observe ok needs proof: --witness <json object with what was measured> or --url <link to it>");
   let before = null;
-  const found = foldThreads(await readEvents(file)).find((t) => t.thread === thread) ?? usage("unknown thread: " + thread);
+  const found = readThread(file, thread) ?? usage("unknown thread: " + thread);
   if (!found.setpoint || !sameHead(head, found.evidence_head)) usage(observeRefusal(found, verdict, head));
   const key = idempotencyKey ?? ["observe", verdict, found.thread, shortHead(head).toLowerCase(), ...(verdict === "ok" ? [found.verify?.id] : [])].join(":");
-  const written = await appendAs({ file, caller, key, now }, (events) => {
-    before = foldThreads(events).find((t) => t.thread === found.thread);
+  const written = appendAs({ file, caller, key, now }, (feed) => {
+    before = feed.thread(found.thread);
     const no = observeRefusal(before, verdict, head);
     if (no) usage(no);
     return { kind, role: by, thread: before.thread, repo: before.repo, body: null, head: before.evidence_head, dead_end: dead ?? null, witness: proof, url: link ?? null,
       summary: said ?? clip("setpoint missed: " + before.setpoint, OBSERVE_SUMMARY_CHARS / 2 - 1) };
   });
-  const after = foldThreads(await readEvents(file)).find((t) => t.thread === found.thread), notes = [after.thread + " is " + after.status];
+  const after = readThread(file, found.thread), notes = [after.thread + " is " + after.status];
   if (written.duplicate) return { event: written.event, duplicate: true, thread: after, notes, unlocked: [] };
   if (verdict === "ok") {
-    const { unlocked, lines } = await announceUnlocked({ file, env, exec, sender: caller.terminal, eventId: written.event.id });
+    const { unlocked, lines } = await announceUnlocked({ file, env, exec, sender: caller.terminal, changes: written.changes });
     return { event: written.event, duplicate: false, thread: after, notes: [...notes, ...lines], unlocked: unlocked.map((t) => t.thread) };
   }
   if (after.blocked_kind !== "observe_breaker" && env.LOOM_NO_NOTIFY !== "1") {
@@ -300,18 +304,14 @@ export async function executeObserve({ file, caller, verdict, thread, head, summ
 }
 
 export const observeExpired = (t, now) => Boolean(t.observing && t.observe_window_s && t.verified_at && now - Date.parse(t.verified_at) > t.observe_window_s * 1000);
-export async function tickObserveTimeouts({ file, now = Date.now() }) {
-  const due = (events) => {
-    const keys = new Set(events.map((e) => e.idempotency_key));
-    return foldThreads(events).filter((t) => observeExpired(t, now)).map((t) => ({ t, key: ["observe_timeout", t.thread, t.evidence_head ? t.verify.id : "children:" + t.verified_at].join(":") })).filter(({ key }) => !keys.has(key));
-  };
-  const seen = await readEvents(file), initial = due(seen);
-  if (!initial.length) return [];
-  return appendEvents(file, (events) => (events === seen ? initial : due(events)).map(({ t, key }) => makeEvent({ kind: "blocked", blocked_kind: "observe_timeout", role: LEAD_ROLE, author: "loomr", thread: t.thread, repo: t.repo, idempotency_key: key, blocked_head: t.evidence_head,
+export function tickObserveTimeouts({ file, now = Date.now() }) {
+  const due = (feed) => feed.threads().filter((t) => observeExpired(t, now)).map((t) => ({ t, key: ["observe_timeout", t.thread, t.evidence_head ? t.verify.id : "children:" + t.verified_at].join(":") })).filter(({ key }) => !feed.keyed(key));
+  if (!look(file, due).length) return [];
+  return appendEvents(file, (feed) => due(feed).map(({ t, key }) => makeEvent({ kind: "blocked", blocked_kind: "observe_timeout", role: LEAD_ROLE, author: "loomr", thread: t.thread, repo: t.repo, idempotency_key: key, blocked_head: t.evidence_head,
     body: `No observation of ${t.evidence_head ? shortHead(t.evidence_head) : "its children"} arrived within ${t.observe_window_s}s of its verify. Setpoint: ${t.setpoint}. Check it, then run loomr observe ok|drift ${t.thread} --head <sha>; a new verify of the same head restarts the window.` }, now)));
 }
 
-const LAUNCHED = "observe-launched";
+const LAUNCHED = "observe_launched";
 const observeKey = (t) => [t.thread, shortHead(t.evidence_head), t.verify?.id ?? ""].join(":");
 function observerEnv({ env, file, t }) {
   const { HC_TERMINAL_ID: _hc, REX_BLOCK: _rex, ...rest } = env;
@@ -326,10 +326,9 @@ function startObserver({ command, cwd, env, thread, spawn }) {
   } catch (e) { failed("did not start: " + (e?.message ?? e)); }
 }
 export async function tickObserveLaunch({ file, repos, env = process.env, exec = spawnExec, spawn = Bun.spawn, now = Date.now() }) {
-  const dir = dirname(file), before = readKeyed(dir, LAUNCHED) ?? {};
-  const waiting = foldThreads(await readEvents(file)).filter((t) => !t.retired && t.setpoint && t.evidence_head && awaitsObservation(t));
-  const current = new Set(waiting.map(observeKey)), gone = Object.keys(before).filter((k) => !current.has(k));
-  if (gone.length) updateKeyed(dir, LAUNCHED, (kept) => { const left = Object.entries(kept ?? {}).filter(([k]) => !gone.includes(k)); return left.length ? Object.fromEntries(left) : null; });
+  const waiting = readThreads(file).filter((t) => !t.retired && t.setpoint && t.evidence_head && awaitsObservation(t));
+  const current = new Set(waiting.map(observeKey)), before = new Set(kvKeys(file, LAUNCHED));
+  kvDrop(file, LAUNCHED, [...before].filter((k) => !current.has(k)));
   const seats = new Map(), launched = [];
   const seatOf = async (repo) => {
     const cwd = await repos(repo), read = cwd ? await loadContract(cwd, { exec }) : null;
@@ -337,13 +336,10 @@ export async function tickObserveLaunch({ file, repos, env = process.env, exec =
   };
   for (const t of waiting) {
     const key = observeKey(t);
-    if (!t.observing || before[key]) continue;
+    if (!t.observing || before.has(key)) continue;
     if (!seats.has(t.repo)) seats.set(t.repo, await seatOf(t.repo).catch(() => null));
     const seat = seats.get(t.repo);
-    if (!seat) continue;
-    let claimed = false;
-    updateKeyed(dir, LAUNCHED, (kept) => { if (kept?.[key]) return undefined; claimed = true; return { ...kept, [key]: new Date(now).toISOString() }; });
-    if (!claimed) continue;
+    if (!seat || !kvClaim(file, LAUNCHED, key, new Date(now).toISOString())) continue;
     startObserver({ ...seat, env: observerEnv({ env, file, t }), thread: t.thread, spawn });
     launched.push({ thread: t.thread, head: t.evidence_head, verify: t.verify?.id ?? null });
   }

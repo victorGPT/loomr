@@ -349,7 +349,7 @@ test("loomr decide: caller mistakes are usage errors (exit 2), checked before an
 });
 
 function rig({ config, env = {}, reply } = {}) {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "decide-"))), bin = join(home, "bin"), repo = join(home, "app"), feed = join(home, "feed.jsonl");
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "decide-"))), bin = join(home, "bin"), repo = join(home, "app"), feed = join(home, "feed.db");
   const path = join(home, ".config/loomr/config.json"), runs = [];
   mkdirSync(bin);
   for (const c of ["claude", "codex"]) { writeFileSync(join(bin, c), "#!/bin/sh\n"); chmodSync(join(bin, c), 0o755); }

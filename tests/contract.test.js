@@ -159,7 +159,7 @@ test("the scaffolded deliver merges the proven commit into main, twice is once, 
 });
 
 test("require_setpoint on main: post and apply refuse a thread without a setpoint, and write nothing", async () => {
-  const strict = repo({ [CONTRACT_PATH]: { ...GOOD, require_setpoint: true } }), name = basename(strict.dir), away = mkdtempSync(join(tmpdir(), "away-")), feed = join(away, "state/feed-v2.jsonl");
+  const strict = repo({ [CONTRACT_PATH]: { ...GOOD, require_setpoint: true } }), name = basename(strict.dir), away = mkdtempSync(join(tmpdir(), "away-")), feed = join(away, "state/loomr.db");
   strict.put({ [CONTRACT_PATH]: GOOD });
   const env = { HOME: away, FEED_FILE: feed, FEED_AUTHOR: "lead", FEED_LIVE: "" }, cli = (cwd, args, text = "") => run(args, { env, cwd, stdin: () => text });
   const post = ["post", "--repo", name, "--title", "T"], plan = (more = {}) => JSON.stringify({ repo: name, steps: [{ id: "a", title: "A", owns: ["a.js"], setpoint: "no 5xx" }, { id: "b", title: "B", owns: ["b.js"], ...more }] });
@@ -178,7 +178,7 @@ test("require_setpoint on main: post and apply refuse a thread without a setpoin
 
 test("without require_setpoint, without a contract, or from another repo's folder, a thread needs no setpoint", async () => {
   for (const [files, other] of [[{ [CONTRACT_PATH]: GOOD }], [{ [CONTRACT_PATH]: { ...GOOD, require_setpoint: false } }], [{}], [{ [CONTRACT_PATH]: { ...GOOD, require_setpoint: true } }, "other"]]) {
-    const r = repo(files), name = other ?? basename(r.dir), home = mkdtempSync(join(tmpdir(), "away-")), feed = join(home, "feed-v2.jsonl"), deps = { env: { HOME: home, FEED_FILE: feed, FEED_AUTHOR: "lead", FEED_LIVE: "" }, cwd: r.dir };
+    const r = repo(files), name = other ?? basename(r.dir), home = mkdtempSync(join(tmpdir(), "away-")), feed = join(home, "loomr.db"), deps = { env: { HOME: home, FEED_FILE: feed, FEED_AUTHOR: "lead", FEED_LIVE: "" }, cwd: r.dir };
     await run(["post", "--repo", name, "--title", "T"], { ...deps, stdin: () => "" });
     await run(["apply", "-"], { ...deps, stdin: () => JSON.stringify({ repo: name, steps: [{ id: "a", title: "A", owns: ["a.js"] }] }) });
     expect(await readEvents(feed)).toHaveLength(2);

@@ -1,15 +1,16 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readEvents } from "../cli/ledger.js";
 import { foldThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
+import { logText } from "./store-fixture.js";
 
 const HEADER = "Dead ends (do NOT retry these failed paths):";
 
 function desk() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "dead-end-"))), file = join(root, "feed-v2.jsonl"), repo = join(root, "app");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "dead-end-"))), file = join(root, "loomr.db"), repo = join(root, "app");
   const g = (...args) => Bun.spawnSync(["git", "-C", repo, ...args]);
   Bun.spawnSync(["git", "init", "-q", "-b", "main", repo]);
   g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init");
@@ -48,10 +49,10 @@ test("a dead end appended after a fold is folded too, and earlier snapshots keep
 test("--dead-end refuses an empty text and --kind reply, writing nothing", async () => {
   const { file, loomr, post } = desk();
   await post();
-  const log = readFileSync(file, "utf8");
+  const log = logText(file);
   await expect(loomr("reply", "T", "--kind", "progress", "--dead-end", "  ", "note")).rejects.toMatchObject({ exit: 2 });
   await expect(loomr("reply", "T", "--kind", "reply", "--dead-end", "x", "note")).rejects.toMatchObject({ exit: 2 });
-  expect(readFileSync(file, "utf8")).toBe(log);
+  expect(logText(file)).toBe(log);
 });
 
 test("show lists the dead ends above the log, also with --since, and --json carries them; none means no block", async () => {

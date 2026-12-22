@@ -8,7 +8,7 @@ import { spawnExec } from "../cli/runtime.js";
 
 const git = (args) => spawnExec(["git", ...args]);
 async function rig() {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "reclaim-"))), repo = dir + "/app", file = dir + "/feed.jsonl";
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "reclaim-"))), repo = dir + "/app", file = dir + "/feed.db";
   await git(["init", "-q", "-b", "main", repo]);
   await git(["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
   const live = new Set();

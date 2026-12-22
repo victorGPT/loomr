@@ -1,10 +1,11 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { search, tokenize } from "../core/search.js";
 import { run } from "../cli/feed.js";
-import { blobPath, readEvents } from "../cli/ledger.js";
+import { readEvents } from "../cli/ledger.js";
+import { change } from "./store-fixture.js";
 
 const NOW = Date.parse("2026-12-07T00:00:00Z");
 const doc = (id, over = {}) => ({ id, ts: "2026-12-07T00:00:00Z", title: "", meta: "", body: "", exact: [id], ...over });
@@ -53,7 +54,7 @@ test("empty query, no hits and limit", () => {
   expect(search(docs, "alpha", { now: NOW, limit: 1 })).toHaveLength(1);
 });
 
-const tempFile = () => join(mkdtempSync(join(tmpdir(), "feed-search-")), "feed-v2.jsonl");
+const tempFile = () => join(mkdtempSync(join(tmpdir(), "feed-search-")), "loomr.db");
 async function feed(file, args, { author = "orch", input = "" } = {}) {
   const env = { FEED_FILE: file, FEED_AUTHOR: author, FEED_TERMINAL: "t1", FEED_LIVE: "" };
   try {
@@ -111,7 +112,7 @@ test("feed search reads the whole >1KB body from blobs/<sha256>: a word past the
   await feed(file, ["post", "--repo", "app", "--title", "Lost blob", "--thread", "LOST"]);
   const lost = "lostpreview first line\n" + "padding row for size\n".repeat(80) + "quartzhidden word\n";
   await feed(file, ["reply", "LOST", "--kind", "progress", "-"], { input: lost });
-  rmSync(blobPath(file, (await readEvents(file)).at(-1).body_ref.sha256));
+  expect(change(file, "DELETE FROM blobs WHERE sha = ?", readEvents(file).at(-1).body_ref.sha256)).toBe(1);
   expect((await feed(file, ["search", "quartzhidden"])).out).toContain("no hits");
   expect((await feed(file, ["search", "lostpreview"])).out.split("\n")[0].startsWith("LOST ")).toBe(true);
 });

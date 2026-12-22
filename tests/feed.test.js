@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { run } from "../cli/feed.js";
 
 test("withdraw on a thread with no terminal or worktree prints only the receipt and runs nothing", async () => {
-  const file = join(mkdtempSync(join(tmpdir(), "feed-")), "feed.jsonl");
+  const file = join(mkdtempSync(join(tmpdir(), "feed-")), "feed.db");
   const calls = [];
   const r = (args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "orch" }, exec: async (cmd) => { calls.push(cmd); return { code: 0, stdout: "", stderr: "" }; }, stdin: () => "" });
   await r(["post", "--repo", "app", "--title", "a", "--thread", "T1"]);

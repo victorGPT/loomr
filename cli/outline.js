@@ -1,7 +1,8 @@
-import { closeSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname } from "node:path";
-import { readEvents, liveCandidates, lockExclusive, DEFAULT_FILE } from "./ledger.js";
-import { foldThreads, withStatus } from "../core/ledger.js";
+import { readThreads, liveCandidates, DEFAULT_FILE } from "./ledger.js";
+import { withLock } from "./db.js";
+import { withStatus } from "../core/ledger.js";
 import { REPO_RE } from "./chat.js";
 import { sendToOrch, ORCH_TERMINAL_RE } from "./orch-bridge.js";
 import { hcTerminals, listLiveOrchestrators } from "./terminals.js";
@@ -26,7 +27,6 @@ const bare = (a) => String(a ?? "").replace(/^hc:/, "");
 const checkRepo = (repo, what = "repo") => (typeof repo === "string" && REPO_RE.test(repo) ? repo : no(400, what + " must match " + REPO_RE.source));
 export const outlinesDir = (file = DEFAULT_FILE) => dirname(file) + "/outlines";
 export const outlinePath = (file, repo) => outlinesDir(file) + "/" + checkRepo(repo) + ".md";
-const lockPath = (file) => outlinesDir(file) + "/.lock";
 export function outlineRepos(file = DEFAULT_FILE) {
   let names;
   try { names = readdirSync(outlinesDir(file)); } catch (e) { if (e?.code === "ENOENT" || e?.code === "ENOTDIR") return []; throw e; }
@@ -41,25 +41,7 @@ export async function cwdRepo(cwd, exec = spawnExec) {
 const revOf = (text) => (text === null ? "0" : Bun.hash(text).toString(36));
 const readText = (path) => { try { return readFileSync(path, "utf8"); } catch (e) { if (e?.code === "ENOENT") return null; throw e; } };
 
-const CHAINS = new Map();
-export async function withOutlineLock(file, fn) {
-  const path = lockPath(file), prev = CHAINS.get(path) ?? Promise.resolve();
-  let release;
-  const mine = prev.then(() => new Promise((r) => { release = r; }));
-  CHAINS.set(path, mine);
-  await prev;
-  let fd = null;
-  try {
-    mkdirSync(dirname(path), { recursive: true });
-    fd = openSync(path, "a");
-    await lockExclusive(fd);
-    return await fn();
-  } finally {
-    if (fd !== null) closeSync(fd);
-    release();
-    if (CHAINS.get(path) === mine) CHAINS.delete(path);
-  }
-}
+export const withOutlineLock = (file, fn) => withLock(file, "outline", async () => { mkdirSync(outlinesDir(file), { recursive: true }); return fn(); });
 
 const randomId = () => "n" + Date.now().toString(36) + [...crypto.getRandomValues(new Uint8Array(3))].map((b) => (b % 36).toString(36)).join("");
 const derivedId = (i, text) => "n" + Bun.hash(i + "\0" + text).toString(36).slice(-10);
@@ -331,7 +313,7 @@ export async function flushOutlineQueue({ file = DEFAULT_FILE, env = process.env
   try {
     const { queue, lastIdle } = queuedNodes(file);
     if (!queue.length) return { pulled, waiting };
-    const list = terminals ?? (await hcTerminals(exec)), snaps = foldThreads(await readEvents(file));
+    const list = terminals ?? (await hcTerminals(exec)), snaps = readThreads(file);
     const live = new Map(list.filter((t) => t?.state === "live").flatMap((t) => [t.address, t.name].filter(Boolean).map((id) => [id, t.status ?? null])));
     if (liveCandidates(snaps).some((t) => t.runtime === "rex")) for (const [id, s] of await makeRuntime("rex", { env, exec }).liveStatus()) live.set(id, s);
     withStatus(snaps, live);

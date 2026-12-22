@@ -94,7 +94,7 @@ Precedence: CLI flags → `LOOMR_*` env → `config.json` → `PATH`. `claude` w
 
 | Layer | Guarantee |
 | --- | --- |
-| **1. One append-only ledger bus** | `feed-v2.jsonl` (`flock` + `blobs/<sha256>`) is the sole bus: `HEAD`-bound proofs, 1-shot watchdog, and ≤ 400 B delta digests (`[since last turn: ...]`) keep the Lead prompt prefix cache-warm with zero noise interrupts. |
+| **1. One append-only ledger bus** | `loomr.db` (SQLite WAL: events, bodies and thread projections commit together) is the sole bus: `HEAD`-bound proofs, 1-shot watchdog, and ≤ 400 B delta digests (`[since last turn: ...]`) keep the Lead prompt prefix cache-warm with zero noise interrupts. |
 | **2. Stateless `E4 → E0` reconciler** | Folds the ledger fresh every 10 s with zero in-memory state: `L0` sprints elevate to `L1` cross-engine races (Cancel-on-Win); `L2` parks in Inbox; disjoint branches batch orthogonally (`loomr apply` atomic DAGs). |
 | **3. OS sandbox & 202-LOC kernel** | Private `--no-hardlinks` clones run write-denied under `sandbox-exec`/`bwrap` with a single-writer outbox. [`cli/kernel.js`](cli/kernel.js) enforces 5 gates: 3-tier policy (29 critical paths), fail-closed `OWNS`, Goodhart V2 + `main`'s own tests, 45-LOC 5D manifold, and optional one-way semantic brake. |
 | **4. Live `OBSERVING` & Auto-Ratchet** | `--setpoint` holds verified threads in `OBSERVING` until `loomr observe ok\|drift` rules on that `head` (timeout escalates to Inbox); behind-`main` branches re-judge via `git merge-tree` (0 LLM); 2-strike Auto-Ratchet compiles pitfalls into regression tests. |
@@ -116,9 +116,9 @@ Read strictly from `main` by [`cli/contract.js`](cli/contract.js) (`.loomr/contr
 
 | Number | What it holds | Enforced by |
 | --- | --- | --- |
-| **~10K LOC pure JS** | `core/` (2,331 LOC, zero I/O, no clock/random) + `cli/` (7,710 LOC); zero DB, Docker, Redis, or broker | [`tests/purity.test.js`](tests/purity.test.js) |
+| **~10.6K LOC pure JS** | `core/` (2,351 LOC, zero I/O, no clock/random) + `cli/` (8,299 LOC); all state in one embedded SQLite file, with no database server, Docker, Redis, or broker | [`tests/purity.test.js`](tests/purity.test.js) |
 | **4 engines, 1 pipeline** | Claude Code, Codex, AGY, and Pi share `L0`/`L1` execution, Lead edit guards, and 80-line source read slices | [`cli/reconciler.js`](cli/reconciler.js), [`cli/guard.js`](cli/guard.js) |
-| **1,737+ tests** | Full suite + deterministic build + browser smoke via `./scripts/harness.sh check` | [`scripts/harness.sh`](scripts/harness.sh) |
+| **1,834+ tests** | Full suite + deterministic build + browser smoke via `./scripts/harness.sh check` | [`scripts/harness.sh`](scripts/harness.sh) |
 | **3 × 2,000 seeded rounds** | Deterministic fault sims for autonomous loop, flaky bot webhooks, and crashing workspace ticks | [`tests/dst.test.js`](tests/dst.test.js), [`tests/bot-webhook.test.js`](tests/bot-webhook.test.js) |
 | **~80 ms Biome lint** | Correctness, suspicious, and security rules across all source files before build | [`biome.json`](biome.json) |
 | **0 · 0 · 0** | Import cycles, duplicate helpers, and non-URL prose comments | [`tests/acyclic.test.js`](tests/acyclic.test.js), [`tests/layers.test.js`](tests/layers.test.js), [`tests/comments.test.js`](tests/comments.test.js) |
@@ -147,7 +147,7 @@ Read strictly from `main` by [`cli/contract.js`](cli/contract.js) (`.loomr/contr
 | `loomr bot add\|ls\|revoke` · `bot webhook set\|clear\|test <id>` | Manage external bot tokens and signed outbound webhooks |
 | `loomr serve [--host 127.0.0.1] [--port 4200]` | Run web/mobile cockpit, outline idle pull, and 10 s reconciler loop |
 
-Run `loomr --help` for the full reference (`retire`, `ratchet`, `withdraw`, `supersede`, `prune`, `update`, env vars).
+Run `loomr --help` for the full reference (`retire`, `ratchet`, `withdraw`, `supersede`, `prune`, `update`, `migrate`, env vars).
 
 <a id="uninstall"></a>
 ## Upgrade & Uninstall
@@ -156,6 +156,12 @@ Run `loomr --help` for the full reference (`retire`, `ratchet`, `withdraw`, `sup
 # Upgrade (LOOMR_NO_UPDATE_CHECK=1 disables background release checks)
 cd ~/loomr && git pull && ./install.sh && loomr --version
 launchctl kickstart -k gui/$(id -u)/com.local.loomr-serve     # reload web cockpit (if using launchd)
+
+# Once, if .state still holds feed-v2.jsonl: Loomr now keeps one SQLite file, loomr.db, and refuses the old store
+launchctl bootout gui/$(id -u)/com.local.loomr-serve          # stop loomr serve first, however you run it
+loomr migrate                                                 # copy, check, swap in loomr.db; the old files move to a backup folder
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.local.loomr-serve.plist
+loomr migrate --rollback <backupDir>                          # only to undo it: every old file back, byte for byte
 
 # Zero-residue uninstall (keeps stock Herdr mods & ~/.config/loomr/config.json untouched)
 ./uninstall.sh --dry-run       # preview every removal/restore; touches nothing

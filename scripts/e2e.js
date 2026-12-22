@@ -4,7 +4,7 @@ import { loadFeed, pendingOf, deliverReply } from "../core/view.js";
 
 const bin = new URL("../bin/feed", import.meta.url).pathname;
 const dir = mkdtempSync(tmpdir() + "/spec01-e2e-");
-const env = { ...process.env, FEED_FILE: dir + "/feed.jsonl", FEED_AUTHOR: "e2e", FEED_TERMINAL: "e2e-orch" };
+const env = { ...process.env, FEED_FILE: dir + "/feed.db", FEED_AUTHOR: "e2e", FEED_TERMINAL: "e2e-orch" };
 delete env.FEED_LIVE;
 
 async function sh(cmd, extraEnv = {}) {
@@ -40,7 +40,7 @@ try {
   check("2 dispatch", first.code === 0 && (await ls())["E2E-MAIN"].status === "LIVE:" + probe, first.stdout.trim() + " → " + (await ls())["E2E-MAIN"].status);
   check("2 collision", second.code === 1 && second.stderr.includes("busy:"), `exit ${second.code} · ${second.stderr.trim()}`);
 
-  const blocked = await feed(["reply", "E2E-MAIN", "--kind", "blocked", "--blocked-kind", "needs_input", "A or B?"]);
+  const blocked = await feed(["reply", "E2E-MAIN", "--role", "worker", "--kind", "blocked", "--blocked-kind", "needs_input", "A or B?"]);
   check("3 blocked", blocked.code === 0 && (await ls())["E2E-MAIN"].status === "BLOCKED:needs_input", blocked.stdout.trim() + " → " + (await ls())["E2E-MAIN"].status);
 
   const { threads } = await loadFeed(feed);

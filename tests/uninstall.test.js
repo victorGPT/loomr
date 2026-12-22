@@ -80,7 +80,7 @@ beforeAll(() => {
   const shared = JSON.parse(readFileSync(join(b.herdr, "shared.json"), "utf8"));
   write(join(b.herdr, "shared.json"), JSON.stringify({ ...shared, layout: "loomr", "loomr.guarded": { ids: ["t1"] }, "spec01.feedTick": 1, "loomr-flockbook.screen": "chat" }));
   write(join(b.home, "Library/LaunchAgents/com.local.loomr-serve.plist"), "<plist><string>" + b.home + "/.local/bin/loomr</string></plist>\n");
-  write(join(b.src, ".state/feed-v2.jsonl"), "{}\n");
+  write(join(b.src, ".state/loomr.db"), "{}\n");
   installed = snapshot(b.home);
 }, 120_000);
 
@@ -178,7 +178,7 @@ test("uninstall removes every loomr artifact and guard hook; user hooks, mods/fl
   expect(shared.layout).toBe("flockbook");
   expect(shared["loomr.guarded"]).toEqual({ ids: ["t1"] });
   expect(existsSync(join(b.herdr, "data/loomr/state.json"))).toBe(true);
-  expect(existsSync(join(b.src, ".state/feed-v2.jsonl"))).toBe(true);
+  expect(existsSync(join(b.src, ".state/loomr.db"))).toBe(true);
   expect(r.out).toContain("add --purge-state to delete it too");
 });
 

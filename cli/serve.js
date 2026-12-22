@@ -1,8 +1,8 @@
-import { basename, dirname, join } from "node:path";
+import { dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { realpathSync, statSync, watch } from "node:fs";
-import { readEvents, feedStamp, sortThreads, liveCandidates, fullBody, staleApproval, DEFAULT_FILE, Exit } from "./ledger.js";
-import { foldThreads } from "../core/ledger.js";
+import { statSync } from "node:fs";
+import { look, readThreads, feedSeq, sortThreads, liveCandidates, fullBody, staleApproval, DEFAULT_FILE, Exit } from "./ledger.js";
+import { closeDb, openDb } from "./db.js";
 import { executeBrief, executeReply, humanCaller } from "./commands.js";
 import { configPath, discoverModels, readBots, readWebConfig, readWorkspaceRoot, saveWebConfig } from "./config.js";
 import { BotError, botHandler, workspaceVerdict, workspaceRevOf, workspacesOf } from "./bot.js";
@@ -42,18 +42,18 @@ async function queryHc(exec = spawnExec) {
 }
 
 const INDEX = new WeakMap();
-async function feedIndex(file) {
-  const events = await readEvents(file);
+const feedIndex = (file) => look(file, (feed) => {
+  const events = feed.events();
   let ix = INDEX.get(events);
   if (!ix) {
-    const snapshots = foldThreads(events), current = snapshots.filter((t) => !t.retired), eventsOf = new Map(current.map((t) => [t.thread, []]));
+    const snapshots = feed.threads(), current = snapshots.filter((t) => !t.retired), eventsOf = new Map(current.map((t) => [t.thread, []]));
     for (const e of events) eventsOf.get(e.thread)?.push(e);
     ix = { snapshots, current, eventsOf, byId: new Map(current.map((t) => [t.thread, t])), settled: current.filter(isSettled).sort(byActivity), open: sortThreads(current.filter((t) => !isSettled(t))),
       workspaces: workspacesOf(events, { now: Date.now() }) };
     INDEX.set(events, ix);
   }
   return ix;
-}
+});
 const workspaceOf = (ix, t) => {
   const ask = workspaceAsk(ix.workspaces, t.thread);
   if (!ask || (ask.expires_at && Date.parse(ask.expires_at) <= Date.now())) return null;
@@ -67,7 +67,7 @@ const rowOf = (ix, t, hit = null, root = null) => {
 const inRepo = (list, repo) => (repo ? list.filter((t) => t.repo === repo) : list);
 
 export async function terminalsView(file, { env = process.env, exec = spawnExec, hcData = null } = {}) {
-  const [ix, hc] = await Promise.all([feedIndex(file), hcData ? Promise.resolve(hcData) : queryHc(exec)]);
+  const hc = hcData ?? (await queryHc(exec)), ix = feedIndex(file);
   const all = env.FEED_LIVE !== undefined
     ? new Map(env.FEED_LIVE.split(",").map((t) => t.trim()).filter(Boolean).map((id) => [id, null]))
     : new Map([...hc.list.filter((t) => t?.state === "live").flatMap((t) => [t.address, t.name].filter(Boolean).map((id) => [id, t.status ?? null])),
@@ -91,7 +91,7 @@ export function idempotencyKey(req, input, thread) {
 }
 export const DISMISS_TEXT = "dismissed: obsolete";
 export async function state(file, { repo = null, held = new Set(), workspaceRoot = null } = {}) {
-  const ix = await feedIndex(file), stats = new Map();
+  const ix = feedIndex(file), stats = new Map();
   for (const t of ix.current) {
     const s = stats.get(t.repo) ?? stats.set(t.repo, { blocked: 0, verified: 0, latest: "" }).get(t.repo);
     if (isPending(t) || workspaceOf(ix, t)) s.blocked++;
@@ -107,7 +107,7 @@ export async function state(file, { repo = null, held = new Set(), workspaceRoot
 
 export const PAGE_ROWS = 20, PAGE_MAX = 100;
 export async function threadsPage(file, { repo = null, group = null, q = "", offset = 0, limit = PAGE_ROWS, ids = null } = {}) {
-  const ix = await feedIndex(file);
+  const ix = feedIndex(file);
   if (ids) { const threads = ids.slice(0, PAGE_MAX).map((id) => ix.byId.get(id)).filter(Boolean).map((t) => rowOf(ix, t)); return { threads, total: threads.length, offset: 0, limit: PAGE_MAX }; }
   let list = inRepo(group === "verified" ? ix.settled : group === "active" ? ix.open : [...ix.open, ...ix.settled], repo), hits = new Map();
   if (q.trim()) {
@@ -181,11 +181,10 @@ export function listSkills({ cwd, home }) {
 }
 
 export const STATE_STAMP_MS = 100, STATE_TICK_MS = 3000, STATE_BEAT_MS = 15_000;
-const STATE_DEBOUNCE_MS = 20;
 function stateHub({ file, build, etagsOf, onFeed, tickMs, stampMs = STATE_STAMP_MS }) {
   const enc = new TextEncoder(), clients = new Set();
-  const stampOf = () => { try { return feedStamp(file); } catch { return null; } };
-  let watcher = null, timers = [], soon = null, running = false, again = false, closed = false, lastStamp;
+  const stampOf = () => { try { return feedSeq(file); } catch { return null; } };
+  let timers = [], running = false, again = false, closed = false, lastStamp;
   const send = (c, text) => { try { c.out.enqueue(enc.encode(text)); } catch { leave(c); } };
   const syncStamp = () => {
     const stamp = stampOf();
@@ -204,18 +203,9 @@ function stateHub({ file, build, etagsOf, onFeed, tickMs, stampMs = STATE_STAMP_
     running = false;
   };
   const poke = () => { if (clients.size) { lastStamp = stampOf(); onFeed(); check(); } };
-  const onFile = () => { if (clients.size && syncStamp()) { onFeed(); check(); } };
-  const tick = () => { watchFeed(); if (syncStamp()) onFeed(); check(); };
-  const unwatch = () => { watcher?.close(); watcher = null; };
-  const watchFeed = () => {
-    if (watcher) return;
-    try {
-      let at = file; try { at = realpathSync(file); } catch {}
-      watcher = watch(dirname(at), (_, name) => { if (!name || name === basename(at)) soon ??= setTimeout(() => { soon = null; onFile(); }, STATE_DEBOUNCE_MS); });
-      watcher.on("error", unwatch);
-    } catch { watcher = null; }
-  };
-  const stop = () => { unwatch(); for (const t of timers) clearInterval(t); timers = []; clearTimeout(soon); soon = null; lastStamp = undefined; };
+  const poll = () => { if (syncStamp()) { onFeed(); check(); } };
+  const tick = () => { if (syncStamp()) onFeed(); check(); };
+  const stop = () => { for (const t of timers) clearInterval(t); timers = []; lastStamp = undefined; };
   const leave = (c) => { if (clients.delete(c) && !clients.size) stop(); };
   const join = (c) => {
     clients.add(c);
@@ -224,11 +214,10 @@ function stateHub({ file, build, etagsOf, onFeed, tickMs, stampMs = STATE_STAMP_
       lastStamp = stampOf();
       timers = [
         setInterval(tick, tickMs),
-        ...(stampMs > 0 ? [setInterval(onFile, stampMs)] : []),
+        setInterval(poll, stampMs),
         setInterval(() => { for (const x of [...clients]) send(x, ": beat\n\n"); }, STATE_BEAT_MS),
       ];
     }
-    watchFeed();
     check();
   };
   return {
@@ -276,18 +265,18 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
   const getHc = () => (hcBox && Date.now() - hcBox.at < HC_TTL_MS ? Promise.resolve(hcBox.data) : (hcFlight ??= queryHc(runExec).then((data) => { hcBox = { at: Date.now(), data }; hcFlight = null; return data; })));
   let termBox = null;
   const terminalsOf = async () => {
-    const hcData = await getHc(), sig = feedStamp(file) + "|" + hcData.sig;
+    const hcData = await getHc(), sig = feedSeq(file) + "|" + hcData.sig;
     if (!termBox || termBox.sig !== sig || Date.now() - termBox.at >= (termBox.rex ? HC_TTL_MS : MARKERS_TTL_MS)) {
       const at = Date.now(), view = await terminalsView(file, { env, exec: runExec, hcData });
-      termBox = { ...packed(view), sig, at, rex: hasRex(await feedIndex(file)), held: new Set(Object.keys(view.live)), repos: new Set(view.terminals.map((t) => t.repo)) };
+      termBox = { ...packed(view), sig, at, rex: hasRex(feedIndex(file)), held: new Set(Object.keys(view.live)), repos: new Set(view.terminals.map((t) => t.repo)) };
     }
     return termBox;
   };
   const stateOf = async (repo) => {
-    const { held, repos } = await terminalsOf(), notice = update() ?? null, sig = feedStamp(file) + "|" + [...held].sort() + "|" + JSON.stringify(notice);
+    const { held, repos } = await terminalsOf(), notice = update() ?? null, sig = feedSeq(file) + "|" + [...held].sort() + "|" + JSON.stringify(notice);
     let hit = respCache.get(repo ?? "");
     if (!hit || hit.sig !== sig) {
-      if (repo && !repos.has(repo) && !(await feedIndex(file)).snapshots.some((t) => t.repo === repo)) return null;
+      if (repo && !repos.has(repo) && !feedIndex(file).snapshots.some((t) => t.repo === repo)) return null;
       let workspaceRoot = null;
       try { workspaceRoot = readWorkspaceRoot(env); } catch {}
       hit = { ...packed({ ...(await state(file, { repo, held, workspaceRoot })), update: notice }), sig };
@@ -366,8 +355,7 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
     const home = env.HOME || homedir();
     let cwd = null;
     if (repo) {
-      const [events, hc] = await Promise.all([readEvents(file), getHc()]);
-      const here = mapTerminals(hc.list, terminalRepos({ file, threads: foldThreads(events), terminals: hc.list }))
+      const hc = await getHc(), here = mapTerminals(hc.list, terminalRepos({ file, threads: readThreads(file), terminals: hc.list }))
         .filter((t) => t.repo === repo && t.cwd && isDir(t.cwd))
         .sort((a, b) => Number(Boolean(a.parent || a.thread)) - Number(Boolean(b.parent || b.thread)));
       cwd = here[0]?.cwd ?? (isDir(join(home, repo)) ? join(home, repo) : null);
@@ -386,7 +374,7 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
       if (path === "/v1" || path.startsWith("/v1/")) return await v1(req);
       if (req.method === "GET" && path === "/") return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...buildHeader } });
       if (req.method === "GET" && path === "/api/health") {
-        const ix = await feedIndex(file);
+        const ix = feedIndex(file);
         return json({ ok: true, version: VERSION, observing: ix.current.filter((t) => t.observing).length }, 200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
       }
       if (req.method === "GET" && path === "/api/state") {
@@ -398,7 +386,7 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
       if (req.method === "GET" && path.startsWith("/api/thread/")) {
         let id = "";
         try { id = decodeURIComponent(path.slice("/api/thread/".length)); } catch {}
-        const ix = await feedIndex(file), t = ix.byId.get(id);
+        const ix = feedIndex(file), t = ix.byId.get(id);
         return t ? tagged(req, packed({ ok: true, thread: rowOf(ix, t), events: ix.eventsOf.get(id) })) : bad(404, "unknown thread: " + id);
       }
       if (req.method === "GET" && path === "/api/threads") {
@@ -453,8 +441,8 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
       if (req.method === "GET" && path === "/api/body") {
         const id = url.searchParams.get("id");
         if (!id) return bad(400, "body needs ?id=<event_id>");
-        const e = (await readEvents(file)).find((x) => x.id === id);
-        return e ? json({ ok: true, id, body: (await fullBody(file, e)) ?? "" }) : bad(404, "unknown event: " + id);
+        const e = look(file, (feed) => feed.event(id));
+        return e ? json({ ok: true, id, body: fullBody(file, e) ?? "" }) : bad(404, "unknown event: " + id);
       }
       if (req.method === "GET" && path === "/api/terminal") {
         const id = url.searchParams.get("id") ?? "";
@@ -621,10 +609,9 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
         const idem = idempotencyKey(req, input, thread); if (idem.error) return bad(400, idem.error);
         const pin = {};
         for (const k of ["expected_event_id", "expected_head"]) if (input[k] != null) { if (!str(input, k)) return bad(400, k + " is a non-empty string when set"); pin[k] = input[k]; }
-        const events = await readEvents(file);
-        if (idem.key && events.some((e) => e.idempotency_key === idem.key)) return json({ ok: true, thread, ...(dismiss ? { dismissed: true } : {}), sent: null, duplicate: true });
-        const snapshots = foldThreads(events), t = snapshots.find((x) => x.thread === thread && !x.retired);
-        if (!t) return bad(404, "unknown or retired thread: " + thread);
+        const { sentBefore, t } = look(file, (feed) => ({ sentBefore: Boolean(idem.key && feed.keyed(idem.key)), t: feed.thread(thread) }));
+        if (sentBefore) return json({ ok: true, thread, ...(dismiss ? { dismissed: true } : {}), sent: null, duplicate: true });
+        if (!t || t.retired) return bad(404, "unknown or retired thread: " + thread);
         const stale = staleApproval(t, pin.expected_event_id, pin.expected_head) || (dismiss && !t.blocked_kind ? "dismiss: " + thread + " asks nothing now" : null);
         if (stale) return json({ ok: false, stale: true, error: stale }, 409);
         const reply = { file, caller: humanCaller(env), thread: t.thread, role: "human", idempotencyKey: idem.key, env, exec };
@@ -649,10 +636,18 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
 
 export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, stateTickMs, stateStampMs, buildId, ...loopOptions } = {}) => {
   const file = env.FEED_FILE || DEFAULT_FILE;
+  openDb(file);
   chat ??= defaultChat(file, env, exec);
   const loops = startLoops({ ...loopOptions, file, env, exec, chat });
   const handle = handler({ env, exec, chat, stateTickMs, stateStampMs, buildId, update: loops.update }), server = Bun.serve({ hostname: host, port, idleTimeout: 0, fetch: handle }), stop = server.stop.bind(server);
+  const quit = (_, number) => { try { server.stop(true); } finally { process.exit(128 + number); } }, signals = (act) => { for (const signal of ["SIGINT", "SIGTERM"]) process[act](signal, quit); };
   try { writeServePid(file); } catch {}
-  server.stop = (...a) => { loops.stop(); handle.close(); clearServePid(file); return stop(...a); };
+  signals("on");
+  server.stop = (...a) => {
+    signals("off"); loops.stop(); handle.close(); clearServePid(file);
+    const done = stop(...a);
+    closeDb(file);
+    return Promise.resolve(done).finally(() => closeDb(file));
+  };
   return server;
 };

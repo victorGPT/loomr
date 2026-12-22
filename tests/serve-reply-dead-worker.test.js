@@ -26,7 +26,7 @@ const servers = [];
 afterAll(() => { for (const s of servers) s.stop(true); });
 
 async function setup() {
-  const file = join(mkdtempSync(join(tmpdir(), "serve-dead-")), "feed-v2.jsonl");
+  const file = join(mkdtempSync(join(tmpdir(), "serve-dead-")), "loomr.db");
   const hc = fakeHc();
   const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" };
   const feed = (args, extra = {}) => run(args, { env: { ...env, LOOM_NO_NOTIFY: "1", ...extra }, exec: hc.exec, stdin: () => "" });

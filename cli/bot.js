@@ -1,10 +1,10 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { chmodSync, closeSync, constants as fsConstants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { readEvents, appendEvent, makeEvent, newEventId, feedStamp, usage, fail, LEAD_ROLE, DEFAULT_FILE } from "./ledger.js";
+import { readEvents, readFeed, appendEvent, makeEvent, newEventId, feedSeq, usage, fail, LEAD_ROLE, DEFAULT_FILE } from "./ledger.js";
 import { foldThreads } from "../core/ledger.js";
 import { readBots, saveWebConfig, configPath } from "./config.js";
-import { keyPath, readKeyed, updateKeyed } from "./store.js";
+import { kvDrop, kvGet, kvUpdate } from "./store.js";
 import { HTTP_URL } from "./decide.js";
 import { noticeToLead } from "./commands.js";
 import { liveSnapshot } from "./notify-queue.js";
@@ -41,9 +41,8 @@ const answerBody = (a, approval) => (approval ? relayBody(a.decision, a.rev, a.n
 const answerBodies = (a) => (a.decision === "choose" ? [answerBody(a, false)] : a.decision === "dismiss" ? [answerBody(a, true), answerBody(a, false)] : [answerBody(a, true)]);
 const proposalBody = (author, a) => "Proposed by " + author + " for the Lead to review and dispatch.\n\n" + a.body.trim();
 const iso = (ms) => new Date(ms).toISOString();
-function freshThread(events, at) {
-  const taken = new Set(events.map((e) => e.thread));
-  for (;; at++) { const id = "t" + newEventId(at).slice(1, 11); if (!taken.has(id)) return id; }
+function freshThread(feed, at) {
+  for (;; at++) { const id = "t" + newEventId(at).slice(1, 11); if (!feed.thread(id)) return id; }
 }
 
 export function scopeOf(events, principal) {
@@ -59,10 +58,10 @@ export const workspaceRevOf = (ask) => (ask ? "r_" + sha256("workspace|" + ask.k
 export async function workspaceVerdict({ file, thread, verdict, rev, key = null, author, now = () => Date.now() }) {
   if (verdict !== "confirm" && verdict !== "decline") throw new BotError("INVALID_ARGS", "workspace is confirm or decline", [], [{ field: "workspace", problem: "must be confirm|decline" }]);
   if (typeof rev !== "string" || !new RegExp(REV_RE).test(rev)) throw new BotError("INVALID_ARGS", "rev must match " + REV_RE, [], [{ field: "rev", problem: "must match " + REV_RE }]);
-  const w = await appendEvent(file, key, async (events, stored) => {
-    const intent = events.find((e) => e.thread === thread && e.kind === "intent");
+  const w = appendEvent(file, key, (feed, stored) => {
+    const intent = feed.timeline(thread).find((e) => e.kind === "intent");
     if (!intent) throw new BotError("NOT_FOUND", "no card " + thread);
-    const ask = workspaceAsk(workspacesOf(events, { now: now() }), thread);
+    const ask = workspaceAsk(workspacesOf(feed.events(), { now: now() }), thread);
     if (!ask || workspaceRevOf(ask) !== rev) throw new BotError("STALE_REV", "card " + thread + (ask ? " now asks about rev " + workspaceRevOf(ask) + ", not " + rev : " asks no workspace question now: it was ruled on, declined, or has lapsed"));
     const what = ask.op === "create" ? "creating workspace " + ask.slug : "waking the Lead of " + ask.slug;
     return makeEvent({ kind: "reply", role: "human", author, terminal: null, thread, repo: intent.repo, idempotency_key: stored,
@@ -86,11 +85,11 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
     const summary = clip(event.body, 80);
     await toLead(snap, t, "reply", summary, author + " answered (" + summary + ")");
   });
-  const load = async () => {
-    const events = await readEvents(file), snaps = foldThreads(events), byId = new Map(snaps.map((t) => [t.thread, t])), of = new Map();
+  const load = () => {
+    const { events, threads: snaps } = readFeed(file), byId = new Map(snaps.map((t) => [t.thread, t])), of = new Map();
     for (const e of events) if (e.thread && byId.has(e.thread)) (of.get(e.thread) ?? of.set(e.thread, []).get(e.thread)).push(e);
     rescope(events);
-    return { events, snaps, byId, eventsOf: (id) => of.get(id) ?? [], workspaces: workspacesOf(events, { roster: rosterRepos, now: now() }) };
+    return { events, snaps, thread: (id) => byId.get(id), eventsOf: (id) => of.get(id) ?? [], workspaces: workspacesOf(events, { roster: rosterRepos, now: now() }) };
   };
   const askOf = (t, list) => {
     if (!t.blocked_kind) return null;
@@ -117,17 +116,14 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
     if (r.tripped) out.attention = "Rework breaker tripped: " + r.rounds + " rounds of evidence and rework with no human ruling. Only the human can rule now (in Loomr), or the Lead must rethink. Tell the human; do not push for more rework.";
     return out;
   };
-  const findCard = (byId, id) => {
-    const t = byId.get(id);
+  const findCard = (from, id) => {
+    const t = from.thread(id);
     if (!t || !t.title) throw E("NOT_FOUND", "no card " + id, [{ verb: "inbox", args: {} }]);
     if (!inScope(t.repo)) throw E("SCOPE_DENIED", "card " + id + " is in a repo outside this bot's scope");
     return t;
   };
   const write = async (key, same, check) => {
-    const w = await appendEvent(file, key, async (events, stored) => {
-      const snaps = foldThreads(events);
-      return makeEvent({ ...(await check(events, new Map(snaps.map((t) => [t.thread, t])))), author, terminal: null, role: "bot", idempotency_key: stored }, now());
-    }, { scope: author, same });
+    const w = appendEvent(file, key, (feed, stored) => makeEvent({ ...check(feed), author, terminal: null, role: "bot", idempotency_key: stored }, now()), { scope: author, same });
     if (w.conflict) throw E("IDEMPOTENCY_CONFLICT", "idempotency_key " + key + " was used for another request, on " + w.event.thread, [{ verb: "card", args: { card_id: w.event.thread } }]);
     return w;
   };
@@ -135,7 +131,7 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
   const verbs = {
     async inbox({ repo }) {
       if (repo && !inScope(repo)) throw E("SCOPE_DENIED", "repo " + repo + " is outside this bot's scope", [{ verb: "inbox", args: {} }]);
-      const { events, snaps, eventsOf, workspaces } = await load(), inRepo = (r) => inScope(r) && (!repo || r === repo);
+      const { events, snaps, eventsOf, workspaces } = load(), inRepo = (r) => inScope(r) && (!repo || r === repo);
       const row = (t) => ({ card_id: t.thread, repo: t.repo, title: scrub(t.title), ask: askOf(t, eventsOf(t.thread)) });
       const items = [...attentionFor(events, snaps, { author, inScope: inRepo, workspaces }).values()];
       const cards = items.filter((i) => i.kind === "approval" || i.kind === "question").map((i) => row(i.snap));
@@ -145,14 +141,14 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
       return { cards, obsolete, attention, pending_workspaces, scope: principal.repos, allowed_next: cards.slice(0, 3).map((c) => ({ verb: "card", args: { card_id: c.card_id } })) };
     },
     async card({ card_id }) {
-      const { events, byId, eventsOf, workspaces } = await load(), t = findCard(byId, card_id);
+      const seen = load(), { events, eventsOf, workspaces } = seen, t = findCard(seen, card_id);
       return { card: cardView(t, events, eventsOf(t.thread), workspaces), allowed_next: nextOf(t) };
     },
     async answer(a) {
       const same = (e) => e.thread === a.card_id && answerBodies(a).includes(e.body);
       let question = null;
-      const w = await write(a.idempotency_key, same, (events, byId) => {
-        const t = findCard(byId, a.card_id);
+      const w = await write(a.idempotency_key, same, (feed) => {
+        const t = findCard(feed, a.card_id);
         if (t.retired) throw E("CARD_RETIRED", "card " + t.thread + " is " + (t.retired.successor ? "superseded by " + t.retired.successor : "withdrawn"), nextOf(t));
         if (!t.blocked_kind) throw E("NOT_ASKING", "card " + t.thread + " asks nothing now", [{ verb: "card", args: { card_id: t.thread } }]);
         if (revOf(t) !== a.rev) throw E("STALE_REV", "card " + t.thread + " now asks a different question (rev " + revOf(t) + "), not the one at " + a.rev, [{ verb: "card", args: { card_id: t.thread } }]);
@@ -174,7 +170,8 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
       const needs = [...new Set(a.needs ?? [])], body = proposalBody(author, a);
       const same = (e) => e.kind === "intent" && e.repo === a.repo && e.title === a.title.trim() && e.body === body && e.needs.join() === needs.join();
       let op = null;
-      const w = await write(a.idempotency_key, same, (events, byId) => {
+      const w = await write(a.idempotency_key, same, (feed) => {
+        const events = feed.events();
         rescope(events);
         if (!principal.repos.includes(a.repo)) {
           const v = admitNewWorkspace({ slug: a.repo, bot: author, allowNew: principal.allow_new_repos === true, workspaces: workspacesOf(events, { roster: rosterRepos, now: now() }), knownRepos: knownRepos(events, rosterRepos) });
@@ -183,13 +180,13 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
           op = v.op;
         }
         for (const n of needs) {
-          const d = byId.get(n);
+          const d = feed.thread(n);
           if (!d || !d.title) throw E("NOT_FOUND", "needs names no card " + n, [{ verb: "inbox", args: {} }]);
           if (!inScope(d.repo)) throw E("SCOPE_DENIED", "needs names a card outside this bot's scope: " + n);
           if (d.retired) throw E("DEP_RETIRED", "needed card " + n + " is " + (d.retired.successor ? "superseded by " + d.retired.successor : "withdrawn"),
             [{ verb: "propose", args: { ...a, idempotency_key: KEY_HINT, needs: needs.flatMap((x) => (x !== n ? [x] : d.retired.successor ? [d.retired.successor] : [])) } }]);
         }
-        return { kind: "intent", thread: freshThread(events, now()), repo: a.repo, title: a.title.trim(), needs, body, ...(op === "create" ? { workspace: { op: "create" } } : {}) };
+        return { kind: "intent", thread: freshThread(feed, now()), repo: a.repo, title: a.title.trim(), needs, body, ...(op === "create" ? { workspace: { op: "create" } } : {}) };
       });
       const short = clip(a.title.trim(), 80), created = w.event.workspace?.op === "create";
       if (created || op === "attach") return { card_id: w.event.thread, duplicate: w.duplicate, state: "pending_workspace_confirm",
@@ -201,7 +198,7 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
         allowed_next: [{ verb: "card", args: { card_id: w.event.thread } }] };
     },
     async events({ cursor, limit }) {
-      const all = await readEvents(file), max = limit ?? 50, out = [];
+      const all = readEvents(file), max = limit ?? 50, out = [];
       rescope(all);
       let i = cursor ? Number(cursor.slice(1)) : 0;
       for (; i < all.length && out.length < max; i++) {
@@ -319,7 +316,7 @@ function stream(req, call, file, { tickMs, beatMs }) {
   return (async () => {
     const first = await call("events", from === undefined ? {} : { cursor: from });
     if (!first.ok) return send(first.status, { ...first, allowed_next: first.allowed_next.map(linkOf) });
-    let cursor = first.next_cursor, stamp = feedStamp(file), busy = false;
+    let cursor = first.next_cursor, seen = feedSeq(file), busy = false;
     const body = new ReadableStream({
       start(c) {
         const out = (text) => { try { c.enqueue(enc.encode(text)); } catch { stop(); } };
@@ -328,10 +325,12 @@ function stream(req, call, file, { tickMs, beatMs }) {
         out(": loomr-bot events\n\n");
         emit(first.events);
         timers.push(setInterval(async () => {
-          if (busy || feedStamp(file) === stamp) return;
+          if (busy) return;
           busy = true;
           try {
-            stamp = feedStamp(file);
+            const seq = feedSeq(file);
+            if (seq === seen) return;
+            seen = seq;
             for (let r = await call("events", { cursor, limit: 100 }); r.ok; r = await call("events", { cursor, limit: 100 })) {
               emit(r.events); const moved = r.next_cursor !== cursor; cursor = r.next_cursor;
               if (!moved || r.events.length < 100) break;
@@ -377,11 +376,8 @@ export function botHandler({ file, bots, now = () => Date.now(), tickMs = STREAM
 export const WEBHOOK_TICK_MS = 1000, WEBHOOK_WINDOW_MS = 10_000, WEBHOOK_TIMEOUT_MS = 5000, WEBHOOK_BODY_CAP = 4096, WEBHOOK_WINDOW_MAX_S = 3600;
 export const webhookDir = (env) => join(dirname(configPath(env)), "bot-webhooks");
 export const webhookPath = (env, id) => join(webhookDir(env), id + ".json");
-export const webhookStateDir = (file) => join(dirname(file), "bot-webhook-state");
-export function webhookStore(file) {
-  const dir = webhookStateDir(file);
-  return { read: (id) => readKeyed(dir, id), update: (id, fn) => updateKeyed(dir, id, fn), remove: (id) => rmSync(keyPath(dir, id), { force: true }) };
-}
+const WEBHOOK_STATE = "webhook_state";
+export const webhookStore = (file) => ({ read: (id) => kvGet(file, WEBHOOK_STATE, id), update: (id, fn) => kvUpdate(file, WEBHOOK_STATE, id, fn), remove: (id) => kvDrop(file, WEBHOOK_STATE, [id]) });
 const feedOf = (env) => env.FEED_FILE || DEFAULT_FILE;
 const hmacSha256Hex = (key, data) => createHmac("sha256", key).update(data).digest("hex");
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
@@ -424,8 +420,8 @@ function dropWebhook(env, id) {
 const pushItem = (i) => (i.kind === "pending_workspace" ? { kind: i.kind, card_id: i.card_id, repo: i.repo }
   : i.kind === "lead_message" ? { kind: i.kind, card_id: i.card_id, repo: i.repo, event_id: i.event_id, title: scrub(i.title), body: scrub(i.body), at: i.at }
   : { kind: i.kind, card_id: i.card_id, repo: i.repo, title: scrub(i.snap.title), ...(i.kind === "rework_tripped" ? { rounds: i.rounds } : { rev: revOf(i.snap) }) });
-export function webhookPlan({ events, principal, roster = [principal], state, now, windowMs = WEBHOOK_WINDOW_MS }) {
-  const author = "bot:" + principal.id, scope = scopeOf(events, principal), snaps = foldThreads(events), inScope = (r) => scope.has(r);
+export function webhookPlan({ events, threads: snaps = foldThreads(events), principal, roster = [principal], state, now, windowMs = WEBHOOK_WINDOW_MS }) {
+  const author = "bot:" + principal.id, scope = scopeOf(events, principal), inScope = (r) => scope.has(r);
   const attention = attentionFor(events, snaps, { author, inScope, workspaces: workspacesOf(events, { roster: roster.flatMap((b) => b.repos), now }) });
   const news = new Map([...attention, ...leadMessagesOf(events, snaps, { inScope })]), keys = [...news.keys()];
   if (!state) return { state: { ...initSpike(keys), cursor: events.length }, keys, fire: null };
@@ -470,9 +466,9 @@ export async function postWebhook({ hook, body, idempotencyKey, now, post = glob
   return { ok: false, status: res.status, retryable, error: "HTTP " + res.status };
 }
 
-export async function webhookBotTick({ events, principal, roster, hook, store, now, post = globalThis.fetch, timeoutMs = WEBHOOK_TIMEOUT_MS }) {
+export async function webhookBotTick({ events, threads, principal, roster, hook, store, now, post = globalThis.fetch, timeoutMs = WEBHOOK_TIMEOUT_MS }) {
   const id = principal.id, before = store.read(id), was = JSON.stringify(before);
-  const plan = webhookPlan({ events, principal, roster, state: before, now, windowMs: hook.window_ms });
+  const plan = webhookPlan({ events, threads, principal, roster, state: before, now, windowMs: hook.window_ms });
   let raced = false;
   store.update(id, (cur) => (JSON.stringify(cur) === was ? plan.state : ((raced = true), undefined)));
   if (raced) return { id, raced: true };
@@ -488,11 +484,11 @@ export async function webhookTick({ file, bots, env = process.env, now = Date.no
   for (const b of roster) {
     try { const h = readWebhook(env, b.id); if (h) hooks.push([b, h]); } catch (e) { results.push({ id: b.id, error: e.message }); }
   }
-  const stamp = feedStamp(file), sig = sha256(JSON.stringify(hooks));
-  if (memo && memo.stamp === stamp && memo.sig === sig && now < memo.wake) return { skipped: true, results };
-  const events = hooks.length ? await readEvents(file) : [];
-  results.push(...(await Promise.all(hooks.map(([b, hook]) => webhookBotTick({ events, principal: b, roster, hook, store, now, post, timeoutMs })))));
-  if (memo) Object.assign(memo, { stamp, sig, wake: Math.min(Infinity, ...hooks.map(([b]) => { const s = store.read(b.id); return s ? wakeOf(s) : -Infinity; })) });
+  const seq = feedSeq(file), sig = sha256(JSON.stringify(hooks));
+  if (memo && memo.seq === seq && memo.sig === sig && now < memo.wake) return { skipped: true, results };
+  const feed = hooks.length ? readFeed(file) : null;
+  results.push(...(await Promise.all(hooks.map(([b, hook]) => webhookBotTick({ ...feed, principal: b, roster, hook, store, now, post, timeoutMs })))));
+  if (memo) Object.assign(memo, { seq, sig, wake: Math.min(Infinity, ...hooks.map(([b]) => { const s = store.read(b.id); return s ? wakeOf(s) : -Infinity; })) });
   return { skipped: false, results };
 }
 

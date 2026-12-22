@@ -7,7 +7,7 @@ import { serve } from "../cli/serve.js";
 import { parseOutline, formatOutline, readOutline, writeOutline, saveOutline, addOutline, packOutlineContext, promoteOutlineNode, flushOutlineQueue, outlinePath, outlinesDir, outlineRepos, cwdRepo, strike } from "../cli/outline.js";
 
 const ISO = "2026-12-16T09:00:00.000Z";
-const tmpFeed = () => join(mkdtempSync(join(tmpdir(), "outline-")), "feed-v2.jsonl");
+const tmpFeed = () => join(mkdtempSync(join(tmpdir(), "outline-")), "loomr.db");
 
 function fakeHc(terms) {
   const box = { terms, sends: [], sendCode: 0 };

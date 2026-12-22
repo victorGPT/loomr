@@ -1,8 +1,9 @@
-import { closeSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
-import { readEvents, appendEvent, appendEvents, makeEvent, externalize, fullBody, tryLock, Exit, LEAD_ROLE, DEFAULT_FILE } from "./ledger.js";
-import { foldThreads, sameHead } from "../core/ledger.js";
+import { look, readEvents, readThread, appendEvent, appendEvents, makeEvent, externalize, fullBody, Exit, LEAD_ROLE, DEFAULT_FILE } from "./ledger.js";
+import { openDb, tryLock } from "./db.js";
+import { askedHead, sameHead } from "../core/ledger.js";
 import { BREAKER, aliveOf, bare, confirmed, energyOf, foldAutoState, goalState, movable, openGoals, orthogonalGoals, planReconcile, stopReason, unstartedL2 } from "../core/reconciler.js";
 import { oneLine, clip } from "../core/view.js";
 import { areClosuresDisjoint } from "./cache.js";
@@ -79,6 +80,8 @@ async function mainCheckout(dir, exec) {
 }
 
 class Moved extends Error {}
+export const autoOf = (feed) => foldAutoState(feed.events());
+const stateOf = (feed) => ({ threads: feed.threads(), autoState: autoOf(feed) });
 
 export async function runReconcileTick(opts = {}) {
   const drainError = opts.dryRun ? null : await drainOutboxes(opts.file ?? DEFAULT_FILE).then(() => null, (e) => String(e?.message ?? e));
@@ -91,14 +94,15 @@ async function tickOnce({ file = DEFAULT_FILE, repo = null, repoDir = null, dryR
   repo ??= dirRepo;
   if (!repo) throw new Exit(2, dir + " names no repo");
   const config = readAutoSettings(env);
-  const load = async () => { const events = await readEvents(file); return { events, threads: foldThreads(events), autoState: foldAutoState(events) }; };
-  const plan = async () => { const s = await load(); return { ...s, step: planReconcile({ ...s, liveTerminals: await liveOf(s.autoState, env, exec), wipLimit: config.wip, repo, config, disjoint: closuresCommute }) }; };
-  if (dryRun) return { ...(await plan()).step, dryRun: true };
+  const load = () => look(file, stateOf);
+  const plan = async () => { const s = load(); return { ...s, step: planReconcile({ ...s, liveTerminals: await liveOf(s.autoState, env, exec), wipLimit: config.wip, repo, config, disjoint: closuresCommute }) }; };
+  const { step: due } = await plan();
+  if (dryRun) return { ...due, dryRun: true };
+  if (due.action === "noop") return due;
 
-  mkdirSync(dirname(file), { recursive: true });
-  const fd = openSync(join(dirname(file), "reconcile.lock"), "a");
+  const unlock = tryLock(file, "reconcile");
+  if (!unlock) return { action: "busy" };
   try {
-    if (!(await tryLock(fd))) return { action: "busy" };
     const { threads, autoState, step } = await plan();
     if (step.action === "noop") return step;
     if (dirRepo !== repo) throw new Exit(2, dir ? dir + " is the repo " + dirRepo + ", not " + repo : "auto tick needs the checkout of " + repo);
@@ -111,24 +115,30 @@ async function tickOnce({ file = DEFAULT_FILE, repo = null, repoDir = null, dryR
     if (step.action === "ship" && handoffFn) { await handoffFn({ file, repo, repoDir: dir, env }); return { ...step, handed_off: true }; }
     const t = threads.find((x) => x.thread === step.thread), goal = autoState.threads.get(step.thread), attempt = goal.attempts.find((a) => a.id === step.attempt);
     const ctx = { file, env, exec, t, goal, attempt, load, dir, repo, threads, contract, decideFn, shipFn, launchFn, cancelFn, sandbox: confinement(env, sandbox) };
-    const stamp = async (fields) => makeEvent({ author: AUTHOR, role: "system", terminal: env.FEED_TERMINAL || env.HC_TERMINAL_ID || null, thread: t.thread, repo: t.repo, ...(await externalize(file, fields)) });
-    ctx.writeAll = async (build) => appendEvents(file, async (events) => Promise.all((await build(events)).map(stamp)));
-    ctx.write = async (build) => (await ctx.writeAll(async (events) => [typeof build === "function" ? await build(events) : build]))[0];
+    const stamp = (feed, fields) => makeEvent({ author: AUTHOR, role: "system", terminal: env.FEED_TERMINAL || env.HC_TERMINAL_ID || null, thread: t.thread, repo: t.repo, ...externalize(feed, fields) });
+    ctx.writeAll = (build) => appendEvents(file, (feed) => build(feed).map((fields) => stamp(feed, fields)));
+    ctx.write = (build) => ctx.writeAll((feed) => [typeof build === "function" ? build(feed) : build])[0];
     try { return { ...step, ...(await STEPS[step.action](ctx, step)) }; }
     catch (e) { if (e instanceof Moved) return { action: "noop", reason: e.message }; throw e; }
-  } finally { closeSync(fd); }
+  } finally { unlock(); }
 }
 
 export async function drainOutboxes(file) {
   const root = outboxRoot(file);
   if (!existsSync(root)) return null;
-  return drainOutbox(root, { append: async (fields) => (await appendEvent(file, fields.idempotency_key, async () => makeEvent(await externalize(file, fields)))).event });
+  openDb(file);
+  return drainOutbox(root, { append: (fields) => {
+    makeEvent(fields);
+    try {
+      return appendEvent(file, fields.idempotency_key, (feed) => makeEvent(externalize(feed, { ...fields, blocked_head: fields.blocked_head ?? askedHead(fields.blocked_kind, feed.thread(fields.thread)) }))).event;
+    } catch (e) { throw typeof e?.code === "string" ? e : Object.assign(new Error(String(e?.message ?? e)), { code: "STORE" }); }
+  } });
 }
 
 async function sweep({ file, dryRun, env, exec, handoffFn = handoffShip, workspace = {}, ...effects }) {
   const failed = [];
   const workspaces = await tickWorkspaces({ ...workspace, file, dryRun, env, exec }).catch((e) => { failed.push("workspaces: " + (e?.message ?? e)); return null; });
-  const events = await readEvents(file), threads = foldThreads(events), autoState = foldAutoState(events), steps = [];
+  const { threads, autoState } = look(file, stateOf), steps = [];
   for (const repo of new Set(openGoals(threads, autoState).map((g) => g.repo))) {
     try {
       const { dryRun: _, ...planned } = await runReconcileTick({ file, repo, dryRun: true, env, exec });
@@ -154,7 +164,7 @@ async function findCheckout({ repo, threads, autoState, env, exec, root = null }
 }
 
 export async function checkoutOf({ file, repo, env, exec }) {
-  const events = await readEvents(file), dir = await findCheckout({ repo, threads: foldThreads(events), autoState: foldAutoState(events), env, exec });
+  const dir = await findCheckout({ repo, ...look(file, stateOf), env, exec });
   return dir && mainCheckout(dir, exec);
 }
 
@@ -169,7 +179,7 @@ const workspaceRootOr = (env, root) => { if (root) return root; try { return rea
 const lstatOf = (p) => { try { return lstatSync(p); } catch (e) { if (e.code === "ENOENT") return null; throw e; } };
 
 export async function tickWorkspaces({ file = DEFAULT_FILE, env = process.env, exec = spawnExec, dryRun = false, now = () => Date.now(), startLeadFn = startLead, leadsLive = liveLead, onStep = () => {}, root = null } = {}) {
-  const events = await readEvents(file), at = new Date(now()).toISOString();
+  const events = readEvents(file), at = new Date(now()).toISOString();
   let roster = [];
   try { roster = readBots(env); } catch {}
   const known = knownRepos(events, roster.flatMap((b) => b.repos));
@@ -178,20 +188,19 @@ export async function tickWorkspaces({ file = DEFAULT_FILE, env = process.env, e
   const workspaces = foldWorkspaces(events, { knownRepos: known, liveOrchs: live, now: at }), trust = new Map();
   const plan = planWorkspaces({ workspaces, trustOf: (bot) => trust.get(bot) ?? trust.set(bot, betaTrust(events, bot, { now: at })).get(bot) });
   if (dryRun || !plan.length) return { action: "workspaces", steps: plan, ...(dryRun ? { dryRun: true } : {}) };
-  mkdirSync(dirname(file), { recursive: true });
-  const fd = openSync(join(dirname(file), "workspace.lock"), "a");
+  const unlock = tryLock(file, "workspace");
+  if (!unlock) return { action: "busy" };
   try {
-    if (!(await tryLock(fd))) return { action: "busy" };
-    const write = (step, kind, fields, key = null) => appendEvent(file, key, async () => makeEvent({ author: WS_AUTHOR, role: "system", terminal: null, thread: step.thread, repo: step.slug, kind, idempotency_key: key, ...fields }, now()));
+    const write = (step, kind, fields, key = null) => appendEvent(file, key, () => makeEvent({ author: WS_AUTHOR, role: "system", terminal: null, thread: step.thread, repo: step.slug, kind, idempotency_key: key, ...fields }, now()));
     const hold = async (step, op, reason, dir = null) => { await write(step, "workspace_hold", { body: reason, workspace: { op, of: step.proposal, dir } }); return { held: reason }; };
     const out = [];
     for (const step of plan) {
       if (step.action === "ask_wake") out.push({ ...step, ...(await hold(step, "wake", "The Lead of " + step.slug + " is dormant and " + step.bot + " proposed this; " + step.bot + "'s record does not let it wake the Lead alone. Confirm to wake it.")) });
       else if (step.action === "nucleate") out.push({ ...step, ...(await nucleate(step, { file, env, exec, root: root ?? readWorkspaceRoot(env), startLeadFn, leadsLive, onStep, hold, write })) });
-      else if (step.action === "wake") out.push({ ...step, ...(await wake(step, { file, env, exec, root, startLeadFn, leadsLive, hold, write, events })) });
+      else if (step.action === "wake") out.push({ ...step, ...(await wake(step, { file, env, exec, root, startLeadFn, leadsLive, hold, write })) });
     }
     return { action: "workspaces", steps: out };
-  } finally { closeSync(fd); }
+  } finally { unlock(); }
 }
 
 async function nucleate(step, { file, env, exec, root, startLeadFn, leadsLive, onStep, hold, write }) {
@@ -227,12 +236,8 @@ async function nucleate(step, { file, env, exec, root, startLeadFn, leadsLive, o
   return { dir, ready: true };
 }
 
-async function wake(step, { file, env, exec, root, startLeadFn, leadsLive, hold, write, events }) {
-  let dir = step.dir;
-  if (!dir) {
-    const threads = foldThreads(events);
-    dir = await findCheckout({ repo: step.slug, threads, autoState: foldAutoState(events), env, exec, root });
-  }
+async function wake(step, { file, env, exec, root, startLeadFn, leadsLive, hold, write }) {
+  const dir = step.dir || (await findCheckout({ repo: step.slug, ...look(file, stateOf), env, exec, root }));
   if (!dir) return hold(step, "wake", "the Lead of " + step.slug + " cannot be woken: no checkout of it was found");
   if (!(await leadsLive({ file, repo: step.slug, env, exec }))) {
     const r = await startLeadFn({ file, dir, repo: step.slug, thread: step.thread, env, exec });
@@ -251,8 +256,8 @@ function handoffShip({ file, repo, repoDir, env }) {
 const STEPS = {
   async reap_dead_attempt(c) {
     const body = "terminal " + c.attempt.terminal + " ended without passing evidence", ended = await attemptEnd(c, { reason: body });
-    await c.write((events) => {
-      if (foldAutoState(events).threads.get(c.t.thread).attempts.find((a) => a.id === c.attempt.id)?.status !== "running") throw new Moved(c.attempt.id + " moved on");
+    c.write((feed) => {
+      if (autoOf(feed).threads.get(c.t.thread).attempts.find((a) => a.id === c.attempt.id)?.status !== "running") throw new Moved(c.attempt.id + " moved on");
       return { kind: "attempt_fail", attempt: c.attempt.id, body, ...ended };
     });
     return settle(c);
@@ -272,11 +277,11 @@ const STEPS = {
         : !sameFiles(v.proof.changedFiles, proof.changedFiles) ? "changed files " + v.proof.changedFiles.join(", ") + ", not " + [proof.changedFiles].flat().join(", ") : null;
       if (drift) return failAttempt(c, { gate: "proof", reason: "the proof does not match the kernel's verdict: " + drift });
     }
-    await restoreHead(c, proof);
+    restoreHead(c, proof);
     const r = await Promise.resolve().then(() => c.shipFn({ ...jobOf(c, proof), repoDir: c.dir, contract: c.contract, proof, env: c.env, exec: c.exec })).catch((e) => ({ ok: false, note: String(e?.message ?? e) }));
     if (!r?.ok) return red(c, "ship of " + proof.branch + " is RED: " + (r?.note || "no reason given"));
     if (!c.contract.probe) return confirm(c, proof, c.contract.deliver);
-    await c.write({ kind: "auto_delivered", attempt: c.attempt.id, evidence: { cmd: c.contract.deliver, exit: 0, head: proof.head, summary: null }, body: "delivered " + proof.branch + " at " + proof.head.slice(0, 7) + ", not probed yet" });
+    c.write({ kind: "auto_delivered", attempt: c.attempt.id, evidence: { cmd: c.contract.deliver, exit: 0, head: proof.head, summary: null }, body: "delivered " + proof.branch + " at " + proof.head.slice(0, 7) + ", not probed yet" });
     return { ok: true, delivered: true };
   },
   async probe(c, { proof }) {
@@ -288,7 +293,7 @@ const STEPS = {
     const branch = c.attempt.branch ?? (c.attempt.worktree ? "wt/" + slugOf(c.t.thread) : null);
     const v = !branch ? { ok: false, gate: "git", reason: "the attempt names no branch" } : (await syncBranch(c, branch)) ?? (await judge(c, { branch }));
     if (!v.ok) return reject(c, v);
-    await writeProof(c, v.proof, usageOf(c, c.attempt));
+    writeProof(c, v.proof, usageOf(c, c.attempt));
     return { ok: true, proof: v.proof, cancelled: await cancelSiblings(c) };
   },
   async launch(c, { models }) {
@@ -297,11 +302,11 @@ const STEPS = {
       const id = "a" + (base + i + 1);
       let seat = null;
       try {
-        const thread = launchable(c, await c.load(), base + i);
+        const thread = launchable(c, c.load(), base + i);
         seat = await c.launchFn({ file: c.file, repoDir: c.dir, thread, threads: c.threads, attempt: id, agent, model, effort, checkpoint, env: c.env, exec: c.exec, sandbox: c.sandbox });
         const { accept = null, branch, worker, terminal, runtime, worktree } = seat;
-        await c.write((events) => {
-          launchable(c, { threads: foldThreads(events), autoState: foldAutoState(events) }, base + i);
+        c.write((feed) => {
+          launchable(c, stateOf(feed), base + i);
           return { kind: "dispatch", role: LEAD_ROLE, attempt: id, branch, assignee: { worker, terminal, runtime, ...(worktree ? { worktree } : {}) }, body: accept };
         });
         launched.push({ attempt: id, agent, model, effort, terminal, branch });
@@ -309,14 +314,14 @@ const STEPS = {
         if (seat) await abandon(c, id, seat);
         if (e instanceof Moved) { if (launched.length) break; throw e; }
         failed.push({ attempt: id, agent, model, effort, error: String(e?.message ?? e) });
-        await c.write({ kind: "attempt_fail", attempt: id, body: agent + " did not start: " + String(e?.message ?? e) });
+        c.write({ kind: "attempt_fail", attempt: id, body: agent + " did not start: " + String(e?.message ?? e) });
       }
     }
     return { launched, failed, ...(launched.length ? {} : await settle(c)) };
   },
   async stale_approval(c, { proof, reason }) {
-    await c.write((events) => {
-      const t = foldThreads(events).find((x) => x.thread === c.t.thread);
+    c.write((feed) => {
+      const t = feed.thread(c.t.thread);
       if (t.blocked_kind || t.approval?.head === proof.head) throw new Moved(c.t.thread + " was asked or answered since the plan");
       return { kind: "blocked", role: LEAD_ROLE, blocked_kind: "awaiting_approval", blocked_head: proof.head, options: ["Approve", "Not now"].map((label) => ({ label, recommended: false })),
         body: reason + "\n" + (t.approval?.head ? "The approval was for " + t.approval.head.slice(0, 7) + "; " : "") + proof.branch + " is now proven at " + proof.head.slice(0, 7) + ". Approve this head, then loomr auto resume " + c.t.thread + " ships it." };
@@ -324,8 +329,8 @@ const STEPS = {
     return hold(c, reason);
   },
   async park_l2(c) {
-    await c.write((events) => {
-      if (!unstartedL2(foldAutoState(events).threads.get(c.t.thread))) throw new Moved(c.t.thread + " was dispatched");
+    c.write((feed) => {
+      if (!unstartedL2(autoOf(feed).threads.get(c.t.thread))) throw new Moved(c.t.thread + " was dispatched");
       return { kind: "blocked", role: LEAD_ROLE, blocked_kind: "awaiting_approval", options: ["Approve", "Not now"].map((label) => ({ label, recommended: false })), body: "L2 goal, ready to start: " + c.t.title + "\nL2 never launches by itself. Approve it and the Lead dispatches it: loomr dispatch " + c.t.thread + " --launch" };
     });
     return {};
@@ -356,7 +361,7 @@ async function judge(c, { branch, skipBrake = false }) {
   return v.ok ? v : { ...at, ...v };
 }
 async function kernelVerdict(c, { branch, skipBrake }) {
-  const thread = { thread: c.t.thread, title: c.t.title, owns: c.goal.owns ?? undefined, body: await fullBody(c.file, c.goal.intent) };
+  const thread = { thread: c.t.thread, title: c.t.title, owns: c.goal.owns ?? undefined, body: fullBody(c.file, c.goal.intent) };
   let decideFn = skipBrake ? () => null : c.decideFn;
   if (!decideFn) {
     const settings = await decisionOf(c.env), { decide } = await import("./decide.js");
@@ -470,7 +475,7 @@ async function attemptEnd(c, { gate = null, reason, output = null }) {
   return { usage: usageOf(c, c.attempt), checkpoint: priorAttemptCheckpoint({ attempt: c.attempt.id, gate, reason, deadEnds: c.t.dead_ends ?? [], tail: output ?? "", ...facts }) };
 }
 async function failAttempt(c, { gate, reason, output = null }) {
-  await c.write({ kind: "attempt_fail", attempt: c.attempt.id, gate, body: gate + " gate: " + reason, ...(await attemptEnd(c, { gate, reason, output })) });
+  c.write({ kind: "attempt_fail", attempt: c.attempt.id, gate, body: gate + " gate: " + reason, ...(await attemptEnd(c, { gate, reason, output })) });
   return { ok: false, gate, reason, ...(await settle(c)) };
 }
 async function bounce(c, v) {
@@ -483,44 +488,43 @@ async function bounce(c, v) {
     ...(v.output ? ["output, last lines:", v.output] : []), "Fix it inside OWNS and post new evidence. If the gate is wrong, raise blocked."].join("\n");
   const sent = await Promise.resolve().then(() => rt.send(terminal, text)).catch(() => null);
   if (!sent?.ok) return null;
-  await c.write({ kind: "attempt_bounce", attempt: id, gate: v.gate, evidence: { cmd: "loomr kernel", exit: 1, head: v.head ?? null, summary: v.gate + " gate refused " + v.branch }, body: v.gate + " gate: " + v.reason });
+  c.write({ kind: "attempt_bounce", attempt: id, gate: v.gate, evidence: { cmd: "loomr kernel", exit: 1, head: v.head ?? null, summary: v.gate + " gate refused " + v.branch }, body: v.gate + " gate: " + v.reason });
   return terminal;
 }
 
 async function confirm(c, proof, cmd) {
   const cancelled = await cancelSiblings(c);
-  await restoreHead(c, proof);
-  await c.writeAll((events) => [
-    ...(foldThreads(events).find((x) => x.thread === c.t.thread).verified ? [] : [{ kind: "verify", thread: null, evidence: { cmd, exit: 0, head: proof.head, summary: "auto-shipped " + c.t.thread } }]),
+  restoreHead(c, proof);
+  c.writeAll((feed) => [
+    ...(feed.thread(c.t.thread).verified ? [] : [{ kind: "verify", thread: null, evidence: { cmd, exit: 0, head: proof.head, summary: "auto-shipped " + c.t.thread } }]),
     { kind: "auto_ship_ok", attempt: c.attempt.id, body: "shipped " + proof.branch + " at " + proof.head.slice(0, 7) },
   ]);
   return { ok: true, cancelled, retired: await retireWinner(c) };
 }
 async function red(c, reason) {
-  await c.write({ kind: "auto_ship_fail", attempt: c.attempt.id, body: reason });
-  const open = (await c.load()).autoState.repos.get(c.t.repo).consecFailures >= BREAKER;
+  c.write({ kind: "auto_ship_fail", attempt: c.attempt.id, body: reason });
+  const open = c.load().autoState.repos.get(c.t.repo).consecFailures >= BREAKER;
   return { ok: false, ...(await hold(c, reason)), circuit: open ? "open" : "closed" };
 }
-const threadOf = async (c) => (await c.load()).threads.find((x) => x.thread === c.t.thread);
-async function restoreHead(c, proof) { if (!sameHead((await threadOf(c)).evidence_head, proof.head)) await writeProof(c, proof); }
+const restoreHead = (c, proof) => { if (!sameHead(readThread(c.file, c.t.thread).evidence_head, proof.head)) writeProof(c, proof); };
 const writeProof = (c, proof, usage = null) => c.write({ kind: "proof", attempt: c.attempt.id, proof, usage, evidence: { cmd: "loomr kernel", exit: 0, head: proof.head, summary: proof.tier + " tier, " + proof.changedFiles.length + " files inside OWNS, tests intact, check passed" + (proof.integrated ? " on the merge with " + BASE + " at " + String(proof.main).slice(0, 7) : "") }, body: "kernel proof for " + proof.branch + " at " + proof.head.slice(0, 7) });
 
 async function cancelSiblings(c) {
   const out = [];
-  for (const a of aliveOf((await c.load()).autoState.threads.get(c.t.thread)).filter((x) => x.id !== c.attempt.id)) {
+  for (const a of aliveOf(c.load().autoState.threads.get(c.t.thread)).filter((x) => x.id !== c.attempt.id)) {
     const closed = await Promise.resolve().then(() => c.cancelFn({ thread: c.t.thread, attempt: a, env: c.env, exec: c.exec })).catch((e) => ({ ok: false, note: String(e?.message ?? e) }));
-    await c.write({ kind: "attempt_cancel", attempt: a.id, body: c.attempt.id + " won" + (closed?.ok === false ? "; closing " + a.terminal + " failed: " + closed.note : "") });
+    c.write({ kind: "attempt_cancel", attempt: a.id, body: c.attempt.id + " won" + (closed?.ok === false ? "; closing " + a.terminal + " failed: " + closed.note : "") });
     out.push(a.id);
   }
   return out;
 }
 
 async function hold(c, reason) {
-  await c.write({ kind: "auto_hold", body: reason });
+  c.write({ kind: "auto_hold", body: reason });
   return { held: reason, notified: await notifyLead({ file: c.file, env: c.env, exec: c.exec, t: c.t, text: "held: " + clip(oneLine(reason), 200) }) };
 }
 async function settle(c) {
-  const goal = (await c.load()).autoState.threads.get(c.t.thread), left = aliveOf(goal).map((a) => a.id);
+  const goal = c.load().autoState.threads.get(c.t.thread), left = aliveOf(goal).map((a) => a.id);
   if (left.length || goal.held) return { alive: left };
   return { alive: [], ...(await hold(c, "every attempt failed: " + goal.attempts.filter((a) => !a.retired).map((a) => a.id + " " + oneLine(a.reason)).join("; "))) };
 }
@@ -534,7 +538,7 @@ async function retireWinner(c) {
 }
 
 export async function autoStatus({ file = DEFAULT_FILE, repo = null, env = process.env, exec = spawnExec } = {}) {
-  const config = readAutoSettings(env), events = await readEvents(file), threads = foldThreads(events), autoState = foldAutoState(events), liveTerminals = await liveOf(autoState, env, exec);
+  const config = readAutoSettings(env), { threads, autoState } = look(file, stateOf), liveTerminals = await liveOf(autoState, env, exec);
   const byId = new Map(threads.map((t) => [t.thread, t])), open = new Set(openGoals(threads, autoState)), goals = [...autoState.threads.values()].filter((g) => !byId.get(g.thread).retired);
   const met = (id) => confirmed(byId.get(id), autoState.threads.get(id));
   const repos = repo ? [repo] : [...new Set([...goals.map((g) => g.repo), ...[...autoState.repos].filter(([, r]) => r.paused || r.consecFailures).map(([r]) => r)])].sort();

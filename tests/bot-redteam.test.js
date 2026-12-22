@@ -6,6 +6,7 @@ import { run } from "../cli/feed.js";
 import { setRole } from "../cli/guard.js";
 import { readEvents, makeEvent, appendEvent } from "../cli/ledger.js";
 import { foldThreads, withStatus } from "../core/ledger.js";
+import { logText } from "./store-fixture.js";
 import { sandbox, GROK, CARD, TOKEN, sha256 } from "./bot-fixture.js";
 
 const fold = async (file) => new Map(foldThreads(await readEvents(file)).map((t) => [t.thread, t]));
@@ -36,7 +37,7 @@ test("R1: a bot's approve is a relay ticket; the card stays asking until the hum
   const base = { thread: CARD.A, repo: "app", author: "bot:grok", terminal: null, role: "bot", kind: "reply", body: "yes" };
   for (const forged of [{ approval_of: a.blocked_event_id, approved_head: a.blocked_head }, { author: "victor" }, { terminal: "t3k1" }, { kind: "evidence", evidence: { cmd: "c", exit: 0, head: a.blocked_head } }])
     expect(() => makeEvent({ ...base, ...forged })).toThrow();
-  await expect(appendEvent(s.file, "raw", () => makeEvent({ ...base, approval_of: a.blocked_event_id, approved_head: a.blocked_head }))).rejects.toThrow(/only a human approves/);
+  expect(() => appendEvent(s.file, "raw", () => makeEvent({ ...base, approval_of: a.blocked_event_id, approved_head: a.blocked_head }))).toThrow(/only a human approves/);
   const before = (await fold(s.file)).get(CARD.A);
   await appendEvent(s.file, null, () => makeEvent({ ...base, body: "Approve" }));
   expect((await fold(s.file)).get(CARD.A).blocked_kind).toBe(before.blocked_kind);
@@ -83,7 +84,7 @@ test("inbox.attention: a tripped thread a repo-wide verify has since passed is g
 });
 
 test("R2: out of scope, out of repo, unknown verb: refused with a declared code, and nothing written", async () => {
-  const s = sandbox(), call = engine(s), size = readFileSync(s.file, "utf8").length;
+  const s = sandbox(), call = engine(s), size = logText(s.file).length;
   const I = (await fold(s.file)).get(CARD.I);
   for (const [verb, args] of [["card", { card_id: CARD.I }], ["answer", { card_id: CARD.I, rev: revOf(I), decision: "approve", idempotency_key: "x1" }], ["inbox", { repo: "infra" }],
     ["propose", { repo: "infra", title: "t", body: "b", idempotency_key: "x2" }], ["propose", { repo: "app", title: "t", body: "b", needs: [CARD.I], idempotency_key: "x3" }]])
@@ -93,7 +94,7 @@ test("R2: out of scope, out of repo, unknown verb: refused with a declared code,
   const inbox = await call("inbox", {}), events = await call("events", { limit: 100 });
   expect(inbox.cards.map((c) => c.repo).every((r) => GROK.repos.includes(r))).toBe(true);
   expect(events.events.some((e) => e.repo === "infra" || e.card_id === CARD.I)).toBe(false);
-  expect(readFileSync(s.file, "utf8").length).toBe(size);
+  expect(logText(s.file).length).toBe(size);
   const { req } = server(s);
   expect((await req("GET", "/v1/inbox", { token: null }))[1].error_code).toBe("SCOPE_DENIED");
   const [code, wrong] = await req("GET", "/v1/inbox", { token: "x".repeat(40) });
@@ -162,7 +163,7 @@ test("G6 propose: a pending intent with no tier, owns or parent, scoped needs, a
   expect([p.ok, p.state]).toEqual([true, "proposed"]);
   const e = (await botEvents(s.file))[0];
   expect([e.kind, e.role, e.thread, e.tier ?? null, e.owns ?? null, e.parent_thread, e.needs]).toEqual(["intent", "bot", p.card_id, null, null, null, [CARD.A]]);
-  const t = withStatus(foldThreads(await readEvents(s.file)), {}).find((x) => x.thread === p.card_id);
+  const t = withStatus(foldThreads(await readEvents(s.file))).find((x) => x.thread === p.card_id);
   expect([t.worker ?? null, t.terminal ?? null]).toEqual([null, null]);
   const dep = await call("propose", { repo: "app", title: "t", body: "b", needs: [CARD.G, CARD.A], idempotency_key: "p2" });
   expect([dep.error_code, dep.allowed_next[0].args.needs]).toEqual(["DEP_RETIRED", [CARD.G2, CARD.A]]);
@@ -174,7 +175,7 @@ test("G7: nothing a bot reads names a terminal, a worktree path or liveness", as
   const out = JSON.stringify([await call("inbox", {}), await call("events", { limit: 100 }), await call("events", { cursor: "c100", limit: 100 }),
     ...(await Promise.all(Object.values(CARD).map((id) => call("card", { card_id: id }))))]);
   expect(out).not.toMatch(/\bt[23]k\d|t2zq|\/Users\/|LIVE:|worktree":/);
-  const raw = readFileSync(s.file, "utf8");
+  const raw = logText(s.file);
   expect(raw).toMatch(/t3k1/);
   const http = JSON.stringify([(await req("GET", "/v1/inbox"))[1], (await req("GET", "/v1/events?limit=100"))[1], (await req("GET", "/v1/cards/" + CARD.A))[1]]);
   expect(http).not.toMatch(/\bt[23]k\d|t2zq|\/Users\/|LIVE:/);
@@ -252,7 +253,7 @@ test("MCP 2026-07-28: discover, ping, tools/list and tools/call are each complet
 test("MCP 2026-07-28 refusals: mirrored headers, version, removed methods, GET, foreign origin", async () => {
   const s = sandbox(), rpc = mcpClient(s);
   const propose = { name: "loomr_propose", arguments: { repo: "app", title: "Never", body: "b", idempotency_key: "h1" } };
-  const before = readFileSync(s.file, "utf8");
+  const before = logText(s.file);
   const mismatched = [
     ["tools/call", propose, { headers: { "mcp-protocol-version": null } }],
     ["tools/call", propose, { headers: { "mcp-method": null } }],
@@ -274,7 +275,7 @@ test("MCP 2026-07-28 refusals: mirrored headers, version, removed methods, GET, 
   expect(old.error.data).toEqual({ supported: ["2026-07-28"], supportedVersions: ["2026-07-28"], requested: "2025-06-18" });
   const bare = await rpc("tools/call", propose, { meta: { "io.modelcontextprotocol/clientCapabilities": null } });
   expect([bare.status, bare.error.code]).toEqual([400, -32602]);
-  expect(readFileSync(s.file, "utf8")).toBe(before);
+  expect(logText(s.file)).toBe(before);
 
   for (const method of ["initialize", "no/such"]) {
     const r = await rpc(method);

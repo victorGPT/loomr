@@ -1,12 +1,14 @@
 import { test, expect, afterEach } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readEvents } from "../cli/ledger.js";
 import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 import { spawnExec } from "../cli/runtime.js";
-import { armWatchdog, evaluateWatchdog, flushNotifyQueue, kickText, queuePath, readArms, tickWorkerWatchdog, watchdogPath, workerNotice, KICK_TRIES, WATCHDOG_GRACE_MS } from "../cli/notify-queue.js";
+import { armWatchdog, evaluateWatchdog, flushNotifyQueue, kickText, readArms, tickWorkerWatchdog, workerNotice, KICK_TRIES, WATCHDOG_GRACE_MS } from "../cli/notify-queue.js";
+import { kvKeys } from "../cli/store.js";
+import { queued } from "./store-fixture.js";
 
 function fakeHc(terms = {}) {
   const box = { terms, calls: [], heads: {}, failSend: new Set(), lsFails: false };
@@ -25,9 +27,9 @@ function fakeHc(terms = {}) {
   box.reset = () => { box.calls.length = 0; };
   return box;
 }
-const tempFile = () => join(mkdtempSync(join(tmpdir(), "bus-")), "feed-v2.jsonl");
+const tempFile = () => join(mkdtempSync(join(tmpdir(), "bus-")), "loomr.db");
 const rawReceipt = (file) => join(dirname(file), "raw-sent.jsonl");
-const queued = (file) => (existsSync(queuePath(file)) ? readFileSync(queuePath(file), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+const armedAt = (file) => kvKeys(file, "watchdog");
 const markLead = (file, terminal, repo = "app") => {
   mkdirSync(join(dirname(file), "orchestrators"), { recursive: true });
   writeFileSync(join(dirname(file), "orchestrators", terminal), JSON.stringify({ terminal, repo, agent: "claude", ts: new Date().toISOString() }) + "\n");
@@ -189,7 +191,7 @@ test("evaluateWatchdog: the whole table", () => {
   expect(ev({ status: "done" }, { arm: { turnAtSend: null } })).toBe("WAIT");
 });
 
-test("a delivery arms the watchdog with its event, the worker's turn and its worktree HEAD; a newer one replaces it; the write is atomic", async () => {
+test("a delivery arms the watchdog with its event, the worker's turn and its worktree HEAD; a newer one replaces it in the worker's one row", async () => {
   const s = await setup({ t1: "idle", w1: { status: "working", turn: 7 } });
   const t = (await readEvents(s.file)).find((e) => e.kind === "dispatch");
   const r = await s.lead(["reply", "T", "first"]);
@@ -198,8 +200,7 @@ test("a delivery arms the watchdog with its event, the worker's turn and its wor
   expect(typeof arm.sentAt).toBe("number");
   const r2 = await s.human(["reply", "T", "--kind", "reply", "--role", "human", "second"]);
   expect(readArms(s.file).map((a) => a.eventId)).toEqual([idOf(r2.out)]);
-  for (const d of [dirname(s.file), watchdogPath(s.file)]) expect(readdirSync(d).filter((f) => /\.(tmp|claim)$/.test(f))).toEqual([]);
-  expect(readdirSync(watchdogPath(s.file))).toEqual(["w1.json"]);
+  expect(armedAt(s.file)).toEqual(["w1"]);
   expect(t.assignee.terminal).toBe("w1");
 });
 
@@ -245,7 +246,7 @@ test("tick HEALTHY_DISARM: a worker event after the arm, or a new commit, remove
   await w.as("w1", { LOOM_NO_NOTIFY: "1" })(["reply", "T", "--kind", "progress", "on it"]);
   expect((await w.tick(4_000)).disarmed).toEqual(["T"]);
   expect(readArms(w.file)).toEqual([]);
-  expect(readdirSync(watchdogPath(w.file))).toEqual([]);
+  expect(armedAt(w.file)).toEqual([]);
   const c = await armed();
   c.hc.terms.w1 = { status: "done", turn: 4 };
   c.hc.heads["/wt/T"] = "bbb222";
@@ -341,10 +342,10 @@ test("tick: a delivery that re-arms the same terminal while a kick is in flight 
   };
   expect((await w.tick(4_000)).kicked).toEqual(["T"]);
   expect(readArms(w.file)).toEqual([expect.objectContaining({ eventId: "e-newer", kicks: 0, sentAt: 7 })]);
-  expect(readdirSync(watchdogPath(w.file))).toEqual(["w1.json"]);
+  expect(armedAt(w.file)).toEqual(["w1"]);
 });
 
-test("N-d: 8 processes arming their own worker at once lose no arm (one file per terminal, no read-modify-write)", async () => {
+test("N-d: 8 processes arming their own worker at once lose no arm (one row per terminal, no read-modify-write)", async () => {
   const file = tempFile(), N = 8, ROUNDS = 40;
   const script = join(dirname(file), "arm.mjs");
   writeFileSync(script, `import { armWatchdog, readArms } from ${JSON.stringify(join(import.meta.dir, "../cli/notify-queue.js"))};
@@ -377,7 +378,7 @@ test("dispatch --launch arms the watchdog on the first prompt (turn 0, the workt
   const git = (args) => spawnExec(["git", ...args]);
   await git(["init", "-q", "-b", "main", repo]);
   await git(["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
-  const file = dir + "/feed.jsonl", calls = [];
+  const file = dir + "/feed.db", calls = [];
   const exec = async (cmd) => { if (cmd[0] !== "hc") return spawnExec(cmd); calls.push(cmd); return cmd[1] === "run" ? { code: 0, stdout: JSON.stringify({ address: "t101" }), stderr: "" } : { code: 0, stdout: "", stderr: "" }; };
   const res = await run(["post", "--repo", "app", "--title", "L", "--thread", "L1", "--launch", "--runtime", "hc", "--repo-dir", repo, "--cmd", "true"], { env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t9" }, exec });
   expect(res.code).toBe(0);

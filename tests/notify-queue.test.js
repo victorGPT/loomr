@@ -1,11 +1,13 @@
 import { test, expect, afterEach } from "bun:test";
-import { mkdtempSync, mkdirSync, existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readEvents } from "../cli/ledger.js";
 import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
-import { commitLeadCursor, enqueueNotification, flushNotifyQueue, holds, formatMergedNotification, queuePath, pidPath, readLeadCursor, serveAlive, feedThreads } from "../cli/notify-queue.js";
+import { commitLeadCursor, enqueueNotification, flushNotifyQueue, holds, formatMergedNotification, pidPath, readLeadCursor, serveAlive, feedThreads } from "../cli/notify-queue.js";
+import { closeDb } from "../cli/db.js";
+import { change, claimAs, claimedBy, queued, rows } from "./store-fixture.js";
 
 function fakeHc(status = {}) {
   const calls = [];
@@ -16,8 +18,7 @@ function fakeHc(status = {}) {
   };
   return { status, calls, exec, sends: () => calls.filter((c) => c[0] === "send") };
 }
-const tempFile = () => join(mkdtempSync(join(tmpdir(), "notify-")), "feed-v2.jsonl");
-const queued = (file) => (existsSync(queuePath(file)) ? readFileSync(queuePath(file), "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+const tempFile = () => join(mkdtempSync(join(tmpdir(), "notify-")), "loomr.db");
 const markServe = (file, pid = process.pid) => writeFileSync(pidPath(file), String(pid));
 const DEAD_PID = 2 ** 22 - 3;
 
@@ -93,7 +94,7 @@ test("flushNotifyQueue: empty is free; waits while working; merges once idle; ma
   hc.status.t1 = "idle";
   expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t1", "<loomr> A evidence ready (a3) · loomr show A"]]);
-  expect(existsSync(queuePath(file))).toBe(false);
+  expect(rows(file, "SELECT id FROM notify_queue")).toEqual([]);
   hc.status.t1 = "working";
   await evidence("A", "a4"); await evidence("B", "b1");
   hc.calls.length = 0; hc.status.t1 = "done";
@@ -199,17 +200,19 @@ test("flushNotifyQueue: settled threads still pending while the lead works are d
   expect(queued(s.file).map((i) => i.thread)).toEqual(["B"]);
 });
 
-test("flushNotifyQueue: a missing or unreadable feed log fails open and still delivers", async () => {
+test("flushNotifyQueue: an empty store, or threads that cannot be read, fail open and still deliver", async () => {
   const file = tempFile(), hc = fakeHc({ t1: "idle" });
   expect(existsSync(file)).toBe(false);
   expect(await feedThreads(file)).toEqual(new Map());
   enqueueNotification(file, { to: "t1", runtime: "hc", thread: "A", summary: "s", msg: "m" });
   expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t1", "<loomr> A evidence ready (s) · loomr show A"]]);
-  const dir = tempFile(); mkdirSync(dir);
-  enqueueNotification(dir, { to: "t1", runtime: "hc", thread: "A", summary: "s", msg: "m" });
-  expect(await feedThreads(dir)).toEqual(new Map());
-  expect(await flushNotifyQueue({ file: dir, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
+  const torn = (await setup(["A"])).file;
+  expect([feedThreads(torn).size, change(torn, "UPDATE threads SET snapshot = '{torn'")]).toEqual([1, 1]);
+  closeDb(torn);
+  enqueueNotification(torn, { to: "t1", runtime: "hc", thread: "A", summary: "s", msg: "m" });
+  expect(feedThreads(torn)).toEqual(new Map());
+  expect(await flushNotifyQueue({ file: torn, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
 });
 
 const servers = [];
@@ -441,23 +444,23 @@ test("flushNotifyQueue: dropped only when the repo has no live Lead; a Lead of a
 
 const NQ = JSON.stringify(join(import.meta.dir, "../cli/notify-queue.js"));
 const deadPid = () => { const p = Bun.spawnSync(["true"]); return p.pid; };
-const claims = (file) => readdirSync(dirname(file)).filter((f) => f.endsWith(".flushing"));
 
-test("N-b: a .flushing claim left by a dead flusher is adopted by the next flush and its notices go out; a live one's is left alone", async () => {
-  const { file, hc, evidence } = await setup(["T", "U"]);
+test("N-b: a claim left by a dead flusher, also one whose pid a younger process has now, is adopted by the next flush and its notices go out; a live one's is left alone", async () => {
+  const { file, hc, evidence } = await setup(["T", "U", "V"]);
   markServe(file);
   await evidence("T", "from the dead flush");
-  const dead = deadPid(), orphan = queuePath(file) + "." + dead + ".flushing";
-  writeFileSync(orphan, readFileSync(queuePath(file), "utf8"));
-  writeFileSync(queuePath(file), "");
+  const live = Bun.spawn(["sleep", "30"]);
+  expect(claimAs(file, deadPid())).toBe(1);
+  await evidence("V", "from a pid used again");
+  expect(claimAs(file, live.pid, Date.now() - 120_000)).toBe(1);
+  enqueueNotification(file, { to: "t1", runtime: "hc", thread: "T", repo: "app", summary: "in flight elsewhere", msg: "m" });
+  expect(claimAs(file, live.pid)).toBe(1);
   await evidence("U", "queued after");
-  const live = Bun.spawn(["sleep", "30"]), held = queuePath(file) + "." + live.pid + ".abc123.flushing";
-  writeFileSync(held, JSON.stringify({ to: "t1", runtime: "hc", thread: "T", repo: "app", kind: "evidence", summary: "in flight elsewhere", ts: new Date().toISOString() }) + "\n");
   try {
     hc.status.t1 = "idle";
-    expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 2, dropped: 0, pending: 0 });
-    expect(hc.sends()).toEqual([["send", "t1", "<loomr> 2 threads evidence ready: T (from the dead flush) · U (queued after) · loomr show <T>"]]);
-    expect(claims(file)).toEqual([held.split("/").at(-1)]);
+    expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 3, dropped: 0, pending: 0 });
+    expect(hc.sends()).toEqual([["send", "t1", "<loomr> 3 threads evidence ready: T (from the dead flush) · V (from a pid used again) · U (queued after) · loomr show <T>"]]);
+    expect([queued(file), claimedBy(file)]).toEqual([[], [live.pid]]);
   } finally { live.kill(); }
 });
 
@@ -481,19 +484,19 @@ await flushNotifyQueue({ file: process.argv[2], exec });`);
   expect(said).toContain("SENDING");
   child.kill("SIGKILL");
   await child.exited;
-  expect([queued(file), claims(file).length]).toEqual([[], 1]);
+  expect([queued(file), claimedBy(file)]).toEqual([[], [child.pid]]);
   hc.status.t1 = "idle";
   expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t1", "<loomr> T evidence ready (survives the kill) · loomr show T"]]);
-  expect([queued(file), claims(file)]).toEqual([[], []]);
+  expect([queued(file), claimedBy(file)]).toEqual([[], []]);
 }, 30_000);
 
-test("N-b: what a flush cannot send goes back to the queue before its claim is dropped, so a crash in between repeats a notice, never loses one", async () => {
+test("N-b: what a flush cannot send goes back to the queue in the transaction that drops its claim, so no notice is lost or repeated", async () => {
   const { file, hc, evidence } = await setup();
   markServe(file);
   await evidence("T", "held");
   expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 0, pending: 1 });
-  expect([queued(file).length, claims(file)]).toEqual([1, []]);
+  expect([queued(file).length, claimedBy(file)]).toEqual([1, []]);
 });
 
 const cursorStress = (key) => `import { commitLeadCursor, readLeadCursor } from ${NQ};
@@ -512,11 +515,11 @@ async function stress(src, N, rounds) {
   return { file, outs: await Promise.all(procs.map(async (p) => { await p.exited; return JSON.parse(await new Response(p.stdout).text()); })) };
 }
 
-test("N-c: 8 processes committing their own Lead cursors at once never roll one back (one file per key)", async () => {
+test("N-c: 8 processes committing their own Lead cursors at once never roll one back (one row per key)", async () => {
   const N = 8, ROUNDS = 40, { file, outs } = await stress(cursorStress('"app@t" + me'), N, ROUNDS);
   expect(outs).toEqual(Array(N).fill({ rollbacks: 0, mine: ROUNDS }));
   for (let k = 0; k < N; k++) expect(readLeadCursor(file, "app@t" + k)).toEqual({ id: k + ":" + ROUNDS, n: ROUNDS });
-  expect(readdirSync(join(dirname(file), "lead-cursors")).filter((f) => !f.endsWith(".json"))).toEqual([]);
+  expect(rows(file, "SELECT key, version FROM kv WHERE ns = 'lead_cursor' ORDER BY key")).toEqual(Array.from({ length: N }, (_, k) => ({ key: "app@t" + k, version: ROUNDS })));
 }, 60_000);
 
 test("commitLeadCursor stays monotonic when 8 processes race on one key: the stored cursor is the largest any of them committed", async () => {

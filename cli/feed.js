@@ -5,12 +5,13 @@ import { armWatchdog, serveAlive } from "./notify-queue.js";
 import { isOrchestrator } from "./registry.js";
 import { clip, oneLine, isLive, viewedThreads } from "../core/view.js";
 import { formatRatchet, ratchetNotice, REWORK_LIMIT, RETHINK_MIN } from "../core/ratchet.js";
-import { fail, usage, setpointProblem, observeWindowProblem, LEAD_ROLE, shownRole, AUTO_TIERS, DEFAULT_FILE, Exit, newEventId, readEvents, sha256, preview, fullBody, cachedBody, parseDuration, pruneCandidates, sortThreads, FILTERS, selectThreads, relTime, fmtElapsed } from "./ledger.js";
-import { RETIRE_KINDS, shortHead, sameHead, expansions, foldThreads, threadStatus, withStatus } from "../core/ledger.js";
-import { BREAKER, confirmed, foldAutoState } from "../core/reconciler.js";
+import { fail, usage, setpointProblem, observeWindowProblem, LEAD_ROLE, shownRole, AUTO_TIERS, DEFAULT_FILE, Exit, newEventId, look, readFeed, readThread, readThreads, sha256, preview, fullBody, bodyOrPreview, parseDuration, pruneCandidates, sortThreads, FILTERS, selectThreads, relTime, fmtElapsed } from "./ledger.js";
+import { withLock } from "./db.js";
+import { RETIRE_KINDS, shortHead, sameHead, expansions, threadStatus, withStatus } from "../core/ledger.js";
+import { BREAKER, confirmed } from "../core/reconciler.js";
 import { CONTRACT_PATH, matchesCritical, setpointTrigger } from "../core/contract.js";
 import { decisionOf } from "./config.js";
-import { callerOf, appendAs, liveTerminals, loadLive, executeBrief, executeReply, headOf, pickRole, reworkGate, announceUnlocked, executeObserve } from "./commands.js";
+import { callerOf, appendAs, liveTerminals, liveThreads, executeBrief, executeReply, headOf, pickRole, reworkGate, announceUnlocked, executeObserve } from "./commands.js";
 
 export const SHOW_TAIL = 3;
 const writtenLine = (event, duplicate) => `${duplicate ? "dup " : "ok "}${event.id} ${event.thread ?? event.repo}\n`;
@@ -33,22 +34,19 @@ export function formatLs(shown, now = Date.now(), hidden = 0) {
   return [`${shown.length} threads · blocked ${c("BLOCKED")} · live ${c("LIVE")} · open ${shown.filter(FILTERS.open).length}${hidden ? ` · ${hidden} retired hidden, --all shows them` : ""}`, ...shown.map((t) => formatLsLine(t, now))].join("\n") + "\n";
 }
 
-export async function threadDocs(events, threads, { file }) {
+export function threadDocs(events, threads, { file }) {
   const by = new Map(threads.map((t) => [t.thread, { id: t.thread, ts: t.updated, title: t.title ?? "", dead_ends: t.dead_ends.map((d) => d.text).join("\n"), meta: [t.repo, t.worker, t.terminal, t.parent_thread].filter(Boolean).join(" "), body: [], exact: [t.thread] }]));
-  const bodies = await Promise.all(events.map((e) => (e.body && by.has(e.thread) ? cachedBody(file, e) : null)));
-  for (const [i, e] of events.entries()) {
+  for (const e of events) {
     const d = by.get(e.thread); if (!d) continue;
-    if (bodies[i]) d.body.push(bodies[i]);
+    if (e.body) d.body.push(bodyOrPreview(file, e));
     if (e.evidence) { d.body.push([e.evidence.cmd, e.evidence.summary].filter(Boolean).join(" ")); if (e.evidence.head) d.exact.push(e.evidence.head); }
   }
   return by.size ? [...by.values()].map((d) => ({ ...d, body: d.body.join("\n") })) : [];
 }
-export function threadView(events, snapshots, thread, since = null) {
-  const own = events.filter((e) => e.thread === thread);
-  if (!own.length) usage("unknown thread: " + thread);
-  let shown = own;
-  if (since) { const at = own.findIndex((e) => e.id === since); if (at < 0) usage(`event ${since} is not in thread ${thread}`); shown = own.slice(at + 1); }
-  return { thread: snapshots.find((t) => t.thread === thread), events: shown, cursor: own.at(-1).id };
+function threadView(feed, id, since) {
+  const thread = feed.thread(id) ?? usage("unknown thread: " + id), own = feed.timeline(id), at = since ? own.findIndex((e) => e.id === since) : -1;
+  if (since && at < 0) usage(`event ${since} is not in thread ${id}`);
+  return { thread, events: own.slice(at + 1), cursor: own.at(-1).id };
 }
 const KEEP_KINDS = new Set(["intent", "dispatch", "decision"]);
 export function formatShow({ thread: t, events, cursor }, { since = null, now = Date.now(), full = false, workerThread = null } = {}) {
@@ -105,12 +103,13 @@ export const USAGE = [
   "loomr decide --input <text>|- (--q <question> [--choice <a,b,...>|--score <low,...,high>] ... | --questions-json <json>|-) [--json]   ask the optional decision model closed questions; with none configured, or on any failure, it prints a fallback (exit 0, --json: {ok: false, fallback: true, reason}) and you decide yourself",
   "loomr outline [read] [--repo <r>] [--json] | outline add <text>|- [--repo <r>] [--queue] [--json]   one outline per workspace, <feed dir>/outlines/<repo>.md (--repo defaults to the current git repo, a worktree's own repo, else the cwd's name); add appends a draft line, --queue marks it for the idle pull: serve hands it to the repo's lead once the repo has no BLOCKED thread, no working worker and an idle lead. Only that delivery strikes a line through (sent)",
   "loomr --version|-v | update [--json]   --version prints the version (package.json), and a second line when the last check found a newer release; it never goes online. update asks GitHub for the latest release now and caches it for 24h, which loomr serve also refreshes in the background and shows on the web page. Upgrade: git pull && ./install.sh, then restart loomr serve. LOOMR_NO_UPDATE_CHECK=1 turns every check off",
+  "loomr migrate [--from <dir|jsonl>] [--to <db>] [--allow-skip-bad] [--json] | migrate --rollback <backupDir> [--json]   move a feed-v2.jsonl store (blobs/ and the JSON files beside it) into one SQLite loomr.db, once, with loomr serve stopped. It builds and checks a staging copy, swaps it in, then moves every old file into <dir>/backup-pre-sqlite-<time> with a MANIFEST.json; any failure leaves the old store as it was. Defaults: --from is the directory of FEED_FILE, --to is loomr.db in it. An unreadable feed line, a damaged blob or a damaged JSON file refuses the migration and is named; --allow-skip-bad drops them, and the manifest lists each. --rollback puts every old file back byte for byte and keeps the database beside them as loomr.db.rolled-back-<time>, with whatever was written since",
   "loomr send <terminal> [--runtime auto|hc|rex] [--raw] [--rethink <reason>] <text>|- | serve [--host 127.0.0.1] [--port 4200] | guard [on|off|status|install|uninstall [--dry-run]|check [--agent agy|codex|pi]|stop [--agent agy]|brief]",
   "env: FEED_FILE, FEED_AUTHOR, FEED_TERMINAL, FEED_LIVE, LOOMR_OUTBOX (a confined worker's outbox dir: reply writes a draft there, posted within 2s by serve or by the next auto tick), LOOMR_NO_SANDBOX=1 (run --launch workers unconfined), REX_BIN, LOOM_NO_NOTIFY=1, LOOMR_LEAD_AGENT, LOOMR_LEAD_MODEL, LOOMR_WORKER_AGENT, LOOMR_WORKER_MODEL, LOOMR_CONFIG (config file, ~/.config/loomr/config.json), LOOMR_DECISION_PROVIDER (gemini-decision-2|off), GEMINI_API_KEY, GEMINI_BASE_URL",
 ].join("\n");
 
-const FLAGS = new Set(["json", "force", "help", "full", "all", "launch", "dry-run", "retire", "ready", "stale", "raw", "print-cmd", "queue", "auto", "schema", "secret-stdin", "to-bot", "sandbox", "no-sandbox"]);
-const VALUES = new Set(["repo", "filter", "since", "title", "thread", "parent", "needs", "role", "idempotency-key", "body", "worker", "terminal", "accept", "runtime", "kind", "blocked-kind", "cmd", "exit", "head", "summary", "file", "by", "repo-dir", "agent", "model", "limit", "option", "recommend", "dead-end", "session", "settings", "host", "port", "url", "message", "pre", "older-than", "cwd", "dir", "name", "files", "threads", "tier", "owns", "reason", "for-event", "for-head", "effort", "rethink", "repos", "secret", "auth", "window", "setpoint", "observe-window", "witness"]);
+const FLAGS = new Set(["json", "force", "help", "full", "all", "launch", "dry-run", "retire", "ready", "stale", "raw", "print-cmd", "queue", "auto", "schema", "secret-stdin", "to-bot", "sandbox", "no-sandbox", "allow-skip-bad"]);
+const VALUES = new Set(["repo", "filter", "since", "title", "thread", "parent", "needs", "role", "idempotency-key", "body", "worker", "terminal", "accept", "runtime", "kind", "blocked-kind", "cmd", "exit", "head", "summary", "file", "by", "repo-dir", "agent", "model", "limit", "option", "recommend", "dead-end", "session", "settings", "host", "port", "url", "message", "pre", "older-than", "cwd", "dir", "name", "files", "threads", "tier", "owns", "reason", "for-event", "for-head", "effort", "rethink", "repos", "secret", "auth", "window", "setpoint", "observe-window", "witness", "from", "to", "rollback"]);
 export function parseArgv(args, short = {}) {
   const values = {}, positionals = [];
   for (let i = 0; i < args.length; i++) {
@@ -168,13 +167,14 @@ async function runGuard(rest, { env, stdin, now, exec }) {
     if (no && !no.agy) throw new Exit(2, no.reason);
     return { code: 0, out: no ? JSON.stringify({ decision: "deny", reason: no.reason }) + "\n" : "" };
   }
+  const input = sub === "stop" || sub === "brief" ? await stdin() : null, reading = (fn) => Promise.resolve().then(fn).catch((e) => { throw new Exit(1, "guard " + sub + ": " + e.message); });
   if (sub === "stop") {
-    const no = await guardMod.stopVerdict(await stdin(), file, env, now, v.agent);
+    const no = await reading(() => guardMod.stopVerdict(input, file, env, now, v.agent));
     if (no && !no.agy) throw new Exit(2, no.reason);
     return { code: 0, out: no ? JSON.stringify({ decision: "continue", reason: no.reason }) + "\n" : "" };
   }
   if (sub === "brief") {
-    const out = await guardMod.briefHook(await stdin(), file, env, async (cwd) => (await executeBrief({ file, cwd, env, exec, now })).text);
+    const out = await reading(() => guardMod.briefHook(input, file, env, async (cwd) => (await executeBrief({ file, cwd, env, exec, now })).text));
     return { code: 0, out: out ? out + "\n" : "" };
   }
   if (sub === "install" || sub === "uninstall") {
@@ -275,20 +275,36 @@ export async function run(argv, deps = {}) {
     return { code: 0, out: v.json ? JSON.stringify({ path, contract: c, unchecked }) + "\n" : ["wrote " + path, "  critical " + c.critical.join(", "), "  check    " + c.check, "  deliver  " + c.deliver, "  probe    " + (c.probe ?? "(none)"),
       ...(unchecked ? ["! no check command found: set one, until then every branch is refused"] : []), "next: review it, then commit it to main, the only place loomr reads it from"].join("\n") + "\n" };
   }
-  const file = env.FEED_FILE || DEFAULT_FILE, caller = callerOf(env), { author, terminal } = caller, key = v["idempotency-key"] ?? null;
   const emit = (val, text) => ({ code: 0, out: v.json ? JSON.stringify(val) + "\n" : text });
-  const load = () => loadLive({ file, env, exec });
-  const threadIn = (events, id) => { if (!id) usage(command + " needs <thread>"); return foldThreads(events).find((x) => x.thread === id) ?? usage("unknown thread: " + id); };
-  const write = async (build, k = key) => {
-    const { event, duplicate } = await appendAs({ file, caller, key: k, now }, build);
-    return { code: 0, out: writtenLine(event, duplicate), event, duplicate };
-  };
-  const claimable = async (events, id = positionals[0]) => {
-    const t = threadIn(events, id);
+  if (command === "migrate") {
+    if (positionals.length) usage("migrate takes no positional arguments: --from, --to and --rollback name the paths");
+    if (v.rollback !== undefined && (v.from !== undefined || v.to !== undefined || v["allow-skip-bad"])) usage("--rollback takes its paths from the backup's MANIFEST.json: drop --from, --to and --allow-skip-bad");
+    const { migrate, rollback, formatMigration, formatRollback } = await import("./migrate.js");
+    if (v.rollback !== undefined) { const r = rollback({ backup: v.rollback, now }); return emit(r, formatRollback(r)); }
+    const r = migrate({ from: v.from, to: v.to, feed: env.FEED_FILE || DEFAULT_FILE, allowSkipBad: Boolean(v["allow-skip-bad"]), now });
+    return emit(r, formatMigration(r));
+  }
+  const file = env.FEED_FILE || DEFAULT_FILE, caller = callerOf(env), { author, terminal } = caller, key = v["idempotency-key"] ?? null;
+  const live = async () => (await liveThreads({ file, env, exec })).threads;
+  const threadIn = (feed, id) => { if (!id) usage(command + " needs <thread>"); return feed.thread(id) ?? usage("unknown thread: " + id); };
+  const openIn = (feed, id) => {
+    const t = threadIn(feed, id);
     if (t.retired) throw new Exit(1, `retired: ${t.thread} is ${threadStatus(t, new Set())} since ${t.retired.event}; post a new thread instead`);
-    if (t.terminal && !v.force && await makeRuntime(t.runtime, { env, exec }).isLive(t.terminal)) throw new Exit(1, `busy: ${t.thread} is held by live ${t.runtime} terminal ${t.terminal} (worker ${t.worker}); --force takes it over`);
     return t;
   };
+  const written = (event, duplicate, changes = []) => ({ code: 0, out: writtenLine(event, duplicate), event, duplicate, changes });
+  const write = (build, k = key) => { const { event, duplicate, changes } = appendAs({ file, caller, key: k, now }, build); return written(event, duplicate, changes); };
+  const claim = (id, k, act) => withLock(file, "claim:" + (id || usage(command + " needs <thread>")), async () => {
+    const { prior, t } = look(file, (feed) => { const prior = k === null ? null : feed.keyed(k); return { prior, t: prior ? null : openIn(feed, id) }; });
+    if (prior) return written(prior, true);
+    if (t.terminal && !v.force && await makeRuntime(t.runtime, { env, exec }).isLive(t.terminal)) throw new Exit(1, `busy: ${t.thread} is held by live ${t.runtime} terminal ${t.terminal} (worker ${t.worker}); --force takes it over`);
+    const allowed = (feed) => {
+      if (openIn(feed, id).terminal !== t.terminal) throw new Exit(1, `busy: ${id} was dispatched to another terminal meanwhile`);
+      reworkGate(feed.trail(id), id, rethink);
+    };
+    look(file, allowed);
+    return act(t, (fields) => write((feed) => { allowed(feed); return { kind: "dispatch", role: LEAD_ROLE, thread: t.thread, repo: t.repo, rethink, ...fields }; }, k));
+  });
   const launchAgent = async (task) => {
     if (v.terminal) usage("--launch starts its own terminal; drop --terminal");
     const [{ AGENTS }, { resolveAgent, resolveWorkerProfile, checkModel, modelMismatch, effortProblem }] = await Promise.all([import("./launch.js"), import("./config.js")]);
@@ -315,8 +331,8 @@ export async function run(argv, deps = {}) {
     return picked;
   };
   const threadTask = (id, accept) => async () => {
-    const events = await readEvents(file), t = foldThreads(events).find((x) => x.thread === id), intent = events.findLast((e) => e.thread === id && e.kind === "intent");
-    return { title: t?.title ?? id, body: [intent ? await fullBody(file, intent) : null, accept].filter(Boolean).join("\n\n") };
+    const { t, intent } = look(file, (feed) => ({ t: feed.thread(id), intent: feed.timeline(id).findLast((e) => e.kind === "intent") }));
+    return { title: t?.title ?? id, body: [intent ? fullBody(file, intent) : null, accept].filter(Boolean).join("\n\n") };
   };
   const routedLine = ({ routed }) => (routed ? `model ${routed.model}: ${routed.provider} routed it ${routed.tier} (confidence ${routed.confidence.toFixed(2)})\n` : "");
   const profileLine = ({ profile, agent, model, effort }) => (profile ? `worker profile ${profile}: ${[agent, model, effort].filter(Boolean).join(" · ")}\n` : "");
@@ -340,20 +356,24 @@ export async function run(argv, deps = {}) {
     const [{ AGENTS, DEFAULT_ACCEPT, slugOf, nameOf, firstPrompt, relatedThreads, gitRoot, ensureWorktree, dropWorktree }, { resolve }] = await Promise.all([import("./launch.js"), import("node:path")]);
     const runtime = (v.runtime ?? "auto") === "auto" ? (Bun.which("hc") ? "hc" : "rex") : pickRuntime("", v.runtime);
     const repo = await gitRoot(v["repo-dir"] ?? process.cwd()) ?? usage("--repo-dir is not inside a git repo: " + (v["repo-dir"] ?? process.cwd()));
-    const body = acceptText || DEFAULT_ACCEPT;
+    const body = acceptText || DEFAULT_ACCEPT, rt = makeRuntime(runtime, { env, exec });
     let started = null;
-    const done = await write(async (events) => {
-      const t = await claimable(events, threadId), worker = `${agent}-${slugOf(t.thread)}`;
-      reworkGate(events, t.thread, rethink);
-      const tree = await ensureWorktree(repo, t.thread).catch((e) => { throw new Exit(1, e.message); });
-      const inner = ["env", "FEED_FILE=" + resolve(file), "FEED_THREAD=" + t.thread, "FEED_AUTHOR=" + worker, ...(v.cmd ? ["sh", "-c", v.cmd] : AGENTS[agent](model, firstPrompt(t.thread, body, relatedThreads(t, foldThreads(events)), t.dead_ends), tree.worktree, effort))];
-      const argv = sandbox ? await confineLaunch({ sandbox, inner, tree, thread: t.thread, slug: slugOf(t.thread), worker, agent, repo: t.repo }).catch(async (e) => { await dropWorktree(repo, tree); throw new Exit(1, "cannot confine " + t.thread + ": " + e.message); }) : inner;
-      started = await makeRuntime(runtime, { env, exec }).launch({ cwd: tree.worktree, argv, label: t.thread, name: nameOf(t.thread), parent: env.HC_TERMINAL_ID || null });
-      if (!started.ok) { await dropWorktree(repo, tree); throw new Exit(1, `launch on ${runtime} failed: ${started.note}`); }
-      started.worktree = tree.worktree;
-      return { kind: "dispatch", role: LEAD_ROLE, thread: t.thread, repo: t.repo, assignee: { worker, terminal: started.id, runtime, worktree: tree.worktree }, body, rethink };
-    }, k);
-    if (started && !done.duplicate && runtime === "hc" && env.LOOM_NO_NOTIFY !== "1")
+    const done = await claim(threadId, k, async (t, commit) => {
+      const slug = slugOf(t.thread), worker = `${agent}-${slug}`, tree = await ensureWorktree(repo, t.thread).catch((e) => { throw new Exit(1, e.message); });
+      let seat = null;
+      try {
+        const inner = ["env", "FEED_FILE=" + resolve(file), "FEED_THREAD=" + t.thread, "FEED_AUTHOR=" + worker, ...(v.cmd ? ["sh", "-c", v.cmd] : AGENTS[agent](model, firstPrompt(t.thread, body, relatedThreads(t, readThreads(file)), t.dead_ends), tree.worktree, effort))];
+        const argv = sandbox ? await confineLaunch({ sandbox, inner, tree, thread: t.thread, slug, worker, agent, repo: t.repo }).catch((e) => { throw new Exit(1, "cannot confine " + t.thread + ": " + e.message); }) : inner;
+        seat = await rt.launch({ cwd: tree.worktree, argv, label: t.thread, name: nameOf(t.thread), parent: env.HC_TERMINAL_ID || null });
+        if (!seat.ok) throw new Exit(1, `launch on ${runtime} failed: ${seat.note}`);
+        const dispatched = commit({ assignee: { worker, terminal: seat.id, runtime, worktree: tree.worktree }, body });
+        if (!dispatched.duplicate) started = { id: seat.id, worktree: tree.worktree };
+        return dispatched;
+      } finally {
+        if (!started) { if (seat?.ok) await rt.close(seat.id); await dropWorktree(repo, tree); }
+      }
+    });
+    if (started && runtime === "hc" && env.LOOM_NO_NOTIFY !== "1")
       armWatchdog(file, { thread: done.event.thread, repo: done.event.repo, terminal: started.id, eventId: done.event.id, headAtSend: await headOf(exec, started.worktree), turnAtSend: 0, sentAt: now });
     return started ? { code: 0, out: done.out + profileLine(picked) + routedLine(picked) + `launched ${runtime} ${started.id} in ${started.worktree}${sandbox ? " · confined by " + sandbox + ", replies post through its outbox" + (serveAlive(file) ? "" : " (serve is not running: they wait there until loomr serve or loomr auto tick drains them)") : ""}\n` } : done;
   };
@@ -363,7 +383,7 @@ export async function run(argv, deps = {}) {
     return { results, retireLine, text: results.filter((r) => r.action !== "skip" && r.action !== "nothing").map(retireLine).join("\n") };
   };
   const reclaimRetired = async (ids) => {
-    const snapshots = foldThreads(await readEvents(file)), held = snapshots.filter((t) => !t.retired), lines = new Set();
+    const snapshots = readThreads(file), held = snapshots.filter((t) => !t.retired), lines = new Set();
     for (const id of ids) {
       const t = snapshots.find((x) => x.thread === id);
       const target = { ...t, terminal: t.terminal === terminal || held.some((x) => x.terminal === t.terminal) ? null : t.terminal,
@@ -417,30 +437,28 @@ export async function run(argv, deps = {}) {
   if (command === "search") {
     const query = positionals.join(" ").trim() || usage("search needs <query>");
     const limit = v.limit === undefined ? 5 : /^[1-9]\d*$/.test(v.limit) ? Number(v.limit) : usage("--limit must be a positive integer");
-    const [{ search }, events] = await Promise.all([import("../core/search.js"), readEvents(file)]);
-    const snapshots = foldThreads(events), pool = snapshots.filter((t) => (v.all || !t.retired) && (!v.repo || t.repo === v.repo));
-    const hits = search(await threadDocs(events, pool, { file }), query, { now, limit });
+    const { search } = await import("../core/search.js"), { events, threads: snapshots } = readFeed(file);
+    const pool = snapshots.filter((t) => (v.all || !t.retired) && (!v.repo || t.repo === v.repo)), hits = search(threadDocs(events, pool, { file }), query, { now, limit });
     if (hits.length) withStatus(snapshots, await liveTerminals(snapshots, env, exec));
     const byId = new Map(snapshots.map((t) => [t.thread, t])), ranked = hits.map((h) => ({ ...byId.get(h.id), score: h.score }));
     return emit(ranked, ranked.length ? ranked.map((t) => formatLsLine(t, now)).join("\n") + "\n" : `no hits for "${query}" in ${pool.length} threads (--all includes retired)\n`);
   }
   const lsFilter = () => (v.all ? "all" : v.ready ? "ready" : v.stale ? "stale" : v.filter ?? "current");
   if (command === "ls") {
-    const { snapshots } = await load(), repo = v.repo ?? null;
+    const snapshots = await live(), repo = v.repo ?? null;
     const shown = selectThreads(snapshots, { filter: lsFilter(), repo }), set = new Set(shown);
     return emit(shown, formatLs(shown, now, snapshots.filter((t) => (!repo || t.repo === repo) && t.retired && !set.has(t)).length));
   }
   if (command === "view") {
     if (positionals.length) usage("view takes no positional arguments: --threads <a,b> names threads");
-    const { events, snapshots } = await load(), threads = selectThreads(snapshots, { filter: lsFilter(), repo: v.repo ?? null });
-    const named = (v.threads ?? "").split(",").map((t) => t.trim()).filter(Boolean), own = new Map(viewedThreads(threads, named).map((t) => [t.thread, []]));
-    for (const e of events) own.get(e.thread)?.push(e);
+    const { seq, threads: snapshots } = await liveThreads({ file, env, exec }), threads = selectThreads(snapshots, { filter: lsFilter(), repo: v.repo ?? null });
+    const named = (v.threads ?? "").split(",").map((t) => t.trim()).filter(Boolean), own = look(file, (feed) => new Map(viewedThreads(threads, named).map((t) => [t.thread, feed.timeline(t.thread, 0, seq)])));
     return emit({ threads, events: Object.fromEntries(own) }, formatLs(threads, now, 0) + `events of ${own.size} threads: --json prints them\n`);
   }
   if (command === "show") {
-    if (!positionals[0]) usage("show needs <thread>");
-    const { events, snapshots } = await load(), view = threadView(events, snapshots, positionals[0], v.since ?? null);
-    if (v.full) view.events = await Promise.all(view.events.map(async (e) => (e.body_ref ? { ...e, body: await fullBody(file, e) } : e)));
+    const id = positionals[0] || usage("show needs <thread>"), view = look(file, (feed) => threadView(feed, id, v.since ?? null));
+    withStatus([view.thread], await liveTerminals([view.thread], env, exec));
+    if (v.full) view.events = view.events.map((e) => (e.body_ref ? { ...e, body: fullBody(file, e) } : e));
     return emit(view, formatShow(view, { since: v.since ?? null, now, full: Boolean(v.full), workerThread: env.FEED_THREAD ?? null }));
   }
   if (command === "brief") { const { view, text } = await executeBrief({ file, repo: v.repo ?? null, env, exec, now }); return emit(view, text); }
@@ -472,9 +490,8 @@ export async function run(argv, deps = {}) {
     return { code: (await startOrch(plan, { file, env, now, spawn: deps.spawnTty })) ?? 0, out: "" };
   }
   if (command === "body") {
-    if (!positionals[0]) usage("body needs <event_id>");
-    const e = (await readEvents(file)).find((x) => x.id === positionals[0]) ?? usage("unknown event: " + positionals[0]);
-    return { code: 0, out: (await fullBody(file, e)) ?? "" };
+    const id = positionals[0] || usage("body needs <event_id>");
+    return { code: 0, out: fullBody(file, look(file, (feed) => feed.event(id)) ?? usage("unknown event: " + id)) ?? "" };
   }
   if (command === "post") {
     if (positionals.length) usage(`post takes no positional arguments — pass --thread <id> (got: ${positionals.join(" ")})`);
@@ -492,10 +509,9 @@ export async function run(argv, deps = {}) {
     if (observeWindow !== null && setpoint === null) usage("--observe-window goes with --setpoint");
     if (observeWindow !== null && observeWindowProblem(observeWindow)) usage("--observe-window: " + observeWindowProblem(observeWindow));
     const thread = v.thread ?? "t" + newEventId(now).slice(1, 11);
-    const posted = await write((events) => {
-      const known = new Set(foldThreads(events).map((t) => t.thread));
-      for (const ref of [v.parent, ...needs].filter(Boolean)) if (!known.has(ref)) usage("unknown thread: " + ref);
-      if (known.has(thread)) usage("thread exists: " + thread);
+    const posted = write((feed) => {
+      for (const ref of [v.parent, ...needs].filter(Boolean)) if (!feed.thread(ref)) usage("unknown thread: " + ref);
+      if (feed.thread(thread)) usage("thread exists: " + thread);
       return { kind: "intent", role: pickRole("post", v.role, LEAD_ROLE), thread, repo: v.repo, title: v.title, parent_thread: v.parent ?? null, needs, body, tier, owns, setpoint, observe_window_s: observeWindow };
     });
     if (tier && tier !== "L2" && !scope) posted.out += "note: no OWNS declared, so the kernel will refuse every change; supersede it with one that has --owns\n";
@@ -513,7 +529,7 @@ export async function run(argv, deps = {}) {
     if (v.launch) { const accept = await textArg(v.accept, stdin), picked = await launchAgent(threadTask(positionals[0], accept)); return launchThread(positionals[0], accept, picked); }
     if (!v.worker || !v.terminal || !v.accept) usage("dispatch needs --worker, --terminal and --accept");
     const runtime = pickRuntime(v.terminal, v.runtime), body = await textArg(v.accept, stdin);
-    return write(async (events) => { const t = await claimable(events); reworkGate(events, t.thread, rethink); return { kind: "dispatch", role: LEAD_ROLE, thread: t.thread, repo: t.repo, assignee: { worker: v.worker, terminal: v.terminal, runtime }, body, rethink }; });
+    return claim(positionals[0], key, (_, commit) => commit({ assignee: { worker: v.worker, terminal: v.terminal, runtime }, body }));
   }
   if (command === "reply") {
     const blocking = v.kind === "blocked", evidence = await evidenceFrom(blocking ? { ...v, head: undefined } : v), body = await textArg(positionals[1], stdin);
@@ -540,7 +556,7 @@ export async function run(argv, deps = {}) {
   }
   if (command === "verify") {
     if (v.thread !== undefined) {
-      const t = foldThreads(await readEvents(file)).find((x) => x.thread === v.thread) ?? usage("unknown thread: " + v.thread);
+      const t = readThread(file, v.thread) ?? usage("unknown thread: " + v.thread);
       if (!t.evidence_head) usage("thread " + t.thread + " has no evidence head to verify");
       if (v.repo !== undefined && v.repo !== t.repo) usage("--repo " + v.repo + " conflicts with thread " + t.thread + " in repo " + t.repo);
       if (v.head !== undefined && !sameHead(t.evidence_head, v.head)) usage("--head " + v.head + " conflicts with thread " + t.thread + " evidence head " + t.evidence_head);
@@ -548,7 +564,7 @@ export async function run(argv, deps = {}) {
     }
     if (!v.repo || !v.head || (v.file === undefined && (!v.cmd || v.exit === undefined))) usage("verify needs --thread or --repo with --head, and --cmd with --exit or --file");
     if (v.file === undefined) {
-      const heads = foldThreads(await readEvents(file)).filter((t) => t.repo === v.repo).map((t) => t.evidence_head), full = expansions(v.head, heads);
+      const heads = readThreads(file).filter((t) => t.repo === v.repo).map((t) => t.evidence_head), full = expansions(v.head, heads);
       if (full.length > 1) usage("--head " + v.head + " is ambiguous in " + v.repo + ": it abbreviates " + full.join(", ") + "; give the full sha");
       if (full.length === 1) v.head = full[0];
     }
@@ -557,25 +573,25 @@ export async function run(argv, deps = {}) {
     const evidence = await evidenceFrom(v);
     if (v.retire && evidence.exit !== 0) usage("--retire needs a passing verify");
     const observed = evidence.exit === 0 && v.file === undefined ? await observedFiles(v.repo, evidence.head) : [];
-    const written = await write((events) => {
-      const bare = observed.length && setpoint === null ? foldThreads(events).filter((t) => t.setpoint === null && (v.thread === undefined ? t.repo === v.repo && sameHead(t.evidence_head, evidence.head) : t.thread === v.thread)) : [];
+    const proof = write((feed) => {
+      const bare = observed.length && setpoint === null ? feed.threads().filter((t) => t.setpoint === null && (v.thread === undefined ? t.repo === v.repo && sameHead(t.evidence_head, evidence.head) : t.thread === v.thread)) : [];
       if (bare.length) usage("verify refused: " + shortHead(evidence.head) + " touches observe_paths and " + bare.map((t) => t.thread).join(", ") + " has no setpoint: " + observed.join(", ") + ". Revert the touch if it was unintended, or run this verify again with --setpoint \"<what must hold live>\"");
       return { kind: "verify", role: "system", thread: v.thread ?? null, repo: v.repo, evidence, setpoint, body: null };
     });
-    const events = evidence.exit === 0 ? await readEvents(file) : [], snapshots = foldThreads(events);
-    const named = snapshots.filter((t) => t.verified && t.verify?.id === written.event.id);
-    const done = signed(evidence, written), struck = await ratchetsOf(named, snapshots, events);
-    const { unlocked, lines: unlockLines } = written.duplicate || evidence.exit !== 0 ? { unlocked: [], lines: [] } : await announceUnlocked({ file, env, exec, sender: terminal, eventId: written.event.id });
+    const { events, threads: snapshots } = evidence.exit === 0 ? readFeed(file) : { events: [], threads: [] };
+    const named = snapshots.filter((t) => t.verified && t.verify?.id === proof.event.id);
+    const done = signed(evidence, proof), struck = await ratchetsOf(named, snapshots, events);
+    const { unlocked, lines: unlockLines } = await announceUnlocked({ file, env, exec, sender: terminal, changes: proof.changes });
     for (const t of named) if (t.observing) unlockLines.push(`observing ${t.thread} @${shortHead(t.evidence_head)}: loomr observe ok|drift ${t.thread} --head ${shortHead(t.evidence_head)}`);
     let retired = "";
     if (v.retire) { const { retirable } = await import("./retire.js"); retired = (await reclaim(named.filter(retirable))).text; }
     const notices = struck.map((r) => r.notice + "\n").join("");
-    if (v.json) return { code: 0, out: JSON.stringify({ id: written.event.id, duplicate: written.duplicate, repo: v.repo, head: evidence.head, exit: evidence.exit, threads: named.map((t) => t.thread), ratchet: struck.map(({ notice, ...r }) => r), unlocked: unlocked.map((t) => t.thread), retired: retired || null }) + "\n" };
+    if (v.json) return { code: 0, out: JSON.stringify({ id: proof.event.id, duplicate: proof.duplicate, repo: v.repo, head: evidence.head, exit: evidence.exit, threads: named.map((t) => t.thread), ratchet: struck.map(({ notice, ...r }) => r), unlocked: unlocked.map((t) => t.thread), retired: retired || null }) + "\n" };
     return { code: 0, out: done.out + notices + unlockLines.map((l) => l + "\n").join("") + (retired ? retired + "\n" : "") };
   }
   if (command === "ratchet") {
     if (!positionals[0] || positionals.length > 1) usage("ratchet needs one <thread>");
-    const events = await readEvents(file), snapshots = foldThreads(events), t = snapshots.find((x) => x.thread === positionals[0]) ?? usage("unknown thread: " + positionals[0]);
+    const { events, threads: snapshots } = readFeed(file), t = snapshots.find((x) => x.thread === positionals[0]) ?? usage("unknown thread: " + positionals[0]);
     let dir = null;
     if (v["repo-dir"] !== undefined) { const { gitRoot } = await import("./launch.js"); dir = (await gitRoot(v["repo-dir"])) ?? usage("--repo-dir is not inside a git repo: " + v["repo-dir"]); }
     const files = v.files === undefined ? null : v.files.split(",").map((s) => s.trim()).filter(Boolean);
@@ -586,13 +602,13 @@ export async function run(argv, deps = {}) {
     if (command === "reparent" && !v.parent) usage("reparent needs --parent <thread>|none");
     if (command !== "reparent" && (command === "supersede") !== Boolean(v.by)) usage(command === "supersede" ? "supersede needs --by <thread>" : "--by goes with supersede only");
     const role = pickRole(command, v.role, LEAD_ROLE), body = await textArg(positionals[1], stdin);
-    const done = await write((events) => {
+    const done = write((feed) => {
       if (command !== "reparent") {
-        const t = threadIn(events, positionals[0]);
-        if (v.by && threadIn(events, v.by).thread === t.thread) usage("a thread cannot supersede itself");
+        const t = threadIn(feed, positionals[0]);
+        if (v.by && threadIn(feed, v.by).thread === t.thread) usage("a thread cannot supersede itself");
         return { kind: command, role, thread: t.thread, repo: t.repo, successor: v.by ?? null, body };
       }
-      const byId = new Map(foldThreads(events).map((x) => [x.thread, x]));
+      const byId = new Map(feed.threads().map((x) => [x.thread, x]));
       const open = (id) => { if (!id) usage("reparent needs <thread>"); const x = byId.get(id) ?? usage("unknown thread: " + id); if (x.retired) usage(`retired: ${id} is ${threadStatus(x, new Set())}`); return x; };
       const t = open(positionals[0]), parent = v.parent === "none" ? null : open(v.parent).thread;
       for (let p = parent, n = 0; p && n <= byId.size; p = byId.get(p)?.parent_thread, n++) if (p === t.thread) usage(p === parent ? "a thread cannot be its own parent" : `cycle: ${parent} is under ${t.thread}`);
@@ -604,19 +620,19 @@ export async function run(argv, deps = {}) {
   }
   if (command === "prune") {
     const dur = v["older-than"] ?? "48h", olderThan = parseDuration(dur) ?? usage("--older-than must be <N>m|<N>h|<N>d, e.g. 48h");
-    const stale = pruneCandidates((await load()).snapshots, { repo: v.repo ?? null, olderThan, now });
+    const stale = pruneCandidates(await live(), { repo: v.repo ?? null, olderThan, now });
     if (!stale.length) return { code: 0, out: `nothing to prune: no OPEN/STALE thread idle > ${dur}\n` };
     const rows = stale.map((t) => formatLsLine(t, now)).join("\n") + "\n";
     if (v["dry-run"]) return { code: 0, out: `would prune ${stale.length} threads idle > ${dur} (dry run, nothing written)\n${rows}` };
     let out = `pruned ${stale.length} threads idle > ${dur}\n${rows}`;
-    for (const t of stale) out += (await write(() => ({ kind: "withdraw", role: LEAD_ROLE, thread: t.thread, repo: t.repo, body: `pruned: stale thread > ${dur}` }), "prune:" + t.thread)).out;
+    for (const t of stale) out += write(() => ({ kind: "withdraw", role: LEAD_ROLE, thread: t.thread, repo: t.repo, body: `pruned: stale thread > ${dur}` }), "prune:" + t.thread).out;
     const retired = await reclaimRetired(stale.map((t) => t.thread));
     return { code: 0, out: out + (retired ? retired + "\n" : "") };
   }
   if (command === "retire") {
     const all = v.all !== undefined;
     if (all === Boolean(positionals[0])) usage(all ? "retire takes <thread> or --all, not both" : "retire needs <thread> or --all");
-    const { snapshots } = await load(), named = all ? null : snapshots.find((t) => t.thread === positionals[0]) ?? usage("unknown thread: " + positionals[0]);
+    const snapshots = await live(), named = all ? null : snapshots.find((t) => t.thread === positionals[0]) ?? usage("unknown thread: " + positionals[0]);
     const { results, retireLine, text } = await reclaim(named ? [named] : snapshots, { dry: Boolean(v["dry-run"]), force: Boolean(v.force) });
     return named ? { code: ["skip", "kept", "partial"].includes(results[0].action) ? 1 : 0, out: retireLine(results[0]) + "\n" } : { code: 0, out: text ? text + "\n" : "no finished threads to retire\n" };
   }
@@ -653,16 +669,16 @@ export async function run(argv, deps = {}) {
     const reason = v.reason?.trim() || null, role = LEAD_ROLE;
     if (onThread) {
       if (sub === "hold" && !reason) usage("auto hold needs --reason");
-      return write((events) => {
-        const t = threadIn(events, id), goal = foldAutoState(events).threads.get(t.thread) ?? usage(t.thread + " is not an autonomous goal: it was posted without --auto or --tier");
+      return write((feed) => {
+        const t = threadIn(feed, id), goal = auto.autoOf(feed).threads.get(t.thread) ?? usage(t.thread + " is not an autonomous goal: it was posted without --auto or --tier");
         if (t.retired || confirmed(t, goal)) throw new Exit(1, t.thread + " is finished: " + t.status);
         if (Boolean(goal.held) === (sub === "hold")) throw new Exit(1, t.thread + (goal.held ? " is already held: " + oneLine(goal.held.reason) : " is not held"));
         return { kind: "auto_" + sub, role, thread: t.thread, repo: t.repo, body: reason };
       });
     }
     if (!v.repo) usage("auto " + sub + " needs --repo");
-    return write((events) => {
-      const r = foldAutoState(events).repos.get(v.repo);
+    return write((feed) => {
+      const r = auto.autoOf(feed).repos.get(v.repo);
       if (sub === "pause" ? r?.paused : !r?.paused && !(r?.consecFailures >= BREAKER)) throw new Exit(1, v.repo + (sub === "pause" ? " is already paused" : " is not paused"));
       return { kind: "auto_" + sub, role, thread: null, repo: v.repo, body: reason };
     });
@@ -671,13 +687,12 @@ export async function run(argv, deps = {}) {
     const target = positionals[0] || usage("send needs <terminal>"), text = (await textArg(positionals[1], stdin)) || usage("send needs a text (or -)");
     guardMod ??= await import("./guard.js");
     if (!v.raw && !guardMod.ENVELOPE.test(text)) throw new Exit(2, "refused: agent-to-agent message must start with <hc> or <loomr> (pass --raw for raw input)");
-    const role = pickRole("reply", v.role, LEAD_ROLE), events = v.raw ? [] : await readEvents(file);
-    const bound = v.raw ? null : sortThreads(foldThreads(events).filter((t) => !t.retired && t.terminal === target))[0] ?? null;
+    const role = pickRole("reply", v.role, LEAD_ROLE), bound = v.raw ? null : sortThreads(readThreads(file).filter((t) => !t.retired && t.terminal === target))[0] ?? null;
     if (rethink && !(bound && role === LEAD_ROLE)) usage("--rethink goes with a lead's send that a thread logs (not --raw, and the terminal holds a thread)");
-    if (bound && role === LEAD_ROLE) reworkGate(events, bound.thread, rethink);
+    if (bound && role === LEAD_ROLE) reworkGate(look(file, (feed) => feed.trail(bound.thread)), bound.thread, rethink);
     const name = pickRuntime(target, v.runtime), sent = await makeRuntime(name, { env, exec }).send(target, text);
     if (!sent.ok) throw new Exit(1, `send to ${name} ${target} failed: ${sent.note}`);
-    const logged = bound ? `logged ${(await write(() => ({ kind: "reply", role, thread: bound.thread, repo: bound.repo, body: text, rethink }), null)).event.id} ${bound.thread}\n` : "";
+    const logged = bound ? `logged ${write(() => ({ kind: "reply", role, thread: bound.thread, repo: bound.repo, body: text, rethink }), null).event.id} ${bound.thread}\n` : "";
     return { code: 0, out: `sent ${name} ${target}\n${logged}` };
   }
   usage("unknown command: " + command);

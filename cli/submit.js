@@ -2,10 +2,9 @@ import { spawn, spawnSync } from "node:child_process";
 import { accessSync, closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, rmSync } from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
 import { join } from "node:path";
-import { executeReply } from "./commands.js";
+import { executeReply, outboxMeta } from "./commands.js";
 import { loadContract } from "./contract.js";
-import { Exit, readEvents, usage } from "./ledger.js";
-import { foldThreads } from "../core/ledger.js";
+import { Exit, readThread, usage } from "./ledger.js";
 
 const HARNESS = "scripts/harness.sh";
 const HEAD_BYTES = 300, TAIL_BYTES = 1200;
@@ -53,7 +52,8 @@ export async function executeSubmit({ file, caller, thread = null, message = nul
   if (!thread) usage("submit needs <thread>, or FEED_THREAD");
   if (!summary?.trim()) usage("submit needs --summary <outcome>");
   if (url !== null && !url.trim()) usage("--url needs a non-empty url or path");
-  if (!foldThreads(await readEvents(file)).some((t) => t.thread === thread)) usage("unknown thread: " + thread);
+  if (caller.outbox) await outboxMeta(caller, thread);
+  else if (!readThread(file, thread)) usage("unknown thread: " + thread);
   const top = gitIn(cwd, env)("rev-parse", "--show-toplevel");
   if (top.code !== 0) usage("submit runs inside a git repo: " + cwd);
   const root = top.out, git = gitIn(root, env);

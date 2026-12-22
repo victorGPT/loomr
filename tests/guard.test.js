@@ -1,20 +1,21 @@
 import { test, expect } from "bun:test";
-import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readEvents } from "../cli/ledger.js";
 import { foldThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
-import { installPi, piExtension, hook, verdict, bashTargets, bareHcSend, install, asksHuman, asksToContinue, pseudoPromptVerdict, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, PIPELINE_REASON, STOP_REASON, preToolUse, stopGate, evidenceReason, WAITING_REASON, EVIDENCE_WINDOW_MS, BREAKER_DIR, breakerPath, owedEvidence, ASK_QUESTION_REASON, brainBulkCopy, BRAIN_WATCH_REASON, installAgent, uninstall, homeBin, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER, LEAD_READ_REASON, LEAD_READ_SLICE_MAX, LEAD_OBSERVE_OK_REASON, leadObserveOk } from "../cli/guard.js";
+import { installPi, piExtension, hook, verdict, bashTargets, bareHcSend, install, asksHuman, asksToContinue, pseudoPromptVerdict, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, PIPELINE_REASON, STOP_REASON, preToolUse, stopGate, evidenceReason, WAITING_REASON, EVIDENCE_WINDOW_MS, breakerAt, owedEvidence, ASK_QUESTION_REASON, brainBulkCopy, BRAIN_WATCH_REASON, installAgent, uninstall, homeBin, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER, LEAD_READ_REASON, LEAD_READ_SLICE_MAX, LEAD_OBSERVE_OK_REASON, leadObserveOk } from "../cli/guard.js";
 import { isOrchestrator, customNames, guardedTerminals, markerOf, nameTerminal } from "../cli/registry.js";
 import { checkWaitingForHuman, WAITING_QUESTION } from "../cli/decide.js";
+import { kvKeys } from "../cli/store.js";
 
 const box = () => {
   const home = mkdtempSync(join(tmpdir(), "guard-home-"));
   const repo = join(home, "proj");
   mkdirSync(join(repo, ".git"), { recursive: true });
   mkdirSync(join(home, ".claude", ".git"), { recursive: true });
-  return { home, repo, feed: join(home, "state", "feed-v2.jsonl") };
+  return { home, repo, feed: join(home, "state", "loomr.db") };
 };
 
 async function cli(b, args, input = "", extra = {}) {
@@ -395,8 +396,8 @@ test("momentum S1 + S6: a declarative soft wait after a recent verify, with no I
   expect(m.calls[0].body.input).toBe(SOFT_WAIT);
   const v = await stopVerdict(stop(p.b, SOFT_WAIT), p.b.feed, p.env, Date.now(), null, { fetch: model(true).fetch });
   expect(v).toBeNull();
-  expect(readdirSync(join(dirname(p.b.feed), BREAKER_DIR))).toEqual(["proj%40t1.json"]);
-  expect(JSON.parse(readFileSync(breakerPath(p.b.feed, "proj@t1"), "utf8")).cursor).toBe((await readEvents(p.b.feed)).at(-1).id);
+  expect(kvKeys(p.b.feed, "breaker")).toEqual(["proj@t1"]);
+  expect(breakerAt(p.b.feed, "proj@t1")).toBe((await readEvents(p.b.feed)).at(-1).id);
   expect(await p.gate(SOFT_WAIT, m)).toEqual(["CIRCUIT_BREAKER", true]);
   expect(m.calls.length).toBe(1);
   await p.cli("reply", "T1", "--kind", "progress", "--role", "lead", "still here");
@@ -463,14 +464,14 @@ test("G1: 8 leads of one repo stopping at once each keep their own 1-shot breake
     await cli(b, ["post", "--repo", "proj", "--title", "T" + k, "--thread", "T" + k], "", { FEED_TERMINAL: "t" + k });
   }
   const script = join(b.home, "stop.mjs");
-  writeFileSync(script, `import { rmSync } from "node:fs";
-import { stopGate, breakerPath } from ${JSON.stringify(join(import.meta.dir, "../cli/guard.js"))};
+  writeFileSync(script, `import { stopGate } from ${JSON.stringify(join(import.meta.dir, "../cli/guard.js"))};
+import { kvDrop } from ${JSON.stringify(join(import.meta.dir, "../cli/store.js"))};
 const [feed, repo, k, rounds, env] = [process.argv[2], process.argv[3], process.argv[4], Number(process.argv[5]), JSON.parse(process.argv[6])];
 const fetch = async () => Response.json({ answers: { waiting: { type: "noul", noul: 0.93, confidence: 0.9 } } });
 const input = JSON.stringify({ session_id: "S" + k, cwd: repo, hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: "Standing by for your explicit go-ahead." });
 const pairs = [];
 for (let r = 0; r < rounds; r++) {
-  rmSync(breakerPath(feed, "proj@t" + k), { force: true });
+  kvDrop(feed, "breaker", ["proj@t" + k]);
   const first = await stopGate(input, feed, { ...env, FEED_TERMINAL: "t" + k }, Date.now(), null, { fetch });
   const second = await stopGate(input, feed, { ...env, FEED_TERMINAL: "t" + k }, Date.now(), null, { fetch });
   pairs.push(first.layer + ">" + second.layer);
@@ -479,7 +480,7 @@ console.log(JSON.stringify(pairs));`);
   const procs = Array.from({ length: N }, (_, k) => Bun.spawn([process.execPath, script, b.feed, b.repo, String(k), String(ROUNDS), JSON.stringify(env)], { stdout: "pipe", stderr: "inherit" }));
   const outs = await Promise.all(procs.map(async (p) => { await p.exited; return JSON.parse(await new Response(p.stdout).text()); }));
   expect(outs).toEqual(Array(N).fill(Array(ROUNDS).fill("L2_SEMANTIC>CIRCUIT_BREAKER")));
-  expect(readdirSync(join(dirname(b.feed), BREAKER_DIR)).sort()).toEqual(Array.from({ length: N }, (_, k) => "proj%40t" + k + ".json"));
+  expect(kvKeys(b.feed, "breaker")).toEqual(Array.from({ length: N }, (_, k) => "proj@t" + k));
 }, 60_000);
 
 test("momentum S2: an open blocked card on the lead's repo lets it stop, however old, with no model call", async () => {
@@ -514,7 +515,7 @@ test("momentum S4: waiting on live workers, as the model reads it, lets the lead
   await p.cli("dispatch", "T1", "--worker", "w", "--terminal", "w1", "--accept", "go");
   expect(await p.gate(WAIT_ON_WORKERS, m)).toEqual(["L2_CLEAR", true]);
   expect(m.calls.length).toBe(1);
-  expect(existsSync(join(dirname(p.b.feed), BREAKER_DIR))).toBe(false);
+  expect(kvKeys(p.b.feed, "breaker")).toEqual([]);
 });
 
 test("momentum S7: no decision model, a timeout, an error or a bad status fails open", async () => {
@@ -525,7 +526,7 @@ test("momentum S7: no decision model, a timeout, an error or a bad status fails 
   expect(await p.gate(SOFT_WAIT, model("error"))).toEqual(["FAIL_OPEN", true]);
   expect(await p.gate(SOFT_WAIT, model("500"))).toEqual(["FAIL_OPEN", true]);
   expect((await cli(p.b, ["guard", "stop"], stop(p.b, SOFT_WAIT))).code).toBe(0);
-  expect(existsSync(join(dirname(p.b.feed), BREAKER_DIR))).toBe(false);
+  expect(kvKeys(p.b.feed, "breaker")).toEqual([]);
 });
 
 const PASS_MS = process.env.LOOMR_BENCH === "1" ? 15 : 80;
@@ -576,6 +577,17 @@ test("compiled binary: the non-lead pass path lets the call through, its median 
 }, 60000);
 
 const start = (b, extra = {}) => JSON.stringify({ session_id: "S1", cwd: b.repo, hook_event_name: "SessionStart", source: "compact", ...extra });
+
+test("a store that cannot be read, such as one not migrated yet, never blocks a session: the tool guard needs no store, and stop and brief exit 1, not 2", async () => {
+  const b = box(), legacy = join(dirname(b.feed), "feed-v2.jsonl"), [tool, input] = edits(b)[0];
+  await cli(b, ["guard", "on", "--session", "S1"]);
+  for (const tail of ["", "-wal", "-shm"]) rmSync(b.feed + tail, { force: true });
+  writeFileSync(legacy, "{}\n");
+  expect((await cli(b, ["guard"], call(b, "Bash", { command: "git status" }))).code).toBe(0);
+  expect((await cli(b, ["guard"], call(b, tool, input))).err).toContain("loomr post");
+  for (const [sub, text] of [["stop", stop(b, asks[0])], ["brief", start(b)]]) expect(await cli(b, ["guard", sub], text)).toEqual({ code: 1, out: "", err: expect.stringMatching(new RegExp("^guard " + sub + ": .* still holds feed-v2\\.jsonl and no loomr\\.db: stop loomr serve, then run loomr migrate$")) });
+  expect(existsSync(b.feed)).toBe(false);
+});
 
 test("brief hook: non-lead, worker, subagent and junk input print nothing and exit 0", async () => {
   const b = box();

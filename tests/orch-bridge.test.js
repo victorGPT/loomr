@@ -62,7 +62,7 @@ function fakeExec({ terms = TERMS, modfeed = jsonl(ROWS), sendFails = false, sen
 }
 
 async function feedFile() {
-  const file = join(mkdtempSync(join(tmpdir(), "orch-bridge-")), "feed-v2.jsonl");
+  const file = join(mkdtempSync(join(tmpdir(), "orch-bridge-")), "loomr.db");
   const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t10", FEED_LIVE: "" };
   await run(["post", "--repo", "beta", "--title", "W", "--thread", "W1"], { env, exec: fakeExec().exec });
   await run(["dispatch", "W1", "--worker", "w", "--terminal", "t17", "--accept", "go"], { env, exec: fakeExec().exec });
@@ -79,7 +79,7 @@ test("listLiveOrchestrators: guarded first, then working; drops child workers, s
   expect(all.find((o) => o.terminal === "t16").repo).toBe("gamma");
   expect((await listLiveOrchestrators({ file, exec, env: {}, repo: "alpha" })).map((o) => o.terminal)).toEqual(["t10", "t11"]);
   expect((await listLiveOrchestrators({ file, exec, env: {}, repo: "beta" })).map((o) => [o.terminal, o.agent])).toEqual([["t14", "pi"]]);
-  const unguarded = join(mkdtempSync(join(tmpdir(), "orch-bridge-")), "feed-v2.jsonl");
+  const unguarded = join(mkdtempSync(join(tmpdir(), "orch-bridge-")), "loomr.db");
   expect((await listLiveOrchestrators({ file: unguarded, exec, env: {}, repo: "alpha" })).map((o) => o.terminal)).toEqual(["t11", "t10"]);
   expect(await listLiveOrchestrators({ file: unguarded, env: {}, exec: async () => { throw new Error("no hc"); } })).toEqual([]);
 });
@@ -248,7 +248,7 @@ test("serve: GET /api/orch/list, GET /api/orch/feed (TTL cache + ETag 304), POST
 });
 
 test("listLiveOrchestrators: custom_name is the marker's name, else the one a person gave the terminal in Herdr, and is absent otherwise", async () => {
-  const file = join(mkdtempSync(join(tmpdir(), "orch-bridge-")), "feed-v2.jsonl"), term = (address, name, agent = "claude-code") => ({ address, name, agent, cwd: "/w/alpha", state: "live" });
+  const file = join(mkdtempSync(join(tmpdir(), "orch-bridge-")), "loomr.db"), term = (address, name, agent = "claude-code") => ({ address, name, agent, cwd: "/w/alpha", state: "live" });
   const { exec } = fakeExec({ terms: [term("t1", "Atlas"), term("t2", "t2"), term("hc:t3", "hc:t3"), term("t4", "Claude"), term("t5", "antigravity", "antigravity"), term("t6", "Desk"), term("t7", "42"), term("t8")] });
   setRole(file, "S", true, { terminal: "hc:t6", name: "Nova" });
   const list = await listLiveOrchestrators({ file, exec, env: {} });

@@ -1,46 +1,53 @@
 import { test, expect, afterAll } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import * as store from "../cli/prompts.js";
 import { handler } from "../cli/serve.js";
+import { kvGet, kvPut } from "../cli/store.js";
 import * as page from "../core/slash.js";
+import { change, refuse, rows } from "./store-fixture.js";
 
-const { promptsPath, readPrompts, validatePrompts, writePrompts } = store;
+const { readPrompts, validatePrompts, writePrompts } = store;
 const { PROMPT_ID_RE, appendPrompt, expandPrompt, fuzzyMatchSkills, promptItem, promptSlug, slashToken } = page;
 
-const feedFile = () => join(mkdtempSync(join(tmpdir(), "prompts-")), "feed-v2.jsonl");
+const feedFile = () => join(mkdtempSync(join(tmpdir(), "prompts-")), "loomr.db");
 const SIMPLER = { id: "could-be-simpler", label: "能不能更简单", text: "Could this be simpler?\nShow me the smallest change.", pin: true, autoSend: false };
 const SHIP = { id: "ship-it", label: "Ship it", text: "Commit, push and open a PR.", pin: false, autoSend: true };
 
-test("the library sits beside the feed; a missing one reads as []", () => {
+test("the library is one row of the store; a missing one reads as [], and reading it makes no store", () => {
   const file = feedFile();
-  expect(promptsPath(file)).toBe(join(dirname(file), "prompts.json"));
-  expect(readPrompts(file)).toEqual([]);
+  expect([readPrompts(file), existsSync(file)]).toEqual([[], false]);
+  writePrompts(file, [SHIP]);
+  expect(rows(file, "SELECT ns, key, version FROM kv")).toEqual([{ ns: "meta", key: "prompts", version: 1 }]);
 });
 
 test("writePrompts stores the list whole, atomically, and returns what readPrompts reads back", () => {
-  const file = join(dirname(feedFile()), "not", "there", "yet", "feed-v2.jsonl");
+  const file = join(dirname(feedFile()), "not", "there", "yet", "loomr.db");
   expect(writePrompts(file, [SIMPLER, SHIP])).toEqual([SIMPLER, SHIP]);
   expect(readPrompts(file)).toEqual([SIMPLER, SHIP]);
   expect(() => writePrompts(file, [{ ...SIMPLER, text: " " }])).toThrow("needs a text");
   expect(readPrompts(file)).toEqual([SIMPLER, SHIP]);
   expect(writePrompts(file, [])).toEqual([]);
-  expect(readdirSync(dirname(file))).toEqual(["prompts.json"]);
+  expect(readPrompts(file)).toEqual([]);
 });
 
-test("a failed rename throws and leaves no temp file", () => {
+test("a refused write throws and leaves the last list whole", () => {
   const file = feedFile();
-  mkdirSync(promptsPath(file));
-  expect(() => writePrompts(file, [SHIP])).toThrow();
-  expect(readdirSync(dirname(file))).toEqual(["prompts.json"]);
+  writePrompts(file, [SIMPLER]);
+  const accept = refuse(file, "1", "kv");
+  expect(() => writePrompts(file, [SHIP])).toThrow("the store refused");
+  expect(readPrompts(file)).toEqual([SIMPLER]);
+  accept();
+  expect(writePrompts(file, [SHIP])).toEqual([SHIP]);
 });
 
 test("a broken library throws, naming the file, instead of reading as empty", () => {
   const file = feedFile();
+  kvPut(file, "meta", "prompts", []);
   for (const raw of ["{ not json", "{}", '[{"label":"x"}]']) {
-    writeFileSync(promptsPath(file), raw);
-    expect(() => readPrompts(file)).toThrow(promptsPath(file));
+    expect(change(file, "UPDATE kv SET value = ?", raw)).toBe(1);
+    expect(() => readPrompts(file)).toThrow("cannot read the prompts in " + file);
   }
 });
 
@@ -92,7 +99,7 @@ test("GET /api/prompts and POST /api/prompts/save: one library, saved whole", as
   expect(await ask("/api/prompts")).toEqual({ status: 200, ok: true, prompts: [] });
   expect(await save({ prompts: [SIMPLER, { label: "Ship it", text: SHIP.text, autoSend: true }] })).toEqual({ status: 200, ok: true, prompts: [SIMPLER, SHIP] });
   expect(await ask("/api/prompts")).toEqual({ status: 200, ok: true, prompts: [SIMPLER, SHIP] });
-  expect(JSON.parse(readFileSync(promptsPath(file), "utf8"))).toEqual([SIMPLER, SHIP]);
+  expect(kvGet(file, "meta", "prompts")).toEqual([SIMPLER, SHIP]);
 });
 
 test("POST /api/prompts/save refuses a bad list, a foreign origin, a GET and a non-JSON body, and writes nothing", async () => {
@@ -102,14 +109,15 @@ test("POST /api/prompts/save refuses a bad list, a foreign origin, a GET and a n
   expect((await save({ prompts: [SHIP] }, { origin: "https://evil.example" })).status).toBe(403);
   expect((await save({ prompts: [SHIP] }, { "content-type": "text/plain" })).status).toBe(415);
   expect((await ask("/api/prompts/save")).status).toBe(405);
-  expect(existsSync(promptsPath(file))).toBe(false);
+  expect(kvGet(file, "meta", "prompts")).toBeNull();
 });
 
 test("an unreadable library is a 500 that names it, never an empty list", async () => {
   const { file, ask } = api();
-  writeFileSync(promptsPath(file), "{ not json");
+  writePrompts(file, [SHIP]);
+  change(file, "UPDATE kv SET value = '{ not json'");
   const r = await ask("/api/prompts");
-  expect([r.status, r.ok, r.error.includes("prompts.json")]).toEqual([500, false, true]);
+  expect([r.status, r.ok, r.error.includes(file)]).toEqual([500, false, true]);
 });
 
 const SKILLS = [{ name: "ship-log", description: "Write the log" }, { name: "compact", description: "Make it simpler" }, { name: "init", description: "" }];

@@ -1,5 +1,5 @@
-import { readEvents, feedStamp, relTime } from "./ledger.js";
-import { foldThreads, withStatus } from "../core/ledger.js";
+import { feedSeq, look, readEvents, readThreads, relTime } from "./ledger.js";
+import { withStatus } from "../core/ledger.js";
 import { liveTerminals, noticeOutboxPosts, tickObserveLaunch, tickObserveTimeouts } from "./commands.js";
 import { readBots } from "./config.js";
 import { webhookTick, WEBHOOK_TICK_MS } from "./bot.js";
@@ -37,7 +37,7 @@ export function idleThreads(snapshots, { now = Date.now(), minIdleMs = DAY_MS } 
 
 export async function nudgeIdle({ file, env = process.env, exec = spawnExec, chat = null, now = Date.now(), minIdleMs = DAY_MS, nudgedMap = new Map() } = {}) {
   try {
-    const events = await readEvents(file), snaps = foldThreads(events);
+    const snaps = readThreads(file);
     withStatus(snaps, await liveTerminals(snaps, env, exec));
     const due = idleThreads(snaps, { now, minIdleMs }).filter((t) => !(now - (nudgedMap.get(t.thread) ?? -Infinity) < DAY_MS));
     if (!due.length) return 0;
@@ -65,18 +65,15 @@ export async function nudgeIdle({ file, env = process.env, exec = spawnExec, cha
 
 export const NOTIFY_FLUSH_MS = 2000, AUTO_TICK_MS = 10_000, UPDATE_REFRESH_MS = 3600_000;
 export async function postOutboxes({ file, env, exec, state }) {
-  if (state.seen === undefined) state.seen = (await readEvents(file)).length;
+  state.seen ??= feedSeq(file);
   await drainOutboxes(file);
-  const stamp = feedStamp(file);
-  if (stamp === state.stamp) return [];
-  state.stamp = stamp;
-  const events = await readEvents(file), posted = events.slice(state.seen).filter((e) => e.role === "worker" && String(e.idempotency_key ?? "").startsWith("outbox:"));
-  state.seen = events.length;
-  return noticeOutboxPosts({ file, env, exec, posted });
+  const { seq, fresh } = look(file, (feed) => ({ seq: feed.seq(), fresh: feed.since(state.seen) }));
+  state.seen = seq;
+  return noticeOutboxPosts({ file, env, exec, posted: fresh.filter((e) => e.role === "worker" && String(e.idempotency_key ?? "").startsWith("outbox:")) });
 }
 
 export function startLoops({ file, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue, watchdog = tickWorkerWatchdog, outbox = postOutboxes, outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, autoTickMs = AUTO_TICK_MS, autoTick = runReconcileTick, observeMs = AUTO_TICK_MS, observeTick = tickObserveTimeouts, observeLaunch = tickObserveLaunch, webhookMs = WEBHOOK_TICK_MS, webhook = webhookTick, updateMs = UPDATE_REFRESH_MS, updateCheck = checkUpdate }) {
-  const watch = () => readEvents(file).then(chat.watch, () => {}), nudgedMap = new Map();
+  const watch = () => { let events; try { events = readEvents(file); } catch { return; } chat.watch(events); }, nudgedMap = new Map();
   watch();
   const timers = [setInterval(watch, 3000)];
   if (nudgeEveryMs > 0) timers.push(setInterval(() => Promise.resolve().then(() => nudge({ file, env, exec, chat, now: Date.now(), nudgedMap })).catch(() => {}), nudgeEveryMs));

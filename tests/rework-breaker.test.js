@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, readFileSync, realpathSync, existsSync } from "node:fs";
+import { mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeEvent, readEvents, LEAD_ROLE } from "../cli/ledger.js";
@@ -22,11 +22,11 @@ function fakeHc(live = ["t9"]) {
 }
 
 function setup() {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "breaker-"))), file = join(dir, "feed-v2.jsonl"), hc = fakeHc();
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "breaker-"))), file = join(dir, "loomr.db"), hc = fakeHc();
   const as = (author, terminal, extra = {}) => (args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: author, FEED_TERMINAL: terminal, ...extra }, exec: hc.exec, stdin: () => "" })
     .catch((err) => ({ code: err.exit ?? 2, out: "", err: err.message }));
   const lead = as("orch", "t1"), worker = as("w1", "t9", { FEED_THREAD: T }), human = as("victor", "t0");
-  const lines = () => (existsSync(file) ? readFileSync(file, "utf8").trim().split("\n").length : 0);
+  const lines = () => readEvents(file).length;
   const sends = () => hc.calls.filter((c) => c[0] === "send").length;
   const rounds = async () => reworkRoundsOf(await readEvents(file), T);
   const evidence = async (n = 1, head = HEAD) => { for (let i = 1; i <= n; i++) expect((await worker(["reply", T, "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", head, "--summary", "AC" + i, "ac" + i])).code).toBe(0); };

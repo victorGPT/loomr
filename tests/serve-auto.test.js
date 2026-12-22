@@ -1,16 +1,17 @@
 import { test, expect, afterAll, spyOn } from "bun:test";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readEvents } from "../cli/ledger.js";
 import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
+import { logText } from "./store-fixture.js";
 
 const servers = [];
 afterAll(() => { for (const s of servers) s.stop(true); });
 
 function setup(opts = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "serve-auto-"))), file = join(root, "state/feed-v2.jsonl");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "serve-auto-"))), file = join(root, "state/loomr.db");
   const env = { HOME: root, FEED_FILE: file, FEED_AUTHOR: "lead", LOOMR_CONFIG: join(root, "config.json"), LOOM_NO_NOTIFY: "1" }, live = [];
   const exec = async (cmd) => {
     if (cmd[0] === "git") { const r = Bun.spawnSync(cmd); return { code: r.exitCode, stdout: r.stdout.toString(), stderr: r.stderr.toString() }; }
@@ -66,10 +67,10 @@ test("GET /api/auto/status is live, per repo, and writes nothing", async () => {
   await s.cli("dispatch", "A", "--worker", "w", "--terminal", "w1", "--accept", "go");
   s.live.push("w1");
   await s.cli("auto", "pause", "--repo", "app", "--reason", "freeze");
-  const before = readFileSync(s.file, "utf8"), [code, one] = await s.status("?repo=app");
+  const before = logText(s.file), [code, one] = await s.status("?repo=app");
   expect([code, one]).toMatchObject([200, { ok: true, repos: [{ repo: "app", stopped: "paused: freeze", wip: 1, goals: [{ thread: "A", state: "running", attempts: [{ terminal: "w1", status: "running" }] }] }] }]);
   expect(one.repos).toHaveLength(1);
-  expect(readFileSync(s.file, "utf8")).toBe(before);
+  expect(logText(s.file)).toBe(before);
   expect(await s.status("?repo=" + encodeURIComponent("../x"))).toMatchObject([400, { ok: false }]);
 });
 

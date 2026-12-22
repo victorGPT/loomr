@@ -15,7 +15,7 @@ function fakeHc(terms = {}) {
   };
   return { terms, calls, exec, sends: () => calls.filter((c) => c[0] === "send") };
 }
-const tempFile = () => join(mkdtempSync(join(tmpdir(), "lead-delivery-")), "feed-v2.jsonl");
+const tempFile = () => join(mkdtempSync(join(tmpdir(), "lead-delivery-")), "loomr.db");
 const mark = (file, terminal, ts, repo = "app") => {
   mkdirSync(join(dirname(file), "orchestrators"), { recursive: true });
   writeFileSync(join(dirname(file), "orchestrators", terminal), JSON.stringify({ terminal, repo, agent: "claude", ts }) + "\n");

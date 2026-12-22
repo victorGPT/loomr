@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createHash } from "node:crypto";
 import { makeEvent } from "../cli/ledger.js";
+import { seed } from "./store-fixture.js";
 
 export const CARD = { A: "tmxa1readme", B: "tmxb2payret", C: "tmxc3chlog", D: "tmxd4cache", E: "tmxe5flaky", F: "tmxf6index", G: "tmxg7auth", G2: "tmxg8auth2", I: "tmxi9guard", J: "tmxj0lint", K: "tmxk1layer" };
 export const SCOPE = ["app", "docs-site"];
@@ -36,11 +37,11 @@ function events({ reask }) {
   if (reask) push(evidence(CARD.D, "app", "t3k4", H("d5"), "rebased; touches the session store"), ask(CARD.D, "app", "Approve cache invalidation, now touching the session store?", H("d5")));
   return all;
 }
-export const dump = (list) => list.map((e) => JSON.stringify(e)).join("\n") + "\n";
 export function sandbox({ reask = true } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "bot-")), file = join(dir, "feed-v2.jsonl"), config = join(dir, "config.json");
-  writeFileSync(file, dump(events({ reask })));
+  const dir = mkdtempSync(join(tmpdir(), "bot-")), file = join(dir, "loomr.db"), config = join(dir, "config.json");
+  seed(file, events({ reask }));
   writeFileSync(config, JSON.stringify({ bots: [{ id: "grok", token_sha256: sha256(TOKEN), repos: SCOPE }, { id: "rival", token_sha256: sha256(OTHER_TOKEN), repos: ["app"] }] }));
-  return { dir, file, config, reask: () => { const extra = events({ reask: true }).slice(events({ reask: false }).length); writeFileSync(file, dump(events({ reask: false })) + dump(extra)); } };
+  const later = reask ? [] : events({ reask: true }).slice(events({ reask: false }).length);
+  return { dir, file, config, reask: () => seed(file, later.splice(0)) };
 }
 export const GROK = { id: "grok", repos: SCOPE };

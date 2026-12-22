@@ -91,7 +91,7 @@ test("exits 2 without calling LOOMR_BIN when LOOMR_THREAD or LOOMR_HEAD is missi
 test("runs observe ok with witness and url when all 5 checks pass against a real serve handler", async () => {
   const sb = makeSandbox();
   const h = handler({
-    env: { FEED_FILE: join(sb.dir, "feed.jsonl"), LOOMR_CONFIG: join(sb.dir, "config.json"), HOME: sb.dir, LOOMR_NO_UPDATE_CHECK: "1" },
+    env: { FEED_FILE: join(sb.dir, "loomr.db"), LOOMR_CONFIG: join(sb.dir, "config.json"), HOME: sb.dir, LOOMR_NO_UPDATE_CHECK: "1" },
     exec: async () => ({ code: 0, stdout: '{"terminals":[]}', stderr: "" }),
     chat: { watch: () => {}, close: async () => {} },
   });

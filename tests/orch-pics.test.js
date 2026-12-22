@@ -145,7 +145,7 @@ const quietChat = { watch: () => {}, close: async () => {} };
 const start = (env, exec) => { const s = serve({ port: 0, env, exec, chat: quietChat, nudgeEveryMs: 0, notifyFlushMs: 0 }); servers.push(s); return "http://127.0.0.1:" + s.port; };
 
 test("serve: POST /api/orch/upload validates type, bytes, size and origin; send with files; GET /api/orch/pic allowlist", async () => {
-  const h = home(), feedFile = join(h, "feed-v2.jsonl");
+  const h = home(), feedFile = join(h, "loomr.db");
   const p1 = { format: "png", width: 30, height: 20, offset: 100, index: 0, digest: "00ff00ff00ff00ff" };
   const box = fakeExec({ rows: [{ id: "u1", k: "user", text: "截图", pics: [p1], images: 1 }, { id: "a1", k: "assistant", text: "看到了" }, { id: "u2", k: "user", text: "只有数", images: 2 }] });
   const env = { FEED_FILE: feedFile, FLOCKBOOK_MODFEED: MODFEED, HERDR_HOME: h, HOME: h };
@@ -213,19 +213,19 @@ test("serve: POST /api/orch/upload validates type, bytes, size and origin; send 
 test("serve: /api/orch/pic refuses a helper answer outside the pictures folder; a helper without `picture` gets no --pictures", async () => {
   const h = home(), p1 = { format: "png", width: 3, height: 3, offset: 1, index: 0, digest: "0123456789abcdef" };
   const box = fakeExec({ rows: [{ id: "u1", k: "user", text: "x", pics: [p1] }], pictureAnswer: () => ({ type: "picture", ok: true, path: "/etc/passwd", width: 1, height: 1 }) });
-  const base = start({ FEED_FILE: join(h, "feed.jsonl"), FLOCKBOOK_MODFEED: MODFEED, HERDR_HOME: h, HOME: h }, box.exec);
+  const base = start({ FEED_FILE: join(h, "feed.db"), FLOCKBOOK_MODFEED: MODFEED, HERDR_HOME: h, HOME: h }, box.exec);
   const f = await (await fetch(base + "/api/orch/feed?terminal=t10")).json();
   const res = await fetch(base + f.rows[0].pics[0].url);
   expect(res.status).toBe(502);
   expect(await res.text()).not.toContain("root:");
   const gone = fakeExec({ rows: [{ id: "u1", k: "user", text: "x", pics: [p1] }], pictureAnswer: () => ({ type: "picture", ok: false, why: "The picture is no longer in the log." }) });
-  const base2 = start({ FEED_FILE: join(h, "feed2.jsonl"), FLOCKBOOK_MODFEED: MODFEED, HERDR_HOME: h, HOME: h }, gone.exec);
+  const base2 = start({ FEED_FILE: join(h, "feed2.db"), FLOCKBOOK_MODFEED: MODFEED, HERDR_HOME: h, HOME: h }, gone.exec);
   const f2 = await (await fetch(base2 + "/api/orch/feed?terminal=t10")).json();
   const r2 = await fetch(base2 + f2.rows[0].pics[0].url);
   expect(r2.status).toBe(404);
   expect((await r2.json()).error).toBe("The picture is no longer in the log.");
   const old = fakeExec({ rows: [{ id: "u1", k: "user", text: "x", images: 1 }], picture: false });
-  const base3 = start({ FEED_FILE: join(h, "feed3.jsonl"), FLOCKBOOK_MODFEED: MODFEED, HERDR_HOME: h, HOME: h }, old.exec);
+  const base3 = start({ FEED_FILE: join(h, "feed3.db"), FLOCKBOOK_MODFEED: MODFEED, HERDR_HOME: h, HOME: h }, old.exec);
   await fetch(base3 + "/api/orch/feed?terminal=t10");
   expect(old.calls.find((c) => c[1] === "feed")).toEqual([MODFEED, "feed", "--terminal", "t10", "--cache", join(h, ".cache", "loomr", "modfeed", "t10.json"), "--home", h]);
 });

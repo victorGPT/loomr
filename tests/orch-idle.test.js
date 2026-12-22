@@ -24,7 +24,7 @@ function fakeHc(terminals = []) {
 }
 
 async function lead(args, env = {}, deps = {}) {
-  const file = join(tmp(), "feed-v2.jsonl"), repoDir = join(tmp(), "alpha");
+  const file = join(tmp(), "loomr.db"), repoDir = join(tmp(), "alpha");
   await Bun.write(join(repoDir, ".keep"), "");
   const e = { FEED_FILE: file, FEED_AUTHOR: "me", FEED_LIVE: "", HOME: tmp(), ...env };
   await run(["post", "--repo", "alpha", "--title", "Loose alpha", "--thread", "A1"], { env: e, now: BASE });
@@ -166,7 +166,7 @@ test("lead without --print-cmd turns the guard on for the terminal before the ag
   expect(seen.marker).toMatchObject({ terminal: "t42", agent: "agy", repo: "alpha", cwd: res.repoDir });
   expect(existsSync(markerOf(res.file, "t42"))).toBe(false);
 
-  const file2 = join(tmp(), "feed-v2.jsonl");
+  const file2 = join(tmp(), "loomr.db");
   setRole(file2, "t43", true, { terminal: "t43" });
   const dir = tmp();
   await run(["lead", "--dir", dir], { env: { FEED_FILE: file2, FEED_LIVE: "", HC_TERMINAL_ID: "t43" }, exec: fakeHc().exec, spawnTty: async () => 0 });
@@ -181,7 +181,7 @@ test("lead --name: the name sits on the marker while the session runs and leaves
   expect([existsSync(markerOf(res.file, "t42")), names(res.file)]).toEqual([false, {}]);
   await lead([], { HC_TERMINAL_ID: "t42" }, spy);
   expect("name" in seen[1]).toBe(false);
-  const file = join(tmp(), "feed-v2.jsonl");
+  const file = join(tmp(), "loomr.db");
   nameTerminal(file, "t42", "Nova");
   await run(["lead", "--dir", tmp()], { env: { FEED_FILE: file, FEED_LIVE: "", HC_TERMINAL_ID: "t42" }, exec: fakeHc().exec, ...spy });
   expect(seen[2]).toMatchObject({ terminal: "t42", name: "Nova" });
@@ -195,7 +195,7 @@ test("lead --name: the name sits on the marker while the session runs and leaves
 });
 
 async function second(markers, { args = [], env = {}, terminals } = {}) {
-  const dir = tmp(), file = join(dir, "feed-v2.jsonl"), repoDir = join(tmp(), "alpha"), spawned = [], hc = fakeHc(terminals);
+  const dir = tmp(), file = join(dir, "loomr.db"), repoDir = join(tmp(), "alpha"), spawned = [], hc = fakeHc(terminals);
   await Bun.write(join(repoDir, ".keep"), "");
   for (const [session, m] of Object.entries(markers)) setRole(file, session, true, m);
   const files = () => readdirSync(dir, { recursive: true }).sort().map((p) => [p, statSync(join(dir, p)).isFile() ? readFileSync(join(dir, p), "utf8") : null]);
@@ -231,7 +231,7 @@ test("lead starts beside a dead marker, this terminal's own, another repo's and 
 });
 
 async function idleFeed() {
-  const file = join(tmp(), "feed-v2.jsonl"), hc = fakeHc();
+  const file = join(tmp(), "loomr.db"), hc = fakeHc();
   const at = (h) => (args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "o" }, now: BASE - h * HOUR, exec: hc.exec });
   const old = at(25), fresh = at(1);
   await old(["post", "--repo", "alpha", "--title", "Idle", "--thread", "OLD1"]);
@@ -311,7 +311,7 @@ test("nudgeIdle with no live lead stays silent: returns 0, sends nothing, never 
 const servers = [];
 afterAll(() => { for (const s of servers) s.stop(true); });
 test("serve runs the injected nudge on its interval with a shared nudgedMap and clears the timer on stop", async () => {
-  const file = join(tmp(), "feed-v2.jsonl"), calls = [];
+  const file = join(tmp(), "loomr.db"), calls = [];
   const chat = { watch() {}, running: () => false, ipc: async () => {} };
   const server = serve({ port: 0, env: { FEED_FILE: file }, exec: fakeHc().exec, chat, nudgeEveryMs: 15, nudge: async (o) => { calls.push(o); return 0; } });
   servers.push(server);

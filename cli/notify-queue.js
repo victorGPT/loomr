@@ -1,17 +1,14 @@
-import { appendFileSync, existsSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { RUNTIMES, makeRuntime, runtimeOf } from "./runtime.js";
-import { readEvents } from "./ledger.js";
-import { foldThreads, sameHead } from "../core/ledger.js";
-import { keyPath, readKeyed, readAllKeyed, writeKeyed, updateKeyed } from "./store.js";
+import { look, readThreads } from "./ledger.js";
+import { claimGone, dropClaim, newClaim, openDb, readTx, writeTx } from "./db.js";
+import { sameHead } from "../core/ledger.js";
+import { kvAdvance, kvAll, kvGet, kvPin, kvPut, kvUpdate } from "./store.js";
 import { markerOf, terminalMarkers } from "./registry.js";
 import { hcTerminals, listLiveOrchestrators } from "./terminals.js";
 
-export const queuePath = (file) => join(dirname(file), "notify-queue.jsonl");
 export const pidPath = (file) => join(dirname(file), "serve.pid");
-
-const readLines = (p) => (existsSync(p) ? readFileSync(p, "utf8") : "").split("\n").filter(Boolean).flatMap((l) => { try { return [JSON.parse(l)]; } catch { return []; } });
-const appendItems = (p, items) => items.length && appendFileSync(p, items.map((i) => JSON.stringify(i) + "\n").join(""));
 
 export function serveAlive(file) {
   try { const pid = Number.parseInt(readFileSync(pidPath(file), "utf8"), 10); if (!(pid > 0)) return false; process.kill(pid, 0); return true; }
@@ -22,8 +19,10 @@ export function clearServePid(file) {
   try { if (readFileSync(pidPath(file), "utf8").trim() === String(process.pid)) unlinkSync(pidPath(file)); } catch {}
 }
 
-export const enqueueNotification = (file, { to, runtime, thread, repo = null, role = "lead", kind = "evidence", summary, text = `evidence ready (${summary})`, msg, ts = new Date().toISOString() }) =>
-  appendItems(queuePath(file), [{ to, runtime, thread, repo, role, kind, summary, text, msg, ts }]);
+export function enqueueNotification(file, { to, runtime, thread, repo = null, role = "lead", kind = "evidence", summary, text = `evidence ready (${summary})`, msg, ts = new Date().toISOString() }) {
+  const db = openDb(file), item = { to, runtime, thread, repo, role, kind, summary, text, msg, ts };
+  writeTx(db, () => db.query("INSERT INTO notify_queue(payload, enqueued_at) VALUES (?, ?)").run(JSON.stringify(item), ts));
+}
 
 export function formatMergedNotification(items) {
   if (items.some((i) => (i.kind ?? "evidence") !== "evidence")) return formatMixed(items);
@@ -46,11 +45,8 @@ function formatMixed(items) {
   return `<loomr> ${parts.length > 1 ? parts.length + " notices: " : ""}${lines.join(" | ")} · loomr show ${threads.size === 1 ? parts[0].thread : "<T>"}`;
 }
 
-export async function feedThreads(file) {
-  try {
-    if (!existsSync(file)) return new Map();
-    return new Map(foldThreads(await readEvents(file)).map((t) => [t.thread, t]));
-  } catch { return new Map(); }
+export function feedThreads(file) {
+  try { return new Map(readThreads(file).map((t) => [t.thread, t])); } catch { return new Map(); }
 }
 
 const bare = (t) => String(t ?? "").replace(/^hc:/, "");
@@ -100,20 +96,12 @@ export function liveSnapshot({ file, env = process.env, exec } = {}) {
   return { live, lead, terminal };
 }
 
-export const cursorPath = (file, key) => (key === undefined ? join(dirname(file), "lead-cursors") : keyPath(join(dirname(file), "lead-cursors"), key));
 export const leadKey = (repo, terminal) => repo + "@" + bare(terminal);
 const validCursor = (c) => Boolean(c && typeof c === "object" && Number.isInteger(c.n) && c.n >= 0 && (c.id === null || typeof c.id === "string"));
 const stamped = (cursor) => ({ id: cursor.id, n: cursor.n, ts: new Date().toISOString() });
-const resetCursor = (file, key, cursor) => writeKeyed(cursorPath(file), key, stamped(cursor));
-export const readLeadCursor = (file, key) => { const c = readKeyed(cursorPath(file), key); return validCursor(c) ? { id: c.id, n: c.n } : null; };
-export function commitLeadCursor(file, key, cursor) {
-  if (!validCursor(cursor)) return false;
-  const cur = readLeadCursor(file, key);
-  if (cur && cur.n >= cursor.n) return false;
-  let moved = false;
-  updateKeyed(cursorPath(file), key, (c) => (validCursor(c) && c.n >= cursor.n ? undefined : ((moved = true), stamped(cursor))));
-  return moved;
-}
+const resetCursor = (file, key, cursor) => kvPin(file, "lead_cursor", key, stamped(cursor), cursor.n);
+export const readLeadCursor = (file, key) => { const c = kvGet(file, "lead_cursor", key); return validCursor(c) ? { id: c.id, n: c.n } : null; };
+export const commitLeadCursor = (file, key, cursor) => validCursor(cursor) && kvAdvance(file, "lead_cursor", key, stamped(cursor), cursor.n);
 
 const INTERRUPT_KINDS = new Set(["blocked", "hold", "reply", "critical", "needs_unlocked", "attempt_failed"]);
 const PIGGYBACK_KINDS = new Set(["shipped", "verified", "retired"]);
@@ -137,22 +125,23 @@ export function formatDigest(items, maxBytes = 400) {
   return line([], items.length).slice(0, maxBytes);
 }
 
-export async function buildDeltaDigest(file, { repo, terminal, maxBytes = 400 } = {}) {
+function newsFor(file, { repo, terminal, key }) {
+  const cur = readLeadCursor(file, key);
+  return look(file, (feed) => {
+    const tail = feed.tail(), from = !cur ? null : cur.n === 0 || feed.idAt(cur.n) === cur.id ? cur.n : cur.id && feed.seqOf(cur.id);
+    const fresh = from === null ? [] : feed.since(from, repo).filter((e) => !(e.terminal && bare(e.terminal) === bare(terminal)));
+    return { tail, lost: from === null, fresh, snaps: new Map(fresh.length ? feed.threads().map((t) => [t.thread, t]) : []) };
+  });
+}
+export function buildDeltaDigest(file, { repo, terminal, maxBytes = 400 } = {}) {
   const none = (nextCursor) => ({ text: "", items: [], nextCursor });
   if (!repo || !terminal) return none(null);
-  let events = [];
-  try { if (existsSync(file)) events = await readEvents(file); } catch { return none(null); }
-  const key = leadKey(repo, terminal), tail = { id: events.at(-1)?.id ?? null, n: events.length };
-  let cur = readLeadCursor(file, key);
-  if (cur && cur.n > 0 && events[cur.n - 1]?.id !== cur.id) {
-    const at = cur.id ? events.findIndex((e) => e.id === cur.id) : -1;
-    cur = at >= 0 ? { id: cur.id, n: at + 1 } : null;
-    if (!cur) { resetCursor(file, key, tail); return none(tail); }
-  }
-  if (!cur) { resetCursor(file, key, tail); return none(tail); }
-  const fresh = events.slice(cur.n).filter((e) => e.repo === repo && !(e.terminal && bare(e.terminal) === bare(terminal)));
+  const key = leadKey(repo, terminal), latest = new Map();
+  let news;
+  try { news = newsFor(file, { repo, terminal, key }); } catch { return none(null); }
+  const { tail, lost, fresh, snaps } = news;
+  if (lost) resetCursor(file, key, tail);
   if (!fresh.length) return none(tail);
-  const snaps = new Map(foldThreads(events).map((t) => [t.thread, t])), latest = new Map();
   const sha7 = (h) => (typeof h === "string" && h.length >= 7 ? h.slice(0, 7) : null);
   for (const e of fresh) {
     if (e.kind === "auto_ship_ok" && e.thread) latest.set(e.thread, { thread: e.thread, kind: "shipped", summary: oneLineOf(e.body), sha: sha7(snaps.get(e.thread)?.evidence_head) });
@@ -167,7 +156,7 @@ export async function buildDeltaDigest(file, { repo, terminal, maxBytes = 400 } 
 
 export async function deliverToLead({ file, repo, terminal, msg, send }) {
   let digest = { text: "", items: [], nextCursor: null };
-  try { digest = await buildDeltaDigest(file, { repo, terminal }); } catch {}
+  try { digest = buildDeltaDigest(file, { repo, terminal }); } catch {}
   const text = digest.text ? (msg ? digest.text + "\n" + msg : digest.text) : msg;
   const result = await send(text);
   if (result?.ok && digest.text && digest.nextCursor) { try { commitLeadCursor(file, leadKey(repo, terminal), digest.nextCursor); } catch {} }
@@ -178,69 +167,69 @@ export const holds = (status) => status === "working" || status === "blocked";
 
 const moot = (t, kind = "evidence") => Boolean(t && (t.retired || (kind === "evidence" && t.verified) || (kind === "blocked" && !t.blocked_kind)));
 
-const CLAIM = /^notify-queue\.jsonl\.(\d+)\.(?:[a-z0-9]+\.)?flushing$/;
-const claimsHeld = new Set();
-const pidDead = (pid) => { try { process.kill(pid, 0); return false; } catch (e) { return e?.code === "ESRCH"; } };
-function orphanClaims(q) {
-  const dir = dirname(q);
-  let names;
-  try { names = readdirSync(dir); } catch { return []; }
-  return names.flatMap((n) => {
-    const m = CLAIM.exec(n), p = join(dir, n);
-    if (!m) return [];
-    const pid = Number(m[1]);
-    return (pid === process.pid ? !claimsHeld.has(p) : pidDead(pid)) ? [p] : [];
+const RELEASED = "state = 'pending', claim_owner_pid = NULL, claim_token = NULL, claimed_at = NULL";
+function claimQueued(file, token) {
+  const seen = readTx(file, (db) => db?.query("SELECT state, claim_owner_pid AS pid, claim_token AS token, MIN(claimed_at) AS at FROM notify_queue GROUP BY 1, 2, 3").all() ?? []);
+  const gone = seen.filter((r) => r.state === "claimed" && claimGone(r)).map((r) => r.token);
+  if (!gone.length && !seen.some((r) => r.state === "pending")) return [];
+  const db = openDb(file);
+  return writeTx(db, () => {
+    const free = db.query("SELECT id, payload, state, claim_token AS token FROM notify_queue ORDER BY id").all().filter((r) => r.state === "pending" || gone.includes(r.token));
+    for (const { id } of free) db.query("UPDATE notify_queue SET state = 'claimed', claim_owner_pid = ?, claim_token = ?, claimed_at = ? WHERE id = ?").run(process.pid, token, Date.now(), id);
+    return free.map((r) => ({ id: r.id, item: JSON.parse(r.payload) }));
   });
 }
-function claimFrom(path) {
-  const claim = path.replace(/\.\d+\.(?:[a-z0-9]+\.)?flushing$/, "") + "." + process.pid + "." + Math.random().toString(36).slice(2, 10) + ".flushing";
-  claimsHeld.add(claim);
-  try { renameSync(path, claim); return claim; } catch { claimsHeld.delete(claim); return null; }
+function settleClaim(file, token, keep) {
+  const db = openDb(file);
+  return writeTx(db, () => {
+    for (const { id, item } of keep) db.query("UPDATE notify_queue SET payload = ?, " + RELEASED + " WHERE id = ? AND claim_token = ?").run(JSON.stringify(item), id, token);
+    db.query("DELETE FROM notify_queue WHERE claim_token = ?").run(token);
+    return db.query("SELECT COUNT(*) AS n FROM notify_queue WHERE state = 'pending'").get().n;
+  });
 }
 
 export async function flushNotifyQueue({ file, env = process.env, exec, now = Date.now(), maxWaitMs = 5 * 60 * 1000 } = {}) {
-  const q = queuePath(file);
-  const claims = [...orphanClaims(q), ...(existsSync(q) ? [q] : [])].map(claimFrom).filter(Boolean);
-  if (!claims.length) return { sent: 0, dropped: 0, pending: 0 };
-  const read = claims.map((c) => readLines(c)), items = read.flat();
-  let out;
-  try { out = await deliverBatch(items, { file, env, exec, now, maxWaitMs }); } catch { out = { sent: 0, dropped: 0, keep: items }; }
-  const late = claims.flatMap((c, k) => readLines(c).slice(read[k].length));
-  appendItems(q, [...out.keep, ...late]);
-  for (const c of claims) { try { unlinkSync(c); } catch {} claimsHeld.delete(c); }
-  return { sent: out.sent, dropped: out.dropped, pending: out.keep.length + late.length };
+  const token = newClaim();
+  try {
+    const rows = claimQueued(file, token);
+    if (!rows.length) return { sent: 0, dropped: 0, pending: 0 };
+    let out;
+    try { out = await deliverBatch(rows, { file, env, exec, now, maxWaitMs }); } catch { out = { sent: 0, dropped: 0, keep: rows }; }
+    return { sent: out.sent, dropped: out.dropped, pending: settleClaim(file, token, out.keep) };
+  } finally { dropClaim(token); }
 }
 
-async function deliverBatch(items, { file, env, exec, now, maxWaitMs }) {
+async function deliverBatch(rows, { file, env, exec, now, maxWaitMs }) {
   const groups = new Map(), keep = [];
   let sent = 0, dropped = 0, snap = null;
-  const threads = items.length ? await feedThreads(file) : new Map();
-  const lastEvidence = new Map();
-  items.forEach((i, n) => { if ((i.kind ?? "evidence") === "evidence") lastEvidence.set(i.thread, n); });
-  for (const [n, i] of items.entries()) {
+  const threads = feedThreads(file), lastEvidence = new Map();
+  for (const { id, item: i } of rows) if ((i.kind ?? "evidence") === "evidence") lastEvidence.set(i.thread, id);
+  for (const row of rows) {
+    const { id, item: i } = row;
     const t = threads.get(i.thread);
-    if (moot(t, i.kind) || classifyInterrupt(i) === "piggyback" || ((i.kind ?? "evidence") === "evidence" && lastEvidence.get(i.thread) !== n)) { dropped++; continue; }
+    if (moot(t, i.kind) || classifyInterrupt(i) === "piggyback" || ((i.kind ?? "evidence") === "evidence" && lastEvidence.get(i.thread) !== id)) { dropped++; continue; }
     let dest;
     try {
       snap ??= liveSnapshot({ file, env, exec });
       dest = (i.role ?? "lead") === "lead"
         ? await snap.lead({ repo: i.repo ?? t?.repo ?? null, preferred: i.to, runtime: i.runtime, since: t?.dispatched_at ?? null })
         : (await snap.live(i.runtime)).has(i.to) ? { to: i.to, runtime: i.runtime, status: (await snap.live(i.runtime)).get(i.to) ?? null } : null;
-    } catch { keep.push(i); continue; }
+    } catch { keep.push(row); continue; }
     if (!dest) { dropped++; continue; }
     const k = dest.runtime + "\0" + dest.to;
-    if (!groups.has(k)) groups.set(k, { dest, items: [] });
-    groups.get(k).items.push({ ...i, to: dest.to, runtime: dest.runtime, repo: i.repo ?? t?.repo ?? null });
+    if (!groups.has(k)) groups.set(k, { dest, held: [] });
+    groups.get(k).held.push({ id, item: { ...i, to: dest.to, runtime: dest.runtime, repo: i.repo ?? t?.repo ?? null } });
   }
-  for (const { dest: { to, runtime, status }, items: group } of groups.values()) {
+  for (const { dest: { to, runtime, status }, held } of groups.values()) {
     try {
+      const group = held.map((h) => h.item);
       const oldest = Math.min(...group.map((i) => Date.parse(i.ts) || now));
-      if (holds(status) && now - oldest < maxWaitMs) { keep.push(...group); continue; }
+      if (holds(status) && now - oldest < maxWaitMs) { keep.push(...held); continue; }
       const rt = makeRuntime(runtime, { env, exec }), msg = formatMergedNotification(group);
       const lead = group.every((i) => (i.role ?? "lead") === "lead"), repo = lead ? [...new Set(group.map((i) => i.repo).filter(Boolean))][0] ?? null : null;
       const ok = repo ? (await deliverToLead({ file, repo, terminal: to, msg, send: (text) => rt.send(to, text) })).ok : (await rt.send(to, msg)).ok;
-      if (ok) sent += group.length; else keep.push(...group);
-    } catch { keep.push(...group); }
+      if (ok) sent += held.length; else keep.push(...held);
+    } catch { keep.push(...held); }
   }
   return { sent, dropped, keep };
 }
@@ -251,18 +240,18 @@ export const workerNotice = ({ thread, role, kind, summary, eventId }) =>
 
 export const WATCHDOG_GRACE_MS = 15_000;
 export const KICK_TRIES = 2;
-export const watchdogPath = (file) => join(dirname(file), "worker-watchdog");
 const validArm = (x) => Boolean(x && typeof x === "object" && !Array.isArray(x) && x.terminal && x.thread && x.eventId);
-export const readArms = (file) => readAllKeyed(watchdogPath(file)).filter(validArm).sort((a, b) => (bare(a.terminal) < bare(b.terminal) ? -1 : bare(a.terminal) > bare(b.terminal) ? 1 : 0));
+export const readArms = (file) => kvAll(file, "watchdog").filter(validArm).sort((a, b) => (bare(a.terminal) < bare(b.terminal) ? -1 : bare(a.terminal) > bare(b.terminal) ? 1 : 0));
 export function armWatchdog(file, { thread, repo = null, terminal, eventId, headAtSend = null, turnAtSend = null, sentAt = Date.now() }) {
   try {
     const arm = { thread, repo, terminal, eventId, headAtSend: headAtSend || null, turnAtSend: Number.isInteger(turnAtSend) ? turnAtSend : 0, sentAt, kicks: 0, kickAttempts: 0 };
-    writeKeyed(watchdogPath(file), bare(terminal), arm);
+    kvPut(file, "watchdog", bare(terminal), arm);
     return arm;
   } catch { return null; }
 }
 const sameArm = (a, b) => JSON.stringify(a) === JSON.stringify(b);
-const advanceArm = (file, arm, next) => updateKeyed(watchdogPath(file), bare(arm.terminal), (cur) => (sameArm(cur, arm) ? next : undefined));
+const advanceArm = (file, arm, next) => kvUpdate(file, "watchdog", bare(arm.terminal), (cur) => (sameArm(cur, arm) ? next : undefined));
+const workerMoved = (file, arm) => look(file, (feed) => { const at = feed.seqOf(arm.eventId); return at !== null && feed.timeline(arm.thread, at).some((e) => e.role === "worker"); });
 
 const QUIET = new Set(["done", "idle"]);
 export function evaluateWatchdog(arm, { term = null, hasNewEvent = false, headNow = null, now = Date.now(), graceMs = WATCHDOG_GRACE_MS } = {}) {
@@ -284,14 +273,11 @@ export async function tickWorkerWatchdog({ file, env = process.env, exec, now = 
   const ls = await exec(["hc", "ls", "--json"]).catch(() => null);
   if (ls?.code !== 0) return { ...out, waiting: arms.map((a) => a.thread) };
   const terminals = await hcTerminals(async () => ls);
-  const threads = await feedThreads(file);
-  let events = [];
-  try { events = existsSync(file) ? await readEvents(file) : []; } catch {}
+  const threads = new Map(readThreads(file).map((t) => [t.thread, t]));
   for (const arm of arms) {
     const t = threads.get(arm.thread);
     if (!t || t.retired || bare(t.terminal) !== bare(arm.terminal)) { advanceArm(file, arm, null); out.disarmed.push(arm.thread); continue; }
-    const at = events.findIndex((e) => e.id === arm.eventId);
-    const hasNewEvent = at >= 0 && events.slice(at + 1).some((e) => e.thread === arm.thread && e.role === "worker");
+    const hasNewEvent = workerMoved(file, arm);
     let headNow = null;
     if (t.worktree && arm.headAtSend) {
       const r = await exec(["git", "-C", t.worktree, "rev-parse", "HEAD"]).catch(() => null);

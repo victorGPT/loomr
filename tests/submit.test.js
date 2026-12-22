@@ -7,7 +7,7 @@ import { run } from "../cli/feed.js";
 import { readEvents } from "../cli/ledger.js";
 
 async function rig() {
-  const dir = mkdtempSync(join(tmpdir(), "submit-")), repo = join(dir, "repo"), file = join(dir, "feed.jsonl");
+  const dir = mkdtempSync(join(tmpdir(), "submit-")), repo = join(dir, "repo"), file = join(dir, "feed.db");
   mkdirSync(repo);
   const env = { PATH: process.env.PATH, HOME: dir, TMPDIR: dir, FEED_FILE: file, FEED_AUTHOR: "w1", FEED_LIVE: "", LOOM_NO_NOTIFY: "1",
     GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };

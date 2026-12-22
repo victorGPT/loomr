@@ -8,10 +8,11 @@ import { CLAUDE_MODELS, CODEX_FALLBACK, EFFORT_LEVELS, ROLES, autoSettings, botP
 import { AUTO_DEFAULTS } from "../core/reconciler.js";
 import { AGENTS as LAUNCH } from "../cli/launch.js";
 import { orchPlan } from "../cli/orch.js";
+import { logText } from "./store-fixture.js";
 
 const ROOT = join(import.meta.dir, ".."), SRC = join(ROOT, "cli/main.js");
 function rig({ clis = [], config, env = {} } = {}) {
-  const home = realpathSync(mkdtempSync(join(tmpdir(), "config-"))), bin = join(home, "bin"), repo = join(home, "app"), feed = join(home, "feed.jsonl");
+  const home = realpathSync(mkdtempSync(join(tmpdir(), "config-"))), bin = join(home, "bin"), repo = join(home, "app"), feed = join(home, "feed.db");
   const path = join(home, ".config/loomr/config.json"), runs = [];
   mkdirSync(bin);
   for (const c of clis) { writeFileSync(join(bin, c), "#!/bin/sh\n"); chmodSync(join(bin, c), 0o755); }
@@ -81,9 +82,9 @@ test("lead, post --launch and dispatch --launch all refuse a mismatch, and write
   await expect(r.worker("--agent", "claude")).rejects.toMatchObject({ exit: 2, message: expect.stringContaining("needs --model") });
   expect(existsSync(r.feed)).toBe(false);
   await r.loomr("post", "--repo", "app", "--title", "Two", "--thread", "T2");
-  const before = readFileSync(r.feed, "utf8");
+  const before = logText(r.feed);
   await expect(r.loomr("dispatch", "T2", "--launch", "--runtime", "hc", "--repo-dir", r.repo, ...bad)).rejects.toMatchObject(refused);
-  expect([readFileSync(r.feed, "utf8"), r.runs]).toEqual([before, []]);
+  expect([logText(r.feed), r.runs]).toEqual([before, []]);
   await expect(rig({ clis: ALL, env: { LOOMR_LEAD_MODEL: "gpt-5" } }).lead()).rejects.toThrow("(model set by LOOMR_LEAD_MODEL)");
   expect((await rig({ clis: ALL, config: "{" }).loomr("post", "--repo", "app", "--title", "C", "--launch", "--runtime", "hc", "--repo-dir", r.repo, "--cmd", "true")).out).toContain("launched hc tl1");
 });

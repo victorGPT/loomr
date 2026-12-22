@@ -1,8 +1,7 @@
 import { Database } from "bun:sqlite";
-import { readFileSync, writeFileSync, renameSync, mkdirSync } from "node:fs";
-import { dirname } from "node:path";
+import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { makeEvent, readEvents, DEFAULT_FILE } from "./ledger.js";
+import { appendEvents, fail, makeEvent, readEvents, DEFAULT_FILE } from "./ledger.js";
 import { reduceThreads } from "../core/ledger.js";
 
 export const SAMPLE_SIZE = 25;
@@ -106,9 +105,7 @@ export function verifyFromState(path) {
 if (import.meta.main) {
   const out = process.env.FEED_FILE || DEFAULT_FILE;
   const events = convertBoard({ ...readBoard(homedir() + "/.nawaban/board/local.db"), verify: verifyFromState(import.meta.dir + "/../.state/verify.json") });
-  mkdirSync(dirname(out), { recursive: true });
-  writeFileSync(out + ".tmp", events.map((e) => JSON.stringify(e)).join("\n") + "\n");
-  renameSync(out + ".tmp", out);
-  const threads = reduceThreads(await readEvents(out));
+  appendEvents(out, (feed) => (feed.seq() ? fail(out + " already holds events: point FEED_FILE at a new .db") : events));
+  const threads = reduceThreads(readEvents(out));
   process.stdout.write(`wrote ${events.length} events, ${threads.length} threads → ${out}\n`);
 }

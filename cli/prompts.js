@@ -1,8 +1,5 @@
-import { mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { kvGet, kvPut } from "./store.js";
 import { PROMPT_ID_RE, PROMPT_LABEL_MAX, PROMPT_TEXT_MAX, promptSlug } from "../core/slash.js";
-
-export const promptsPath = (feedFile) => join(dirname(feedFile), "prompts.json");
 
 const no = (error) => { throw Object.assign(new Error(error), { code: 400 }); };
 
@@ -30,16 +27,11 @@ export function validatePrompts(list) {
 }
 
 export function readPrompts(feedFile) {
-  const path = promptsPath(feedFile);
-  let raw;
-  try { raw = readFileSync(path, "utf8"); } catch (e) { if (e?.code === "ENOENT") return []; throw e; }
-  try { return validatePrompts(JSON.parse(raw)); } catch (e) { throw new Error("cannot read " + path + ": " + e.message); }
+  try { return validatePrompts(kvGet(feedFile, "meta", "prompts") ?? []); } catch (e) { throw new Error("cannot read the prompts in " + feedFile + ": " + e.message); }
 }
 
 export function writePrompts(feedFile, list) {
-  const prompts = validatePrompts(list), path = promptsPath(feedFile), tmp = path + "." + process.pid + "." + Date.now().toString(36) + ".tmp";
-  mkdirSync(dirname(path), { recursive: true });
-  try { writeFileSync(tmp, JSON.stringify(prompts, null, 2) + "\n"); renameSync(tmp, path); }
-  catch (e) { try { unlinkSync(tmp); } catch {} throw e; }
+  const prompts = validatePrompts(list);
+  kvPut(feedFile, "meta", "prompts", prompts);
   return prompts;
 }

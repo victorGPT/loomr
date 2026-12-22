@@ -1,61 +1,29 @@
-import { linkSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { openDb, readTx, writeTx } from "./db.js";
 
-const HEX = (c) => "%" + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, "0");
-export function keyName(key) {
-  const s = encodeURIComponent(String(key).toWellFormed()).replace(/[!'()*.~]/g, HEX);
-  return s.length <= 200 ? s : s.slice(0, 180) + "-" + Bun.hash(s).toString(36);
-}
-export const keyPath = (dir, key) => join(dir, keyName(key) + ".json");
-const readJson = (p) => { try { return JSON.parse(readFileSync(p, "utf8")); } catch { return null; } };
-export const readKeyed = (dir, key) => readJson(keyPath(dir, key));
-export function readAllKeyed(dir) {
-  let names;
-  try { names = readdirSync(dir); } catch { return []; }
-  return names.filter((n) => n.endsWith(".json")).map((n) => readJson(join(dir, n))).filter((v) => v !== null);
-}
+const ONE = "SELECT value FROM kv WHERE ns = ? AND key = ?";
+const PUT = "INSERT INTO kv(ns, key, value, version, updated_at) VALUES (?1, ?2, ?3, 1, ?4) ON CONFLICT(ns, key) DO UPDATE SET value = excluded.value, version = kv.version + 1, updated_at = excluded.updated_at";
+const PIN = "INSERT INTO kv(ns, key, value, version, updated_at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(ns, key) DO UPDATE SET value = excluded.value, version = excluded.version, updated_at = excluded.updated_at";
+const decoded = (row) => (row ? JSON.parse(row.value) : null);
+const run = (file, sql, ...args) => { const db = openDb(file); return writeTx(db, () => db.query(sql).run(...args)).changes; };
 
-export const KEY_LOCK_STALE_MS = 2_000;
-const nap = new Int32Array(new SharedArrayBuffer(4));
-const scratch = (p, tag) => p + "." + process.pid + "." + Math.random().toString(36).slice(2, 10) + "." + tag;
-function stale(lock) {
-  try {
-    const pid = Number.parseInt(readFileSync(lock, "utf8"), 10);
-    if (pid > 0 && pid !== process.pid) { try { process.kill(pid, 0); } catch (e) { if (e?.code === "ESRCH") return true; } }
-    return Date.now() - statSync(lock).mtimeMs > KEY_LOCK_STALE_MS;
-  } catch { return false; }
+export const kvGet = (file, ns, key) => readTx(file, (db) => decoded(db?.query(ONE).get(ns, key)));
+export const kvAll = (file, ns) => readTx(file, (db) => (db?.query("SELECT value FROM kv WHERE ns = ? ORDER BY key").all(ns) ?? []).map(decoded));
+export const kvPut = (file, ns, key, value) => { run(file, PUT, ns, key, JSON.stringify(value), Date.now()); };
+export const kvPin = (file, ns, key, value, version) => { run(file, PIN, ns, key, JSON.stringify(value), version, Date.now()); };
+export const kvAdvance = (file, ns, key, value, version) => run(file, PIN + " WHERE excluded.version > kv.version", ns, key, JSON.stringify(value), version, Date.now()) > 0;
+export const kvClaim = (file, ns, key, value) => run(file, "INSERT OR IGNORE INTO kv(ns, key, value, version, updated_at) VALUES (?, ?, ?, 1, ?)", ns, key, JSON.stringify(value), Date.now()) > 0;
+export const kvKeys = (file, ns) => readTx(file, (db) => (db?.query("SELECT key FROM kv WHERE ns = ? ORDER BY key").values(ns) ?? []).flat());
+export function kvDrop(file, ns, keys) {
+  const db = keys.length ? openDb(file, { create: false }) : null;
+  if (db) writeTx(db, () => { for (const key of keys) db.query("DELETE FROM kv WHERE ns = ? AND key = ?").run(ns, key); });
 }
-function withKeyLock(p, fn, waitMs = 5_000) {
-  const lock = p + ".lock", until = Date.now() + waitMs;
-  mkdirSync(dirname(p), { recursive: true });
-  for (;;) {
-    try { writeFileSync(lock, String(process.pid), { flag: "wx" }); break; }
-    catch (e) {
-      if (e?.code !== "EEXIST") throw e;
-      if (stale(lock)) {
-        const aside = scratch(lock, "stale");
-        try { renameSync(lock, aside); } catch { continue; }
-        if (!stale(aside)) { try { linkSync(aside, lock); } catch {} }
-        rmSync(aside, { force: true });
-        continue;
-      }
-      if (Date.now() > until) throw new Error("key busy: " + p);
-      Atomics.wait(nap, 0, 0, 1);
-    }
-  }
-  try { return fn(); } finally { rmSync(lock, { force: true }); }
-}
-function put(p, value) {
-  const tmp = scratch(p, "tmp");
-  try { writeFileSync(tmp, JSON.stringify(value) + "\n"); renameSync(tmp, p); } catch (e) { rmSync(tmp, { force: true }); throw e; }
-}
-export const writeKeyed = (dir, key, value) => { const p = keyPath(dir, key); withKeyLock(p, () => put(p, value)); };
-export function updateKeyed(dir, key, fn) {
-  const p = keyPath(dir, key);
-  return withKeyLock(p, () => {
-    const cur = readJson(p), next = fn(cur);
+export function kvUpdate(file, ns, key, fn) {
+  const db = openDb(file);
+  return writeTx(db, () => {
+    const cur = decoded(db.query(ONE).get(ns, key)), next = fn(cur);
     if (next === undefined) return cur;
-    if (next === null) rmSync(p, { force: true }); else put(p, next);
+    if (next === null) db.query("DELETE FROM kv WHERE ns = ? AND key = ?").run(ns, key);
+    else db.query(PUT).run(ns, key, JSON.stringify(next), Date.now());
     return next;
   });
 }

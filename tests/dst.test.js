@@ -1,9 +1,11 @@
 import { test, expect } from "bun:test";
+import * as DB from "../cli/db.js";
 import * as L from "../cli/ledger.js";
 import * as RC from "../core/reconciler.js";
 import * as K from "../core/ledger.js";
 import * as NQ from "../cli/notify-queue.js";
 import * as RT from "../core/ratchet.js";
+import { memoryStore } from "./store-fixture.js";
 
 const num = (k, d) => { const v = process.env[k]; if (v === undefined || v === "") return d; const n = Number(v); if (!Number.isFinite(n) || n < 0) throw new Error(k + " must be a number, got " + v); return n; };
 const ROUNDS = num("LOOMR_DST_ROUNDS", 2000), STEPS_N = num("LOOMR_DST_STEPS", 60), SEED0 = num("LOOMR_DST_SEED", 1), PCRASH = num("LOOMR_DST_PCRASH", 0.06), REPLAY = Math.min(50, ROUNDS);
@@ -343,22 +345,36 @@ function checkIntegration(w) {
     if (r?.checkRuns !== 1) viol(w, "proof_not_from_one_green_run", e.thread + " runs=" + r?.checkRuns);
   });
 }
+const STORE = { world: null, held: 0, db: memoryStore() };
+function storeOf(w) {
+  if (STORE.world === w) return STORE;
+  for (const table of ["events", "threads_raw", "threads", "verifies", "seats", "sqlite_sequence"]) STORE.db.run("DELETE FROM " + table);
+  return Object.assign(STORE, { world: w, held: 0 });
+}
+const column = (db, sql) => db.query(sql).values().flat().join("\n"), text = (list) => list.map((x) => JSON.stringify(x)).join("\n");
+function aborts(w, db, kind, act) {
+  w.fault(kind);
+  try { DB.writeTx(db, act); } catch (e) { if (e instanceof Crash || e.code === "SQLITE_CONSTRAINT_UNIQUE") return; throw e; }
+  viol(w, kind + "_was_committed");
+}
+function checkStore(w, threads) {
+  const s = storeOf(w), db = s.db, fresh = w.events.slice(s.held);
+  if (w.chance(0.03)) { db.run("UPDATE meta SET value = 'older' WHERE key = 'fold_version'"); db.run("UPDATE threads SET snapshot = '{}'"); db.run("DELETE FROM seats"); w.fault("older_fold"); }
+  if (fresh.length && w.chance(0.5)) aborts(w, db, "torn_commit", () => { DB.recordEvents(db, fresh.slice(0, 1 + Math.floor(w.rnd() * fresh.length))); throw new Crash(); });
+  const cut = w.chance(0.5) ? Math.floor(w.rnd() * fresh.length) : fresh.length;
+  for (const batch of [fresh.slice(0, cut), fresh.slice(cut)]) DB.writeTx(db, () => DB.recordEvents(db, batch));
+  s.held = w.events.length;
+  if (s.held && w.chance(0.1)) aborts(w, db, "duplicate_event", () => DB.recordEvents(db, [w.pick(w.events)]));
+  if (column(db, "SELECT payload FROM events ORDER BY seq") !== text(w.events)) viol(w, "store_events_differ_from_the_log");
+  if (column(db, "SELECT snapshot FROM threads ORDER BY rowid") !== text(threads)) viol(w, "store_threads_differ_from_the_fold");
+}
 function checkState(w) {
   checkIntegration(w);
   const v = view(w);
   if (JSON.stringify(v.threads) !== JSON.stringify(K.foldThreads(w.events.slice()))) viol(w, "fold_threads_not_a_function_of_the_log");
   const a1 = RC.foldAutoState(w.events), a2 = RC.foldAutoState(w.events.slice());
   if (JSON.stringify([...a1.threads]) !== JSON.stringify([...a2.threads]) || JSON.stringify([...a1.repos]) !== JSON.stringify([...a2.repos])) viol(w, "fold_auto_not_a_function_of_the_log");
-  const lines = w.events.map((e) => JSON.stringify(e)), noisy = [];
-  for (const l of lines) {
-    noisy.push(l);
-    if (w.chance(0.1)) { noisy.push(l); w.fault("duplicate_line"); }
-    if (w.chance(0.03)) { noisy.push(w.chance(0.5) ? "" : "{not json"); w.fault("garbage_line"); }
-  }
-  const torn = lines.length && w.chance(0.5);
-  if (torn) w.fault("torn_tail");
-  const text = noisy.join("\n") + "\n" + (torn ? lines.at(-1).slice(0, 1 + Math.floor(w.rnd() * (lines.at(-1).length - 1))) : "");
-  if (JSON.stringify(L.parseEvents(text)) !== JSON.stringify(w.events)) viol(w, "parse_differs_under_duplicates_or_torn_tail");
+  checkStore(w, v.threads);
   const byId = new Map(v.threads.map((t) => [t.thread, t]));
   for (const g of v.autoState.threads.values()) {
     const e = RC.energyOf(byId.get(g.thread), g, CONTRACT[g.repo]);
@@ -486,7 +502,7 @@ test("DST: " + ROUNDS + " seeded rounds x " + STEPS_N + " steps keep every invar
   expect([s.cls.DONE_WITHOUT_AUTO_SHIP_OK ?? 0, s.cls.NEEDS_A_RETIRED_THREAD ?? 0, s.viol.rework_rounds_over_limit ?? 0]).toEqual([0, 0, 0]);
   if (ROUNDS < 2000) return;
   for (const k of ["noop", "launch", "verify_proof", "ship", "probe", "reap_dead_attempt", "hold_exhausted", "hold", "stale_approval", "park_l2"]) expect([k, (s.plan[k] ?? 0) > 0]).toEqual([k, true]);
-  for (const k of ["crash", "terminal_killed", "runtime_outage", "duplicate_line", "garbage_line", "torn_tail", "silent_worker", "answer_to_another_question", "withdrawn_need", "send_failed", "kick_failed", "launch_failed", "git_sync_failed", "gate_refused", "ship_red", "probe_red", "main_moved", "integrate_crash", "text_conflict", "semantic_conflict", "check_flaky", "moved_mid_launch"]) expect([k, (s.fault[k] ?? 0) > 0]).toEqual([k, true]);
+  for (const k of ["crash", "terminal_killed", "runtime_outage", "duplicate_event", "older_fold", "torn_commit", "silent_worker", "answer_to_another_question", "withdrawn_need", "send_failed", "kick_failed", "launch_failed", "git_sync_failed", "gate_refused", "ship_red", "probe_red", "main_moved", "integrate_crash", "text_conflict", "semantic_conflict", "check_flaky", "moved_mid_launch"]) expect([k, (s.fault[k] ?? 0) > 0]).toEqual([k, true]);
   for (const k of ["already_merged", "proof_reused", "judged_again"]) expect([k, (s.ship[k] ?? 0) > 0]).toEqual([k, true]);
   for (const k of ["HEALTHY_DISARM", "WAIT", "KICK_ONCE", "ESCALATE"]) expect([k, (s.wd[k] ?? 0) > 0]).toEqual([k, true]);
   for (const k of ["done", "done_by_hand", "held", "retired", "waits_for_worker", "l2_parked"]) expect([k, (s.cls[k] ?? 0) > 0]).toEqual([k, true]);

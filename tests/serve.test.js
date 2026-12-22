@@ -1,5 +1,5 @@
 import { test, expect, afterAll, setSystemTime } from "bun:test";
-import { chmodSync, mkdtempSync, mkdirSync, existsSync, readFileSync, readdirSync, renameSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdtempSync, mkdirSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { readEvents } from "../cli/ledger.js";
@@ -17,6 +17,8 @@ import { CODEX_FALLBACK, DECISION_PROVIDERS, EFFORT_LEVELS } from "../cli/config
 import { AUTO_DEFAULTS } from "../core/reconciler.js";
 import { API_FORMATS } from "../cli/decide.js";
 import { VERSION } from "../cli/update.js";
+import { closeDb } from "../cli/db.js";
+import { refuse, seed } from "./store-fixture.js";
 
 function fakeHc() {
   const calls = [];
@@ -38,7 +40,7 @@ const hubs = [];
 afterAll(async () => { for (const s of servers) s.stop(true); for (const h of hubs) await h.close(); });
 
 async function setup(opts = {}) {
-  const file = join(mkdtempSync(join(tmpdir(), "serve-")), "feed-v2.jsonl");
+  const file = join(mkdtempSync(join(tmpdir(), "serve-")), "loomr.db");
   const hc = fakeHc();
   const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" };
   const feed = (args, input = "") => run(args, { env, exec: hc.exec, stdin: () => input });
@@ -164,14 +166,12 @@ test("POST /api/reply: a log that refuses the write is a 500 at the reply step, 
   const { file, hc, post } = await setup();
   const before = (await readEvents(file)).length;
   hc.calls.length = 0;
-  chmodSync(file, 0o444);
-  try {
-    const r = await post({ thread: "B1", text: "A" });
-    expect(r.status).toBe(500);
-    const j = await r.json();
-    expect(j).toMatchObject({ ok: false, step: "reply" });
-    expect(j.sent).toBeUndefined();
-  } finally { chmodSync(file, 0o644); }
+  const allow = refuse(file), r = await post({ thread: "B1", text: "A" });
+  allow();
+  expect(r.status).toBe(500);
+  const j = await r.json();
+  expect(j).toMatchObject({ ok: false, step: "reply" });
+  expect(j.sent).toBeUndefined();
   expect(hc.calls.some((c) => c[1] === "send")).toBe(false);
   expect((await readEvents(file)).length).toBe(before);
 });
@@ -467,7 +467,7 @@ async function listen(base) {
 }
 const noNotify = (file) => ({ FEED_FILE: file, FEED_AUTHOR: "w1", FEED_TERMINAL: "t9", LOOM_NO_NOTIFY: "1" });
 
-test("GET /api/state/stream sends the current etag on connect, then a new one within 2000 ms of an outside write, a rename over the feed and a /api/reply", async () => {
+test("GET /api/state/stream sends the current etag on connect, then a new one within 2000 ms of an outside write, a store moved into its place and a /api/reply", async () => {
   const { base, file, hc, post } = await setup();
   const s = await listen(base);
   expect(s.r.status).toBe(200);
@@ -479,17 +479,20 @@ test("GET /api/state/stream sends the current etag on connect, then a new one wi
 
   let t0 = performance.now();
   expect(await Bun.spawn(["bun", join(import.meta.dir, "../cli/main.js"), "reply", "B1", "--kind", "progress", "from outside"], { env: { ...process.env, ...noNotify(file), FEED_LIVE: "" }, stdout: "ignore" }).exited).toBe(0);
-  t0 = Math.max(t0, statSync(file).mtimeMs - performance.timeOrigin);
+  const last = readEvents(file).at(-1);
+  t0 = Math.max(t0, Date.parse(last.ts) - performance.timeOrigin);
   expect(await s.until(2)).toBe(2);
   expect(s.events[1].at - t0).toBeLessThan(2000);
   const outside = await now();
   expect(outside.state.threads.find((t) => t.thread === "B1").latest.summary).toBe("from outside");
   expect(s.events[1].etag).toBe(outside.etag);
 
-  const last = JSON.parse(readFileSync(file, "utf8").trimEnd().split("\n").at(-1));
-  writeFileSync(file + ".tmp", readFileSync(file, "utf8") + JSON.stringify({ ...last, id: "renamed", body: "renamed in" }) + "\n");
+  const other = join(dirname(file), "other.db");
+  seed(other, readEvents(file), { ...last, id: "renamed", body: "renamed in" });
+  closeDb(other);
   t0 = performance.now();
-  renameSync(file + ".tmp", file);
+  for (const end of ["", "-wal", "-shm"]) rmSync(file + end, { force: true });
+  renameSync(other, file);
   expect(await s.until(3)).toBe(3);
   expect(s.events[2].at - t0).toBeLessThan(2000);
   const renamed = await now();
@@ -581,9 +584,8 @@ test.concurrent("GET /api/state/stream leaves nothing behind: a gone reader ends
   expect(hc.calls.filter((c) => c[1] === "ls").length).toBe(ls);
 
   const dir = mkdtempSync(join(tmpdir(), "serve-stop-")), script = join(dir, "stop.js");
-  writeFileSync(join(dir, "feed-v2.jsonl"), "");
   writeFileSync(script, `import { serve } from ${JSON.stringify(join(import.meta.dir, "../cli/serve.js"))};
-const server = serve({ port: 0, env: { FEED_FILE: ${JSON.stringify(join(dir, "feed-v2.jsonl"))} }, exec: async () => ({ code: 0, stdout: "", stderr: "" }), chat: { watch() {} } });
+const server = serve({ port: 0, env: { FEED_FILE: ${JSON.stringify(join(dir, "loomr.db"))} }, exec: async () => ({ code: 0, stdout: "", stderr: "" }), chat: { watch() {} } });
 const reader = (await fetch("http://127.0.0.1:" + server.port + "/api/state/stream")).body.getReader();
 await reader.read();
 server.stop();
@@ -637,7 +639,7 @@ const liveRows = async (file, status) => {
 };
 
 test("terminalsView() carries hc terminal status, so the Web Threads tab files an idle terminal with handed-in evidence under Unverified", async () => {
-  const file = join(mkdtempSync(join(tmpdir(), "serve-idle-")), "feed-v2.jsonl");
+  const file = join(mkdtempSync(join(tmpdir(), "serve-idle-")), "loomr.db");
   const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t0" };
   await run(["post", "--repo", "r", "--title", "Ship", "--thread", "S"], { env });
   await run(["dispatch", "S", "--worker", "w", "--terminal", "t9", "--accept", "x"], { env, exec: async () => ({ code: 0, stdout: "{}", stderr: "" }) });
@@ -653,7 +655,7 @@ test("terminalsView() carries hc terminal status, so the Web Threads tab files a
 });
 
 test("terminalsView() carries hc terminal_status blocked: the thread leaves Live for Unverified and badges a loud Blocked; the built page folds non-Live rows", async () => {
-  const file = join(mkdtempSync(join(tmpdir(), "serve-tblocked-")), "feed-v2.jsonl");
+  const file = join(mkdtempSync(join(tmpdir(), "serve-tblocked-")), "loomr.db");
   const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t0" };
   await run(["post", "--repo", "r", "--title", "Stuck on trust prompt", "--thread", "K"], { env });
   await run(["dispatch", "K", "--worker", "w", "--terminal", "t9", "--accept", "x"], { env, exec: async () => ({ code: 0, stdout: "{}", stderr: "" }) });
@@ -677,7 +679,7 @@ test("terminalsView() carries hc terminal_status blocked: the thread leaves Live
 });
 
 async function bigFeed() {
-  const file = join(mkdtempSync(join(tmpdir(), "serve-big-")), "feed-v2.jsonl"), events = [];
+  const file = join(mkdtempSync(join(tmpdir(), "serve-big-")), "loomr.db"), events = [];
   let at = Date.parse("2026-11-01T00:00:00.000Z");
   const base = { parent_thread: null, needs: [], author: "orch", role: "orchestrator", terminal: "t1", blocked_kind: null, idempotency_key: null, title: null, body: null, body_ref: null, evidence: null, assignee: null, successor: null, options: null };
   const add = (e) => { const n = events.length; events.push({ id: "em" + String(n).padStart(6, "0"), ts: new Date((at += 60_000)).toISOString(), ...base, ...e }); };
@@ -690,7 +692,7 @@ async function bigFeed() {
     if (active) add({ ...worker, kind: "progress", body: "Still at it. " + "Looking at the next case. ".repeat(10) });
     else add({ thread: null, repo, kind: "verify", role: "system", evidence: { cmd: "./scripts/harness.sh check", exit: 0, head, summary: "ok" } });
   }
-  writeFileSync(file, events.map((e) => JSON.stringify(e) + "\n").join(""));
+  seed(file, events);
   return { file, events };
 }
 
@@ -753,7 +755,7 @@ function configRig(initial, { env = {}, exec = async () => ({ code: 0, stdout: "
   mkdirSync(bin);
   for (const c of ["claude", "agy"]) { writeFileSync(join(bin, c), "#!/bin/sh\n"); chmodSync(join(bin, c), 0o755); }
   if (initial !== undefined) writeFileSync(path, JSON.stringify(initial));
-  const h = handler({ env: { FEED_FILE: join(home, "feed-v2.jsonl"), LOOMR_CONFIG: path, PATH: bin, HOME: home, ...env }, exec, chat: { watch: () => {}, close: async () => {} } });
+  const h = handler({ env: { FEED_FILE: join(home, "loomr.db"), LOOMR_CONFIG: path, PATH: bin, HOME: home, ...env }, exec, chat: { watch: () => {}, close: async () => {} } });
   const call = async (method, body, headers = {}, url = "/api/config") => {
     const r = await h(new Request("http://127.0.0.1:4200" + url, { method, headers: { host: "127.0.0.1:4200", ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) }));
     return [r.status, await r.json()];
@@ -1038,7 +1040,7 @@ test("GET /api/state: a verified thread with an unanswered awaiting_approval is 
 });
 
 function handoffRig({ terminals = [], sendFails = false, chat = { watch: () => {}, close: async () => {} } } = {}) {
-  const home = mkdtempSync(join(tmpdir(), "serve-handoff-")), file = join(home, "feed-v2.jsonl"), path = join(home, "config.json"), sends = [];
+  const home = mkdtempSync(join(tmpdir(), "serve-handoff-")), file = join(home, "loomr.db"), path = join(home, "config.json"), sends = [];
   const exec = async (cmd) => {
     if (cmd[0] === "hc" && cmd[1] === "ls") return { code: 0, stdout: JSON.stringify({ terminals }), stderr: "" };
     if (cmd[0] === "hc" && cmd[1] === "send") { if (sendFails) return { code: 1, stdout: "", stderr: "herdr-core is not running" }; sends.push([cmd[2], cmd[3]]); }
@@ -1186,8 +1188,7 @@ test("GET /api/health returns 200 JSON with ok, version, and observing count acr
 });
 
 test("POST /api/orch/rename invalidates hcBox and pokes /api/state/stream on success only", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "serve-rename-poke-")), file = join(dir, "feed-v2.jsonl");
-  writeFileSync(file, "");
+  const dir = mkdtempSync(join(tmpdir(), "serve-rename-poke-")), file = join(dir, "loomr.db");
   let status = "idle", lsCalls = 0;
   const exec = async (cmd) => {
     if (cmd[1] === "ls") {

@@ -81,7 +81,7 @@ test("the brief is a minimal worker prompt: executable check only, red-before-gr
 });
 
 function desk() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "ratchet-"))), file = join(root, "feed-v2.jsonl"), repo = join(root, "app");
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "ratchet-"))), file = join(root, "loomr.db"), repo = join(root, "app");
   const git = (args, env = {}) => { const r = Bun.spawnSync(["git", "-C", repo, ...args], { env: { ...process.env, ...env } }); if (r.exitCode) throw new Error(r.stderr.toString()); return r.stdout.toString().trim(); };
   Bun.spawnSync(["git", "init", "-q", "-b", "main", repo]);
   const commit = (path, msg, daysAgo = 0) => {

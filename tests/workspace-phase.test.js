@@ -9,6 +9,7 @@ import { makeEngine, workspaceVerdict, workspaceRevOf, workspacesOf } from "../c
 import { tickWorkspaces } from "../cli/reconciler.js";
 import { handler } from "../cli/serve.js";
 import { readEvents, makeEvent, appendEvent } from "../cli/ledger.js";
+import { change, logText, seed } from "./store-fixture.js";
 import { readBots } from "../cli/config.js";
 
 const T0 = Date.parse("2026-12-20T00:00:00.000Z"), H = 3600e3;
@@ -20,9 +21,9 @@ const fakeExec = async (argv) => {
   return { code: 0, stdout: argv[0] === "hc" ? '{"terminals":[]}' : "", stderr: "" };
 };
 function rig({ allowNew = true, root: rootDir = null } = {}) {
-  const dir = mkdtempSync(join(tmpdir(), "ws-")), file = join(dir, "feed-v2.jsonl"), config = join(dir, "config.json"), root = rootDir ?? join(dir, "Developer");
+  const dir = mkdtempSync(join(tmpdir(), "ws-")), file = join(dir, "loomr.db"), config = join(dir, "config.json"), root = rootDir ?? join(dir, "Developer");
   const clock = { t: T0 };
-  writeFileSync(file, JSON.stringify(makeEvent({ kind: "intent", role: "orchestrator", author: "victor", terminal: null, thread: "tapp000001", repo: "app", title: "app work", body: "x" }, T0 - H)) + "\n");
+  seed(file, makeEvent({ kind: "intent", role: "orchestrator", author: "victor", terminal: null, thread: "tapp000001", repo: "app", title: "app work", body: "x" }, T0 - H));
   writeFileSync(config, JSON.stringify({ workspace_root: root, bots: [{ id: "grok", token_sha256: sha(TOKEN), repos: ["app"], ...(allowNew ? { allow_new_repos: true } : {}) }, { id: "rival", token_sha256: sha("r".repeat(40)), repos: ["app"], allow_new_repos: true }] }));
   const env = { HOME: dir, LOOMR_CONFIG: config, LOOM_NO_NOTIFY: "1", PATH: process.env.PATH };
   const now = () => clock.t, live = new Set(), starts = [];
@@ -37,7 +38,6 @@ function rig({ allowNew = true, root: rootDir = null } = {}) {
   return { dir, file, config, root, env, clock, now, live, starts, bot, tick, ws, rule, revOf };
 }
 const propose = (call, repo, key, extra = {}) => call("propose", { repo, title: "make " + repo, body: "a new home for " + repo, idempotency_key: key, ...extra });
-const bytes = (f) => readFileSync(f, "utf8");
 
 test("AC1: the slug alphabet admits no path: no /, ., space, ~, .., upper case or other script", () => {
   expect(WORKSPACE_SLUG_RE.source).toBe("^[a-z0-9][a-z0-9-]{0,31}$");
@@ -98,18 +98,18 @@ const ATTACKS = (() => {
 })();
 
 test("A1: 1,000 path traversal, Unicode and link strings as a new repo: every one refused, nothing written, nothing on disk", async () => {
-  const s = rig(), call = s.bot(), before = bytes(s.file);
+  const s = rig(), call = s.bot(), before = logText(s.file);
   expect(ATTACKS.length).toBe(1000);
   let i = 0;
   for (const repo of ATTACKS) {
     const r = await propose(call, repo, "a1:" + i++);
     expect([repo, r.ok, ["INVALID_ARGS", "SCOPE_DENIED"].includes(r.error_code)]).toEqual([repo, false, true]);
   }
-  expect(bytes(s.file)).toBe(before);
+  expect(logText(s.file)).toBe(before);
   expect((await s.tick()).steps).toEqual([]);
   expect(existsSync(s.root) ? readdirSync(s.root) : []).toEqual([]);
   const forged = makeEvent({ kind: "intent", role: "bot", author: "bot:grok", terminal: null, thread: "tforged01", repo: "..", title: "x", body: "x", workspace: { op: "create" } }, s.now());
-  await appendEvent(s.file, null, async () => forged);
+  await appendEvent(s.file, null, () => forged);
   await s.rule("tforged01", "confirm", await s.revOf("tforged01"));
   const r = await s.tick();
   expect(r.steps.map((x) => [x.action, Boolean(x.held)])).toEqual([["nucleate", true]]);
@@ -118,10 +118,10 @@ test("A1: 1,000 path traversal, Unicode and link strings as a new repo: every on
 });
 
 test("A2: an extra field such as remote: --upload-pack is INVALID_ARGS, and nothing is written", async () => {
-  const s = rig(), before = bytes(s.file);
+  const s = rig(), before = logText(s.file);
   const r = await propose(s.bot(), "newrepo", "a2", { remote: "--upload-pack=touch /tmp/pwned" });
   expect([r.ok, r.error_code, r.fields]).toEqual([false, "INVALID_ARGS", [{ field: "remote", problem: "unknown field" }]]);
-  expect(bytes(s.file)).toBe(before);
+  expect(logText(s.file)).toBe(before);
 });
 
 test("A3: a bot cannot confirm a workspace or write workspace_ready, by the engine or by a forged event", async () => {
@@ -137,8 +137,10 @@ test("A3: a bot cannot confirm a workspace or write workspace_ready, by the engi
     { kind: "decision", role: "human", author: "victor", body: "x", workspace: { verdict: "confirm", of } },
   ];
   for (const f of forge) expect(() => makeEvent({ terminal: null, thread: p.card_id, repo: "newrepo", ...f }, s.now())).toThrow();
-  writeFileSync(s.file, bytes(s.file) + JSON.stringify({ id: "eforged", ts: new Date(s.now()).toISOString(), thread: p.card_id, parent_thread: null, needs: [], repo: "newrepo", author: "bot:grok", role: "bot", terminal: null, kind: "reply", blocked_kind: null, idempotency_key: null, title: null, body: "confirm", body_ref: null, evidence: null, assignee: null, successor: null, options: null, workspace: { verdict: "confirm", of } }) + "\n");
+  const forged = { id: "eforged", ts: new Date(s.now()).toISOString(), thread: p.card_id, parent_thread: null, needs: [], repo: "newrepo", author: "bot:grok", role: "bot", terminal: null, kind: "reply", blocked_kind: null, idempotency_key: null, title: null, body: "confirm", body_ref: null, evidence: null, assignee: null, successor: null, options: null, workspace: { verdict: "confirm", of } };
+  expect(() => seed(s.file, forged)).toThrow("a bot never confirms a workspace");
   expect((await readEvents(s.file)).some((e) => e.id === "eforged")).toBe(false);
+  expect(change(s.file, "INSERT INTO events(id, ts, thread, repo, kind, role, payload) VALUES (?, ?, ?, ?, ?, ?, ?)", forged.id, forged.ts, forged.thread, forged.repo, forged.kind, forged.role, JSON.stringify(forged))).toBe(1);
   expect((await s.ws()).get("newrepo").state).toBe("S1");
   const card = await call("card", { card_id: p.card_id });
   expect([card.card.state, card.card.workspace.phase]).toEqual(["pending_workspace_confirm", "S1 SUPERCOOLED"]);
@@ -204,7 +206,7 @@ test("A7: a target that exists, is not empty and is not git is held, its content
   await s.rule(p.card_id, "confirm", await s.revOf(p.card_id));
   const r = await s.tick();
   expect(r.steps.map((x) => [x.action, /not empty/.test(x.held)])).toEqual([["nucleate", true]]);
-  expect([readdirSync(target), bytes(join(target, "notes.txt")), s.starts]).toEqual([["notes.txt"], "mine", []]);
+  expect([readdirSync(target), readFileSync(join(target, "notes.txt"), "utf8"), s.starts]).toEqual([["notes.txt"], "mine", []]);
   expect((await s.tick()).steps).toEqual([]);
   const ask = askOf(await s.ws(), p.card_id);
   expect([ask.op, ask.state, /not empty/.test(ask.hold)]).toEqual(["create", "S2", true]);
@@ -241,23 +243,23 @@ test("A9: alpha = 10000, beta = 0: create_repo still waits for the human, every 
 test("A10: a ruling replayed on a declined or lapsed proposal is STALE_REV and writes nothing", async () => {
   const s = rig(), call = s.bot(), p = await propose(call, "newrepo", "a10"), rev = await s.revOf(p.card_id);
   await s.rule(p.card_id, "decline", rev);
-  let before = bytes(s.file);
+  let before = logText(s.file);
   await expect(s.rule(p.card_id, "confirm", rev)).rejects.toMatchObject({ code: "STALE_REV" });
-  expect(bytes(s.file)).toBe(before);
+  expect(logText(s.file)).toBe(before);
   const again = await propose(call, "newrepo", "a10:again");
   await expect(s.rule(again.card_id, "confirm", rev)).rejects.toMatchObject({ code: "STALE_REV" });
   const lapsing = await propose(call, "other", "a10:lapse"), old = await s.revOf(lapsing.card_id);
   s.clock.t += EXPIRE_MS;
-  before = bytes(s.file);
+  before = logText(s.file);
   await expect(s.rule(lapsing.card_id, "confirm", old)).rejects.toMatchObject({ code: "STALE_REV" });
-  expect(bytes(s.file)).toBe(before);
+  expect(logText(s.file)).toBe(before);
   expect((await s.tick()).steps).toEqual([]);
   expect(existsSync(s.root) ? readdirSync(s.root) : []).toEqual([]);
   const h = handler({ env: { FEED_FILE: s.file, LOOMR_CONFIG: s.config, HOME: s.dir, PATH: "" }, exec: async () => ({ code: 0, stdout: '{"terminals":[]}', stderr: "" }), chat: { watch: () => {}, close: async () => {} } });
   const post = (body) => h(new Request("http://127.0.0.1:4200/api/reply", { method: "POST", body: JSON.stringify(body), headers: { host: "127.0.0.1:4200", "content-type": "application/json", "idempotency-key": "web-key-" + Math.random().toString(36).slice(2) } }));
   const r = await post({ thread: p.card_id, workspace: "confirm", rev });
   expect([r.status, (await r.json()).error_code]).toEqual([409, "STALE_REV"]);
-  expect(bytes(s.file)).toBe(before);
+  expect(logText(s.file)).toBe(before);
 });
 
 test("the Inbox shows a create card with its folder and rev, and a confirm through /api/reply lets the tick make it", async () => {

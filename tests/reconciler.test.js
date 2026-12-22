@@ -1,8 +1,10 @@
 import { test, expect, describe } from "bun:test";
-import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { makeEvent, readEvents, tryLock } from "../cli/ledger.js";
+import { makeEvent, readEvents, readThreads } from "../cli/ledger.js";
+import { tryLock } from "../cli/db.js";
+import { commitsDuring, logText, refuse, rows, seed, writable } from "./store-fixture.js";
 import { foldThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
 import { spawnExec } from "../cli/runtime.js";
@@ -18,7 +20,7 @@ import { foldAutoState, orthogonalBatch, planReconcile, resolvePortfolio, confir
 const HARNESS = '#!/usr/bin/env bash\necho "$*" >> "$(dirname "$0")/../../ship.log"\nif [ -f "$(dirname "$0")/../../RED" ]; then echo "RED ship · stage: test" >&2; echo "breach: bun test failed" >&2; exit 1; fi\ngit -C "$(dirname "$0")/.." -c user.name=t -c user.email=t@t merge -q --no-edit "$3"\n';
 const CONTRACT = { version: 1, critical: ["cli/guard.js", "install.sh", "scripts/harness.sh"], check: "test -d src", deliver: './scripts/harness.sh ship --merge "$LOOMR_BRANCH"', probe: null };
 function rig({ config, env = {}, repo = "app", contract = CONTRACT, base = tmpdir() } = {}) {
-  const root = realpathSync(mkdtempSync(join(base, "reconcile-"))), dir = join(root, repo), file = join(root, "state/feed-v2.jsonl");
+  const root = realpathSync(mkdtempSync(join(base, "reconcile-"))), dir = join(root, repo), file = join(root, "state/loomr.db");
   const git = (at, ...a) => { const r = Bun.spawnSync(["git", "-C", at, "-c", "user.name=t", "-c", "user.email=t@t", ...a]); if (r.exitCode) throw new Error(r.stderr.toString()); return r.stdout.toString().trim(); };
   const commit = (at, path, text) => { mkdirSync(dirname(join(at, path)), { recursive: true }); writeFileSync(join(at, path), text); git(at, "add", "-A"); git(at, "commit", "-q", "-m", path); return git(at, "rev-parse", "HEAD"); };
   Bun.spawnSync(["git", "init", "-q", "-b", "main", dir]);
@@ -50,7 +52,7 @@ function rig({ config, env = {}, repo = "app", contract = CONTRACT, base = tmpdi
     return head;
   };
   const deliver = async (t, n, path = "src/" + t + n + ".js", text = t + n + "\n", exit = "0") => post(t, n, commit((await auto(t)).attempts[n - 1].worktree, path, text), exit);
-  const forge = (t, attempt, proof) => appendFileSync(file, JSON.stringify(makeEvent({ kind: "proof", role: "system", author: "loomr-auto", repo, thread: t, attempt, proof: { tier: "standard", stats: {}, ts: new Date().toISOString(), ...proof }, body: "forged" })) + "\n");
+  const forge = (t, attempt, proof) => seed(file, makeEvent({ kind: "proof", role: "system", author: "loomr-auto", repo, thread: t, attempt, proof: { tier: "standard", stats: {}, ts: new Date().toISOString(), ...proof }, body: "forged" }));
   return { root, dir, file, repo, post, forge, env: full, hc, exec, git, commit, cli, tick, goal, kinds, thread, auto, deliver, ships: () => (existsSync(join(root, "ship.log")) ? readFileSync(join(root, "ship.log"), "utf8").trim().split("\n") : []), red: () => writeFileSync(join(root, "RED"), "") };
 }
 const stubHc = (root) => { mkdirSync(join(root, "bin"), { recursive: true }); writeFileSync(join(root, "bin/hc"), '#!/bin/sh\necho \'{"terminals":[]}\'\n', { mode: 0o755 }); return join(root, "bin") + ":" + process.env.PATH; };
@@ -260,11 +262,11 @@ test("an integration cut off midway leaves no clone behind, and neither main nor
   await r.goal("I"); await r.tick();
   const moved = r.commit(r.dir, "src/other.js", "other\n");
   await r.deliver("I", 1);
-  const log = readFileSync(r.file, "utf8");
+  const log = logText(r.file);
   const exec = async (cmd) => { if (cmd.includes("clone")) clones.push(dirname(cmd.at(-1))); if (cmd.includes("commit-tree")) { trees.push(cmd[cmd.indexOf("commit-tree") + 1]); throw new Error("killed while merging"); } return r.exec(cmd); };
   await expect(r.tick({ exec })).rejects.toThrow("killed while merging");
   expect([clones.length, trees.length, clones.filter((d) => existsSync(d))]).toEqual([1, 1, []]);
-  expect([readFileSync(r.file, "utf8") === log, r.git(r.dir, "rev-parse", "main"), r.git(r.dir, "status", "--porcelain"), Bun.spawnSync(["git", "-C", r.dir, "cat-file", "-e", trees[0]]).exitCode > 0]).toEqual([true, moved, "", true]);
+  expect([logText(r.file) === log, r.git(r.dir, "rev-parse", "main"), r.git(r.dir, "status", "--porcelain"), Bun.spawnSync(["git", "-C", r.dir, "cat-file", "-e", trees[0]]).exitCode > 0]).toEqual([true, moved, "", true]);
   expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: true, proof: { main: moved, integrated: expect.any(String) } });
 });
 
@@ -445,32 +447,32 @@ test("a GREEN ship resets the failure count", async () => {
 
 test("loomr's own ship command has no way to push or to acknowledge a critical change", () => {
   const { contract } = parseContract(readFileSync(join(import.meta.dir, "../.loomr/contract.json"), "utf8"));
-  const cmd = shipCommand({ repoDir: "/r/app", repo: "app", file: "/s/feed.jsonl", thread: "A", branch: "wt/a", head: "abc", contract });
-  expect(cmd).toEqual(["env", "FEED_FILE=/s/feed.jsonl", "LOOMR_REPO=app", "LOOMR_THREAD=A", "LOOMR_BRANCH=wt/a", "LOOMR_HEAD=abc", "sh", "-c", expect.any(String), "/r/app", './scripts/harness.sh ship --merge "$LOOMR_BRANCH" --retire']);
+  const cmd = shipCommand({ repoDir: "/r/app", repo: "app", file: "/s/feed.db", thread: "A", branch: "wt/a", head: "abc", contract });
+  expect(cmd).toEqual(["env", "FEED_FILE=/s/feed.db", "LOOMR_REPO=app", "LOOMR_THREAD=A", "LOOMR_BRANCH=wt/a", "LOOMR_HEAD=abc", "sh", "-c", expect.any(String), "/r/app", './scripts/harness.sh ship --merge "$LOOMR_BRANCH" --retire']);
   expect(cmd.join(" ")).not.toMatch(/--push|--ack-critical/);
 });
 
 test("a tick is exclusive: a held lock answers busy and writes nothing, and concurrent ticks launch once", async () => {
   const r = rig();
   await r.goal("A");
-  const before = readFileSync(r.file, "utf8"), fd = openSync(join(dirname(r.file), "reconcile.lock"), "a");
-  expect(await tryLock(fd)).toBe(true);
+  const before = logText(r.file), unlock = tryLock(r.file, "reconcile");
+  expect(unlock).toBeFunction();
   expect(await r.tick()).toEqual({ action: "busy" });
-  expect(readFileSync(r.file, "utf8")).toBe(before);
-  closeSync(fd);
+  expect(logText(r.file)).toBe(before);
+  unlock();
   const actions = (await Promise.all(Array.from({ length: 5 }, () => r.tick()))).map((x) => x.action).sort();
   expect(actions.filter((a) => a === "launch")).toHaveLength(1);
   expect(r.hc.runs).toHaveLength(1);
+  expect(await commitsDuring(r.file, () => r.tick())).toEqual({ out: { action: "noop" }, committed: false });
 });
 
-const freeFeed = async (file) => { const fd = openSync(file, "a"); try { return await tryLock(fd); } finally { closeSync(fd); } };
 const during = (r, when, act) => { let done = false; return async (cmd) => { if (!done && when(cmd)) { done = true; await act(); } return r.exec(cmd); }; };
 const starts = (n) => { let seen = 0; return (cmd) => cmd[1] === "run" && ++seen === n; };
 
 test("launch: the feed lock is free while the worker starts, so another writer gets through, and the dispatch lands after it", async () => {
   const r = rig(), free = [];
   await r.goal("A");
-  const exec = during(r, starts(1), async () => { free.push(await freeFeed(r.file)); await r.cli(["reply", "A", "--kind", "progress", "a note"]); });
+  const exec = during(r, starts(1), async () => { free.push(await writable(r.file)); await r.cli(["reply", "A", "--kind", "progress", "a note"]); });
   expect(await r.tick({ exec })).toMatchObject({ action: "launch", launched: [{ attempt: "a1", terminal: "w1" }], failed: [] });
   expect([free, await r.kinds("A"), r.hc.killed, existsSync(r.dir + "-a-a1")]).toEqual([[true], ["intent", "progress", "dispatch"], [], true]);
 });
@@ -480,7 +482,7 @@ test("launch: a goal held, withdrawn, paused or dispatched while its worker star
     [(r) => r.cli(["auto", "hold", "A", "--reason", "wait"]), "auto_hold"],
     [(r) => r.cli(["withdraw", "A", "not needed"]), "withdraw"],
     [(r) => r.cli(["auto", "pause", "--repo", "app", "--reason", "freeze"]), null],
-    [(r) => appendFileSync(r.file, JSON.stringify(makeEvent({ kind: "dispatch", author: "lead", role: "orchestrator", repo: "app", thread: "A", assignee: { worker: "hand", terminal: "w9", runtime: "hc" }, body: "by hand" })) + "\n"), "dispatch"],
+    [(r) => seed(r.file, makeEvent({ kind: "dispatch", author: "lead", role: "orchestrator", repo: "app", thread: "A", assignee: { worker: "hand", terminal: "w9", runtime: "hc" }, body: "by hand" })), "dispatch"],
   ]) {
     const r = rig();
     await r.goal("A");
@@ -547,8 +549,8 @@ test("evidence that lands between the plan and the reap saves the attempt", asyn
   const r = rig();
   await r.goal("A"); await r.tick();
   r.hc.live.clear();
-  let delivered = false;
-  const exec = async (cmd) => { if (cmd[1] === "ls" && !delivered) { delivered = true; const out = await r.exec(cmd); await r.deliver("A", 1); return out; } return r.exec(cmd); };
+  let looks = 0;
+  const exec = async (cmd) => { if (cmd[1] === "ls" && ++looks === 2) { const out = await r.exec(cmd); await r.deliver("A", 1); return out; } return r.exec(cmd); };
   expect(await r.tick({ exec })).toEqual({ action: "noop", reason: "a1 moved on" });
   expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: true });
 });
@@ -557,7 +559,7 @@ test("a crash between an attempt's end and the hold is finished by the next tick
   const r = rig();
   await r.goal("A"); await r.tick();
   const ev = makeEvent({ kind: "attempt_fail", role: "system", author: "loomr-auto", repo: "app", thread: "A", attempt: "a1", body: "died" });
-  writeFileSync(r.file, readFileSync(r.file, "utf8") + JSON.stringify(ev) + "\n");
+  seed(r.file, ev);
   expect(await r.tick()).toMatchObject({ action: "hold_exhausted", thread: "A", held: "every attempt failed: a1 died" });
 });
 
@@ -565,10 +567,11 @@ test("a crash after the merge and before the verify ships again instead of holdi
   const r = rig();
   await r.goal("A", "--tier", "L1"); await r.tick(); await r.deliver("A", 1);
   await r.tick({ cancelFn: () => ({ ok: true }) });
-  const log = readFileSync(r.file, "utf8"), shipFn = async (job) => { await r.exec(shipCommand(job)); writeFileSync(r.file + ".bak", log); Bun.spawnSync(["chmod", "400", r.file]); return { ok: true }; };
-  await expect(r.tick({ shipFn })).rejects.toThrow();
-  Bun.spawnSync(["chmod", "600", r.file]);
-  expect(readFileSync(r.file, "utf8")).toBe(log);
+  let accept;
+  const log = logText(r.file), shipFn = async (job) => { await r.exec(shipCommand(job)); accept = refuse(r.file); return { ok: true }; };
+  await expect(r.tick({ shipFn })).rejects.toThrow("the store refused");
+  accept();
+  expect(logText(r.file)).toBe(log);
   expect(await r.tick()).toMatchObject({ action: "ship", thread: "A", ok: true });
   expect((await r.thread("A")).verified).toBe(true);
 });
@@ -1004,9 +1007,10 @@ test("a crash after a deliver that verifies the thread itself, before auto_ship_
   const r = rig();
   await r.goal("A"); await r.goal("B", "--needs", "A"); await r.tick();
   const head = await r.deliver("A", 1); await r.tick();
-  const shipFn = async (job) => { await r.exec(shipCommand(job)); await r.cli(["verify", "--repo", "app", "--head", head, "--cmd", "deliver", "--exit", "0"]); Bun.spawnSync(["chmod", "400", r.file]); return { ok: true }; };
-  await expect(r.tick({ shipFn })).rejects.toThrow();
-  Bun.spawnSync(["chmod", "600", r.file]);
+  let accept;
+  const shipFn = async (job) => { await r.exec(shipCommand(job)); await r.cli(["verify", "--repo", "app", "--head", head, "--cmd", "deliver", "--exit", "0"]); accept = refuse(r.file); return { ok: true }; };
+  await expect(r.tick({ shipFn })).rejects.toThrow("the store refused");
+  accept();
   expect([(await r.thread("A")).verified, (await r.auto("A")).attempts.map((a) => a.status), (await r.kinds("A")).includes("auto_ship_ok")]).toEqual([true, ["proven"], false]);
   const events = await readEvents(r.file);
   expect(planReconcile({ threads: foldThreads(events), autoState: foldAutoState(events), liveTerminals: [...r.hc.live.keys()], repo: "app" })).toMatchObject({ action: "ship", thread: "A", attempt: "a1" });
@@ -1016,14 +1020,15 @@ test("a crash after a deliver that verifies the thread itself, before auto_ship_
   expect(await r.tick()).toMatchObject({ action: "launch", thread: "B" });
 });
 
-test("confirm writes the verify and auto_ship_ok in one append: a log that refuses it keeps neither", async () => {
+test("confirm writes the verify and auto_ship_ok in one transaction: a store that refuses the second keeps neither", async () => {
   const r = rig();
   await r.goal("A"); await r.tick();
   await r.deliver("A", 1); await r.tick();
-  const log = readFileSync(r.file, "utf8"), shipFn = async (job) => { await r.exec(shipCommand(job)); Bun.spawnSync(["chmod", "400", r.file]); return { ok: true }; };
-  await expect(r.tick({ shipFn })).rejects.toThrow();
-  Bun.spawnSync(["chmod", "600", r.file]);
-  expect(readFileSync(r.file, "utf8")).toBe(log);
+  let accept;
+  const log = logText(r.file), threads = readThreads(r.file), shipFn = async (job) => { await r.exec(shipCommand(job)); accept = refuse(r.file, "NEW.kind = 'auto_ship_ok'"); return { ok: true }; };
+  await expect(r.tick({ shipFn })).rejects.toThrow("the store refused");
+  accept();
+  expect([logText(r.file), readThreads(r.file)]).toEqual([log, threads]);
   expect(await r.tick()).toMatchObject({ action: "ship", thread: "A", ok: true });
   const tail = (await readEvents(r.file)).slice(-2);
   expect(tail.map((e) => [e.kind, e.thread])).toEqual([["verify", null], ["auto_ship_ok", "A"]]);
@@ -1116,14 +1121,15 @@ test("orthogonal_batch: a ship step names the goals whose proofs commute; the st
 });
 
 test("loomr auto status --json has orthogonal_batch per repo: null with nothing proven or the repo stopped, and reading it writes nothing", async () => {
-  const r = rig({ repo: "loomr" }), put = (...events) => { mkdirSync(dirname(r.file), { recursive: true }); appendFileSync(r.file, events.flat().map((e) => JSON.stringify(e) + "\n").join("")); };
+  const r = rig({ repo: "loomr" }), put = (...events) => seed(r.file, ...events);
   const status = async () => JSON.parse(await r.cli(["auto", "status", "--repo", "loomr", "--json"]))[0], goals = [waiting("loomr", "W", ["web/a.js"]), waiting("loomr", "F", ["cli/feed.js"]), waiting("loomr", "M", ["mods/loomr/main.js"])];
   put(intent("N", "L0", { repo: "loomr" }));
   expect((await status()).orthogonal_batch).toBeNull();
   put(...goals);
-  const before = readFileSync(r.file, "utf8"), row = await status();
+  const before = logText(r.file), { out: row, committed } = await commitsDuring(r.file, status);
+  expect(committed).toBe(false);
   expect(row).toMatchObject({ orthogonal_batch: { batch: ["W", "M"], serial: ["F"] }, next: { action: "ship", thread: "W", orthogonal_batch: { batch: ["W", "M"], serial: ["F"] } } });
-  expect(readFileSync(r.file, "utf8")).toBe(before);
+  expect(logText(r.file)).toBe(before);
   put(ev({ kind: "auto_pause", thread: null, repo: "loomr", body: "freeze" }));
   expect(await status()).toMatchObject({ stopped: "paused: freeze", orthogonal_batch: null });
 });
@@ -1213,10 +1219,10 @@ test("loomr auto: status, tick --dry-run, hold, resume, pause and unpause", asyn
   const r = rig(), auto = (...a) => r.cli(["auto", ...a]);
   expect(await auto("status")).toBe("no autonomous goals: loomr post --auto posts one\n");
   await r.goal("A"); await r.goal("B", "--needs", "A");
-  const before = readFileSync(r.file, "utf8");
-  expect(await auto("tick", "--dry-run")).toBe("would launch A\n  models claude:opus\n");
+  const before = logText(r.file);
+  expect(await commitsDuring(r.file, () => auto("tick", "--dry-run"))).toEqual({ out: "would launch A\n  models claude:opus\n", committed: false });
   expect(JSON.parse(await auto("tick", "--dry-run", "--json"))).toEqual({ action: "launch", thread: "A", models: AUTO_DEFAULTS.l0, dryRun: true });
-  expect([readFileSync(r.file, "utf8") === before, existsSync(join(dirname(r.file), "reconcile.lock")), r.hc.runs]).toEqual([true, false, []]);
+  expect([logText(r.file) === before, rows(r.file, "SELECT name FROM locks"), r.hc.runs]).toEqual([true, [], []]);
   expect(await auto("status", "--repo", "app")).toBe("app · running · wip 0/2 · next launch A\n  A L0 E4 ready Goal A\n  B L0 E4 waiting needs:A Goal B\n");
   await auto("hold", "A", "--reason", "not yet");
   expect(await auto("tick")).toBe("noop\n");

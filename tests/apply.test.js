@@ -1,17 +1,18 @@
 import { test, expect } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { readEvents, fullBody } from "../cli/ledger.js";
 import { foldThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
 import { foldAutoState, planReconcile } from "../core/reconciler.js";
+import { logText, refuse } from "./store-fixture.js";
 
 function rig() {
-  const dir = mkdtempSync(join(tmpdir(), "apply-")), file = join(dir, "state/feed-v2.jsonl"), env = { HOME: dir, FEED_FILE: file, FEED_AUTHOR: "lead", FEED_TERMINAL: "t1", FEED_LIVE: "" };
+  const dir = mkdtempSync(join(tmpdir(), "apply-")), file = join(dir, "state/loomr.db"), env = { HOME: dir, FEED_FILE: file, FEED_AUTHOR: "lead", FEED_TERMINAL: "t1", FEED_LIVE: "" };
   const cli = async (args, stdin = "", now) => (await run(args, { env, stdin: () => stdin, cwd: dir, ...(now ? { now } : {}) })).out;
   const apply = (plan, args = [], now) => cli(["apply", "-", ...args], typeof plan === "string" ? plan : JSON.stringify(plan), now);
-  return { dir, file, cli, apply, log: () => (existsSync(file) ? readFileSync(file, "utf8") : ""), events: () => readEvents(file) };
+  return { dir, file, cli, apply, log: () => (existsSync(file) ? logText(file) : ""), events: () => readEvents(file) };
 }
 const step = (id, needs = [], more = {}) => ({ id, title: "Step " + id, body: "do " + id, tier: "L0", owns: ["cli/" + id + ".js"], needs, ...more });
 const PLAN = { repo: "app", steps: [step("a"), step("b", ["a"], { tier: "L1" }), step("c", ["b"], { tier: "L2", owns: ["deploy/"] })] };
@@ -118,12 +119,13 @@ test("a long body goes to its blob whole, and 400 steps within one millisecond g
   expect(foldThreads(await r.events()).length).toBe(401);
 });
 
-test("a log that lost its last newline keeps that line and gains the whole plan", async () => {
+test("a plan the store refuses halfway leaves no step behind, and the next apply lands it whole", async () => {
   const r = rig();
   await r.cli(["post", "--repo", "app", "--title", "old", "--thread", "T1"]);
-  mkdirSync(join(r.dir, "state"), { recursive: true });
-  writeFileSync(r.file, r.log().trimEnd());
+  const before = r.log(), allow = refuse(r.file, "NEW.payload LIKE '%Step c%'");
+  await expect(r.apply(PLAN)).rejects.toThrow("the store refused");
+  expect(r.log()).toBe(before);
+  allow();
   await r.apply(PLAN);
-  expect(r.log().trimEnd().split("\n").length).toBe(4);
-  expect((await r.events()).length).toBe(4);
+  expect((await r.events()).map((e) => e.title)).toEqual(["old", "Step a", "Step b", "Step c"]);
 });

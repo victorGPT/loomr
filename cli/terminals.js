@@ -2,8 +2,7 @@ import { basename, dirname, isAbsolute, join } from "node:path";
 import { readFileSync, statSync } from "node:fs";
 import { spawnExec } from "./runtime.js";
 import { customNames, guardedTerminals, terminalMarkers } from "./registry.js";
-import { readEvents, repoOfCwd, DEFAULT_FILE } from "./ledger.js";
-import { foldThreads } from "../core/ledger.js";
+import { readThreads, repoOfCwd, DEFAULT_FILE } from "./ledger.js";
 import { REPO_RE } from "./chat.js";
 
 export const SHELLS = new Set(["zsh", "bash", "fish", "sh", "shell", "nu", "pwsh", "tmux"]);
@@ -86,7 +85,7 @@ export async function listLiveOrchestrators({ file = DEFAULT_FILE, env = process
     const guarded = new Set([...(file ? guardedTerminals(file) : [])].map(bare));
     const names = file ? customNames(file) : new Map();
     let threads = [];
-    if (file) { try { threads = foldThreads(await readEvents(file)); } catch {} }
+    if (file) { try { threads = readThreads(file); } catch {} }
     const workers = new Set(threads.filter((t) => !t.retired && t.terminal).map((t) => bare(t.terminal))), identity = terminalRepos({ file, threads, terminals: list });
     const out = [];
     for (const t of list) {

@@ -6,18 +6,20 @@ import { makeEvent, readEvents } from "../cli/ledger.js";
 import { BRIEF_BYTES, observeExpired, tickObserveLaunch, tickObserveTimeouts } from "../cli/commands.js";
 import { checkoutOf } from "../cli/reconciler.js";
 import { spawnExec } from "../cli/runtime.js";
-import { readKeyed } from "../cli/store.js";
+import { kvKeys } from "../cli/store.js";
+import { seed } from "./store-fixture.js";
 import { CONTRACT_PATH } from "../core/contract.js";
 import { ROLE } from "../cli/chat.js";
 import { ORCH_ROLE } from "../cli/orch.js";
 import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
-import { extendEvents, foldThreads, reduceThreads } from "../core/ledger.js";
+import { advance, foldThreads, memoryStore, reduceThreads } from "../core/ledger.js";
 import { confirmed, energyOf, foldAutoState, goalState, openGoals, planReconcile, stopReason } from "../core/reconciler.js";
 import { blockedTag, compactThread, isPending, isSettled, taskStatus, threadState } from "../core/view.js";
 
 const H1 = "a1".repeat(20), H2 = "b2".repeat(20), H3 = "c3".repeat(20), T0 = Date.parse("2026-01-01T00:00:00Z");
 const s7 = (h) => h.slice(0, 7);
+const oneByOne = (events) => { const store = memoryStore(); events.forEach((event, i) => advance(store, [{ event, seq: i + 1 }])); return [...store.snapshots.values()]; };
 function log() {
   const events = [];
   const put = (o) => { events.push(makeEvent({ author: "x", repo: "app", role: "orchestrator", thread: "T", ...o }, T0 + events.length * 1000)); return api; };
@@ -141,9 +143,7 @@ describe("the fold", () => {
 
   test("folding event by event ends where one fold of the whole log does", () => {
     const l = log().intent().intent({ thread: "D", setpoint: undefined, needs: ["T"] }).evidence(H1).verify(H1).timeout().drift(H1).evidence(H2).verify(H2).ok(H2).drift(H2);
-    let grown = [];
-    for (const e of l.events) { grown = extendEvents(grown, [e]); foldThreads(grown); }
-    expect(foldThreads(grown)).toEqual(foldThreads([...l.events]));
+    expect(oneByOne(l.events)).toEqual(foldThreads(l.events));
   });
 });
 
@@ -197,7 +197,7 @@ describe("the view", () => {
 
 const SEEN = ["--summary", "held for an hour", "--url", "https://dash.test/1"];
 const rig = ({ terms = {}, now } = {}) => {
-  const file = join(mkdtempSync(join(tmpdir(), "observe-")), "feed-v2.jsonl"), sent = [];
+  const file = join(mkdtempSync(join(tmpdir(), "observe-")), "loomr.db"), sent = [];
   const exec = async (cmd) => {
     if (cmd[0] === "git") return spawnExec(cmd);
     if (cmd[1] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: Object.entries(terms).map(([address, status]) => ({ address, state: "live", status })) }), stderr: "" };
@@ -445,9 +445,9 @@ describe("the contract's observer", () => {
     return { dir, save };
   };
   const launcher = (observe = "./scripts/observe.sh") => {
-    const r = rig(), app = checkout(r.env.HOME, observe), spawned = [], state = dirname(r.file);
+    const r = rig(), app = checkout(r.env.HOME, observe), spawned = [];
     const env = { ...r.env, PATH: "/usr/bin:/bin", HC_TERMINAL_ID: "t42", REX_BLOCK: "b7" };
-    const marks = () => readKeyed(state, "observe-launched");
+    const marks = () => kvKeys(r.file, "observe_launched");
     const tick = (o = {}) => tickObserveLaunch({ file: r.file, repos: async (repo) => (repo === "app" ? app.dir : null), env, spawn: (cmd, opts) => { spawned.push({ cmd, ...opts, marks: marks() }); }, ...o });
     return { ...r, app, spawned, marks, tick, env };
   };
@@ -460,7 +460,7 @@ describe("the contract's observer", () => {
     const verify = (await r.thread()).verify.id, key = ["T", s7(H1), verify].join(":");
     expect(await r.tick()).toEqual([{ thread: "T", head: H1, verify }]);
     const [{ cmd, cwd, env, detached, marks }] = r.spawned;
-    expect([cmd, cwd, detached, Object.keys(marks)]).toEqual([["sh", "-c", "./scripts/observe.sh"], r.app.dir, true, [key]]);
+    expect([cmd, cwd, detached, marks]).toEqual([["sh", "-c", "./scripts/observe.sh"], r.app.dir, true, [key]]);
     const { HC_TERMINAL_ID, REX_BLOCK, ...plain } = r.env;
     expect(env).toEqual({ ...plain, FEED_FILE: r.file, LOOMR_THREAD: "T", LOOMR_HEAD: H1, LOOMR_SETPOINT: "no 5xx", LOOMR_REPO: "app", LOOMR_OBSERVE_WINDOW_S: "600" });
     expect([HC_TERMINAL_ID, REX_BLOCK]).toEqual(["t42", "b7"]);
@@ -481,12 +481,12 @@ describe("the contract's observer", () => {
     const r = launcher();
     await r.post("T", "--setpoint", "no 5xx"); await r.deliver(H1); await r.tick();
     await r.cli("observe", "drift", "T", "--head", H1);
-    expect([await r.tick(), r.marks()]).toEqual([[], null]);
+    expect([await r.tick(), r.marks()]).toEqual([[], []]);
     await r.deliver(H2); await r.tick(); await r.tick();
     expect(r.spawned.map((s) => s.env.LOOMR_HEAD)).toEqual([H1, H2]);
-    expect(Object.keys(r.marks())).toEqual([["T", s7(H2), (await r.thread()).verify.id].join(":")]);
+    expect(r.marks()).toEqual([["T", s7(H2), (await r.thread()).verify.id].join(":")]);
     await r.cli("observe", "ok", "T", "--head", H2, ...SEEN);
-    expect([await r.tick(), r.marks(), r.spawned.length]).toEqual([[], null, 2]);
+    expect([await r.tick(), r.marks(), r.spawned.length]).toEqual([[], [], 2]);
   });
 
   test("an answered timeout goes back under observation without a second start", async () => {
@@ -503,7 +503,7 @@ describe("the contract's observer", () => {
   test("no command on main, no known checkout or no setpoint starts and marks nothing; a command added later starts it", async () => {
     const r = launcher(null);
     await r.post("T", "--setpoint", "no 5xx"); await r.post("L"); await r.deliver(H1); await r.deliver(H1, "L");
-    expect([await r.tick(), await r.tick({ repos: async () => null }), await r.tick({ repos: async () => { throw new Error("no hc"); } }), r.marks()]).toEqual([[], [], [], null]);
+    expect([await r.tick(), await r.tick({ repos: async () => null }), await r.tick({ repos: async () => { throw new Error("no hc"); } }), r.marks()]).toEqual([[], [], [], []]);
     r.app.save("./observe.sh");
     expect((await r.tick()).map((l) => l.thread)).toEqual(["T"]);
   });
@@ -519,7 +519,7 @@ describe("the contract's observer", () => {
     const r = rig(), app = checkout(r.env.HOME, "./observe.sh"), tree = join(r.env.HOME, "tree");
     git(app.dir, "worktree", "add", "-q", "-b", "wt/x", tree);
     await r.post("T", "--setpoint", "no 5xx");
-    writeFileSync(r.file, readFileSync(r.file, "utf8") + JSON.stringify(makeEvent({ kind: "dispatch", author: "x", role: "orchestrator", repo: "app", thread: "T", assignee: { worker: "w", terminal: "t9", runtime: "hc", worktree: tree } }, Date.now())) + "\n");
+    seed(r.file, makeEvent({ kind: "dispatch", author: "x", role: "orchestrator", repo: "app", thread: "T", assignee: { worker: "w", terminal: "t9", runtime: "hc", worktree: tree } }));
     expect((await r.thread()).worktree).toBe(tree);
     expect(await checkoutOf({ file: r.file, repo: "app", env: r.env, exec: (cmd) => (cmd[0] === "git" ? spawnExec(cmd) : r.exec(cmd)) })).toBe(app.dir);
   });
@@ -655,8 +655,6 @@ describe("selective triggers", () => {
   test("a verify's setpoint reaches only the threads it names, and never replaces an intent's", () => {
     const l = log().intent().intent({ thread: "B", setpoint: undefined }).intent({ thread: "O", setpoint: undefined }).evidence(H1).evidence(H1, { thread: "B" }).evidence(H2, { thread: "O" }).verify(H1, { setpoint: "queue drains" });
     expect(["T", "B", "O"].map((id) => l.at(id).setpoint)).toEqual(["p95 under 200ms", "queue drains", null]);
-    let grown = [];
-    for (const e of l.events) { grown = extendEvents(grown, [e]); foldThreads(grown); }
-    expect(foldThreads(grown)).toEqual(foldThreads([...l.events]));
+    expect(oneByOne(l.events)).toEqual(foldThreads(l.events));
   });
 });

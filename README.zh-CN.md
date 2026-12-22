@@ -94,7 +94,7 @@ cd ~/your-repo && loomr init && loomr lead                                      
 
 | 层级 | 核心保障 |
 | --- | --- |
-| **1. 唯一只追加账本总线** | `feed-v2.jsonl`（`flock` + `blobs/<sha256>`）承载全部事实：`HEAD` 绑定证明、一次性空闲看门狗与 ≤ 400 B 增量摘要（`[since last turn: ...]`），让 Lead 前缀缓存常热、零噪声打断。 |
+| **1. 唯一只追加账本总线** | `loomr.db`（SQLite WAL：事件、正文与线程投影同一事务提交）承载全部事实：`HEAD` 绑定证明、一次性空闲看门狗与 ≤ 400 B 增量摘要（`[since last turn: ...]`），让 Lead 前缀缓存常热、零噪声打断。 |
 | **2. 无状态 `E4 → E0` 调谐器** | 每 10 秒从磁盘重折叠，零内存状态：`L0` 冲刺失败自动升格 `L1` 跨引擎赛马（胜者即取消）；`L2` 停泊 Inbox；正交分支可交换合批（`loomr apply` 原子 DAG）。 |
 | **3. OS 沙箱与 202 行内核** | `--no-hardlinks` 私有 clone 在 `sandbox-exec`/`bwrap` 下默认禁写、经单写者 outbox 回写。[`cli/kernel.js`](cli/kernel.js) 过五关：三级策略（29 条关键路径）、默认拒绝 `OWNS`、Goodhart V2 + `main` 测试、45 行 5D 流形、可选单向语义刹车。 |
 | **4. 线上 `OBSERVING` 与自动棘轮** | `--setpoint` 让已验线程停留 `OBSERVING`，直到 `loomr observe ok\|drift` 对该 `head` 裁决（超时升级 Inbox）；落后 `main` 的分支经 `git merge-tree` 零 LLM 重判；2-strike 自动棘轮把坑编译成回归测试。 |
@@ -116,9 +116,9 @@ cd ~/your-repo && loomr init && loomr lead                                      
 
 | 数字 | 含义 | 由谁守住 |
 | --- | --- | --- |
-| **~1 万行纯 JS** | `core/`（2,331 行，零 I/O/时钟/随机）+ `cli/`（7,710 行）；零数据库、Docker、Redis、消息队列 | [`tests/purity.test.js`](tests/purity.test.js) |
+| **~1.06 万行纯 JS** | `core/`（2,351 行，零 I/O/时钟/随机）+ `cli/`（8,299 行）；全部状态在一个内嵌 SQLite 文件里，不需要数据库服务、Docker、Redis 或消息队列 | [`tests/purity.test.js`](tests/purity.test.js) |
 | **4 引擎，1 条流水线** | Claude Code、Codex、AGY、Pi 共享 `L0`/`L1` 执行、Lead 禁改守卫与 80 行读片上限 | [`cli/reconciler.js`](cli/reconciler.js)、[`cli/guard.js`](cli/guard.js) |
-| **1,737+ 测试** | 完整测试 + 确定性构建 + 浏览器冒烟，统一由 `./scripts/harness.sh check` 把关 | [`scripts/harness.sh`](scripts/harness.sh) |
+| **1,834+ 测试** | 完整测试 + 确定性构建 + 浏览器冒烟，统一由 `./scripts/harness.sh check` 把关 | [`scripts/harness.sh`](scripts/harness.sh) |
 | **3 × 2,000 轮种子仿真** | 自主闭环、不稳定 Bot webhook 与崩溃工作区 tick 的确定性故障仿真 | [`tests/dst.test.js`](tests/dst.test.js)、[`tests/bot-webhook.test.js`](tests/bot-webhook.test.js) |
 | **~80 ms Biome lint** | 构建前扫完全部源文件（仅 correctness、suspicious、security 规则） | [`biome.json`](biome.json) |
 | **0 · 0 · 0** | 环依赖、重复函数、不带 URL 的散文注释全部为零 | [`tests/acyclic.test.js`](tests/acyclic.test.js)、[`tests/layers.test.js`](tests/layers.test.js)、[`tests/comments.test.js`](tests/comments.test.js) |
@@ -147,7 +147,7 @@ cd ~/your-repo && loomr init && loomr lead                                      
 | `loomr bot add\|ls\|revoke` · `bot webhook set\|clear\|test <id>` | 管理外部 Bot 令牌与签名出站 webhook |
 | `loomr serve [--host 127.0.0.1] [--port 4200]` | 启动 Web/移动驾驶舱、大纲空闲拉取与 10 秒调谐循环 |
 
-运行 `loomr --help` 查阅完整命令（`retire`、`ratchet`、`withdraw`、`supersede`、`prune`、`update` 及环境变量）。
+运行 `loomr --help` 查阅完整命令（`retire`、`ratchet`、`withdraw`、`supersede`、`prune`、`update`、`migrate` 及环境变量）。
 
 <a id="零残留卸载"></a>
 ## 升级与卸载
@@ -156,6 +156,12 @@ cd ~/your-repo && loomr init && loomr lead                                      
 # 升级（设 LOOMR_NO_UPDATE_CHECK=1 关闭后台版本检查）
 cd ~/loomr && git pull && ./install.sh && loomr --version
 launchctl kickstart -k gui/$(id -u)/com.local.loomr-serve     # 重载 Web 驾驶舱（launchd 服务）
+
+# 仅一次：.state 里还有 feed-v2.jsonl 时。Loomr 现在只用一个 SQLite 文件 loomr.db，会拒绝旧存储
+launchctl bootout gui/$(id -u)/com.local.loomr-serve          # 先停掉 loomr serve（不论用哪种方式运行）
+loomr migrate                                                 # 复制、校验、换上 loomr.db；旧文件移进备份目录
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.local.loomr-serve.plist
+loomr migrate --rollback <backupDir>                          # 仅在需要撤销时：旧文件逐字节还原
 
 # 零残留卸载（Herdr 自带 mod 与 ~/.config/loomr/config.json 原封不动）
 ./uninstall.sh --dry-run       # 预演将移除或恢复的每一项，绝不改文件
