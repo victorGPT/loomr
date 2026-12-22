@@ -180,12 +180,19 @@ export function listSkills({ cwd, home }) {
   return [...all.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
-export const STATE_TICK_MS = 3000, STATE_BEAT_MS = 15_000;
+export const STATE_STAMP_MS = 100, STATE_TICK_MS = 3000, STATE_BEAT_MS = 15_000;
 const STATE_DEBOUNCE_MS = 20;
-function stateHub({ file, build, etagsOf, onFeed, tickMs }) {
+function stateHub({ file, build, etagsOf, onFeed, tickMs, stampMs = STATE_STAMP_MS }) {
   const enc = new TextEncoder(), clients = new Set();
-  let watcher = null, timers = [], soon = null, running = false, again = false, closed = false;
+  const stampOf = () => { try { return feedStamp(file); } catch { return null; } };
+  let watcher = null, timers = [], soon = null, running = false, again = false, closed = false, lastStamp;
   const send = (c, text) => { try { c.out.enqueue(enc.encode(text)); } catch { leave(c); } };
+  const syncStamp = () => {
+    const stamp = stampOf();
+    const changed = lastStamp !== undefined && stamp !== lastStamp;
+    lastStamp = stamp;
+    return changed;
+  };
   const check = async () => {
     if (running) { again = true; return; }
     running = true;
@@ -196,22 +203,31 @@ function stateHub({ file, build, etagsOf, onFeed, tickMs }) {
     } while (again && clients.size);
     running = false;
   };
-  const poke = () => { if (clients.size) { onFeed(); check(); } };
+  const poke = () => { if (clients.size) { lastStamp = stampOf(); onFeed(); check(); } };
+  const onFile = () => { if (clients.size && syncStamp()) { onFeed(); check(); } };
+  const tick = () => { watchFeed(); if (syncStamp()) onFeed(); check(); };
   const unwatch = () => { watcher?.close(); watcher = null; };
   const watchFeed = () => {
     if (watcher) return;
     try {
       let at = file; try { at = realpathSync(file); } catch {}
-      watcher = watch(dirname(at), (_, name) => { if (!name || name === basename(at)) soon ??= setTimeout(() => { soon = null; poke(); }, STATE_DEBOUNCE_MS); });
+      watcher = watch(dirname(at), (_, name) => { if (!name || name === basename(at)) soon ??= setTimeout(() => { soon = null; onFile(); }, STATE_DEBOUNCE_MS); });
       watcher.on("error", unwatch);
     } catch { watcher = null; }
   };
-  const stop = () => { unwatch(); for (const t of timers) clearInterval(t); timers = []; clearTimeout(soon); soon = null; };
+  const stop = () => { unwatch(); for (const t of timers) clearInterval(t); timers = []; clearTimeout(soon); soon = null; lastStamp = undefined; };
   const leave = (c) => { if (clients.delete(c) && !clients.size) stop(); };
   const join = (c) => {
     clients.add(c);
     send(c, "retry: 1000\n\n");
-    if (!timers.length) timers = [setInterval(() => { watchFeed(); check(); }, tickMs), setInterval(() => { for (const x of [...clients]) send(x, ": beat\n\n"); }, STATE_BEAT_MS)];
+    if (!timers.length) {
+      lastStamp = stampOf();
+      timers = [
+        setInterval(tick, tickMs),
+        ...(stampMs > 0 ? [setInterval(onFile, stampMs)] : []),
+        setInterval(() => { for (const x of [...clients]) send(x, ": beat\n\n"); }, STATE_BEAT_MS),
+      ];
+    }
     watchFeed();
     check();
   };
@@ -251,7 +267,7 @@ export async function configHandoff({ file, env, exec, repo = null, terminal = n
   return { ok: true, delivered: null, path, reason: repo ? "no live Lead, and no web Chat for " + repo : "no live Lead, and no project picked" };
 }
 
-export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, stateTickMs = STATE_TICK_MS, buildId = BUILD_ID, update = () => null } = {}) {
+export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, stateTickMs = STATE_TICK_MS, stateStampMs = STATE_STAMP_MS, buildId = BUILD_ID, update = () => null } = {}) {
   const buildHeader = { "x-loomr-build": buildId };
   const file = env.FEED_FILE || DEFAULT_FILE, runExec = exec ?? spawnExec, respCache = new Map();
   let models = null;
@@ -281,7 +297,7 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
     return hit;
   };
   const sendRaw = (id, text, runtime = runtimeOf(id)) => makeRuntime(runtime, { env, exec: runExec }).send(id, text);
-  const states = stateHub({ file, build: buildId, etagsOf: async () => ({ etag: (await stateOf(null)).etag, termEtag: (await terminalsOf()).etag }), onFeed: () => { hcBox = null; }, tickMs: stateTickMs });
+  const states = stateHub({ file, build: buildId, etagsOf: async () => ({ etag: (await stateOf(null)).etag, termEtag: (await terminalsOf()).etag }), onFeed: () => { hcBox = null; }, tickMs: stateTickMs, stampMs: stateStampMs });
   const orchFeeds = new Map(), modfeedRuns = new Map();
   const feedExec = (cmd) => {
     if (cmd[0] !== modfeedBin(env)) return runExec(cmd);
@@ -630,11 +646,11 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
   return Object.assign(answer, { close: states.close });
 }
 
-export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, stateTickMs, buildId, ...loopOptions } = {}) => {
+export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, stateTickMs, stateStampMs, buildId, ...loopOptions } = {}) => {
   const file = env.FEED_FILE || DEFAULT_FILE;
   chat ??= defaultChat(file, env, exec);
   const loops = startLoops({ ...loopOptions, file, env, exec, chat });
-  const handle = handler({ env, exec, chat, stateTickMs, buildId, update: loops.update }), server = Bun.serve({ hostname: host, port, idleTimeout: 0, fetch: handle }), stop = server.stop.bind(server);
+  const handle = handler({ env, exec, chat, stateTickMs, stateStampMs, buildId, update: loops.update }), server = Bun.serve({ hostname: host, port, idleTimeout: 0, fetch: handle }), stop = server.stop.bind(server);
   try { writeServePid(file); } catch {}
   server.stop = (...a) => { loops.stop(); handle.close(); clearServePid(file); return stop(...a); };
   return server;

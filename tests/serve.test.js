@@ -467,16 +467,39 @@ test("GET /api/state/stream sends the current etag on connect, then a new one wi
   renameSync(file + ".tmp", file);
   expect(await s.until(3)).toBe(3);
   expect(s.events[2].at - t0).toBeLessThan(2000);
+  const renamed = await now();
+  expect(renamed.state.threads.find((t) => t.thread === "B1").latest.summary).toBe("renamed in");
+  expect(s.events[2].etag).toBe(renamed.etag);
+
   t0 = performance.now();
   await run(["reply", "B1", "--kind", "progress", "after the rename"], { env: noNotify(file), exec: hc.exec });
   expect(await s.until(4)).toBe(4);
   expect(s.events[3].at - t0).toBeLessThan(2000);
+  const afterRename = await now();
+  expect(afterRename.state.threads.find((t) => t.thread === "B1").latest.summary).toBe("after the rename");
+  expect(s.events[3].etag).toBe(afterRename.etag);
 
   const seen = s.events.length;
   t0 = performance.now();
   expect((await post({ thread: "L1", text: "from the page" })).status).toBe(200);
   expect(await s.until(seen + 1)).toBeGreaterThan(seen);
   expect(s.events[seen].at - t0).toBeLessThan(2000);
+  const replied = await now();
+  expect(replied.state.threads.find((t) => t.thread === "L1").latest.summary).toBe("from the page");
+  expect(s.events[seen].etag).toBe(replied.etag);
+  s.stop();
+});
+
+test("GET /api/state/stream invalidates cached hc ls on a fallback tick when the feed changes", async () => {
+  const { base, file, hc } = await setup({ stateTickMs: 120, stateStampMs: 0 });
+  const s = await listen(base);
+  expect(await s.until(1)).toBe(1);
+  hc.status = "working";
+  await run(["reply", "B1", "--kind", "progress", "fresh while hc cached"], { env: noNotify(file), exec: hc.exec });
+  expect(await s.until(2, 1000)).toBe(2);
+  expect(s.events[1].etag).not.toBe(s.events[0].etag);
+  expect(s.events[1].termEtag).not.toBe(s.events[0].termEtag);
+  expect((await (await fetch(base + "/api/terminals")).json()).live.t9).toBe("working");
   s.stop();
 });
 
