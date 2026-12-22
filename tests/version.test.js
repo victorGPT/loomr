@@ -20,9 +20,9 @@ function fakeFetch(answer = () => Response.json(RELEASE)) {
   return Object.assign(fn, { calls });
 }
 
-test("package.json holds the one version, 0.1.0, and cli/update.js reads it from there", () => {
+test("package.json holds the one version, 0.2.0, and cli/update.js reads it from there", () => {
   const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
-  expect(pkg.version).toBe("0.1.0");
+  expect(pkg.version).toBe("0.2.0");
   expect(VERSION).toBe(pkg.version);
   expect(readFileSync(join(ROOT, "cli/update.js"), "utf8")).toContain('import pkg from "../package.json" with { type: "json" };');
 });
@@ -132,29 +132,31 @@ test("under bun test, with no fetch handed in, checkUpdate never goes online", a
 
 test("loomr --version and -v print the version, plus a gentle line when the cache holds a newer release; neither goes online", async () => {
   const file = tempFeed(), env = { FEED_FILE: file }, fetch = fakeFetch();
-  for (const flag of ["--version", "-v"]) expect(await run([flag], { env, fetch })).toEqual({ code: 0, out: "loomr 0.1.0\n" });
-  await checkUpdate({ file, env, now: NOW, fetchFn: fakeFetch() });
-  const out = "loomr 0.1.0\nupdate available: 0.2.0 \u00b7 run: git pull && ./install.sh\n";
+  const next = { tag_name: "v9.0.0", html_url: "https://github.com/victorGPT/loomr/releases/tag/v9.0.0" };
+  for (const flag of ["--version", "-v"]) expect(await run([flag], { env, fetch })).toEqual({ code: 0, out: "loomr " + VERSION + "\n" });
+  await checkUpdate({ file, env, now: NOW, fetchFn: fakeFetch(() => Response.json(next)) });
+  const out = "loomr " + VERSION + "\nupdate available: 9.0.0 \u00b7 run: git pull && ./install.sh\n";
   for (const flag of ["--version", "-v"]) expect(await run([flag], { env, fetch })).toEqual({ code: 0, out });
-  expect(await run(["--version"], { env: { ...env, LOOMR_NO_UPDATE_CHECK: "1" }, fetch })).toEqual({ code: 0, out: "loomr 0.1.0\n" });
-  writeFileSync(cacheOf(file), JSON.stringify({ latest: "0.1.0", url: RELEASE.html_url, checked_at: NOW }));
-  expect((await run(["-v"], { env, fetch })).out).toBe("loomr 0.1.0\n");
+  expect(await run(["--version"], { env: { ...env, LOOMR_NO_UPDATE_CHECK: "1" }, fetch })).toEqual({ code: 0, out: "loomr " + VERSION + "\n" });
+  writeFileSync(cacheOf(file), JSON.stringify({ latest: VERSION, url: RELEASE.html_url, checked_at: NOW }));
+  expect((await run(["-v"], { env, fetch })).out).toBe("loomr " + VERSION + "\n");
   expect(fetch.calls.length).toBe(0);
   expect(versionText(null, "1.2.3")).toBe("loomr 1.2.3\n");
 });
 
 test("loomr update checks GitHub now, past the cache, and says what to run", async () => {
   const file = tempFeed(), env = { FEED_FILE: file };
-  const newer = await run(["update"], { env, fetch: fakeFetch(), now: NOW });
-  expect(newer).toEqual({ code: 0, out: "loomr 0.1.0 \u00b7 latest 0.2.0\nupdate available: 0.2.0 \u00b7 run: git pull && ./install.sh, then restart loomr serve\nrelease: " + RELEASE.html_url + "\n" });
-  const same = fakeFetch(() => Response.json({ tag_name: "v0.1.0", html_url: RELEASE.html_url }));
-  expect(await run(["update"], { env, fetch: same, now: NOW + 1 })).toEqual({ code: 0, out: "loomr 0.1.0 \u00b7 latest 0.1.0 \u00b7 up to date\n" });
+  const next = { tag_name: "v9.0.0", html_url: "https://github.com/victorGPT/loomr/releases/tag/v9.0.0" };
+  const newer = await run(["update"], { env, fetch: fakeFetch(() => Response.json(next)), now: NOW });
+  expect(newer).toEqual({ code: 0, out: "loomr " + VERSION + " \u00b7 latest 9.0.0\nupdate available: 9.0.0 \u00b7 run: git pull && ./install.sh, then restart loomr serve\nrelease: " + next.html_url + "\n" });
+  const same = fakeFetch(() => Response.json({ tag_name: "v" + VERSION, html_url: RELEASE.html_url }));
+  expect(await run(["update"], { env, fetch: same, now: NOW + 1 })).toEqual({ code: 0, out: "loomr " + VERSION + " \u00b7 latest " + VERSION + " \u00b7 up to date\n" });
   expect(same.calls.length).toBe(1);
   const down = fakeFetch(() => { throw new TypeError("offline"); });
   const stale = await run(["update", "--json"], { env, fetch: down, now: NOW + 2 });
-  expect([stale.code, JSON.parse(stale.out)]).toEqual([0, { current: "0.1.0", enabled: true, latest: "0.1.0", url: RELEASE.html_url, checked_at: NOW + 1, fresh: false, update: null }]);
+  expect([stale.code, JSON.parse(stale.out)]).toEqual([0, { current: VERSION, enabled: true, latest: VERSION, url: RELEASE.html_url, checked_at: NOW + 1, fresh: false, update: null }]);
   expect((await run(["update"], { env: { FEED_FILE: tempFeed() }, fetch: down, now: NOW })).code).toBe(1);
-  expect(await run(["update"], { env: { ...env, LOOMR_NO_UPDATE_CHECK: "1" }, fetch: down, now: NOW })).toEqual({ code: 0, out: "loomr 0.1.0 \u00b7 the update check is off (LOOMR_NO_UPDATE_CHECK=1)\n" });
+  expect(await run(["update"], { env: { ...env, LOOMR_NO_UPDATE_CHECK: "1" }, fetch: down, now: NOW })).toEqual({ code: 0, out: "loomr " + VERSION + " \u00b7 the update check is off (LOOMR_NO_UPDATE_CHECK=1)\n" });
   await expect(run(["update", "now"], { env, fetch: down, now: NOW })).rejects.toThrow("update takes no positional arguments");
   expect((await run(["--help"], { env: {} })).out).toContain("loomr --version|-v | update [--json]");
 });
