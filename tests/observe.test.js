@@ -346,7 +346,14 @@ describe("R5: the window", () => {
     expect((await r.thread()).status).toBe("OBSERVING:" + s7(H1));
     expect(await tickObserveTimeouts({ file: r.file, now: late + 60_000 })).toEqual([]);
     await r.cli("verify", "--thread", "T", "--cmd", "check", "--exit", "0", "--summary", "again");
-    expect(await tickObserveTimeouts({ file: r.file, now: Date.parse((await r.thread()).verified_at) + 60_001 })).toHaveLength(1);
+    const seen = await readEvents(r.file), realMap = seen.map;
+    let scans = 0;
+    seen.map = function (...args) { scans++; return realMap.apply(this, args); };
+    let fired;
+    try { fired = await tickObserveTimeouts({ file: r.file, now: Date.parse((await r.thread()).verified_at) + 60_001 }); }
+    finally { delete seen.map; }
+    expect(scans).toBe(1);
+    expect(fired).toHaveLength(1);
     expect(await r.cli("observe", "ok", "T", "--head", H1, ...SEEN)).toContain("unlocked D");
   });
 

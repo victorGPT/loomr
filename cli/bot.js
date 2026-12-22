@@ -492,7 +492,7 @@ export async function webhookTick({ file, bots, env = process.env, now = Date.no
   if (memo && memo.stamp === stamp && memo.sig === sig && now < memo.wake) return { skipped: true, results };
   const events = hooks.length ? await readEvents(file) : [];
   results.push(...(await Promise.all(hooks.map(([b, hook]) => webhookBotTick({ events, principal: b, roster, hook, store, now, post, timeoutMs })))));
-  if (memo) Object.assign(memo, { stamp, sig, wake: Math.min(Infinity, ...hooks.map(([b]) => (store.read(b.id) ? wakeOf(store.read(b.id)) : -Infinity))) });
+  if (memo) Object.assign(memo, { stamp, sig, wake: Math.min(Infinity, ...hooks.map(([b]) => { const s = store.read(b.id); return s ? wakeOf(s) : -Infinity; })) });
   return { skipped: false, results };
 }
 

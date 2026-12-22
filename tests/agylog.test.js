@@ -1,6 +1,6 @@
 import { test, expect } from "bun:test";
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { agyLogPath, agyLost, conversationOf, openBrains, openConversations, patchCache, presentConversations, recoverAgyLog } from "../core/agylog.js";
@@ -80,18 +80,25 @@ function box({ argv = ["agy"], logs = [MAIN], open = [MAIN], locks = [], trusts 
   return { home, env, calls, caches, exec, feeds, ran: (name) => calls.filter((c) => c[0] === name).length };
 }
 
-test("readOrchFeed: path:null is looked up, and modfeed asked once more with a cache that names it, gone after", async () => {
+test("readOrchFeed: path:null is looked up, and modfeed asked once more with a deterministic cache reused in place", async () => {
   const b = box({ argv: ["agy", "--conversation=" + MAIN], open: [] });
   const r = await readOrchFeed({ terminal: "t1", env: b.env, exec: b.exec, pictures: true });
   expect(r).toMatchObject({ ok: true, status: "working", total: 1, log: agyLogPath(b.home, MAIN) });
   expect(r.rows.map((x) => x.text)).toEqual(["hello"]);
-  const [cache] = b.caches, home = ["--home", b.home + "/.config/herdr-app"];
-  expect(b.feeds()).toEqual([[MODFEED, "feed", "--terminal", "t1", "--pictures", "--cache", join(b.home, ".cache", "loomr", "modfeed", "t1.json"), ...home], [MODFEED, "feed", "--terminal", "t1", "--pictures", "--cache", cache.path, ...home]]);
+  const [cache] = b.caches, dir = join(b.home, ".cache", "loomr", "modfeed"), home = ["--home", b.home + "/.config/herdr-app"];
+  expect(cache.path).toBe(join(dir, "t1.agy.json"));
+  expect(b.feeds()).toEqual([[MODFEED, "feed", "--terminal", "t1", "--pictures", "--cache", join(dir, "t1.json"), ...home], [MODFEED, "feed", "--terminal", "t1", "--pictures", "--cache", cache.path, ...home]]);
   expect(b.ran("lsof")).toBe(1);
   expect(cache.entry).toMatchObject({ kind: "agy", pids: [42, 70], process: "42@9", path: agyLogPath(b.home, MAIN) });
   expect(cache.mode).toBe(0o600);
-  expect(existsSync(dirname(cache.path))).toBe(false);
+  expect(existsSync(cache.path)).toBe(true);
+  expect(statSync(cache.path).mode & 0o777).toBe(0o600);
+  expect(readdirSync(dir)).toEqual(["t1.agy.json"]);
   expect(existsSync(b.home + "/.config/herdr-app")).toBe(false);
+  const r2 = await readOrchFeed({ terminal: "t1", env: b.env, exec: b.exec, pictures: true });
+  expect(r2).toMatchObject({ ok: true, log: agyLogPath(b.home, MAIN) });
+  expect(b.caches.map((c) => c.path)).toEqual([join(dir, "t1.agy.json"), join(dir, "t1.agy.json")]);
+  expect(readdirSync(dir)).toEqual(["t1.agy.json"]);
 });
 
 test("readOrchFeed: without --conversation the open database decides; of several, the log written last", async () => {
@@ -174,7 +181,11 @@ test("readOrchFeed: what cannot be resolved stays the first empty answer, withou
     const b = box(opts);
     expect(await readOrchFeed({ terminal: "t1", env: b.env, exec: b.exec })).toEqual(empty);
     expect(b.feeds()).toHaveLength(runs);
-    for (const c of b.caches) expect(existsSync(c.path)).toBe(false);
+    const dir = join(b.home, ".cache", "loomr", "modfeed");
+    for (const c of b.caches) {
+      expect(c.path).toBe(join(dir, "t1.agy.json"));
+      expect(readdirSync(dir).filter((f) => f.endsWith(".tmp"))).toEqual([]);
+    }
   }
   const hung = box(), slow = (cmd) => (cmd[0] === "lsof" ? new Promise(() => {}) : hung.exec(cmd));
   expect(await readOrchFeed({ terminal: "t1", env: hung.env, exec: slow, timeoutMs: 200 })).toEqual(empty);

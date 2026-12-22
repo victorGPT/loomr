@@ -305,8 +305,9 @@ export async function tickObserveTimeouts({ file, now = Date.now() }) {
     const keys = new Set(events.map((e) => e.idempotency_key));
     return foldThreads(events).filter((t) => observeExpired(t, now)).map((t) => ({ t, key: ["observe_timeout", t.thread, t.evidence_head ? t.verify.id : "children:" + t.verified_at].join(":") })).filter(({ key }) => !keys.has(key));
   };
-  if (!due(await readEvents(file)).length) return [];
-  return appendEvents(file, (events) => due(events).map(({ t, key }) => makeEvent({ kind: "blocked", blocked_kind: "observe_timeout", role: LEAD_ROLE, author: "loomr", thread: t.thread, repo: t.repo, idempotency_key: key, blocked_head: t.evidence_head,
+  const seen = await readEvents(file), initial = due(seen);
+  if (!initial.length) return [];
+  return appendEvents(file, (events) => (events === seen ? initial : due(events)).map(({ t, key }) => makeEvent({ kind: "blocked", blocked_kind: "observe_timeout", role: LEAD_ROLE, author: "loomr", thread: t.thread, repo: t.repo, idempotency_key: key, blocked_head: t.evidence_head,
     body: `No observation of ${t.evidence_head ? shortHead(t.evidence_head) : "its children"} arrived within ${t.observe_window_s}s of its verify. Setpoint: ${t.setpoint}. Check it, then run loomr observe ok|drift ${t.thread} --head <sha>; a new verify of the same head restarts the window.` }, now)));
 }
 

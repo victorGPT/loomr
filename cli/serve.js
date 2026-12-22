@@ -534,6 +534,7 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
       if (path === "/api/orch/rename") {
         const { input, error } = await jsonPost(req); if (error) return error;
         const r = await renameOrch({ terminal: input?.terminal, name: input?.name, file, env, exec: runExec, terminals: (await getHc()).list });
+        if (r.ok) { hcBox = null; termBox = null; states.poke(); }
         return r.ok ? json({ ok: true, terminal: r.terminal, name: r.name }) : json({ ok: false, terminal: r.terminal, error: r.error }, r.code);
       }
       if (path === "/api/orch/upload") {

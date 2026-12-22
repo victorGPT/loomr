@@ -1,6 +1,6 @@
 import { basename, isAbsolute, join } from "node:path";
-import { homedir, tmpdir } from "node:os";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, realpathSync, statSync, readdirSync, unlinkSync } from "node:fs";
+import { homedir } from "node:os";
+import { chmodSync, mkdirSync, renameSync, rmSync, writeFileSync, realpathSync, statSync, readdirSync, unlinkSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
 import { spawnExec, makeRuntime } from "./runtime.js";
 import { cleanName, nameTerminal } from "./registry.js";
@@ -92,17 +92,25 @@ const withTimeout = (p, ms) => new Promise((res, rej) => {
   p.then((v) => { clearTimeout(t); res(v); }, (e) => { clearTimeout(t); rej(e); });
 });
 
+function cacheDir(env) {
+  const dir = join(homeOf(env), ".cache", "loomr", "modfeed");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  return dir;
+}
+
 async function withAgyCache({ terminal, env, exec }, ask) {
-  const dir = mkdtempSync(join(tmpdir(), "loomr-agylog-")), cache = join(dir, "cache.json");
-  try {
-    return (await recoverAgyLog({ terminal, home: homeOf(env), exec, read: () => null, write: (text) => writeFileSync(cache, text, { mode: 0o600 }), clock: Date.now })) ? await ask(cache) : null;
-  } finally { rmSync(dir, { recursive: true, force: true }); }
+  let cache = null;
+  const write = (text) => {
+    const target = join(cacheDir(env), terminal + ".agy.json");
+    const tmp = target + "." + process.pid + "." + randomBytes(4).toString("hex") + ".tmp";
+    try { writeFileSync(tmp, text, { mode: 0o600, flag: "wx" }); chmodSync(tmp, 0o600); renameSync(tmp, target); cache = target; }
+    catch (e) { rmSync(tmp, { force: true }); throw e; }
+  };
+  return (await recoverAgyLog({ terminal, home: homeOf(env), exec, read: () => null, write, clock: Date.now })) && cache ? await ask(cache) : null;
 }
 
 function feedCache(id, env) {
-  const dir = join(homeOf(env), ".cache", "loomr", "modfeed");
-  try { mkdirSync(dir, { recursive: true, mode: 0o700 }); } catch { return []; }
-  return ["--cache", join(dir, id + ".json")];
+  try { return ["--cache", join(cacheDir(env), id + ".json")]; } catch { return []; }
 }
 
 export async function readOrchFeed({ terminal, limit = FEED_LIMIT, env = process.env, exec = spawnExec, terminals = null, timeoutMs = MODFEED_TIMEOUT_MS, pictures = false } = {}) {

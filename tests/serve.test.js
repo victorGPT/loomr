@@ -1159,3 +1159,37 @@ test("GET /api/health returns 200 JSON with ok, version, and observing count acr
   expect(await r1.json()).toEqual({ ok: true, version: VERSION, observing: 1 });
   expect((await fetch(base + "/api/health", { method: "POST" })).status).toBe(404);
 });
+
+test("POST /api/orch/rename invalidates hcBox and pokes /api/state/stream on success only", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "serve-rename-poke-")), file = join(dir, "feed-v2.jsonl");
+  writeFileSync(file, "");
+  let status = "idle", lsCalls = 0;
+  const exec = async (cmd) => {
+    if (cmd[1] === "ls") {
+      lsCalls++;
+      return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t1", agent: "claude-code", cwd: "/w/alpha", state: "live", status }] }), stderr: "" };
+    }
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const server = serve({ port: 0, env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" }, exec, chat: { watch() {}, close: async () => {} }, stateTickMs: 60_000, stateStampMs: 0, nudgeEveryMs: 0, notifyFlushMs: 0, outlineFlushMs: 0, autoTickMs: 0, webhookMs: 0, updateMs: 0, observeMs: 0 });
+  servers.push(server);
+  const base = "http://127.0.0.1:" + server.port;
+  const post = (body) => fetch(base + "/api/orch/rename", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const s = await listen(base);
+  expect(await s.until(1)).toBe(1);
+  const before = lsCalls;
+
+  expect((await post({ terminal: "t99", name: "Ghost" })).status).toBe(404);
+  expect((await post({ terminal: "t1", name: "x".repeat(33) })).status).toBe(400);
+  await Bun.sleep(50);
+  expect([lsCalls, s.events.length]).toEqual([before, 1]);
+
+  status = "working";
+  const ok = await post({ terminal: "t1", name: "Atlas" });
+  expect([ok.status, await ok.json()]).toEqual([200, { ok: true, terminal: "t1", name: "Atlas" }]);
+  expect(await s.until(2, 1000)).toBe(2);
+  expect(lsCalls).toBeGreaterThan(before);
+  expect(s.events[1].termEtag).not.toBe(s.events[0].termEtag);
+  expect((await (await fetch(base + "/api/terminals")).json()).terminals[0].status).toBe("working");
+  s.stop();
+});
