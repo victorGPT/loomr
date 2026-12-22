@@ -1,6 +1,6 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onSettled } from "solid-js";
 import { ArrowLeft, ChevronRight, Layers, PanelLeftClose, Pencil, Plus, LoomrMark, LoomrWordmark, Settings, SquareTerminal, X } from "./icons.jsx";
-import { plain, clip, isPending, taskStatus, terminalState, leadState, LED_COLOR, age, handleOf, withLive } from "../../core/view.js";
+import { plain, clip, isPending, taskStatus, terminalState, leadState, LED_COLOR, age, handleOf, withLive, askEventOf, blockedTag, eventBodyText } from "../../core/view.js";
 import { isValidWorkspaceSlug } from "../../core/workspace.js";
 import { Dialog, Input, ScrollArea, Skeleton, TabsList, TabsTrigger, cn } from "./ui.jsx";
 import { Bang, Body, ConfirmPick, DecisionOptions, Dot, createPick } from "./bits.jsx";
@@ -12,7 +12,6 @@ import { LOCAL } from "./tree.js";
 import { Evidence, VerifiedMark } from "./work.jsx";
 import { UpdateNotice } from "./update.jsx";
 
-const ASK = { awaiting_approval: "Approval", needs_input: "Needs input" };
 export const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
 export { agentOf, isShell };
 
@@ -386,7 +385,7 @@ export function Sidebar(props) {
   );
 }
 
-const STEP_LABEL = { evidence: "Evidence", progress: "Progress" };
+const STEP_LABEL = { evidence: "Evidence", progress: "Progress" }, OBSERVED = { observe_ok: "Observed ok", observe_drift: "Observed drift" };
 const TL_DOT = { blocked: "red", evidence: "ink", decision: "ink", reply: "ink" };
 
 const Top = (props) => (
@@ -425,7 +424,7 @@ function Step(props) {
           <div class="mt-1.5 w-fit max-w-[88%] min-w-0 rounded-[18px_18px_18px_6px] bg-bubble px-3.5 py-2 text-[13.5px] leading-relaxed break-words text-ink"><Body e={e()} shown={e().body ?? ""} act={props.act} mdClass="md-sm" /></div>
         </Match>
         <Match when={e().kind === "blocked"}>
-          <Top e={e()} act={props.act} action={props.open ? "Waiting on you · " + (ASK[e().blocked_kind] ?? "Needs input") : "Answered"} />
+          <Top e={e()} act={props.act} action={props.open ? "Waiting on you · " + blockedTag(e().blocked_kind) : "Answered"} />
           <div class="tl-txt"><Body e={e()} shown={e().body ?? ""} act={props.act} mdClass="md-sm text-ink-2" /></div>
           <Show when={props.open && options().length}>
             <DecisionOptions choices={options()} disabled={props.act.busy} pick={pick} class="mt-1" />
@@ -435,6 +434,10 @@ function Step(props) {
         <Match when={e().kind === "decision" || e().kind === "reply"}>
           <Top e={e()} act={props.act} action={e().kind === "reply" ? "Reply" : e().role === "orchestrator" ? "Lead decision" : "Decision"} />
           <div class="tl-txt"><Body e={e()} shown={e().body ?? ""} act={props.act} mdClass="md-sm text-ink-2" /></div>
+        </Match>
+        <Match when={OBSERVED[e().kind]}>
+          <Top e={e()} act={props.act} action={props.open ? "Waiting on you · " + blockedTag(props.th.blocked_kind) : OBSERVED[e().kind]} />
+          <div class="tl-txt"><Body e={e()} shown={eventBodyText(e())} act={props.act} mdClass="md-sm text-ink-2" /></div>
         </Match>
         <Match when={STEP_LABEL[e().kind]}>
           <Top e={e()} act={props.act} action={STEP_LABEL[e().kind]} />
@@ -462,7 +465,7 @@ export function WorkerView(props) {
   createEffect(() => { const id = row()?.thread ?? named(); return id ? JSON.stringify([id, row() ? stampOf(row()) : null, Boolean(record())]) : ""; }, (want) => { if (want) props.act.history.load(...JSON.parse(want)); });
   const events = createMemo(() => record()?.events ?? []);
   const intent = createMemo(() => events().find((e) => e.kind === "intent"));
-  const open = createMemo(() => (th() && isPending(th()) ? events().findLast((e) => e.kind === "blocked") : null));
+  const open = createMemo(() => (th() && isPending(th()) ? askEventOf(th(), events()) : null));
   const st = createMemo(() => terminalState(live(), th())), goal = createMemo(() => (th() ? taskStatus(th()) : null));
   let seen = { id: null, n: 0 };
   createEffect(() => [props.id, events().length], ([id, n]) => {

@@ -334,6 +334,7 @@ loomr config apply --file new.json    # validate and write whole sections, all o
 | `loomr reply <T> --kind evidence\|blocked\|decision\|progress\|reply` | File proof, raise an Inbox decision card, or record a `--dead-end` |
 | `loomr submit [<T>] -m "<msg>" --summary "<outcome>"` | A worker's one-step close-out: commit, run the check, file evidence naming `HEAD` |
 | `loomr verify --thread <T> --cmd "..." --exit 0 --retire` | Attest the thread's evidence head (or `--repo <r> --head <sha>`), run Auto-Ratchet, and reclaim terminals/worktrees |
+| `loomr observe ok\|drift <T> --head <sha>` | Rule on the live setpoint of a thread posted with `--setpoint`: it stays `OBSERVING` until `ok`, and `drift` sends it back to rework |
 | `loomr retire [<T>\|--all] [--dry-run]` | Reclaim terminals and worktrees of verified or retired threads |
 | `loomr ratchet <T>` | Run the 2-strike pitfall detector and print a red-before-green regression brief |
 | `loomr auto status\|tick` · `auto hold\|resume <T>` · `auto pause\|unpause` | Inspect or advance the reconciler, park a goal, or pause/unpause a repo |

@@ -1,13 +1,12 @@
 import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Inbox, Link2, ListTree, Pencil, Quote, RotateCcw, RotateCw, SquareTerminal, X } from "./icons.jsx";
-import { LED_COLOR, terminalAlert, pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, isCompactGroup, compactRow, freshCount, rowTerminal, pastWorker, eventBodyText, eventSummary, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, isSettled, threadState, plain, ACTION, choicesOf, age, clip, hrefOf } from "../../core/view.js";
+import { LED_COLOR, terminalAlert, pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, isCompactGroup, compactRow, freshCount, rowTerminal, pastWorker, eventBodyText, eventSummary, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, isSettled, threadState, plain, ACTION, blockedTag, choicesOf, age, clip, hrefOf } from "../../core/view.js";
 import { Button, buttonVariants, ScrollArea, Sheet, Skeleton, cn } from "./ui.jsx";
 import { CopyButton } from "./copy.jsx";
 import { Body, ConfirmPick, DecisionOptions, Empty, ExpandToggle, Markdown, Mono, ReplyBox, TermBadge, createPick } from "./bits.jsx";
 import { createTerminal, createThreadPages, stampOf } from "./data.js";
 import { byline } from "./orch.js";
 
-const BLOCKED = { awaiting_approval: "Approval", needs_input: "Needs input" };
 const KIND_TONE = { blocked: "font-[560] text-ink", evidence: "font-[560] text-ink", decision: "font-[560] text-ink" };
 const TL_DOT = { blocked: "red", decision: "ink", evidence: "ink" };
 const GROUP_STEP = 25;
@@ -217,7 +216,7 @@ function PendingCard(props) {
   return (
     <article data-pending-card={props.chat ? undefined : props.t.thread} data-chat-card={props.chat ? props.t.thread : undefined}
       class={cn("card animate-in fade-in-0 duration-200", props.chat && "w-full shrink-0 snap-start snap-always")}>
-      <Kick dot={LED_COLOR.blocked} label={BLOCKED[props.t.blocked_kind] ?? BLOCKED.needs_input} age={age(props.t.updated, props.act.now)} repo={props.t.repo} />
+      <Kick dot={LED_COLOR.blocked} label={blockedTag(props.t.blocked_kind)} age={age(props.t.updated, props.act.now)} repo={props.t.repo} />
       <h3 class="card-title clamp-2" title={props.t.title ?? ""}>{props.t.title ?? "(no intent)"}</h3>
       <Show when={props.t.relay && props.t.blocked_kind === "awaiting_approval"}><RelayTicket t={props.t} act={props.act} /></Show>
       <div data-pending-body class="card-body flex min-w-0 flex-col items-start">

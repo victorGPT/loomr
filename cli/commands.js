@@ -3,8 +3,8 @@ import { armWatchdog, classifyInterrupt, deliverToLead, enqueueNotification, hol
 import { terminalMarkers } from "./registry.js";
 import { clip } from "../core/view.js";
 import { evaluateRatchet, reworkRoundsOf, breakerRefusal, WINDOW_DAYS } from "../core/ratchet.js";
-import { fail, usage, LEAD_ROLE, storedRole, shownRole, IDLE_MS, Exit, makeEvent, readEvents, externalize, appendEvent, liveCandidates, selectThreads, relTime, repoOfCwd, staleApproval } from "./ledger.js";
-import { foldThreads, withStatus, refusesApproval } from "../core/ledger.js";
+import { fail, usage, WITNESS_BYTES, OBSERVE_SUMMARY_CHARS, witnessProblem, appendEvents, LEAD_ROLE, storedRole, shownRole, IDLE_MS, Exit, makeEvent, readEvents, externalize, appendEvent, liveCandidates, selectThreads, relTime, repoOfCwd, staleApproval } from "./ledger.js";
+import { awaitsObservation, foldThreads, withStatus, refusesApproval, sameHead, shortHead } from "../core/ledger.js";
 
 export const BRIEF_BYTES = 3072;
 export const BRIEF_HINT = "L1: loomr show <T> --since <cursor> · L2: loomr body <event_id>";
@@ -116,7 +116,7 @@ export async function headOf(exec, dir) {
   return r?.code === 0 ? String(r.stdout ?? "").trim() || null : null;
 }
 
-const ROLE_CHOICES = { post: ["lead", "human"], reply: ["worker", "lead", "human"], withdraw: ["lead", "human"], supersede: ["lead", "human"], reparent: ["lead", "human"] };
+const ROLE_CHOICES = { post: ["lead", "human"], observe: ["lead", "human"], reply: ["worker", "lead", "human"], withdraw: ["lead", "human"], supersede: ["lead", "human"], reparent: ["lead", "human"] };
 export const pickRole = (cmd, role, fb) => (role === undefined || role === null ? fb : ROLE_CHOICES[cmd].includes(shownRole(role)) ? storedRole(role) : usage(`--role for ${cmd} must be ${ROLE_CHOICES[cmd].join("|")}`));
 export const reworkGate = (events, id, rethink) => { if (rethink) return; const r = reworkRoundsOf(events, id); if (r.tripped) fail(breakerRefusal(id, r.rounds)); };
 
@@ -147,6 +147,7 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
   }
   if (!REPLY_KINDS.includes(kind)) usage("reply needs --kind " + REPLY_KINDS.join("|"));
   if ((kind === "blocked") !== Boolean(blockedKind)) usage("--blocked-kind goes with --kind blocked, and only there");
+  if (blockedKind === "observe_timeout") usage("--blocked-kind must be needs_input|awaiting_approval: serve alone files observe_timeout");
   role = pickRole("reply", role, "worker");
   const pinned = forEvent != null || forHead != null;
   if (pinned && (kind !== "reply" || role !== "human")) usage("--for-event and --for-head go with --kind reply --role human only");
@@ -215,3 +216,83 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
   return { event: written.event, duplicate: written.duplicate, thread: target, prevUpdated, delivered, notes };
 }
 const threadOf = (events, id) => { if (!id) usage("reply needs <thread>"); return foldThreads(events).find((x) => x.thread === id) ?? usage("unknown thread: " + id); };
+
+export function unlockedBy(before, after) {
+  const was = new Map(before.map((t) => [t.thread, t]));
+  return after.filter((t) => !t.retired && !t.verified && !t.tier && t.needs.length > 0 && t.needs_open.length === 0 && (was.get(t.thread)?.needs_open.length ?? 0) > 0);
+}
+export async function announceUnlocked({ file, env, exec, sender, eventId }) {
+  const events = await readEvents(file), at = events.findIndex((e) => e.id === eventId);
+  const unlocked = at < 0 ? [] : unlockedBy(foldThreads(events.slice(0, at)), foldThreads(events)), lines = [];
+  const snap = !unlocked.length || env.LOOM_NO_NOTIFY === "1" ? null : liveSnapshot({ file, env, exec });
+  for (const t of unlocked) {
+    const needs = t.needs.join(","), note = { kind: "needs_unlocked", summary: "needs " + needs + " verified", text: `needs_unlocked (needs ${needs} verified: ready to dispatch)` };
+    let said = null;
+    if (snap) try { said = await noticeToLead({ file, env, exec, snap, target: t, note, sender }); } catch {}
+    lines.push(`unlocked ${t.thread} (needs ${needs} verified)${said ? " · " + said : ""}`);
+  }
+  return { unlocked, lines };
+}
+
+export function parseWitness(text) {
+  if (text == null) return null;
+  if (Buffer.byteLength(text) > WITNESS_BYTES) usage("--witness is at most " + WITNESS_BYTES + " bytes of JSON");
+  let v;
+  try { v = JSON.parse(text); } catch (e) { usage("--witness is not valid JSON: " + e.message); }
+  const no = witnessProblem(v);
+  return no ? usage("--" + no) : v;
+}
+const observeRefusal = (t, verdict, head) =>
+  !t.setpoint ? "thread " + t.thread + " has no setpoint to observe: post it with --setpoint"
+    : t.retired ? "thread " + t.thread + " is retired: " + t.status
+    : !t.evidence_head ? "thread " + t.thread + " has no evidence head to observe: file and verify evidence naming the head it runs first"
+    : !sameHead(head, t.evidence_head) ? "stale observation: --head " + head + " is not the evidence head " + shortHead(t.evidence_head) + " of " + t.thread
+    : !t.verified ? "thread " + t.thread + " is not verified at " + shortHead(t.evidence_head) + ", so there is nothing to observe yet: " + t.status
+    : verdict === "ok" && !awaitsObservation(t) ? "thread " + t.thread + " is already observed ok at " + shortHead(t.evidence_head) : null;
+
+export async function executeObserve({ file, caller, verdict, thread, head, summary = null, deadEnds = null, witness = null, url = null, role = null, idempotencyKey = null, env, exec, now = Date.now() }) {
+  if (verdict !== "ok" && verdict !== "drift") usage("observe takes ok|drift <thread>");
+  if (caller.outbox) usage("a confined worker does not observe its own work: the lead, a human or a monitor does");
+  if (!thread) usage("observe " + verdict + " needs <thread>");
+  if (!/^[0-9a-z]{7,64}$/i.test(head ?? "")) usage("observe needs --head <sha>: the observed head, 7 to 64 letters and digits");
+  if (deadEnds && (verdict !== "drift" || deadEnds.length > 1)) usage("--dead-end goes once, with observe drift only");
+  const said = summary?.trim(), dead = deadEnds?.[0].trim(), link = url?.trim(), proof = parseWitness(witness), kind = "observe_" + verdict;
+  if (said === "" || said?.length > OBSERVE_SUMMARY_CHARS) usage("--summary is 1 to " + OBSERVE_SUMMARY_CHARS + " characters");
+  if (dead === "") usage("--dead-end needs a non-empty text");
+  if (link === "") usage("--url needs a non-empty url or path");
+  const by = pickRole("observe", role, LEAD_ROLE);
+  let before = null;
+  const found = foldThreads(await readEvents(file)).find((t) => t.thread === thread) ?? usage("unknown thread: " + thread);
+  if (!found.setpoint || !sameHead(head, found.evidence_head)) usage(observeRefusal(found, verdict, head));
+  const key = idempotencyKey ?? ["observe", verdict, found.thread, shortHead(head).toLowerCase(), ...(verdict === "ok" ? [found.verify?.id] : [])].join(":");
+  const written = await appendAs({ file, caller, key, now }, (events) => {
+    before = foldThreads(events).find((t) => t.thread === found.thread);
+    const no = observeRefusal(before, verdict, head);
+    if (no) usage(no);
+    return { kind, role: by, thread: before.thread, repo: before.repo, body: null, head: before.evidence_head, dead_end: dead ?? null, witness: proof, url: link ?? null,
+      summary: said ?? clip((verdict === "ok" ? "setpoint held: " : "setpoint missed: ") + before.setpoint, OBSERVE_SUMMARY_CHARS / 2 - 1) };
+  });
+  const after = foldThreads(await readEvents(file)).find((t) => t.thread === found.thread), notes = [after.thread + " is " + after.status];
+  if (written.duplicate) return { event: written.event, duplicate: true, thread: after, notes, unlocked: [] };
+  if (verdict === "ok") {
+    const { unlocked, lines } = await announceUnlocked({ file, env, exec, sender: caller.terminal, eventId: written.event.id });
+    return { event: written.event, duplicate: false, thread: after, notes: [...notes, ...lines], unlocked: unlocked.map((t) => t.thread) };
+  }
+  if (after.blocked_kind !== "observe_breaker" && env.LOOM_NO_NOTIFY !== "1") {
+    const short = clip(dead ?? written.event.summary, 80), note = { kind, summary: short, text: `observe_drift @${shortHead(written.event.head)} (${short}): rework needed, dead end pinned` };
+    const told = await noticeToLead({ file, env, exec, snap: liveSnapshot({ file, env, exec }), target: after, note, sender: caller.terminal }).catch(() => null);
+    if (told) notes.push(told);
+  }
+  return { event: written.event, duplicate: false, thread: after, notes, unlocked: [] };
+}
+
+export const observeExpired = (t, now) => Boolean(t.observing && t.observe_window_s && t.verified_at && now - Date.parse(t.verified_at) > t.observe_window_s * 1000);
+export async function tickObserveTimeouts({ file, now = Date.now() }) {
+  const due = (events) => {
+    const keys = new Set(events.map((e) => e.idempotency_key));
+    return foldThreads(events).filter((t) => observeExpired(t, now)).map((t) => ({ t, key: ["observe_timeout", t.thread, t.evidence_head ? t.verify.id : "children:" + t.verified_at].join(":") })).filter(({ key }) => !keys.has(key));
+  };
+  if (!due(await readEvents(file)).length) return [];
+  return appendEvents(file, (events) => due(events).map(({ t, key }) => makeEvent({ kind: "blocked", blocked_kind: "observe_timeout", role: LEAD_ROLE, author: "loomr", thread: t.thread, repo: t.repo, idempotency_key: key, blocked_head: t.evidence_head,
+    body: `No observation of ${t.evidence_head ? shortHead(t.evidence_head) : "its children"} arrived within ${t.observe_window_s}s of its verify. Setpoint: ${t.setpoint}. Check it, then run loomr observe ok|drift ${t.thread} --head <sha>; a new verify of the same head restarts the window.` }, now)));
+}

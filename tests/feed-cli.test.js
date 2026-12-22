@@ -5,8 +5,8 @@ import { dirname, join } from "node:path";
 import { dlopen, FFIType } from "bun:ffi";
 import { makeEvent, appendEvent, readEvents, parseEvents, blobPath, INLINE_BYTES } from "../cli/ledger.js";
 import { reduceThreads, foldThreads } from "../core/ledger.js";
-import { run, unlockedByVerify } from "../cli/feed.js";
-import { briefView, formatBrief, BRIEF_BYTES } from "../cli/commands.js";
+import { run } from "../cli/feed.js";
+import { briefView, formatBrief, unlockedBy, BRIEF_BYTES } from "../cli/commands.js";
 import { pidPath, queuePath, buildDeltaDigest } from "../cli/notify-queue.js";
 import { makeRuntime, runtimeOf, spawnExec } from "../cli/runtime.js";
 import { worktreeGuard } from "../cli/retire.js";
@@ -1887,11 +1887,11 @@ test("verify wakes the Lead with needs_unlocked exactly once per edge: A1+A2 -> 
   expect(unlocks().map((i) => i.thread)).toEqual(["C-SINGLE", "B"]);
 });
 
-test("unlockedByVerify is the edge alone: needs all verified now, some open before; retired, verified and tier threads never", () => {
+test("unlockedBy is the edge alone: needs all verified now, some open before; retired, verified and tier threads never", () => {
   const t = (thread, needs_open, extra = {}) => ({ thread, needs: ["A"], needs_open, retired: null, verified: false, tier: null, ...extra });
   const before = [t("B", ["A"]), t("R", ["A"]), t("V", ["A"]), t("L", ["A"]), t("S", [])], after = [t("B", []), t("R", [], { retired: { event: "e" } }), t("V", [], { verified: true }), t("L", [], { tier: "L0" }), t("S", [])];
-  expect(unlockedByVerify(before, after).map((x) => x.thread)).toEqual(["B"]);
-  expect(unlockedByVerify(after, after)).toEqual([]);
+  expect(unlockedBy(before, after).map((x) => x.thread)).toEqual(["B"]);
+  expect(unlockedBy(after, after)).toEqual([]);
 });
 
 test("brief sums up verified threads whose rework breaker tripped, newest first, at most 5, within 14 days and BRIEF_BYTES", async () => {

@@ -35,7 +35,7 @@ export const revOf = (t) => (t?.blocked_event_id ? "r_" + sha256(t.blocked_event
 const BY = { [LEAD_ROLE]: "lead", worker: "worker", human: "human", system: "loomr", bot: "bot" };
 const KEY_HINT = "<stable per human message>";
 const isApproval = (t) => t.blocked_kind === "awaiting_approval";
-const stateOf = (t) => (t.retired ? "retired" : t.blocked_kind ? (isObsoleteAsk(t) ? "obsolete" : "asking") : t.verified ? "verified" : t.worker ? "dispatched" : "open");
+const stateOf = (t) => (t.retired ? "retired" : t.blocked_kind ? (isObsoleteAsk(t) ? "obsolete" : "asking") : t.verified && !t.observing ? "verified" : t.worker ? "dispatched" : "open");
 const noteOf = (a) => (a.note?.trim() ? "\n\n" + a.note.trim() : "");
 const answerBody = (a, approval) => (approval ? relayBody(a.decision, a.rev, a.note?.trim() || null) : a.decision === "choose" ? "choice: " + a.choice.trim() + noteOf(a) : "dismissed" + noteOf(a));
 const answerBodies = (a) => (a.decision === "choose" ? [answerBody(a, false)] : a.decision === "dismiss" ? [answerBody(a, true), answerBody(a, false)] : [answerBody(a, true)]);

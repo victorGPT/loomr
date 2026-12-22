@@ -3,7 +3,7 @@ import { homedir } from "node:os";
 import { realpathSync, statSync, watch } from "node:fs";
 import { readEvents, feedStamp, sortThreads, liveCandidates, fullBody, relTime, staleApproval, DEFAULT_FILE, Exit } from "./ledger.js";
 import { foldThreads, withStatus } from "../core/ledger.js";
-import { liveTerminals, executeBrief, executeReply, humanCaller, noticeOutboxPosts } from "./commands.js";
+import { liveTerminals, executeBrief, executeReply, humanCaller, noticeOutboxPosts, tickObserveTimeouts } from "./commands.js";
 import { configPath, discoverModels, readBots, readWebConfig, readWorkspaceRoot, saveWebConfig } from "./config.js";
 import { BotError, botHandler, workspaceVerdict, workspaceRevOf, workspacesOf, webhookTick, WEBHOOK_TICK_MS } from "./bot.js";
 import { askOf as workspaceAsk } from "../core/workspace.js";
@@ -699,7 +699,7 @@ export async function postOutboxes({ file, env, exec, state }) {
   state.seen = events.length;
   return noticeOutboxPosts({ file, env, exec, posted });
 }
-export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue, watchdog = tickWorkerWatchdog, outbox = postOutboxes, outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, autoTickMs = AUTO_TICK_MS, autoTick = runReconcileTick, webhookMs = WEBHOOK_TICK_MS, webhook = webhookTick, updateMs = UPDATE_REFRESH_MS, updateCheck = checkUpdate, stateTickMs, buildId } = {}) => {
+export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue, watchdog = tickWorkerWatchdog, outbox = postOutboxes, outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, autoTickMs = AUTO_TICK_MS, autoTick = runReconcileTick, observeMs = AUTO_TICK_MS, observeTick = tickObserveTimeouts, webhookMs = WEBHOOK_TICK_MS, webhook = webhookTick, updateMs = UPDATE_REFRESH_MS, updateCheck = checkUpdate, stateTickMs, buildId } = {}) => {
   const file = env.FEED_FILE || DEFAULT_FILE;
   chat ??= defaultChat(file, env, exec);
   const watch = () => readEvents(file).then(chat.watch, () => {}), nudgedMap = new Map();
@@ -726,6 +726,7 @@ export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec
     try { await autoTick({ file, env, exec }); autoError = null; }
     catch (e) { const why = String(e?.message ?? e); if (why !== autoError) console.error("loomr auto: " + why); autoError = why; }
   });
+  if (observeMs > 0) every(observeMs, () => observeTick({ file, now: Date.now() }));
   const webhookMemo = {}, webhookErrors = new Map();
   if (webhookMs > 0) every(webhookMs, async () => {
     const r = await webhook({ file, bots: () => readBots(env), env, now: Date.now(), memo: webhookMemo });

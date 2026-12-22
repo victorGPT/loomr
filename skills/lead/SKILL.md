@@ -24,8 +24,8 @@ loomr lead [--agent agy|claude|codex|pi] [--model <m>] [--dir <path>]   # starts
 loomr brief; loomr ls --ready|--stale; loomr prune --dry-run
 loomr post --repo <r> --title "<title>" [--parent <T>] [--needs <t1,t2>] --launch [--agent <a>] --model <m> --repo-dir <path> --body -
 loomr dispatch <T> --launch [--agent <a>] --model <m> --repo-dir <path>; loomr reparent <T> --parent <T2|none> "<reason>"
-loomr post --repo <r> --title "<title>" --auto --tier L0|L1|L2 --owns <p1,p2,...> --body -; loomr auto status|tick [--repo <r>]; loomr auto hold <T> --reason "<why>"; loomr auto resume <T>; loomr auto pause|unpause --repo <r>
-loomr reply <T> --kind decision --role lead [--dead-end "<tried X; failed because Y>"] "<ruling>"
+loomr post --repo <r> --title "<title>" --auto --tier L0|L1|L2 --owns <p1,p2,...> [--setpoint "<what must hold live>" [--observe-window <s>]] --body -; loomr auto status|tick [--repo <r>]; loomr auto hold <T> --reason "<why>"; loomr auto resume <T>; loomr auto pause|unpause --repo <r>
+loomr reply <T> --kind decision --role lead [--dead-end "<tried X; failed because Y>"] "<ruling>"; loomr observe ok|drift <T> --head <sha> [--summary "<seen>"] [--dead-end "<why>"]   # a thread with a setpoint waits here after verify; rework a drift
 loomr verify --repo <r> --head <sha> --cmd "<acceptance command>" --exit 0 --summary "<outcome>" --retire   # file: --head <sha256> --file <path>
 loomr ratchet <T> [--repo-dir <path>] [--json]   # after a ratchet notice: dispatch its brief as a child thread
 loomr withdraw <T> "<reason>" && loomr retire <T>; loomr supersede <T> --by <T2> "<reason>" && loomr retire <T>

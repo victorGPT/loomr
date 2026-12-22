@@ -4,7 +4,7 @@ export const STREAM_LIMIT = 40, POST_LIMIT = 120, POST_CHARS = 240, SUMMARY_CHAR
 export const ACTOR = { orchestrator: "O", worker: "W", human: "Y", system: "S" };
 export const ROLE_NAME = { orchestrator: "Lead", worker: "worker", human: "You", system: "System" };
 export const ROLE_TAG = { orchestrator: "LEAD", worker: "WORKER", human: "YOU", system: "SYS" };
-export const ACTION = { intent: "intent", dispatch: "dispatched", progress: "progress", evidence: "evidence", decision: "decided", blocked: "blocked", reply: "replied", verify: "verified", reparent: "moved" };
+export const ACTION = { intent: "intent", dispatch: "dispatched", progress: "progress", evidence: "evidence", decision: "decided", blocked: "blocked", reply: "replied", verify: "verified", reparent: "moved", observe_ok: "observed ok", observe_drift: "observed drift" };
 
 export const feedBin = (h) => `${h}/.local/bin/loomr`;
 export const stateDir = (h) => `${h}/loomr/.state`;
@@ -77,17 +77,18 @@ export const leadState = ({ mode, status = null, waiting = false, link = "idle" 
 export const STATES = Object.freeze({
   live: Object.freeze({ label: "Live", tone: "working" }),
   unverified: Object.freeze({ label: "Unverified", tone: "unverified" }),
+  observing: Object.freeze({ label: "Observing", tone: "unverified" }),
   verified: Object.freeze({ label: "Verified", tone: "done", mark: "✓" }),
 });
 export const isWorking = (t) => t?.terminal_status === "working";
-export const isVerified = (t) => t?.verified === true;
+export const isVerified = (t) => t?.verified === true && !t.observing;
 export const threadState = (t) => (isWorking(t) ? "live" : isVerified(t) ? "verified" : "unverified");
 export const terminalBlocked = (t) => toneOf(t?.terminal_status) === "blocked";
 export const terminalAlert = (t) => (t.terminal_status === "error" ? "Terminal error: @" + (t.terminal ?? "?") : "Terminal blocked: @" + (t.terminal ?? "?") + " waits on a prompt");
 export function taskStatus(t) {
   if (isPending(t)) return { label: "Blocked", tone: "blocked" };
   if (terminalBlocked(t)) return { label: "Blocked", tone: "blocked", terminal: true };
-  return STATES[threadState(t)];
+  return STATES[t?.observing && !isWorking(t) ? "observing" : threadState(t)];
 }
 export function cardStatus(c, group, now) {
   const grp = group ?? c.group ?? null;
@@ -112,7 +113,8 @@ export function compactRow(c, group, now) {
   const t = c.thread, grp = group ?? c.group ?? null, st = cardStatus(c, grp, now);
   return { title: t.title ?? t.thread, label: st.label, tone: st.tone, time: grp === "snoozed" && c.snoozedUntil ? st.label : age(t.updated, now), mark: st.mark ?? null };
 }
-export const blockedTag = (k) => (k === "awaiting_approval" ? "Approval" : "Needs input");
+export const BLOCKED_TAG = Object.freeze({ awaiting_approval: "Approval", needs_input: "Needs input", observe_breaker: "Drifted twice", observe_timeout: "Observation overdue" });
+export const blockedTag = (k) => BLOCKED_TAG[k] ?? BLOCKED_TAG.needs_input;
 
 export function pinArtifacts(list, max = 2) {
   if (!list.length || max <= 0) return [];
@@ -251,13 +253,15 @@ export function eventsFor(events, threadId) {
   const v = events[threadId];
   return Array.isArray(v) ? v : v?.events ?? [];
 }
+const isObservation = (e) => e.kind === "observe_ok" || e.kind === "observe_drift";
 export function eventBodyText(e) {
   if (!e) return "";
+  if (isObservation(e)) return [plain(e.summary), e.dead_end && e.dead_end !== e.summary && "dead end: " + plain(e.dead_end)].filter(Boolean).join(" · ");
   if (e.kind === "dispatch") return ["→ " + (e.assignee?.worker ?? "?"), plain(e.body)].filter(Boolean).join(" · ");
   if (e.kind === "reparent") return plain(e.body) || (e.parent_thread ? "Moved under " + e.parent_thread : "Detached from parent");
   return plain(e.body);
 }
-export const isNoiseEvent = (e) => !e || (e.role === "system" && e.kind === "progress") || (!plain(e.body) && !e.evidence && e.kind !== "dispatch" && e.kind !== "intent" && e.kind !== "reparent");
+export const isNoiseEvent = (e) => !e || (e.role === "system" && e.kind === "progress") || (!plain(e.body) && !e.evidence && !isObservation(e) && e.kind !== "dispatch" && e.kind !== "intent" && e.kind !== "reparent");
 export function latestEventOf(list) {
   if (!list?.length) return null;
   for (let i = list.length - 1; i >= 0; i--) if (!isNoiseEvent(list[i])) return list[i];
@@ -429,13 +433,14 @@ export function compactEvent(e) {
   return present({ id: e.id, kind: e.kind, role: e.role, author: e.author, terminal: e.terminal, ts: e.ts, summary: text, clipped: clipped || null, body_ref: refOf(e), evidence: compactEvidence(e.evidence) });
 }
 export const isSettled = (t) => isVerified(t) && !isPending(t);
+export const askEventOf = (t, list) => list.findLast((e) => (t.blocked_event_id ? e.id === t.blocked_event_id : e.kind === "blocked" && e.role !== "system")) ?? null;
 export function compactThread(t, list = [], hit = null) {
   const latest = compactEvent(latestEventOf(list)), shown = latest?.evidence && evidenceUrl(latest.evidence);
-  const ask = isPending(t) ? list.findLast((e) => e.kind === "blocked" && e.role !== "system") : null;
+  const ask = isPending(t) ? askEventOf(t, list) : null;
   return present({
     thread: t.thread, title: t.title, repo: t.repo, status: t.status, terminal: t.terminal, updated: t.updated, event_count: list.length || t.events || 0,
-    needs: t.needs, needs_open: t.needs_open, verified: isVerified(t) || null, verify: isVerified(t) && t.verify ? { ts: t.verify.ts, exit: t.verify.exit } : null,
-    blocked_kind: t.blocked_kind, blocked_at: t.blocked_at, blocked_options: t.blocked_options, blocked_event_id: t.blocked_event_id, blocked_head: t.blocked_head, ask: ask && present({ id: ask.id, body: ask.body, body_ref: refOf(ask) }),
+    needs: t.needs, needs_open: t.needs_open, verified: isVerified(t) || null, observing: t.observing || null, verify: isVerified(t) && t.verify ? { ts: t.verify.ts, exit: t.verify.exit } : null,
+    blocked_kind: t.blocked_kind, blocked_at: t.blocked_at, blocked_options: t.blocked_options, blocked_event_id: t.blocked_event_id, blocked_head: t.blocked_head, ask: ask && present({ id: ask.id, body: ask.body ?? eventBodyText(ask), body_ref: refOf(ask) }),
     artifacts: artifactsOf(t, list).filter((a) => a.url !== shown).slice(0, 2).map((a) => present({ url: a.url, label: a.label || null })), past_worker: t.terminal ? null : pastWorker(t, null, list), latest, hit: compactEvent(hit),
   });
 }

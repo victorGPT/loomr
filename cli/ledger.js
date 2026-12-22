@@ -2,17 +2,18 @@ import { openSync, closeSync, readSync, writeSync, ftruncateSync, readFileSync, 
 import { isLive, isReady, isStale, isObj } from "../core/view.js";
 import { CHECKPOINT_BYTES, utf8Bytes } from "../core/checkpoint.js";
 import { TOKEN_KEYS } from "../core/telemetry.js";
-import { extendEvents, sameHead, shortHead } from "../core/ledger.js";
+import { extendEvents, isObserveWindow, isSetpoint, sameHead, shortHead, OBSERVE_WINDOW, SETPOINT_CHARS } from "../core/ledger.js";
 
 export const ROLES = ["orchestrator", "worker", "human", "system", "bot"], LEAD_ROLE = "orchestrator";
 export const storedRole = (r) => (r === "lead" ? LEAD_ROLE : r);
 export const shownRole = (r) => (r === LEAD_ROLE ? "lead" : r);
 export const KINDS = ["intent", "dispatch", "progress", "evidence", "decision", "blocked", "reply", "verify", "withdraw", "supersede", "reparent",
   "attempt_fail", "attempt_bounce", "attempt_cancel", "proof", "auto_hold", "auto_resume", "auto_pause", "auto_unpause", "auto_delivered", "auto_ship_fail", "auto_ship_ok",
-  "workspace_hold", "workspace_ready"];
-export const BLOCKED_KINDS = ["needs_input", "awaiting_approval"];
+  "workspace_hold", "workspace_ready", "observe_ok", "observe_drift"];
+export const BLOCKED_KINDS = ["needs_input", "awaiting_approval", "observe_timeout"];
 export const FIELDS = ["id", "ts", "thread", "parent_thread", "needs", "repo", "author", "role", "terminal", "kind", "blocked_kind", "idempotency_key", "title", "body", "body_ref", "evidence", "assignee", "successor", "options"];
-export const OPTIONAL_FIELDS = ["dead_ends", "tier", "owns", "attempt", "branch", "gate", "proof", "blocked_head", "approval_of", "approved_head", "rethink", "workspace", "to_bot", "usage", "checkpoint"], AUTO_TIERS = ["L0", "L1", "L2"];
+export const OPTIONAL_FIELDS = ["dead_ends", "tier", "owns", "attempt", "branch", "gate", "proof", "blocked_head", "approval_of", "approved_head", "rethink", "workspace", "to_bot", "usage", "checkpoint", "setpoint", "observe_window_s", "head", "summary", "dead_end", "witness", "url"], AUTO_TIERS = ["L0", "L1", "L2"];
+export const WITNESS_BYTES = 2048, OBSERVE_SUMMARY_CHARS = 500;
 export const INLINE_BYTES = 1024, IDLE_MS = 3600e3;
 export const DEFAULT_FILE = process.env.HOME + "/loomr/.state/feed-v2.jsonl";
 
@@ -66,6 +67,29 @@ function checkWorkspace(e) {
   } else fail("workspace is set on intent, reply, workspace_hold and workspace_ready events only");
 }
 
+const OBSERVE_KINDS = new Set(["observe_ok", "observe_drift"]), OBSERVE_FIELDS = ["head", "summary", "dead_end", "witness", "url"], OBSERVED_HEAD = /^[0-9a-z]{7,64}$/i;
+const holdsList = (v) => Array.isArray(v) || (isObj(v) && Object.values(v).some(holdsList));
+export const setpointProblem = (v) => (isSetpoint(v) ? null : "setpoint is a non-blank string of at most " + SETPOINT_CHARS + " characters");
+export const observeWindowProblem = (v) => (isObserveWindow(v) ? null : "observe_window_s is a whole number of seconds in " + OBSERVE_WINDOW.join(".."));
+export function witnessProblem(v) {
+  if (!isObj(v) || holdsList(v)) return "witness is a JSON object of aggregates: no array at any depth, so no raw rows reach the ledger";
+  return utf8Bytes(JSON.stringify(v)) > WITNESS_BYTES ? "witness is at most " + WITNESS_BYTES + " bytes of JSON" : null;
+}
+function checkObserve(e) {
+  if (e.setpoint !== undefined || e.observe_window_s !== undefined) {
+    if (e.kind !== "intent" || e.setpoint === undefined) fail("setpoint is set on intent events only, and observe_window_s next to it");
+    const no = setpointProblem(e.setpoint) ?? (e.observe_window_s === undefined ? null : observeWindowProblem(e.observe_window_s));
+    if (no) fail(no);
+  }
+  if (!OBSERVE_KINDS.has(e.kind)) { for (const k of OBSERVE_FIELDS) if (e[k] !== undefined) fail(k + " is set on observe_ok and observe_drift events only"); return; }
+  if (typeof e.head !== "string" || !OBSERVED_HEAD.test(e.head)) fail(e.kind + " names the head it observed: 7 to 64 letters and digits");
+  if (!isText(e.summary) || e.summary.length > OBSERVE_SUMMARY_CHARS) fail(e.kind + " carries a summary of 1 to " + OBSERVE_SUMMARY_CHARS + " characters");
+  if (e.dead_end !== undefined && (e.kind !== "observe_drift" || !isText(e.dead_end))) fail("dead_end is a non-empty string, on observe_drift events only");
+  if (e.url !== undefined && !isText(e.url)) fail("url is a non-empty string when set");
+  const no = e.witness === undefined ? null : witnessProblem(e.witness);
+  if (no) fail(no);
+}
+
 export function checkEvent(e) {
   if (!isText(e.id)) fail("id required");
   if (!isText(e.ts) || (!ISO_FAST.test(e.ts) && Number.isNaN(Date.parse(e.ts)))) fail("ts must be an ISO time");
@@ -117,6 +141,7 @@ export function checkEvent(e) {
   if ((e.kind === "supersede") !== isText(e.successor)) fail("successor is set on supersede events and only there");
   checkWorkspace(e);
   checkUsage(e);
+  checkObserve(e);
   if (e.checkpoint !== undefined && (e.kind !== "attempt_fail" || !isText(e.checkpoint) || utf8Bytes(e.checkpoint) > CHECKPOINT_BYTES)) fail("checkpoint is a non-empty string of at most " + CHECKPOINT_BYTES + " bytes, on attempt_fail events only");
   if (e.evidence !== null) {
     checkKeys(e.evidence, EV_REQ, EV_OPT, "evidence keys must be exactly cmd, exit, head, summary, and an optional url");

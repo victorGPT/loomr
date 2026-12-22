@@ -1,4 +1,4 @@
-import { sameHead, terminalRuntime } from "./ledger.js";
+import { awaitsObservation, drifted, observeBlocked, sameHead, terminalRuntime } from "./ledger.js";
 import { oneLine } from "./view.js";
 
 export const BREAKER = 2;
@@ -6,9 +6,10 @@ export const AUTO_DEFAULTS = { wip: 2, l0: [{ agent: "claude", model: "opus", ef
 const ALIVE = new Set(["running", "candidate", "proven", "delivered"]);
 const NEVER = () => false;
 const has = (goal, status) => Boolean(goal?.attempts?.some((a) => a.status === status));
-export const confirmed = (thread, goal) => has(goal, "shipped") || (Boolean(thread?.verified) && !has(goal, "delivered") && !goal?.attempts?.some((a) => a.status === "proven" && sameHead(a.proof?.head, thread.verify?.head)));
+export const confirmed = (thread, goal) => !awaitsObservation(thread) && !drifted(thread) && (has(goal, "shipped") || (Boolean(thread?.verified) && !has(goal, "delivered") && !goal?.attempts?.some((a) => a.status === "proven" && sameHead(a.proof?.head, thread.verify?.head))));
 export function energyOf(thread, autoEntry, contract) {
   if (confirmed(thread, autoEntry)) return 0;
+  if (awaitsObservation(thread)) return 1;
   if (has(autoEntry, "delivered")) return contract && !contract.probe ? 0 : 1;
   return has(autoEntry, "proven") ? 2 : has(autoEntry, "candidate") ? 3 : 4;
 }
@@ -17,7 +18,7 @@ export const bare = (t) => String(t ?? "").replace(/^hc:/, "");
 export const unstartedL2 = (goal) => goal?.tier === "L2" && goal.attempts.every((a) => a.retired);
 
 export function foldAutoState(events) {
-  const threads = new Map(), repos = new Map();
+  const threads = new Map(), repos = new Map(), heads = new Map();
   const repoOf = (r) => { if (!repos.has(r)) repos.set(r, { paused: null, consecFailures: 0 }); return repos.get(r); };
   let seq = 0;
   for (const e of events) {
@@ -33,6 +34,7 @@ export function foldAutoState(events) {
     }
     const goal = threads.get(e.thread);
     if (!goal) continue;
+    if (e.evidence?.head && e.repo === goal.repo) heads.set(e.thread, e.evidence.head);
     const named = e.attempt && goal.attempts.find((a) => a.id === e.attempt);
     if (e.kind === "dispatch") {
       const t = e.assignee.terminal;
@@ -60,7 +62,11 @@ export function foldAutoState(events) {
     else if (e.kind === "auto_resume") {
       Object.assign(goal, { held: null, parked: false });
       for (const a of goal.attempts) { if (a.status === "proven") Object.assign(a, { status: "candidate", proof: null }); if (!ALIVE.has(a.status)) a.retired = true; }
-    } else if (e.kind === "blocked" && unstartedL2(goal)) goal.parked = true;
+    } else if (e.kind === "observe_drift" && goal.tier !== "L2" && sameHead(e.head, heads.get(e.thread))) {
+      const missed = goal.attempts.filter((a) => sameHead(a.proof?.head ?? a.evidence?.head, e.head) && a.status !== "drifted" && a.status !== "cancelled");
+      for (const a of missed) Object.assign(a, { status: "drifted", reason: e.dead_end || e.summary });
+      if (missed.length) for (const a of goal.attempts) if (!ALIVE.has(a.status)) a.retired = true;
+    } else if (e.kind === "blocked" && !observeBlocked(e) && unstartedL2(goal)) goal.parked = true;
   }
   return { threads, repos };
 }
@@ -69,7 +75,7 @@ const approvalReason = (head, approved) => approved ? "approval stale: branch he
 export const resolvePortfolio = (config, tier) => config?.[tier.toLowerCase()] ?? AUTO_DEFAULTS[tier.toLowerCase()] ?? [];
 
 export function stopReason(repo, threads, autoState) {
-  const r = autoState.repos.get(repo), stuck = threads.find((t) => t.repo === repo && !t.retired && t.blocked_kind && !unstartedL2(autoState.threads.get(t.thread)));
+  const r = autoState.repos.get(repo), stuck = threads.find((t) => t.repo === repo && !t.retired && t.blocked_kind && (observeBlocked(t) || !unstartedL2(autoState.threads.get(t.thread))));
   return r?.paused ? "paused" + (r.paused.reason ? ": " + oneLine(r.paused.reason) : "")
     : r?.consecFailures >= BREAKER ? "circuit open: " + r.consecFailures + " ships failed in a row"
     : stuck ? "blocked: " + stuck.thread + " waits for an answer" : null;
@@ -77,7 +83,7 @@ export function stopReason(repo, threads, autoState) {
 
 export function movable({ threads, autoState, repo }) {
   const byId = new Map(threads.map((t) => [t.thread, t])), stops = new Map(), stop = (r) => { if (!stops.has(r)) stops.set(r, stopReason(r, threads, autoState)); return stops.get(r); };
-  return [...autoState.threads.values()].filter((g) => { const t = byId.get(g.thread); return t && (!repo || g.repo === repo) && !t.retired && !confirmed(t, g) && !g.held && !stop(g.repo); })
+  return [...autoState.threads.values()].filter((g) => { const t = byId.get(g.thread); return t && (!repo || g.repo === repo) && !t.retired && !confirmed(t, g) && !awaitsObservation(t) && !g.held && !stop(g.repo); })
     .sort((a, b) => (a.created < b.created ? -1 : a.created > b.created ? 1 : a.seq - b.seq));
 }
 const provenOf = (goal) => goal.attempts.filter((a) => a.status === "proven").sort((a, b) => a.seq - b.seq)[0];
@@ -140,5 +146,5 @@ export function planReconcile({ threads, autoState, liveTerminals, wipLimit = 2,
 export const openGoals = (threads, autoState) => { const byId = new Map(threads.map((t) => [t.thread, t])); return [...autoState.threads.values()].filter((g) => { const t = byId.get(g.thread); return !t.retired && !confirmed(t, g); }); };
 export function goalState(g, t, open, met) {
   const alive = aliveOf(g);
-  return !open ? "verified" : g.held ? "held" : t.blocked_kind && unstartedL2(g) ? "parked" : t.blocked_kind ? "blocked" : ["delivered", "proven", "candidate", "running"].find((s) => alive.some((a) => a.status === s)) ?? (g.parked ? "parked" : t.needs.every(met) ? "ready" : "waiting");
+  return !open ? "verified" : g.held ? "held" : t.blocked_kind && !observeBlocked(t) && unstartedL2(g) ? "parked" : t.blocked_kind ? "blocked" : awaitsObservation(t) ? "observing" : ["delivered", "proven", "candidate", "running"].find((s) => alive.some((a) => a.status === s)) ?? (g.parked ? "parked" : t.needs.every(met) ? "ready" : "waiting");
 }

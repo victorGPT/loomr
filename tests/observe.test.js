@@ -1,0 +1,337 @@
+import { test, expect, describe, afterAll } from "bun:test";
+import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { makeEvent, readEvents } from "../cli/ledger.js";
+import { observeExpired, tickObserveTimeouts } from "../cli/commands.js";
+import { run } from "../cli/feed.js";
+import { serve } from "../cli/serve.js";
+import { extendEvents, foldThreads, reduceThreads } from "../core/ledger.js";
+import { confirmed, energyOf, foldAutoState, goalState, openGoals, planReconcile, stopReason } from "../core/reconciler.js";
+import { blockedTag, compactThread, isPending, isSettled, taskStatus, threadState } from "../core/view.js";
+
+const H1 = "a1".repeat(20), H2 = "b2".repeat(20), H3 = "c3".repeat(20), T0 = Date.parse("2026-01-01T00:00:00Z");
+const s7 = (h) => h.slice(0, 7);
+function log() {
+  const events = [];
+  const put = (o) => { events.push(makeEvent({ author: "x", repo: "app", role: "orchestrator", thread: "T", ...o }, T0 + events.length * 1000)); return api; };
+  const api = {
+    events, put,
+    intent: (o = {}) => put({ kind: "intent", title: o.thread ?? "T", setpoint: "p95 under 200ms", ...o }),
+    evidence: (head, o = {}) => put({ kind: "evidence", role: "worker", evidence: { cmd: "check", exit: 0, head, summary: null }, body: "done", ...o }),
+    verify: (head, o = {}) => put({ kind: "verify", role: "system", thread: null, evidence: { cmd: "check", exit: 0, head, summary: null }, ...o }),
+    ok: (head, o = {}) => put({ kind: "observe_ok", head, summary: "held", ...o }),
+    drift: (head, o = {}) => put({ kind: "observe_drift", head, summary: "missed at " + s7(head), ...o }),
+    timeout: (o = {}) => put({ kind: "blocked", blocked_kind: "observe_timeout", body: "no ruling", ...o }),
+    at: (id = "T") => foldThreads([...events]).find((t) => t.thread === id),
+    goal: (id = "T") => foldAutoState(events).threads.get(id),
+    plan: () => planReconcile({ threads: foldThreads([...events]), autoState: foldAutoState(events), liveTerminals: new Set() }),
+  };
+  return api;
+}
+const upTo = (head, o) => log().intent(o).evidence(head).verify(head);
+
+describe("the fold", () => {
+  test("legacy: a thread with no setpoint is VERIFIED on its verify, satisfies its dependents and reads E0", () => {
+    const l = log().intent({ setpoint: undefined }).intent({ thread: "D", setpoint: undefined, needs: ["T"] }).evidence(H1).verify(H1), t = l.at();
+    expect(t).toMatchObject({ status: "VERIFIED:" + s7(H1), verified: true, observing: false, setpoint: null, observe_window_s: null, observed_ok_head: null, observe_drift_heads: [] });
+    expect([l.at("D").needs_open, confirmed(t, null), energyOf(t, null)]).toEqual([[], true, 0]);
+  });
+
+  test("happy path: intent(setpoint) -> evidence -> verify -> OBSERVING -> observe_ok -> VERIFIED", () => {
+    const l = log().intent({ observe_window_s: 600 });
+    expect(l.at()).toMatchObject({ status: "OPEN", setpoint: "p95 under 200ms", observe_window_s: 600, verified_at: null, observing: false });
+    l.evidence(H1).verify(H1);
+    expect(l.at()).toMatchObject({ status: "OBSERVING:" + s7(H1), observing: true, verified: true, verified_at: l.events.at(-1).ts, observed_ok_head: null });
+    l.ok(H1);
+    expect(l.at()).toMatchObject({ status: "VERIFIED:" + s7(H1), observing: false, observed_ok_head: H1 });
+  });
+
+  test("live, blocked and retired keep their precedence over OBSERVING", () => {
+    const l = log().intent().put({ kind: "dispatch", assignee: { worker: "w", terminal: "w1" } }).evidence(H1).verify(H1);
+    expect(reduceThreads([...l.events], ["w1"])[0].status).toBe("LIVE:w1");
+    l.timeout();
+    expect(l.at()).toMatchObject({ status: "BLOCKED:observe_timeout", observing: false });
+    l.put({ kind: "withdraw", body: "no" });
+    expect(l.at()).toMatchObject({ status: "WITHDRAWN", observing: false });
+  });
+
+  test("R1: ok or drift for a head the evidence has left changes nothing", () => {
+    const l = upTo(H1).evidence(H2).verify(H2).ok(H1).drift(H1);
+    expect(l.at()).toMatchObject({ status: "OBSERVING:" + s7(H2), observed_ok_head: null, observe_drift_heads: [], dead_ends: [] });
+    expect(l.ok(s7(H2)).at().status).toBe("VERIFIED:" + s7(H2));
+  });
+
+  test("an ok holds for its head only: new evidence has to be verified and observed again", () => {
+    const l = upTo(H1).ok(H1).evidence(H2);
+    expect(l.at().status).toBe("STALE");
+    expect(l.verify(H2).at().status).toBe("OBSERVING:" + s7(H2));
+  });
+
+  test("R2: the same head drifting twice is one round, pins one dead end and trips nothing", () => {
+    const l = upTo(H1).drift(H1, { dead_end: "cache off; p95 900ms" }).drift(s7(H1), { dead_end: "said again" });
+    expect(l.at()).toMatchObject({ status: "STALE", verified: false, observing: false, blocked_kind: null, observe_drift_heads: [s7(H1)] });
+    expect(l.at().dead_ends.map((d) => d.text)).toEqual(["cache off; p95 900ms"]);
+  });
+
+  test("a drifted head never verifies again, by a new verify, new evidence or a late ok; a new head does", () => {
+    const l = upTo(H1).drift(H1).verify(H1).evidence(H1).verify(H1).ok(H1);
+    expect(l.at()).toMatchObject({ status: "STALE", verified: false, observed_ok_head: null });
+    expect(l.at().dead_ends.map((d) => d.text)).toEqual(["missed at " + s7(H1)]);
+    expect(l.evidence(H2).verify(H2).at().status).toBe("OBSERVING:" + s7(H2));
+  });
+
+  test("drift after an ok takes the verdict back", () => {
+    expect(upTo(H1).ok(H1).drift(H1).at()).toMatchObject({ status: "STALE", verified: false, observed_ok_head: null, observe_drift_heads: [s7(H1)] });
+  });
+
+  test("R3: drift on a second head trips the breaker, stops the repo, and no later verify lifts it, only a ruling", () => {
+    const l = log().intent({ tier: "L0", owns: ["src/"] }).evidence(H1).verify(H1).drift(H1).evidence(H2).verify(H2).drift(H2), hit = l.events.at(-1);
+    expect(l.at()).toMatchObject({ status: "BLOCKED:observe_breaker", blocked_reason: hit.summary, blocked_event_id: hit.id, blocked_at: hit.ts, blocked_head: H2, observe_drift_heads: [s7(H1), s7(H2)] });
+    expect(stopReason("app", foldThreads([...l.events]), foldAutoState(l.events))).toBe("blocked: T waits for an answer");
+    expect(l.evidence(H3).verify(H3).at().status).toBe("BLOCKED:observe_breaker");
+    expect(l.put({ kind: "decision", body: "try a queue" }).at().status).toBe("OBSERVING:" + s7(H3));
+    expect(l.drift(H3).at().status).toBe("BLOCKED:observe_breaker");
+  });
+
+  test("R3: the breaker stops the repo for an L2 goal with no attempt too", () => {
+    const l = log().intent({ tier: "L2" }).evidence(H1).verify(H1).drift(H1).evidence(H2).verify(H2).drift(H2), threads = foldThreads([...l.events]), auto = foldAutoState(l.events);
+    expect(stopReason("app", threads, auto)).toBe("blocked: T waits for an answer");
+    expect(goalState(auto.threads.get("T"), threads[0], true, () => true)).toBe("blocked");
+  });
+
+  test("R4: a dependent waits in needs_open, and the thread is unconfirmed at E1, until observe_ok", () => {
+    const l = log().intent().intent({ thread: "D", setpoint: undefined, needs: ["T"] }).evidence(H1).verify(H1);
+    expect([l.at("D").needs_open, confirmed(l.at(), null), energyOf(l.at(), null)]).toEqual([["T"], false, 1]);
+    l.timeout();
+    expect([l.at("D").needs_open, confirmed(l.at(), null), energyOf(l.at(), null)]).toEqual([["T"], false, 1]);
+    l.ok(H1);
+    expect([l.at().status, l.at("D").needs_open, confirmed(l.at(), null), energyOf(l.at(), null)]).toEqual(["VERIFIED:" + s7(H1), [], true, 0]);
+  });
+
+  test("an OBSERVING thread withdrawn before its ok satisfies no dependent", () => {
+    const l = log().intent().intent({ thread: "D", setpoint: undefined, needs: ["T"] }).evidence(H1).verify(H1).put({ kind: "withdraw", body: "dropped" });
+    expect(l.at("D")).toMatchObject({ needs_open: ["T"], needs_retired: { T: null } });
+  });
+
+  test("a parent is not verified through a child still under observation; with a setpoint of its own it is dated by its last child", () => {
+    const l = log().intent({ thread: "P", setpoint: undefined }).intent({ parent_thread: "P" }).evidence(H1).verify(H1);
+    expect(l.at("P").verified).toBe(false);
+    expect(l.ok(H1).at("P").status).toBe("VERIFIED:children");
+    const own = log().intent({ thread: "P" }).intent({ parent_thread: "P", setpoint: undefined }).evidence(H1).verify(H1);
+    expect(own.at("P")).toMatchObject({ status: "OBSERVING:children", observing: true, verified_at: own.at().verified_at });
+  });
+
+  test("a timeout block is lifted by an ok, by a first drift, and by a new verify that restarts the window", () => {
+    expect(upTo(H1).timeout().ok(H1).at().status).toBe("VERIFIED:" + s7(H1));
+    expect(upTo(H1).timeout().drift(H1).at()).toMatchObject({ status: "STALE", blocked_kind: null });
+    const l = upTo(H1).timeout().verify(H1);
+    expect(l.at()).toMatchObject({ status: "OBSERVING:" + s7(H1), verified_at: l.events.at(-1).ts });
+  });
+
+  test("an ok does not answer an unrelated question", () => {
+    expect(upTo(H1).put({ kind: "blocked", blocked_kind: "awaiting_approval", body: "ship?" }).ok(H1).at().status).toBe("BLOCKED:awaiting_approval");
+  });
+
+  test("folding event by event ends where one fold of the whole log does", () => {
+    const l = log().intent().intent({ thread: "D", setpoint: undefined, needs: ["T"] }).evidence(H1).verify(H1).timeout().drift(H1).evidence(H2).verify(H2).ok(H2).drift(H2);
+    let grown = [];
+    for (const e of l.events) { grown = extendEvents(grown, [e]); foldThreads(grown); }
+    expect(foldThreads(grown)).toEqual(foldThreads([...l.events]));
+  });
+});
+
+describe("the planner", () => {
+  const proof = (head) => ({ branch: "wt/t-a1", head, tier: "standard", stats: {}, changedFiles: ["src/a.js"], ts: "2026-01-01T00:00:00Z" });
+  const shipped = (head, attempt, l = log().intent({ tier: "L0", owns: ["src/"] })) => l
+    .put({ kind: "dispatch", attempt, assignee: { worker: "w", terminal: "w-" + attempt } }).evidence(head, { attempt })
+    .put({ kind: "proof", role: "system", attempt, proof: proof(head), evidence: { cmd: "kernel", exit: 0, head, summary: null } })
+    .verify(head).put({ kind: "auto_ship_ok", role: "system", attempt, body: "shipped" });
+  const state = (l) => goalState(l.goal(), l.at(), !confirmed(l.at(), l.goal()), () => true);
+
+  test("a shipped goal under observation is open at E1, takes no step and holds up its dependent until the ok", () => {
+    const l = shipped(H1, "a1").intent({ thread: "D", setpoint: undefined, tier: "L0", owns: ["src/"], needs: ["T"] });
+    expect([confirmed(l.at(), l.goal()), energyOf(l.at(), l.goal()), state(l)]).toEqual([false, 1, "observing"]);
+    expect(openGoals(foldThreads([...l.events]), foldAutoState(l.events)).map((g) => g.thread)).toEqual(["T", "D"]);
+    expect(l.plan()).toEqual({ action: "noop" });
+    l.ok(H1);
+    expect([energyOf(l.at(), l.goal()), state(l), l.plan()]).toMatchObject([0, "verified", { action: "launch", thread: "D" }]);
+  });
+
+  test("drift reopens a shipped goal: it launches again with its dead end instead of resting at E0 or being held", () => {
+    const l = shipped(H1, "a1").drift(H1, { dead_end: "no index" });
+    expect([confirmed(l.at(), l.goal()), energyOf(l.at(), l.goal())]).toEqual([false, 4]);
+    expect(l.goal().attempts).toMatchObject([{ id: "a1", status: "drifted", retired: true, reason: "no index" }]);
+    expect(l.plan()).toMatchObject({ action: "launch", thread: "T", phase: "L0->L1" });
+    shipped(H2, "a2", l);
+    expect([l.at().status, energyOf(l.at(), l.goal()), l.plan()]).toEqual(["OBSERVING:" + s7(H2), 1, { action: "noop" }]);
+    l.drift(H2);
+    expect(l.plan().action).toBe("noop");
+    expect(l.at().status).toBe("BLOCKED:observe_breaker");
+  });
+
+  test("a stale drift leaves a shipped goal alone", () => {
+    const l = shipped(H1, "a1").evidence(H2, { attempt: "a1" }).verify(H2).ok(H2).drift(H1);
+    expect([l.goal().attempts[0].status, l.at().status, energyOf(l.at(), l.goal())]).toEqual(["shipped", "VERIFIED:" + s7(H2), 0]);
+  });
+});
+
+describe("the view", () => {
+  test("OBSERVING is neither settled nor verified on the page, and says so", () => {
+    const l = upTo(H1), card = compactThread(l.at(), l.events);
+    for (const t of [l.at(), card]) expect([isSettled(t), threadState(t), taskStatus(t).label]).toEqual([false, "unverified", "Observing"]);
+    l.ok(H1);
+    expect([isSettled(l.at()), taskStatus(compactThread(l.at(), l.events)).label]).toEqual([true, "Verified"]);
+  });
+  test("a tripped breaker waits in the Inbox with the drift that tripped it as its question", () => {
+    const l = upTo(H1).drift(H1).evidence(H2).verify(H2).drift(H2, { dead_end: "lock held" }), card = compactThread(l.at(), l.events);
+    expect([isPending(card), card.ask, card.latest.summary, blockedTag(card.blocked_kind)]).toEqual([true, { id: l.events.at(-1).id, body: "missed at " + s7(H2) + " · dead end: lock held" }, "missed at " + s7(H2), "Drifted twice"]);
+  });
+});
+
+const rig = ({ terms = {}, now } = {}) => {
+  const file = join(mkdtempSync(join(tmpdir(), "observe-")), "feed-v2.jsonl"), sent = [];
+  const exec = async (cmd) => {
+    if (cmd[1] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: Object.entries(terms).map(([address, status]) => ({ address, state: "live", status })) }), stderr: "" };
+    if (cmd[1] === "send") sent.push(cmd.slice(2));
+    return { code: 0, stdout: "{}", stderr: "" };
+  };
+  const env = { FEED_FILE: file, FEED_AUTHOR: "lead", HOME: dirname(file), FEED_TERMINAL: "mon" };
+  const cli = async (...args) => (await run(args, { env, exec, stdin: () => "", ...(now ? { now } : {}) })).out;
+  const no = async (...args) => { try { await cli(...args); } catch (e) { return [e.exit, e.message]; } return "accepted"; };
+  const mark = (terminal) => { mkdirSync(join(dirname(file), "orchestrators"), { recursive: true }); writeFileSync(join(dirname(file), "orchestrators", terminal), JSON.stringify({ terminal, repo: "app", agent: "claude", ts: new Date().toISOString() }) + "\n"); };
+  const deliver = async (head, id = "T") => { await cli("reply", id, "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", head, "done"); return cli("verify", "--thread", id, "--cmd", "check", "--exit", "0"); };
+  return { file, env, exec, sent, cli, no, mark, deliver, post: (id = "T", ...more) => cli("post", "--repo", "app", "--title", id, "--thread", id, ...more), thread: async (id = "T") => foldThreads(await readEvents(file)).find((t) => t.thread === id), events: () => readEvents(file) };
+};
+
+describe("the command line", () => {
+  test("post, verify, observe ok: dependents unlock on the ok, not on the verify", async () => {
+    const r = rig();
+    await r.post("T", "--setpoint", "p95 under 200ms", "--observe-window", "600"); await r.post("D", "--needs", "T");
+    const said = await r.deliver(H1);
+    expect(said).toContain("observing T @" + s7(H1));
+    expect(said).not.toContain("unlocked");
+    expect(await r.cli("show", "T")).toContain("Setpoint: p95 under 200ms · window 600s");
+    const out = JSON.parse(await r.cli("observe", "ok", "T", "--head", s7(H1), "--witness", '{"p95_ms":180}', "--url", "https://dash.test/1", "--json"));
+    expect(out).toMatchObject({ duplicate: false, thread: "T", head: H1, status: "VERIFIED:" + s7(H1), unlocked: ["D"] });
+    expect((await r.events()).at(-1)).toMatchObject({ kind: "observe_ok", role: "orchestrator", head: H1, summary: "setpoint held: p95 under 200ms", witness: { p95_ms: 180 }, url: "https://dash.test/1" });
+    expect(JSON.parse(await r.cli("observe", "ok", "T", "--head", H1, "--json"))).toMatchObject({ id: out.id, duplicate: true, unlocked: [] });
+    expect(await r.cli("show", "T")).toContain("⊙ @" + s7(H1) + " · setpoint held: p95 under 200ms · {\"p95_ms\":180} · 🔗 https://dash.test/1");
+  });
+
+  test("a head rolled back to is observed again: its earlier ok is not taken for a duplicate", async () => {
+    const r = rig();
+    await r.post("T", "--setpoint", "no 5xx");
+    for (const head of [H1, H2]) { await r.deliver(head); await r.cli("observe", "ok", "T", "--head", head); }
+    await r.deliver(H1);
+    expect((await r.thread()).status).toBe("OBSERVING:" + s7(H1));
+    expect(await r.cli("observe", "ok", "T", "--head", H1)).toContain("T is VERIFIED:" + s7(H1));
+  });
+
+  test("drift wakes the repo's Lead once below the breaker, and the second head goes to the Inbox instead", async () => {
+    const r = rig({ terms: { lead1: "idle" } });
+    r.mark("lead1");
+    await r.post("T", "--setpoint", "no 5xx"); await r.deliver(H1); r.sent.length = 0;
+    expect(await r.cli("observe", "drift", "T", "--head", H1, "--summary", "5xx at 2%", "--dead-end", "retry storm")).toContain("T is STALE\nnotified lead1");
+    expect(r.sent).toHaveLength(1);
+    expect(JSON.stringify(r.sent[0])).toContain("T observe_drift @" + s7(H1) + " (retry storm)");
+    expect(await r.cli("observe", "drift", "T", "--head", H1, "--summary", "still")).toStartWith("dup ");
+    expect((await r.thread()).dead_ends.map((d) => d.text)).toEqual(["retry storm"]);
+    await r.deliver(H2); r.sent.length = 0;
+    expect(await r.cli("observe", "drift", "T", "--head", H2)).toContain("T is BLOCKED:observe_breaker");
+    expect(r.sent).toEqual([]);
+    expect(await r.thread()).toMatchObject({ blocked_reason: "setpoint missed: no 5xx", blocked_head: H2 });
+    expect(await r.cli("ls", "--filter", "blocked")).toContain("T BLOCKED:observe_breaker");
+  });
+
+  test("an observation the fold would ignore is refused with exit 2 and never written", async () => {
+    const r = rig();
+    await r.post("T", "--setpoint", "x"); await r.post("L");
+    await r.cli("reply", "T", "--kind", "evidence", "--cmd", "c", "--exit", "0", "--head", H1, "done");
+    expect((await r.no("observe", "ok", "T", "--head", H1))[1]).toContain("not verified at " + s7(H1));
+    await r.cli("verify", "--thread", "T", "--cmd", "c", "--exit", "0"); await r.deliver(H1, "L");
+    const n = (await r.events()).length;
+    for (const [args, why] of [
+      [["ok", "T", "--head", H2], "stale observation"], [["drift", "T", "--head", H2], "stale observation"], [["ok", "L", "--head", H1], "no setpoint"], [["ok", "Z", "--head", H1], "unknown thread"],
+      [["maybe", "T", "--head", H1], "ok|drift"], [["ok", "T"], "--head"], [["ok", "T", "--head", "abc123"], "--head"], [["ok", "T", "--head", "../../etc"], "--head"],
+      [["ok", "T", "--head", H1, "--dead-end", "x"], "--dead-end"], [["drift", "T", "--head", H1, "--dead-end", "x", "--dead-end", "y"], "--dead-end"], [["ok", "T", "--head", H1, "--role", "worker"], "--role"],
+    ]) {
+      const [exit, message] = await r.no("observe", ...args);
+      expect([args.join(" "), exit, message.includes(why)]).toEqual([args.join(" "), 2, true]);
+    }
+    expect(await r.events()).toHaveLength(n);
+    r.env.LOOMR_OUTBOX = dirname(r.file);
+    expect((await r.no("observe", "ok", "T", "--head", H1))[1]).toContain("does not observe its own work");
+  });
+
+  test("R6: an oversized or non-object witness, a long summary or setpoint, and a bad window are refused", async () => {
+    const r = rig();
+    await r.post("T", "--setpoint", "x".repeat(500), "--observe-window", "60"); await r.deliver(H1);
+    const n = (await r.events()).length, ok = ["observe", "ok", "T", "--head", H1];
+    for (const [args, why] of [
+      [[...ok, "--witness", JSON.stringify({ a: "x".repeat(2048) })], "2048 bytes"], [[...ok, "--witness", "[1,2]"], "JSON object"], [[...ok, "--witness", '{"rows":[{"email":"a"}]}'], "no array"], [[...ok, "--witness", '{"a":{"b":[1]}}'], "no array"],
+      [[...ok, "--witness", '"text"'], "JSON object"], [[...ok, "--witness", "null"], "JSON object"], [[...ok, "--witness", "{"], "not valid JSON"], [[...ok, "--summary", "x".repeat(501)], "--summary"], [[...ok, "--summary", " "], "--summary"],
+      ...["x".repeat(501), "", "  "].map((s) => [["post", "--repo", "app", "--title", "N", "--setpoint", s], "--setpoint"]),
+      ...["59", "86401", "1.5", "1h", "-60", ""].map((w) => [["post", "--repo", "app", "--title", "N", "--setpoint", "x", "--observe-window", w], "--observe-window"]),
+      [["post", "--repo", "app", "--title", "N", "--observe-window", "600"], "--observe-window goes with --setpoint"],
+    ]) {
+      const [exit, message] = await r.no(...args);
+      expect([args.at(-1).slice(0, 40), exit, message.includes(why)]).toEqual([args.at(-1).slice(0, 40), 2, true]);
+    }
+    expect(await r.events()).toHaveLength(n);
+    expect(await r.cli(...ok, "--summary", "x".repeat(500), "--witness", JSON.stringify({ a: "x".repeat(2040) }))).toStartWith("ok ");
+  });
+
+  test("R6: the log refuses the same events whoever writes them", () => {
+    const base = { thread: "T", repo: "app", author: "x", role: "human" }, seen = { ...base, kind: "observe_ok", head: H1, summary: "s" };
+    const bad = [{ ...seen, witness: [1] }, { ...seen, witness: { a: "x".repeat(2048) } }, { ...seen, summary: "x".repeat(501) }, { ...seen, summary: undefined }, { ...seen, head: "abc" }, { ...seen, dead_end: "x" }, { ...base, kind: "progress", body: "b", head: H1 },
+      { ...base, kind: "progress", body: "b", setpoint: "x" }, { ...base, kind: "intent", title: "t", setpoint: "x".repeat(501) }, { ...base, kind: "intent", title: "t", setpoint: "x", observe_window_s: 59 }, { ...base, kind: "intent", title: "t", observe_window_s: 60 }, { ...seen, role: "bot", author: "bot:b" }];
+    for (const e of bad) expect(() => makeEvent(e)).toThrow();
+    expect(makeEvent(seen)).toMatchObject({ kind: "observe_ok", head: H1 });
+  });
+});
+
+describe("R5: the window", () => {
+  const servers = [];
+  afterAll(() => { for (const s of servers) s.stop(true); });
+  const waiting = async () => { const r = rig(); await r.post("T", "--setpoint", "no 5xx", "--observe-window", "60"); await r.post("D", "--needs", "T"); await r.deliver(H1); return r; };
+
+  test("it expires only past the window, and only for a thread that has one and is under observation", () => {
+    const t = { observing: true, observe_window_s: 60, verified_at: new Date(T0).toISOString() };
+    expect([observeExpired(t, T0 + 60_000), observeExpired(t, T0 + 60_001), observeExpired({ ...t, observing: false }, T0 + 1e9), observeExpired({ ...t, observe_window_s: null }, T0 + 1e9)]).toEqual([false, true, false, false]);
+  });
+
+  test("an expired window blocks the thread once, passes nothing, and does not ask again after an answer until a new verify", async () => {
+    const r = await waiting(), at = Date.parse((await r.thread()).verified_at), late = at + 60_001;
+    expect(await tickObserveTimeouts({ file: r.file, now: at + 60_000 })).toEqual([]);
+    const wrote = (await Promise.all([1, 2, 3].map(() => tickObserveTimeouts({ file: r.file, now: late })))).flat();
+    expect(wrote).toMatchObject([{ kind: "blocked", blocked_kind: "observe_timeout", thread: "T", blocked_head: H1 }]);
+    expect(await r.thread()).toMatchObject({ status: "BLOCKED:observe_timeout", observing: false });
+    expect((await r.thread("D")).needs_open).toEqual(["T"]);
+    await r.cli("reply", "T", "--kind", "reply", "--role", "human", "keep watching");
+    expect((await r.thread()).status).toBe("OBSERVING:" + s7(H1));
+    expect(await tickObserveTimeouts({ file: r.file, now: late + 60_000 })).toEqual([]);
+    await r.cli("verify", "--thread", "T", "--cmd", "check", "--exit", "0", "--summary", "again");
+    expect(await tickObserveTimeouts({ file: r.file, now: Date.parse((await r.thread()).verified_at) + 60_001 })).toHaveLength(1);
+    expect(await r.cli("observe", "ok", "T", "--head", H1)).toContain("unlocked D");
+  });
+
+  test("only serve files a timeout", async () => {
+    const r = await waiting();
+    expect((await r.no("reply", "T", "--kind", "blocked", "--blocked-kind", "observe_timeout", "x"))[1]).toContain("serve alone");
+  });
+
+  test("serve ticks it on the real clock and stops with the server", async () => {
+    const r = await waiting(), calls = [];
+    const s = serve({ port: 0, env: r.env, exec: r.exec, chat: { watch() {}, async close() {} }, nudgeEveryMs: 0, notifyFlushMs: 0, outlineFlushMs: 0, autoTickMs: 0, webhookMs: 0, updateMs: 0, observeMs: 5,
+      observeTick: (o) => { calls.push(o); return tickObserveTimeouts({ ...o, now: o.now + 61_000 }); } });
+    servers.push(s);
+    for (let i = 0; i < 300 && (await r.thread()).status !== "BLOCKED:observe_timeout"; i++) await Bun.sleep(10);
+    expect((await r.thread()).status).toBe("BLOCKED:observe_timeout");
+    expect([calls[0].file, Math.abs(calls[0].now - Date.now()) < 60_000]).toEqual([r.file, true]);
+    s.stop(true);
+    const n = calls.length;
+    await Bun.sleep(40);
+    expect(calls).toHaveLength(n);
+  });
+});

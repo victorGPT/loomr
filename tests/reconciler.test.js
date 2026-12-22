@@ -1153,3 +1153,26 @@ test("plan: a goal that asked for approval ships only the exact head a human app
   }
   expect(plan([...proven, q1, yes(q1), ask("abcdef1"), proof("S", "a1")])).toEqual(blocked);
 });
+
+test("setpoint: a shipped goal rests at E1 under observation and holds its dependent; a drift relaunches it, and only the ok on the new head unlocks", async () => {
+  const r = rig(), energy = async () => (await autoStatus({ file: r.file, env: r.env, exec: r.exec }))[0].goals.find((g) => g.thread === "S");
+  await r.goal("S", "--setpoint", "no 5xx for an hour"); await r.goal("N", "--needs", "S");
+  const round = async (n) => {
+    expect(await r.tick()).toMatchObject({ action: "launch", thread: "S" });
+    const head = await r.deliver("S", n);
+    expect([(await r.tick()).action, await r.tick()]).toMatchObject(["verify_proof", { action: "ship", ok: true }]);
+    expect(await r.thread("S")).toMatchObject({ status: "OBSERVING:" + head.slice(0, 7), evidence_head: head });
+    expect(await energy()).toMatchObject({ energy: 1, state: "observing" });
+    expect(await r.tick()).toEqual({ action: "noop" });
+    return head;
+  };
+  const first = await round(1);
+  await r.cli(["observe", "drift", "S", "--head", first, "--dead-end", "pool exhausted"]);
+  expect(await energy()).toMatchObject({ energy: 4, state: "ready" });
+  const second = await round(2);
+  expect(second).not.toBe(first);
+  expect(r.hc.runs.at(-1).at(-1)).toContain("pool exhausted");
+  await r.cli(["observe", "ok", "S", "--head", second]);
+  expect(await energy()).toMatchObject({ energy: 0, state: "verified" });
+  expect(await r.tick()).toMatchObject({ action: "launch", thread: "N" });
+}, 30000);

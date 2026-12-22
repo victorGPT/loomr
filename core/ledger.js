@@ -16,6 +16,12 @@ export function extendEvents(prev, added) {
 
 export const shortHead = (h) => (h ?? "").slice(0, 7);
 export const sameHead = (a, b) => Boolean(a && b) && (a.startsWith(b) || b.startsWith(a)) && Math.min(a.length, b.length) >= 7;
+export const OBSERVE_BREAKER = 2, SETPOINT_CHARS = 500, OBSERVE_WINDOW = [60, 86400];
+export const isSetpoint = (v) => typeof v === "string" && v.trim().length > 0 && v.length <= SETPOINT_CHARS;
+export const isObserveWindow = (v) => Number.isInteger(v) && v >= OBSERVE_WINDOW[0] && v <= OBSERVE_WINDOW[1];
+export const awaitsObservation = (t) => Boolean(t?.observing || (t?.verified && t.setpoint && !sameHead(t.observed_ok_head, t.evidence_head)));
+export const drifted = (t) => Boolean(t?.evidence_head && t.observe_drift_heads?.includes(shortHead(t.evidence_head)));
+export const observeBlocked = (t) => t.blocked_kind === "observe_breaker" || t.blocked_kind === "observe_timeout";
 export function expansions(short, known) {
   const longer = [...new Set(known)].filter((h) => h && h.length > short.length && h.startsWith(short)).sort((a, b) => b.length - a.length);
   return longer.filter((h, i) => !longer.slice(0, i).some((x) => x.startsWith(h)));
@@ -38,11 +44,31 @@ const blankThread = (thread, e) => ({
   thread, status: "OPEN", repo: e.repo, title: null, parent_thread: null, needs: [], needs_open: [], children: [], tier: null,
   author: e.author, created: e.ts, updated: e.ts, events: 0, terminal: null, runtime: null, worker: null, worktree: null, dispatcher_terminal: null,
   blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_at: null, blocked_event_id: null, blocked_head: null, approval: null, approval_asked: false, dispatched_at: null, delivered_at: null, terminal_status: null, evidence_head: null, verified: false, verify: null, retired: null, needs_retired: {}, artifacts: [], dead_ends: [], owns: null, changed_files: [],
+  setpoint: null, observe_window_s: null, verified_at: null, observed_ok_head: null, observe_drift_heads: [], observing: false,
 });
 
 const closesQuestion = (t, e) => t.blocked_kind !== "awaiting_approval" || RETIRE_SET.has(e.kind) || ((e.kind === "reply" || e.kind === "decision") && e.role === "human");
 const approves = (t, e) => e.kind === "reply" && e.role === "human" && t.blocked_kind === "awaiting_approval" && Boolean(t.blocked_event_id) && e.approval_of === t.blocked_event_id
   && (e.approved_head ?? null) === t.blocked_head && !refusesApproval(e.body);
+
+function foldObserve(state, t, e) {
+  if (!sameHead(e.head, t.evidence_head)) return;
+  if (e.kind === "observe_ok") {
+    if (drifted(t)) return;
+    t.observed_ok_head = e.head;
+    if (t.blocked_kind === "observe_timeout") unblock(t);
+    return;
+  }
+  if (drifted(t)) return;
+  t.observe_drift_heads = [...t.observe_drift_heads, shortHead(e.head)];
+  t.observed_ok_head = null;
+  pinDeadEnd(t, e, e.dead_end || e.summary);
+  if (t.observe_drift_heads.length >= OBSERVE_BREAKER) {
+    Object.assign(t, { blocked_kind: "observe_breaker", blocked_reason: e.body || e.summary, blocked_options: null, blocked_at: e.ts, blocked_event_id: e.id, blocked_head: e.head, approval: null });
+    state.seq.set(t, ++state.n);
+  } else if (t.blocked_kind === "observe_timeout") unblock(t);
+}
+const pinDeadEnd = (t, e, text) => { if (text && !t.dead_ends.some((d) => d.text === text)) t.dead_ends = [...t.dead_ends, { id: e.id, ts: e.ts, author: e.author, text }]; };
 
 const shortKey = (thread, head) => (thread ?? "") + "\0" + head.slice(0, 7);
 
@@ -60,9 +86,10 @@ function foldOne(state, e) {
   if (!t) state.threads.set(e.thread, (t = blankThread(e.thread, e)));
   t.events++; if (e.ts > t.updated) t.updated = e.ts;
   const k = e.kind;
-  if (k === "intent") { t.title = e.title; t.repo = e.repo; t.parent_thread = e.parent_thread; t.needs = e.needs; t.tier = e.tier ?? null; t.owns = e.owns ?? null; t.author = e.author; t.created = e.ts; }
+  if (k === "intent") { t.title = e.title; t.repo = e.repo; t.parent_thread = e.parent_thread; t.needs = e.needs; t.tier = e.tier ?? null; t.owns = e.owns ?? null; t.setpoint = isSetpoint(e.setpoint) ? e.setpoint : null; t.observe_window_s = isObserveWindow(e.observe_window_s) ? e.observe_window_s : null; t.author = e.author; t.created = e.ts; }
   else if (k === "dispatch") { const a = e.assignee; t.worker = a.worker; t.terminal = a.terminal; t.dispatched_at = e.ts; t.runtime = a.terminal ? a.runtime ?? terminalRuntime(a.terminal) : null; if (a.worktree !== undefined) t.worktree = a.worktree; if (e.terminal != null) t.dispatcher_terminal = e.terminal; if (e.attempt) state.seats.set(e.thread + "\0" + e.attempt, { worker: t.worker, terminal: t.terminal, runtime: t.runtime, worktree: a.worktree ?? null }); }
   else if (k === "proof") { Object.assign(t, state.seats.get(e.thread + "\0" + e.attempt)); if (Array.isArray(e.proof.changedFiles)) t.changed_files = [...new Set([...t.changed_files, ...e.proof.changedFiles])]; }
+  else if (k === "observe_ok" || k === "observe_drift") foldObserve(state, t, e);
   else if (k === "reparent") t.parent_thread = e.parent_thread;
   else if (RETIRE_SET.has(k)) t.retired = { event: e.id, ts: e.ts, successor: e.successor };
   if (e.role !== "system") {
@@ -77,7 +104,7 @@ function foldOne(state, e) {
     if (k === "evidence" && e.role === "worker") t.delivered_at = e.ts;
     else if (k === "dispatch" || (k === "reply" && e.role === "human")) t.delivered_at = null;
   }
-  for (const text of e.dead_ends ?? []) if (!t.dead_ends.some((d) => d.text === text)) t.dead_ends = [...t.dead_ends, { id: e.id, ts: e.ts, author: e.author, text }];
+  for (const text of e.dead_ends ?? []) pinDeadEnd(t, e, text);
   if (e.evidence) {
     if (e.evidence.head && e.repo === t.repo) { t.evidence_head = e.evidence.head; state.evidenceSeq.set(e.thread, ++state.n); }
     const pin = artifactOf(e); if (pin) t.artifacts = pinArtifacts([pin, ...t.artifacts]);
@@ -89,7 +116,7 @@ const unblock = (t) => Object.assign(t, { blocked_kind: null, blocked_reason: nu
 function finalizeFold(state) {
   const byId = new Map(), baseSnaps = [], indexById = new Map();
   for (const raw of state.threads.values()) {
-    const t = { ...raw, children: [], needs_open: [], needs_retired: {}, verify: null, verified: false, shell: false };
+    const t = { ...raw, children: [], needs_open: [], needs_retired: {}, verify: null, verified: false, verified_at: null, observing: false, shell: false };
     byId.set(t.thread, t); indexById.set(t.thread, baseSnaps.length); baseSnaps.push(t);
   }
   const known = new Map(), knownOf = (repo) => {
@@ -108,8 +135,9 @@ function finalizeFold(state) {
         hit = fast && fast.head === t.evidence_head ? fast : own.list.findLast((v) => mine(v) && names(v.head, t.evidence_head, t.repo));
       }
       t.verify = hit || own.list[own.list.length - 1] || null;
-      t.verified = Boolean(hit && hit.exit === 0 && state.seq.get(hit) > (state.evidenceSeq.get(t.thread) ?? 0));
-      if (t.verified && t.blocked_kind && t.blocked_kind !== "awaiting_approval" && state.seq.get(t.verify) > state.seq.get(state.threads.get(t.thread))) unblock(t);
+      t.verified = Boolean(hit && hit.exit === 0 && state.seq.get(hit) > (state.evidenceSeq.get(t.thread) ?? 0)) && !drifted(t);
+      if (t.verified) t.verified_at = hit.ts;
+      if (t.verified && t.blocked_kind && t.blocked_kind !== "awaiting_approval" && t.blocked_kind !== "observe_breaker" && state.seq.get(t.verify) > state.seq.get(state.threads.get(t.thread))) unblock(t);
     }
     if (t.parent_thread) byId.get(t.parent_thread)?.children.push(t.thread);
   }
@@ -123,22 +151,26 @@ function finalizeFold(state) {
     if (t.verified || seen.has(t.thread)) return t.verified;
     seen.add(t.thread);
     if (!t.retired && !t.blocked_kind && !t.worker && !t.evidence_head && t.shell) {
-      let allOk = true;
-      for (const id of t.children) { const c = byId.get(id); if (c && !c.retired && !rolled(c)) { allOk = false; break; } }
-      t.verified = allOk;
+      let allOk = true, at = null;
+      for (const id of t.children) { const c = byId.get(id); if (!c || c.retired) continue; if (!rolled(c) || awaitsObservation(c)) { allOk = false; break; } if (at === null || c.verified_at > at) at = c.verified_at; }
+      t.verified = allOk; t.verified_at = allOk ? at : null;
     }
     return t.verified;
   };
   for (const t of baseSnaps) rolled(t);
   for (const t of baseSnaps) {
+    t.observing = observing(t);
     t.status = threadStatus(t, EMPTY_SET);
-    if (t.needs.length) {
-      const open = [], ret = {};
-      for (const k of t.needs) { const x = byId.get(k); if (!x?.verified) open.push(k); if (x?.retired) ret[k] = x.retired.successor; }
-      t.needs_open = open; t.needs_retired = ret;
-    }
+    if (t.needs.length) stampNeeds(t, byId);
   }
   return { baseSnaps, indexById };
+}
+
+const observing = (t) => !t.retired && !t.blocked_kind && awaitsObservation(t);
+function stampNeeds(t, byId) {
+  const open = [], ret = {};
+  for (const k of t.needs) { const x = byId.get(k); if (!x?.verified || awaitsObservation(x)) open.push(k); if (x?.retired) ret[k] = x.retired.successor; }
+  t.needs_open = open; t.needs_retired = ret;
 }
 
 const cloneSnaps = (base) => {
@@ -180,6 +212,7 @@ export function threadStatus(t, live) {
   if (t.retired) return t.retired.successor ? "SUPERSEDED:" + t.retired.successor : "WITHDRAWN";
   if (t.blocked_kind) return "BLOCKED:" + t.blocked_kind;
   if (t.terminal && live.has(t.terminal)) return "LIVE:" + t.terminal;
+  if (t.observing) return "OBSERVING:" + (t.evidence_head ? shortHead(t.evidence_head) : "children");
   if (t.verified) return "VERIFIED:" + (t.evidence_head ? shortHead(t.verify.head) : "children");
   return (t.evidence_head && t.verify) || t.terminal ? "STALE" : "OPEN";
 }
@@ -203,9 +236,7 @@ export function withStatus(snapshots, live = []) {
     stamp(t, set);
     if (!t.needs.length) { t.needs_open = []; t.needs_retired = {}; continue; }
     if (!byId) { byId = new Map(); for (const x of snapshots) byId.set(x.thread, x); }
-    const open = [], ret = {};
-    for (const k of t.needs) { const x = byId.get(k); if (!x?.verified) open.push(k); if (x?.retired) ret[k] = x.retired.successor; }
-    t.needs_open = open; t.needs_retired = ret;
+    stampNeeds(t, byId);
   }
   return snapshots;
 }
