@@ -33,5 +33,16 @@
   ],
   "check": "./scripts/harness.sh check",
   "deliver": "./scripts/harness.sh ship --merge \"$LOOMR_BRANCH\" --retire",
-  "probe": null
+  "probe": null,
+  "observe": "./scripts/observe.sh",
+  "require_setpoint": false,
+  "observe_fanin": true,
+  "observe_paths": [
+    "cli/serve.js",
+    "cli/orch-bridge.js",
+    "cli/db.js",
+    "cli/migrate.js",
+    "web/src/chat.jsx",
+    "web/src/data.js"
+  ]
 }
