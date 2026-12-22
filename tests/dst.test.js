@@ -26,7 +26,7 @@ function newWorld(seed, pcrash = PCRASH) {
   const rnd = mulberry32(seed);
   const w = { seed, rnd, pcrash, now: Date.UTC(2026, 0, 1), n: 0, events: [], terms: new Map(), termSeq: 0, goalSeq: 0, arms: new Map(), faults: 0, steps: 0, plans: 0, viol: [],
     main: Object.fromEntries(REPOS.map((r) => [r, r + "@0"])), mainSeq: 0, base: new Map(), merged: new Set(), judged: [], passedOn: new Set(), clones: 0,
-    stat: { plan: {}, wd: {}, fault: {}, crashes: 0, refusals: 0 } };
+    stat: { plan: {}, wd: {}, fault: {}, ship: {}, crashes: 0, refusals: 0 } };
   w.pick = (xs) => xs[Math.floor(rnd() * xs.length)];
   w.chance = (p) => rnd() < p;
   w.fault = (kind) => { w.faults++; bump(w.stat.fault, kind); };
@@ -111,7 +111,8 @@ function leadAct(w) {
   if (r < 0.92) {
     const cands = v.threads.filter((t) => t.delivered_at && !t.retired && !t.blocked_kind && t.terminal);
     if (!cands.length) return false;
-    const t = w.pick(cands), ok = gate(w, t.thread);
+    const rounds = (x) => RT.reworkRoundsOf(w.events, x.thread).rounds;
+    const t = w.chance(0.7) ? cands.reduce((a, b) => (rounds(b) > rounds(a) ? b : a)) : w.pick(cands), ok = gate(w, t.thread);
     if (!ok) return true;
     const ev = append(w, { thread: t.thread, repo: t.repo, author: "lead", role: LEAD, kind: "reply", body: "rework: tighten it", ...ok });
     if (w.terms.has(t.terminal)) arm(w, t.thread, t.terminal, ev.id);
@@ -204,20 +205,26 @@ function judge(c, branch, { atShip = false } = {}) {
   const verdict = (tree) => {
     rec.integrated = tree;
     if (!atShip && w.chance(0.2)) { w.fault("gate_refused"); return no(w.pick(["owns", "policy", "manifold", "git", "decision"])); }
-    const red = () => { rec.checkRuns++; const flaky = w.chance(0.15); if (flaky) w.fault("check_flaky"); return rec.kind === "semantic" || ownBug(head) || flaky; };
-    if (red() && red()) return no("check", tree ? { integrated: tree } : {});
+    rec.checkRuns++;
+    const flaky = w.chance(0.15);
+    if (flaky) w.fault("check_flaky");
+    if (rec.kind === "semantic" || ownBug(head) || flaky) return no("check", tree ? { integrated: tree } : {});
     if (tree) w.passedOn.add(tree);
-    return { ok: true, proof: { branch, head, tier: c.goal.tier, changedFiles: ["src/" + c.t.thread + "/a.js"], main, integrated: tree, flaky_retry: rec.checkRuns === 2 } };
+    return { ok: true, proof: { branch, head, tier: c.goal.tier, changedFiles: ["src/" + c.t.thread + "/a.js"], main, integrated: tree } };
   };
   const v = rec.kind === "fresh" ? verdict(null) : integrate(c, rec, verdict);
   return v.conflicts ? no("rebase", { conflicts: v.conflicts }) : v;
 }
 function merge(c, head) {
   const w = c.w, main = w.main[c.repo], last = w.judged.findLast((r) => r.thread === c.t.thread && r.attempt === c.attempt.id);
-  if (!last || !(last.main === main || fresh(w, head, main))) viol(w, "ship_onto_unjudged_main", c.t.thread + " judged=" + last?.main + " main=" + main);
+  if (!last || last.head !== head || !(last.main === main || fresh(w, head, main))) viol(w, "ship_onto_unjudged_main", c.t.thread + " judged=" + last?.main + " main=" + main);
   if (pairKind(w, head, main) === "semantic") viol(w, "semantic_conflict_reached_main", c.t.thread + " " + head.slice(0, 7) + " onto " + main);
   w.merged.add(head);
   moveMain(w, c.repo);
+}
+function midLaunch(c) {
+  const at = { thread: c.t.thread, repo: c.t.repo, author: "human", role: "human" };
+  append(c.w, c.w.pick([{ ...at, thread: null, kind: "auto_pause", body: "maintenance" }, { ...at, kind: "auto_hold", body: "wait" }, { ...at, author: "lead", role: LEAD, kind: "withdraw", body: "no longer needed" }, { ...at, author: "lead", role: LEAD, kind: "progress", body: "a note" }]));
 }
 const STEPS = {
   reap_dead_attempt(c) {
@@ -231,7 +238,9 @@ const STEPS = {
     const w = c.w;
     if (w.chance(0.03)) { w.fault("git_sync_failed"); return failAttempt(c, { gate: "git", reason: "sync failed" }); }
     if (c.attempt.evidence && !K.sameHead(c.attempt.evidence.head, proof.head)) return { rejudged: true, ...STEPS.verify_proof(c) };
-    if (!w.merged.has(proof.head)) {
+    const merged = w.merged.has(proof.head), proven = proof.main === w.main[c.repo];
+    bump(w.stat.ship, merged ? "already_merged" : proven ? "proof_reused" : "judged_again");
+    if (!merged && !proven) {
       const v = judge(c, proof.branch, { atShip: true });
       if (!v.ok) return v.gate === "rebase" || v.integrated ? reject(c, v) : failAttempt(c, v);
     }
@@ -250,12 +259,18 @@ const STEPS = {
     return { ok: true, cancelled: cancelSiblings(c) };
   },
   launch(c, { models }) {
-    const w = c.w, launched = [];
+    const w = c.w, launched = [], base = c.goal.attempts.length;
+    const launchable = (i) => {
+      const now = view(w), t = threadOf(c), g = now.autoState.threads.get(c.t.thread);
+      return !(t.retired || t.blocked_kind || g.held || now.autoState.repos.get(c.t.repo)?.paused || g.attempts.length !== base + i);
+    };
     for (const [i, m] of models.entries()) {
-      const id = "a" + (c.goal.attempts.length + 1 + i), now = view(w), t = now.threads.find((x) => x.thread === c.t.thread), g = now.autoState.threads.get(c.t.thread);
-      if (t.retired || t.blocked_kind || g.held || now.autoState.repos.get(c.t.repo)?.paused || g.attempts.length !== c.goal.attempts.length + i) { if (launched.length) break; throw new Moved(); }
+      const id = "a" + (base + 1 + i);
+      if (!launchable(i)) { if (launched.length) break; throw new Moved(); }
       if (w.chance(0.1)) { w.fault("launch_failed"); c.write({ kind: "attempt_fail", attempt: id, body: m.agent + " did not start" }); continue; }
       const term = newTerm(w);
+      if (c.faults && w.chance(0.04)) midLaunch(c);
+      if (!launchable(i)) { w.terms.delete(term); w.fault("moved_mid_launch"); if (launched.length) break; throw new Moved(); }
       c.write({ kind: "dispatch", role: LEAD, attempt: id, branch: "wt/" + c.t.thread + "-" + id, assignee: { worker: m.agent, terminal: term, runtime: "hc" }, body: null });
       launched.push(id);
     }
@@ -315,8 +330,8 @@ function checkPlan(w, repo, step, v) {
 function checkIntegration(w) {
   const judgedBefore = (e, at) => w.judged.findLast((r) => r.thread === e.thread && r.attempt === e.attempt && r.at <= at);
   for (const r of w.judged) {
-    if (r.checkRuns > 2) viol(w, "check_retried_more_than_once", r.thread + " runs=" + r.checkRuns);
-    if (r.gate !== null && r.gate !== "check" && r.checkRuns > 0) viol(w, "gate_" + r.gate + "_retried_or_checked", r.thread);
+    if (r.checkRuns > 1) viol(w, "check_run_more_than_once", r.thread + " runs=" + r.checkRuns);
+    if (r.gate !== null && r.gate !== "check" && r.checkRuns > 0) viol(w, "gate_" + r.gate + "_checked", r.thread);
     if (r.gate === null && !r.crashed && r.checkRuns === 0) viol(w, "proof_without_a_check", r.thread);
   }
   w.events.forEach((e, at) => {
@@ -325,7 +340,7 @@ function checkIntegration(w) {
     const p = e.proof;
     if (!fresh(w, p.head, p.main) && (!p.integrated || p.integrated !== mergeId(p.head, p.main) || !w.passedOn.has(p.integrated))) viol(w, "stale_proof_not_checked_on_merge", e.thread + " main=" + p.main + " integrated=" + p.integrated);
     const r = w.judged.findLast((x) => x.thread === e.thread && x.attempt === e.attempt && x.head === p.head && x.main === p.main && x.gate === null && !x.crashed && x.at <= at);
-    if (!r || p.flaky_retry !== (r.checkRuns === 2)) viol(w, "flaky_retry_misreported", e.thread + " flaky_retry=" + p.flaky_retry + " runs=" + r?.checkRuns);
+    if (r?.checkRuns !== 1) viol(w, "proof_not_from_one_green_run", e.thread + " runs=" + r?.checkRuns);
   });
 }
 function checkState(w) {
@@ -363,14 +378,15 @@ function reconcilerTick(w, { faults = true, repo = w.pick(REPOS) } = {}) {
   checkPlan(w, repo, step, v);
   if (step.action === "noop") return step;
   const t = v.threads.find((x) => x.thread === step.thread), goal = v.autoState.threads.get(step.thread), attempt = goal.attempts.find((a) => a.id === step.attempt);
-  const c = { w, repo, t, goal, attempt, contract: CONTRACT[repo], faults }, logged = w.events.length;
+  const c = { w, repo, t, goal, attempt, contract: CONTRACT[repo], faults }, logged = w.events.length, seats = new Set(w.terms.keys());
+  const orphans = () => { const named = new Set(w.events.map((e) => e.assignee?.terminal)); for (const id of w.terms.keys()) if (!seats.has(id) && !named.has(id)) viol(w, "launch_left_an_orphan_terminal", t.thread + " " + id); };
   c.writeAll = (list) => { if (faults && w.chance(w.pcrash)) { w.fault("crash"); w.stat.crashes++; throw new Crash(); } return appendAll(w, list.map((fields) => ({ author: "loomr-auto", role: "system", terminal: null, thread: t.thread, repo: t.repo, ...fields }))); };
   c.write = (fields) => c.writeAll([fields])[0];
   if (!STEPS[step.action]) { viol(w, "planner_step_the_model_does_not_know", step.action); return step; }
-  try { return { ...step, ...(STEPS[step.action](c, step) ?? {}) }; }
+  try { const done = { ...step, ...(STEPS[step.action](c, step) ?? {}) }; orphans(); return done; }
   catch (e) {
     if (e instanceof Crash) { if (e.integrating && w.events.length !== logged) viol(w, "integrate_crash_wrote_the_ledger", t.thread); return { ...step, crashed: true }; }
-    if (e instanceof Moved) return { action: "noop", reason: "moved" };
+    if (e instanceof Moved) { orphans(); return { action: "noop", reason: "moved" }; }
     throw e;
   } finally { if (w.clones !== 0) viol(w, "integrate_clone_left_behind", t.thread + " open=" + w.clones); }
 }
@@ -441,7 +457,7 @@ function report(s) {
 }
 
 function sweep() {
-  const s = { runs: 0, steps: 0, events: 0, plans: 0, faults: 0, crashes: 0, refusals: 0, viol: {}, witness: {}, cls: {}, plan: {}, wd: {}, fault: {}, hashes: [] };
+  const s = { runs: 0, steps: 0, events: 0, plans: 0, faults: 0, crashes: 0, refusals: 0, viol: {}, witness: {}, cls: {}, plan: {}, wd: {}, fault: {}, ship: {}, hashes: [] };
   const t0 = performance.now();
   for (let i = 0; i < ROUNDS; i++) {
     const r = runOne(SEED0 + i), w = r.w;
@@ -455,6 +471,7 @@ function sweep() {
     for (const [k, n] of Object.entries(w.stat.plan)) bump(s.plan, k, n);
     for (const [k, n] of Object.entries(w.stat.wd)) bump(s.wd, k, n);
     for (const [k, n] of Object.entries(w.stat.fault)) bump(s.fault, k, n);
+    for (const [k, n] of Object.entries(w.stat.ship)) bump(s.ship, k, n);
   }
   s.ms = Math.round(performance.now() - t0);
   return s;
@@ -469,7 +486,8 @@ test("DST: " + ROUNDS + " seeded rounds x " + STEPS_N + " steps keep every invar
   expect([s.cls.DONE_WITHOUT_AUTO_SHIP_OK ?? 0, s.cls.NEEDS_A_RETIRED_THREAD ?? 0, s.viol.rework_rounds_over_limit ?? 0]).toEqual([0, 0, 0]);
   if (ROUNDS < 2000) return;
   for (const k of ["noop", "launch", "verify_proof", "ship", "probe", "reap_dead_attempt", "hold_exhausted", "hold", "stale_approval", "park_l2"]) expect([k, (s.plan[k] ?? 0) > 0]).toEqual([k, true]);
-  for (const k of ["crash", "terminal_killed", "runtime_outage", "duplicate_line", "garbage_line", "torn_tail", "silent_worker", "answer_to_another_question", "withdrawn_need", "send_failed", "kick_failed", "launch_failed", "git_sync_failed", "gate_refused", "ship_red", "probe_red", "main_moved", "integrate_crash", "text_conflict", "semantic_conflict", "check_flaky"]) expect([k, (s.fault[k] ?? 0) > 0]).toEqual([k, true]);
+  for (const k of ["crash", "terminal_killed", "runtime_outage", "duplicate_line", "garbage_line", "torn_tail", "silent_worker", "answer_to_another_question", "withdrawn_need", "send_failed", "kick_failed", "launch_failed", "git_sync_failed", "gate_refused", "ship_red", "probe_red", "main_moved", "integrate_crash", "text_conflict", "semantic_conflict", "check_flaky", "moved_mid_launch"]) expect([k, (s.fault[k] ?? 0) > 0]).toEqual([k, true]);
+  for (const k of ["already_merged", "proof_reused", "judged_again"]) expect([k, (s.ship[k] ?? 0) > 0]).toEqual([k, true]);
   for (const k of ["HEALTHY_DISARM", "WAIT", "KICK_ONCE", "ESCALATE"]) expect([k, (s.wd[k] ?? 0) > 0]).toEqual([k, true]);
   for (const k of ["done", "done_by_hand", "held", "retired", "waits_for_worker", "l2_parked"]) expect([k, (s.cls[k] ?? 0) > 0]).toEqual([k, true]);
   expect(s.refusals).toBeGreaterThan(0);
@@ -521,7 +539,7 @@ test("DST oracles: a rebase bounce on a clean merge, a stale proof never checked
   rec({ gate: "rebase", checkRuns: 0 });
   append(w, { thread: "t1", repo: "alpha", author: "loomr-auto", role: "system", kind: "attempt_bounce", attempt: "a1", gate: "rebase", evidence: { cmd: "loomr kernel", exit: 1, head: HEAD, summary: "rebase gate refused" }, body: "rebase gate: refused" });
   rec({});
-  append(w, { thread: "t1", repo: "alpha", author: "loomr-auto", role: "system", kind: "proof", attempt: "a1", proof: { branch: "wt/t1-a1", head: HEAD, tier: "L0", changedFiles: ["src/a.js"], main: "alpha@1", integrated: null, flaky_retry: false }, evidence: { cmd: "loomr kernel", exit: 0, head: HEAD, summary: "L0 tier" }, body: "proof" });
+  append(w, { thread: "t1", repo: "alpha", author: "loomr-auto", role: "system", kind: "proof", attempt: "a1", proof: { branch: "wt/t1-a1", head: HEAD, tier: "L0", changedFiles: ["src/a.js"], main: "alpha@1", integrated: null }, evidence: { cmd: "loomr kernel", exit: 0, head: HEAD, summary: "L0 tier" }, body: "proof" });
   checkIntegration(w);
   moveMain(w, "alpha");
   merge({ w, repo: "alpha", t: { thread: "t1" }, attempt: { id: "a1" } }, HEAD);

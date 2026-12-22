@@ -89,13 +89,24 @@ export function movable({ threads, autoState, repo }) {
 const provenOf = (goal) => goal.attempts.filter((a) => a.status === "proven").sort((a, b) => a.seq - b.seq)[0];
 
 export function orthogonalBatch(provenItems, disjoint = NEVER) {
-  const largest = ([first, ...rest]) => {
-    if (!first) return [];
-    const taken = [first, ...largest(rest.filter((x) => disjoint(first.changedFiles, x.changedFiles)))], left = largest(rest);
-    return left.length > taken.length ? left : taken;
+  const commutes = provenItems.map((a, i) => provenItems.map((b, j) => i < j && disjoint(a.changedFiles, b.changedFiles)));
+  const ceiling = (ids) => {
+    const groups = [];
+    for (const j of ids) { const g = groups.find((members) => !members.some((i) => commutes[i][j])); if (g) g.push(j); else groups.push([j]); }
+    return groups.length;
   };
-  const batch = largest(provenItems);
-  return { batch, serial: provenItems.filter((x) => !batch.includes(x)) };
+  const solved = new Map();
+  const largest = (ids) => {
+    if (!ids.length) return ids;
+    const key = ids.join();
+    if (solved.has(key)) return solved.get(key);
+    const [first, ...rest] = ids, taken = [first, ...largest(rest.filter((j) => commutes[first][j]))];
+    const left = taken.length < ceiling(rest) ? largest(rest) : [], best = left.length > taken.length ? left : taken;
+    solved.set(key, best);
+    return best;
+  };
+  const picked = new Set(largest(provenItems.map((_, i) => i)));
+  return { batch: provenItems.filter((_, i) => picked.has(i)), serial: provenItems.filter((_, i) => !picked.has(i)) };
 }
 export function orthogonalGoals(goals, repo, disjoint = NEVER) {
   const items = goals.filter((g) => g.repo === repo && g.tier !== "L2" && provenOf(g)).map((g) => ({ thread: g.thread, changedFiles: provenOf(g).proof.changedFiles }));

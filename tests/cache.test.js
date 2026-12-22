@@ -136,6 +136,16 @@ test("areClosuresDisjoint: a file no closure reads, or a change with no known fi
   for (const unknown of [["install.sh"], ["web/a.js", "install.sh"], [], undefined, null]) for (const pair of [[unknown, ["cli/kernel.js"]], [["cli/kernel.js"], unknown], [unknown, unknown]]) expect([pair, areClosuresDisjoint(...pair)]).toEqual([pair, false]);
 });
 
+test("closures compile each glob once, however many files and pairs they judge", () => {
+  const Glob = Bun.Glob, made = [];
+  Bun.Glob = class extends Glob { constructor(p) { super(p); made.push(p); } };
+  try {
+    const own = { once: ["once/*/x.js"], other: ["other/**/y.js"] };
+    for (let i = 0; i < 20; i++) expect([areClosuresDisjoint(["once/" + i + "/x.js"], ["other/" + i + "/y.js"], own), areClosuresDisjoint(["once/a/x.js"], ["once/b/x.js"], own)]).toEqual([true, false]);
+  } finally { Bun.Glob = Glob; }
+  expect(made.sort()).toEqual(["once/*/x.js", "other/**/y.js"]);
+});
+
 test("every declared closure is closed under import: what a file in it loads, statically or not, is in it too", () => {
   const ROOT = join(import.meta.dir, ".."), js = new Bun.Transpiler({ loader: "jsx" });
   const tracked = Bun.spawnSync(["git", "-C", ROOT, "ls-files", "-z"]).stdout.toString().split("\0").filter(Boolean), code = (f) => /\.(m?js|jsx)$/.test(f);

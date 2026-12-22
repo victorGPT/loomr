@@ -39,7 +39,7 @@ export async function launchAttempt({ file, repoDir, thread, threads, attempt, a
     const runtime = Bun.which("hc") ? "hc" : "rex";
     const started = await makeRuntime(runtime, { env, exec }).launch({ cwd: clone.dir, argv, label: thread.thread, name: nameOf(name), parent: env.HC_TERMINAL_ID || null });
     if (!started.ok) throw new Error("launch on " + runtime + " failed: " + started.note);
-    return { worker, terminal: started.id, runtime, worktree: clone.dir, branch: clone.branch, accept };
+    return { worker, terminal: started.id, runtime, worktree: clone.dir, branch: clone.branch, accept, created: clone.created };
   } catch (e) { if (clone.created) dropClone(clone.dir); throw e; }
 }
 export const closeAttempt = ({ attempt, env, exec }) => (attempt.terminal ? makeRuntime(attempt.runtime, { env, exec }).close(attempt.terminal) : { ok: true });
@@ -263,8 +263,9 @@ const STEPS = {
     const synced = await syncBranch(c, proof.branch);
     if (synced) return failAttempt(c, synced);
     const tip = await c.exec(["git", "-C", c.dir, "rev-parse", "--verify", "--quiet", "refs/heads/" + proof.branch]).catch(() => null);
-    if (tip?.code === 0 && tip.stdout.trim() && tip.stdout.trim() !== proof.head) return { action: "verify_proof", proof: undefined, ...(await STEPS.verify_proof(c)) };
-    if ((await isAncestor(c, proof.head, MAIN)) !== true) {
+    const at = tip?.code === 0 ? tip.stdout.trim() : "";
+    if (at && at !== proof.head) return { action: "verify_proof", proof: undefined, ...(await STEPS.verify_proof(c)) };
+    if ((await isAncestor(c, proof.head, MAIN)) !== true && !(at === proof.head && (await provenOnMain(c, proof)))) {
       const v = await judge(c, { branch: proof.branch, skipBrake: true });
       if (!v.ok) return v.gate === "rebase" || v.integrated ? reject(c, v) : failAttempt(c, v);
       const drift = v.proof.head !== proof.head ? "head " + v.proof.head.slice(0, 7) + ", not " + String(proof.head).slice(0, 7)
@@ -291,18 +292,21 @@ const STEPS = {
     return { ok: true, proof: v.proof, cancelled: await cancelSiblings(c) };
   },
   async launch(c, { models }) {
-    const launched = [], failed = [], first = c.goal.attempts.length + 1, checkpoint = c.goal.attempts.findLast((a) => a.checkpoint)?.checkpoint ?? null;
+    const launched = [], failed = [], base = c.goal.attempts.length, checkpoint = c.goal.attempts.findLast((a) => a.checkpoint)?.checkpoint ?? null;
     for (const [i, { agent, model, effort = null }] of models.entries()) {
-      const id = "a" + (first + i);
+      const id = "a" + (base + i + 1);
+      let seat = null;
       try {
-        await c.write(async (events) => {
-          const now = foldAutoState(events), t = foldThreads(events).find((x) => x.thread === c.t.thread), g = now.threads.get(c.t.thread);
-          if (t.retired || t.blocked_kind || g.held || now.repos.get(c.t.repo)?.paused || g.attempts.length !== c.goal.attempts.length + i) throw new Moved(c.t.thread + " changed while it launched");
-          const { accept = null, branch, ...assignee } = await c.launchFn({ file: c.file, repoDir: c.dir, thread: t, threads: c.threads, attempt: id, agent, model, effort, checkpoint, env: c.env, exec: c.exec, sandbox: c.sandbox });
-          launched.push({ attempt: id, agent, model, effort, terminal: assignee.terminal, branch });
-          return { kind: "dispatch", role: LEAD_ROLE, attempt: id, branch, assignee: { worker: assignee.worker, terminal: assignee.terminal, runtime: assignee.runtime, ...(assignee.worktree ? { worktree: assignee.worktree } : {}) }, body: accept };
+        const thread = launchable(c, await c.load(), base + i);
+        seat = await c.launchFn({ file: c.file, repoDir: c.dir, thread, threads: c.threads, attempt: id, agent, model, effort, checkpoint, env: c.env, exec: c.exec, sandbox: c.sandbox });
+        const { accept = null, branch, worker, terminal, runtime, worktree } = seat;
+        await c.write((events) => {
+          launchable(c, { threads: foldThreads(events), autoState: foldAutoState(events) }, base + i);
+          return { kind: "dispatch", role: LEAD_ROLE, attempt: id, branch, assignee: { worker, terminal, runtime, ...(worktree ? { worktree } : {}) }, body: accept };
         });
+        launched.push({ attempt: id, agent, model, effort, terminal, branch });
       } catch (e) {
+        if (seat) await abandon(c, id, seat);
         if (e instanceof Moved) { if (launched.length) break; throw e; }
         failed.push({ attempt: id, agent, model, effort, error: String(e?.message ?? e) });
         await c.write({ kind: "attempt_fail", attempt: id, body: agent + " did not start: " + String(e?.message ?? e) });
@@ -328,6 +332,17 @@ const STEPS = {
   },
 };
 
+function launchable(c, { threads, autoState }, attempts) {
+  const t = threads.find((x) => x.thread === c.t.thread), g = autoState.threads.get(c.t.thread);
+  if (t.retired || t.blocked_kind || g.held || autoState.repos.get(c.t.repo)?.paused || g.attempts.length !== attempts) throw new Moved(c.t.thread + " changed while it launched");
+  return t;
+}
+async function abandon(c, id, { terminal, runtime, worktree = null, created = true }) {
+  await Promise.resolve().then(() => c.cancelFn({ thread: c.t.thread, attempt: { id, terminal, runtime, worktree }, env: c.env, exec: c.exec })).catch(() => null);
+  if (!worktree || !created || resolve(worktree) === resolve(c.dir)) return;
+  try { (await import("./launch.js")).dropClone(worktree); } catch {}
+}
+const provenOnMain = async (c, proof) => Boolean(proof.main) && (await revParse(c.dir, MAIN, c.exec)) === proof.main;
 const jobOf = (c, proof) => ({ repo: c.repo, file: c.file, thread: c.t.thread, branch: proof.branch, head: proof.head });
 
 async function judge(c, { branch, skipBrake = false }) {
@@ -410,9 +425,8 @@ async function checkCandidate(c, v, { main, merge = null, dir = c.attempt.worktr
     if ((await git("rev-parse", "HEAD")) !== (merge ?? head)) return no("the worktree " + dir + " is not at " + (merge ?? head).slice(0, 7));
     const dirty = merge ? "" : await git("status", "--porcelain");
     if (dirty !== "") return no("uncommitted changes in " + dir + ": " + (dirty === null ? "git status failed" : clip(oneLine(dirty), 200)));
-    const check = () => run(contractCommand(dir, c.contract.check, contractVars({ ...jobOf(c, v.proof), file: null })));
-    const first = await check(), r = first.code === 0 ? first : await check();
-    if (r.code === 0) return { ...v, proof: { ...v.proof, main, integrated: merge, flaky_retry: r !== first } };
+    const r = await run(contractCommand(dir, c.contract.check, contractVars({ ...jobOf(c, v.proof), file: null })));
+    if (r.code === 0) return { ...v, proof: { ...v.proof, main, integrated: merge } };
     const out = [r.stdout, r.stderr].map((s) => String(s ?? "").trim()).filter(Boolean), said = (out.at(-1) ?? "").replace(/\s+/g, " ");
     return no(said.length > 400 ? said.slice(0, 200) + " \u2026 " + said.slice(-200) : said || "exited " + r.code, out.length ? { output: outputTail(out.join("\n")) } : {});
   } finally { if (own) rmSync(tmp, { recursive: true, force: true }); }
@@ -489,7 +503,7 @@ async function red(c, reason) {
 }
 const threadOf = async (c) => (await c.load()).threads.find((x) => x.thread === c.t.thread);
 async function restoreHead(c, proof) { if (!sameHead((await threadOf(c)).evidence_head, proof.head)) await writeProof(c, proof); }
-const writeProof = (c, proof, usage = null) => c.write({ kind: "proof", attempt: c.attempt.id, proof, usage, evidence: { cmd: "loomr kernel", exit: 0, head: proof.head, summary: proof.tier + " tier, " + proof.changedFiles.length + " files inside OWNS, tests intact, check passed" + (proof.integrated ? " on the merge with " + BASE + " at " + String(proof.main).slice(0, 7) : "") + (proof.flaky_retry ? " on its second run" : "") }, body: "kernel proof for " + proof.branch + " at " + proof.head.slice(0, 7) });
+const writeProof = (c, proof, usage = null) => c.write({ kind: "proof", attempt: c.attempt.id, proof, usage, evidence: { cmd: "loomr kernel", exit: 0, head: proof.head, summary: proof.tier + " tier, " + proof.changedFiles.length + " files inside OWNS, tests intact, check passed" + (proof.integrated ? " on the merge with " + BASE + " at " + String(proof.main).slice(0, 7) : "") }, body: "kernel proof for " + proof.branch + " at " + proof.head.slice(0, 7) });
 
 async function cancelSiblings(c) {
   const out = [];
