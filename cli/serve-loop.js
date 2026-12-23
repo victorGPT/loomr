@@ -72,7 +72,7 @@ export async function postOutboxes({ file, env, exec, state }) {
   return noticeOutboxPosts({ file, env, exec, posted: fresh.filter((e) => e.role === "worker" && String(e.idempotency_key ?? "").startsWith("outbox:")) });
 }
 
-export function startLoops({ file, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue, watchdog = tickWorkerWatchdog, outbox = postOutboxes, outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, autoTickMs = AUTO_TICK_MS, autoTick = runReconcileTick, observeMs = AUTO_TICK_MS, observeTick = tickObserveTimeouts, observeLaunch = tickObserveLaunch, webhookMs = WEBHOOK_TICK_MS, webhook = webhookTick, updateMs = UPDATE_REFRESH_MS, updateCheck = checkUpdate }) {
+export function startLoops({ file, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue, watchdog = tickWorkerWatchdog, outbox = postOutboxes, outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, autoTickMs = AUTO_TICK_MS, autoTick = runReconcileTick, observeMs = AUTO_TICK_MS, observeTick = tickObserveTimeouts, observeLaunch = tickObserveLaunch, liveHead = null, webhookMs = WEBHOOK_TICK_MS, webhook = webhookTick, updateMs = UPDATE_REFRESH_MS, updateCheck = checkUpdate }) {
   const watch = () => { let events; try { events = readEvents(file); } catch { return; } chat.watch(events); }, nudgedMap = new Map();
   watch();
   const timers = [setInterval(watch, 3000)];
@@ -99,7 +99,7 @@ export function startLoops({ file, env = process.env, exec, chat, nudgeEveryMs =
   });
   if (observeMs > 0) {
     every(observeMs, () => observeTick({ file, now: Date.now() }));
-    every(observeMs, () => observeLaunch({ file, repos: (repo) => checkoutOf({ file, repo, env, exec }), env, exec, now: Date.now() }));
+    every(observeMs, () => observeLaunch({ file, repos: (repo) => checkoutOf({ file, repo, env, exec }), env, exec, liveHead, now: Date.now() }));
   }
   const webhookMemo = {}, webhookErrors = new Map();
   if (webhookMs > 0) every(webhookMs, async () => {

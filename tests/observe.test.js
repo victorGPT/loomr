@@ -12,7 +12,7 @@ import { CONTRACT_PATH } from "../core/contract.js";
 import { ROLE } from "../cli/chat.js";
 import { ORCH_ROLE } from "../cli/orch.js";
 import { run } from "../cli/feed.js";
-import { serve } from "../cli/serve.js";
+import { LIVE_HEAD, serve } from "../cli/serve.js";
 import { advance, foldThreads, memoryStore, reduceThreads } from "../core/ledger.js";
 import { confirmed, energyOf, foldAutoState, goalState, openGoals, planReconcile, stopReason } from "../core/reconciler.js";
 import { blockedTag, compactThread, isPending, isSettled, taskStatus, threadState } from "../core/view.js";
@@ -436,13 +436,21 @@ describe("the contract's observer", () => {
   const servers = [];
   afterAll(() => { for (const s of servers) s.stop(true); });
   const git = (dir, ...a) => { const r = Bun.spawnSync(["git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a]); if (r.exitCode) throw new Error(r.stderr.toString()); };
-  const checkout = (home, observe) => {
-    const dir = join(realpathSync(home), "app");
+  const checkout = (home, observe, name = "app") => {
+    const dir = join(realpathSync(home), name);
     mkdirSync(join(dir, dirname(CONTRACT_PATH)), { recursive: true });
     git(dir, "init", "-q", "-b", "main");
-    const save = (command) => { writeFileSync(join(dir, CONTRACT_PATH), JSON.stringify({ version: 1, critical: [], check: "true", deliver: "true", observe: command })); git(dir, "add", "-A"); git(dir, "commit", "-q", "-m", "c"); };
-    save(observe);
-    return { dir, save };
+    const commit = (file = CONTRACT_PATH, text = null) => {
+      if (text !== null) { mkdirSync(dirname(join(dir, file)), { recursive: true }); writeFileSync(join(dir, file), text); }
+      git(dir, "add", "-A");
+      git(dir, "commit", "-q", "-m", "c");
+      const r = Bun.spawnSync(["git", "-C", dir, "rev-parse", "HEAD"]);
+      if (r.exitCode) throw new Error(r.stderr.toString());
+      return r.stdout.toString().trim();
+    };
+    const save = (command) => { writeFileSync(join(dir, CONTRACT_PATH), JSON.stringify({ version: 1, critical: [], check: "true", deliver: "true", observe: command })); return commit(); };
+    const head = save(observe);
+    return { dir, head, save, commit };
   };
   const launcher = (observe = "./scripts/observe.sh") => {
     const r = rig(), app = checkout(r.env.HOME, observe), spawned = [];
@@ -542,6 +550,82 @@ describe("the contract's observer", () => {
     await Bun.sleep(60);
     expect(existsSync(out) && readFileSync(out, "utf8")).toBe(app.dir + "|none|none\n");
   }, 15_000);
+
+  test("stale liveHead skips claiming and spawning; updated descendant liveHead claims once and spawns", async () => {
+    const r = launcher();
+    const oldHead = r.app.head;
+    const targetHead = r.app.commit("src/feature.js", "export const v = 1;\n");
+    const descendantHead = r.app.commit("src/followup.js", "export const v = 2;\n");
+    await r.post("T", "--setpoint", "no 5xx");
+    await r.deliver(targetHead);
+    const verify = (await r.thread()).verify.id, key = ["T", s7(targetHead), verify].join(":");
+
+    expect(await r.tick({ liveHead: oldHead })).toEqual([]);
+    expect(r.marks()).toEqual([]);
+    expect(r.spawned).toEqual([]);
+
+    expect(await r.tick({ liveHead: descendantHead })).toEqual([{ thread: "T", head: targetHead, verify }]);
+    expect(r.marks()).toEqual([key]);
+    expect(r.spawned).toHaveLength(1);
+    expect(r.spawned[0].env.LOOMR_HEAD).toBe(targetHead);
+
+    expect(await r.tick({ liveHead: descendantHead })).toEqual([]);
+    expect(r.spawned).toHaveLength(1);
+  });
+
+  test("unrelated repo whose cwd does not contain liveHead is never blocked", async () => {
+    const r = launcher();
+    const oldHead = r.app.head;
+    const targetHead = r.app.commit("src/feature.js", "export const v = 1;\n");
+    const roubao = checkout(r.env.HOME, "./scripts/observe.sh", "roubao");
+    await r.post("T", "--setpoint", "no 5xx");
+    await r.deliver(targetHead, "T");
+    await r.cli("post", "--repo", "roubao", "--title", "R", "--thread", "R", "--setpoint", "healthy");
+    await r.cli("reply", "R", "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", roubao.head, "done");
+    await r.cli("verify", "--thread", "R", "--cmd", "check", "--exit", "0");
+
+    const launched = await r.tick({
+      repos: async (repo) => (repo === "app" ? r.app.dir : repo === "roubao" ? roubao.dir : null),
+      liveHead: oldHead,
+    });
+    expect(launched.map((x) => x.thread)).toEqual(["R"]);
+    expect(r.spawned).toHaveLength(1);
+    expect(r.spawned[0].cwd).toBe(roubao.dir);
+    expect(r.spawned[0].env.LOOMR_HEAD).toBe(roubao.head);
+    expect(r.marks()).toEqual([["R", s7(roubao.head), (await r.thread("R")).verify.id].join(":")]);
+  });
+
+  test("liveHead === null preserves uncompiled dev/test launch behavior, and serve forwards liveHead", async () => {
+    expect(LIVE_HEAD).toBeNull();
+    const r = launcher();
+    const targetHead = r.app.commit("src/feature.js", "export const v = 1;\n");
+    await r.post("T", "--setpoint", "no 5xx");
+    await r.deliver(targetHead);
+    expect(await r.tick({ liveHead: null })).toHaveLength(1);
+    expect(r.spawned).toHaveLength(1);
+
+    const seen = [];
+    const s = serve({
+      port: 0,
+      env: r.env,
+      exec: r.exec,
+      liveHead: r.app.head,
+      chat: { watch() {}, async close() {} },
+      nudgeEveryMs: 0,
+      notifyFlushMs: 0,
+      outlineFlushMs: 0,
+      autoTickMs: 0,
+      webhookMs: 0,
+      updateMs: 0,
+      observeMs: 5,
+      observeTick: () => [],
+      observeLaunch: (o) => { seen.push(o.liveHead); return []; },
+    });
+    servers.push(s);
+    for (let i = 0; i < 200 && seen.length === 0; i++) await Bun.sleep(10);
+    s.stop(true);
+    expect(seen[0]).toBe(r.app.head);
+  });
 });
 
 describe("selective triggers", () => {

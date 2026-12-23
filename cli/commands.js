@@ -359,21 +359,32 @@ function startObserver({ command, cwd, env, thread, spawn }) {
     Promise.resolve(child?.exited).then((code) => { if (code) failed("exited " + code); }, (e) => failed("failed: " + (e?.message ?? e)));
   } catch (e) { failed("did not start: " + (e?.message ?? e)); }
 }
-export async function tickObserveLaunch({ file, repos, env = process.env, exec = spawnExec, spawn = Bun.spawn, now = Date.now() }) {
+export async function tickObserveLaunch({ file, repos, env = process.env, exec = spawnExec, spawn = Bun.spawn, liveHead = null, now = Date.now() }) {
   const waiting = readThreads(file).filter((t) => !t.retired && t.setpoint && t.evidence_head && awaitsObservation(t));
   const current = new Set(waiting.map(observeKey)), before = new Set(kvKeys(file, LAUNCHED));
   kvDrop(file, LAUNCHED, [...before].filter((k) => !current.has(k)));
   const seats = new Map(), launched = [];
+  const hasLiveHead = typeof liveHead === "string" && liveHead.length > 0;
   const seatOf = async (repo) => {
     const cwd = await repos(repo), read = cwd ? await loadContract(cwd, { exec }) : null;
-    return read?.contract?.observe ? { cwd, command: read.contract.observe } : null;
+    if (!read?.contract?.observe) return null;
+    const known = hasLiveHead
+      ? await exec(["git", "-C", cwd, "rev-parse", "--verify", "--quiet", "--end-of-options", liveHead + "^{commit}"]).catch(() => null)
+      : null;
+    return { cwd, command: read.contract.observe, checkLiveHead: known?.code === 0 };
+  };
+  const liveReady = async (seat, targetHead) => {
+    if (!seat.checkLiveHead) return true;
+    if (liveHead === targetHead || liveHead.startsWith(targetHead)) return true;
+    const anc = await exec(["git", "-C", seat.cwd, "merge-base", "--is-ancestor", "--end-of-options", targetHead, liveHead]).catch(() => null);
+    return anc?.code === 0;
   };
   for (const t of waiting) {
     const key = observeKey(t);
     if (!t.observing || before.has(key)) continue;
     if (!seats.has(t.repo)) seats.set(t.repo, await seatOf(t.repo).catch(() => null));
     const seat = seats.get(t.repo);
-    if (!seat || !kvClaim(file, LAUNCHED, key, new Date(now).toISOString())) continue;
+    if (!seat || !(await liveReady(seat, t.evidence_head)) || !kvClaim(file, LAUNCHED, key, new Date(now).toISOString())) continue;
     startObserver({ ...seat, env: observerEnv({ env, file, t }), thread: t.thread, spawn });
     launched.push({ thread: t.thread, head: t.evidence_head, verify: t.verify?.id ?? null });
   }

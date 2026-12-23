@@ -24,7 +24,7 @@ import { firstLine, isPending, isSettled, byActivity, compactThread, streamCards
 import PAGE from "../web/dist/index.html" with { type: "text" };
 
 const BUILD_ID = Bun.hash(PAGE).toString(36);
-const LIVE_HEAD = typeof __LOOMR_HEAD__ === "string" && __LOOMR_HEAD__ ? __LOOMR_HEAD__ : null;
+export const LIVE_HEAD = typeof __LOOMR_HEAD__ === "string" && __LOOMR_HEAD__ ? __LOOMR_HEAD__ : null;
 const CLIENT_ERROR_MAX = 2048, TELEMETRY_RING_MAX = 20;
 const clipTelemetry = (s, max) => {
   const clean = String(s ?? "").replace(/\s+/g, " ").trim();
@@ -690,11 +690,11 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
   return Object.assign(answer, { close: states.close, telemetry });
 }
 
-export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, stateTickMs, stateStampMs, buildId, liveHead, ...loopOptions } = {}) => {
+export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, stateTickMs, stateStampMs, buildId, liveHead = LIVE_HEAD, ...loopOptions } = {}) => {
   const file = env.FEED_FILE || DEFAULT_FILE;
   openDb(file);
   chat ??= defaultChat(file, env, exec);
-  const loops = startLoops({ ...loopOptions, file, env, exec, chat });
+  const loops = startLoops({ ...loopOptions, file, env, exec, chat, liveHead });
   const handle = handler({ env, exec, chat, stateTickMs, stateStampMs, buildId, liveHead, update: loops.update }), server = Bun.serve({ hostname: host, port, idleTimeout: 0, fetch: handle }), stop = server.stop.bind(server);
   const quit = (_, number) => { try { server.stop(true); } finally { process.exit(128 + number); } }, signals = (act) => { for (const signal of ["SIGINT", "SIGTERM"]) process[act](signal, quit); };
   try { writeServePid(file); } catch {}
