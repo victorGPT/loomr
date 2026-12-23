@@ -22,9 +22,9 @@ function fakeFetch(answer = () => Response.json(RELEASE)) {
   return Object.assign(fn, { calls });
 }
 
-test("package.json holds the one version, 0.2.0, and cli/update.js reads it from there", () => {
+test("package.json holds the one version, 0.3.0, and cli/update.js reads it from there", () => {
   const pkg = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
-  expect(pkg.version).toBe("0.2.0");
+  expect(pkg.version).toBe("0.3.0");
   expect(VERSION).toBe(pkg.version);
   expect(readFileSync(join(ROOT, "cli/update.js"), "utf8")).toContain('import pkg from "../package.json" with { type: "json" };');
 });
