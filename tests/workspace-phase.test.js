@@ -20,10 +20,10 @@ const fakeExec = async (argv) => {
   if (argv[0] === "git" && argv[1] === "init") mkdirSync(join(argv.at(-1), ".git"), { recursive: true });
   return { code: 0, stdout: argv[0] === "hc" ? '{"terminals":[]}' : "", stderr: "" };
 };
-function rig({ allowNew = true, root: rootDir = null } = {}) {
+function rig({ allowNew = true, root: rootDir = null, startAt = Date.now() - 60_000 } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ws-")), file = join(dir, "loomr.db"), config = join(dir, "config.json"), root = rootDir ?? join(dir, "Developer");
-  const clock = { t: T0 };
-  seed(file, makeEvent({ kind: "intent", role: "orchestrator", author: "victor", terminal: null, thread: "tapp000001", repo: "app", title: "app work", body: "x" }, T0 - H));
+  const clock = { t: startAt };
+  seed(file, makeEvent({ kind: "intent", role: "orchestrator", author: "victor", terminal: null, thread: "tapp000001", repo: "app", title: "app work", body: "x" }, startAt - H));
   writeFileSync(config, JSON.stringify({ workspace_root: root, bots: [{ id: "grok", token_sha256: sha(TOKEN), repos: ["app"], ...(allowNew ? { allow_new_repos: true } : {}) }, { id: "rival", token_sha256: sha("r".repeat(40)), repos: ["app"], allow_new_repos: true }] }));
   const env = { HOME: dir, LOOMR_CONFIG: config, LOOM_NO_NOTIFY: "1", PATH: process.env.PATH };
   const now = () => clock.t, live = new Set(), starts = [];
