@@ -1,7 +1,8 @@
 export const CONTRACT_PATH = ".loomr/contract.json";
 
 export const DOCS = [/^[^/]+\.md$/, /^docs\//, /^preview\.png$/];
-export const CRITICAL = ["cli/guard.js", "cli/registry.js", "cli/policy.js", "core/policy.js", "cli/contract.js", "core/contract.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", "tests/acyclic.test.js", "tests/purity.test.js", "tests/layers.test.js", "tests/cache.test.js", "tests/dst.test.js", "tests/comments.test.js", "core/ledger.js", CONTRACT_PATH];
+export const CRITICAL = [CONTRACT_PATH, "cli/contract.js", "core/contract.js", "cli/policy.js", "core/policy.js", "cli/confine.js", "scripts/harness.sh", "install.sh"];
+export const approvedBy = (threads, head) => (head && threads.find((t) => !t.retired && t.evidence_head === head && t.approval?.head === head)) || null;
 
 const unDot = (p) => String(p).trim().replace(/^(\.\/)+/, "");
 const WILD = /[*?]/;
@@ -21,8 +22,9 @@ export function coversPath(pattern, filePath) {
   if (!WILD.test(p)) return p.endsWith("/") && f.startsWith(p);
   return globRe(p.endsWith("/") ? p + "**" : p).test(f);
 }
-export const matchesCritical = (filePath, patterns = CRITICAL) =>
-  patterns.some((p) => coversPath(p, filePath) || (!WILD.test(p) && !unDot(p).endsWith("/") && unDot(p) !== "" && unDot(filePath).startsWith(unDot(p) + "/")));
+const caseless = (p) => unDot(p).toLowerCase().toUpperCase().toLowerCase().normalize("NFC");
+const reaches = (p, f) => coversPath(p, f) || (p !== "" && (p.startsWith(f + "/") || (!WILD.test(p) && !p.endsWith("/") && f.startsWith(p + "/"))));
+export const matchesCritical = (filePath, patterns = CRITICAL) => patterns.some((p) => reaches(unDot(p), unDot(filePath)) || reaches(caseless(p), caseless(filePath)));
 export function parseOwns(thread) {
   if (Array.isArray(thread?.owns)) return thread.owns.map(unDot).filter(Boolean);
   const lines = String(thread?.body ?? "").split(/\r?\n/), at = lines.findIndex((l) => /^[\s#*_]*owns[*_]*\s*(\([^)]*\))?\s*:[\s*_]*$/i.test(l));

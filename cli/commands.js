@@ -12,7 +12,7 @@ import { quoted } from "../core/herd.js";
 import { clip, firstLine } from "../core/view.js";
 import { evaluateRatchet, reworkRoundsOf, breakerRefusal, WINDOW_DAYS } from "../core/ratchet.js";
 import { fail, usage, WITNESS_BYTES, OBSERVE_SUMMARY_CHARS, witnessProblem, appendEvents, LEAD_ROLE, storedRole, shownRole, IDLE_MS, Exit, look, makeEvent, readThread, readThreads, externalize, appendEvent, liveCandidates, selectThreads, sortThreads, relTime, repoOfCwd, staleApproval } from "./ledger.js";
-import { askedHead, awaitsObservation, withStatus, refusesApproval, sameHead, shortHead } from "../core/ledger.js";
+import { askedHead, awaitsObservation, withStatus, saysApprove, sameHead, shortHead } from "../core/ledger.js";
 
 export const BRIEF_BYTES = 3072;
 export const BRIEF_HINT = "L1: loomr show <T> --since <cursor> · L2: loomr body <event_id>";
@@ -143,9 +143,9 @@ export async function drainOutboxes(file) {
   if (!existsSync(root)) return null;
   openDb(file);
   return drainOutbox(root, { append: (fields) => {
-    makeEvent(fields);
+    makeEvent(fields); askableHead(fields.blocked_head);
     try {
-      return appendEvent(file, fields.idempotency_key, (feed) => makeEvent(externalize(feed, { ...fields, blocked_head: fields.blocked_head ?? askedHead(fields.blocked_kind, feed.thread(fields.thread)) }))).event;
+      return appendEvent(file, fields.idempotency_key, (feed) => makeEvent(externalize(feed, { ...fields, blocked_head: askedHead(fields.blocked_kind, feed.thread(fields.thread), fields.blocked_head) }))).event;
     } catch (e) { throw typeof e?.code === "string" ? e : Object.assign(new Error(String(e?.message ?? e)), { code: "STORE" }); }
   } });
 }
@@ -181,6 +181,7 @@ export async function headOf(exec, dir) {
 
 export const VERIFY_LIMIT_MS = 900e3, VERIFY_FAILS = 2, VERIFY_TAIL_BYTES = 1200;
 const COMMIT = /^[0-9a-f]{7,64}$/, LOOMR_ENV = /^(?:FEED_|HC_|LOOMR_OUTBOX$)/, STOPS = ["SIGHUP", "SIGINT", "SIGTERM"];
+const askableHead = (head) => { if (head != null && !COMMIT.test(head)) usage("a card's --head is the sha it asks about, 7 to 64 hex digits, not " + head); };
 function lastBytes(fd, bytes) {
   const size = fstatSync(fd).size, buf = Buffer.alloc(Math.min(size, bytes));
   readSync(fd, buf, 0, buf.length, size - buf.length);
@@ -295,17 +296,16 @@ export async function outboxMeta(caller, thread) {
 }
 
 export async function executeReply({ file, caller, thread, kind, role, body, blockedKind = null, blockedHead = null, options = null, recommend = null, deadEnds = null, evidence = null,
-  forEvent = null, forHead = null, idempotencyKey = null, rethink = null, noNotify = false, env, exec, now = Date.now() }) {
+  forEvent = null, forHead = null, unasked = false, idempotencyKey = null, rethink = null, noNotify = false, env, exec, now = Date.now() }) {
   if ((role === undefined || role === null) && caller.terminal && !caller.outbox && thread) {
     const t = readThread(file, thread);
     if (t && bareId(caller.terminal) !== bareId(t.terminal) && (bareId(caller.terminal) === bareId(t.dispatcher_terminal) || (await isGuardedLead(file, caller.terminal, t.repo)))) { role = "lead"; kind ??= "reply"; }
   }
   if (!REPLY_KINDS.includes(kind)) usage("reply needs --kind " + REPLY_KINDS.join("|"));
   if ((kind === "blocked") !== Boolean(blockedKind)) usage("--blocked-kind goes with --kind blocked, and only there");
+  askableHead(blockedHead);
   if (blockedKind === "observe_timeout") usage("--blocked-kind must be needs_input|awaiting_approval: serve alone files observe_timeout");
   role = pickRole("reply", role, "worker");
-  const pinned = forEvent != null || forHead != null;
-  if (pinned && (kind !== "reply" || role !== "human")) usage("--for-event and --for-head go with --kind reply --role human only");
   const rework = role === LEAD_ROLE && (kind === "reply" || kind === "decision");
   if (rethink && !rework) usage("--rethink goes with a lead's --kind reply or decision only");
   const blocking = kind === "blocked", opts = replyOptions(kind, options, recommend), dead = replyDeadEnds(kind, deadEnds);
@@ -320,11 +320,13 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
   const written = appendAs({ file, caller, key: idempotencyKey, now }, (feed) => {
     target = threadIn(feed, thread); prevUpdated = target.updated;
     if (rework) reworkGate(feed.trail(target.thread), target.thread, rethink);
-    const stale = pinned && staleApproval(target, forEvent, forHead);
+    const stale = staleApproval(target, forEvent, forHead);
     if (stale) throw new Stale(stale);
-    const approves = kind === "reply" && role === "human" && target.blocked_kind === "awaiting_approval" && !refusesApproval(body);
+    if (unasked && target.blocked_event_id) throw new Stale("reply stale: " + target.thread + " now asks " + target.blocked_event_id + ", and this was sent as if it asked nothing");
+    const approves = kind === "reply" && role === "human" && target.blocked_kind === "awaiting_approval" && saysApprove(body, target.blocked_options);
+    if (approves && !(forEvent && (forHead || !target.blocked_head))) throw new Stale("approval unbound: " + target.thread + " now asks " + target.blocked_event_id + (target.blocked_head ? " about " + shortHead(target.blocked_head) : "") + ", and this answer does not say it is for that. Approve it on its card");
     return { kind, role, thread: target.thread, repo: target.repo, blocked_kind: blockedKind ?? null, body, evidence, options: opts, dead_ends: dead,
-      blocked_head: blocking ? blockedHead ?? askedHead(blockedKind, target) : null,
+      blocked_head: askedHead(blockedKind, target, blockedHead),
       approval_of: approves ? target.blocked_event_id : null, approved_head: approves ? target.blocked_head : null, rethink };
   });
   const notes = [];

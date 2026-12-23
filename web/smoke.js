@@ -194,6 +194,12 @@ const feed = async (args, input = "", as = {}, runExec = exec, now = Date.now())
   if (r.code !== 0) throw new Error("seed " + args.join(" ") + ": " + (r.err || r.out));
 };
 const worker = (t) => ({ FEED_AUTHOR: "worker:" + t, FEED_TERMINAL: t });
+// A human's answer goes the way the page sends it, pinned to the question that is open: no command line can speak for a human.
+const humanReply = async (at, thread, text) => {
+  const t = (await (await fetch(at + "/api/state")).json()).threads.find((x) => x.thread === thread);
+  const r = await fetch(at + "/api/reply", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ thread, text, expected_event_id: t.blocked_event_id, expected_head: t.blocked_head }) });
+  if (!r.ok) throw new Error("answer " + thread + ": " + (await r.text()));
+};
 const copyLog = (from, to) => appendEvents(to, () => readEvents(from));
 // The receipt a passing loomr verify leaves. The seeded heads are made up, so no checkout holds them for it to run in.
 const receipt = (to, head) => appendEvents(to, () => [makeEvent({ kind: "verify", role: "system", repo: "alpha", author: env.FEED_AUTHOR, terminal: env.FEED_TERMINAL, evidence: { cmd: "bun test", exit: 0, head, tree: head, summary: null } })]);
@@ -2838,7 +2844,7 @@ scenes.deck = async () => {
 };
 
 scenes.deckConfirm = async () => {
-  await feed(["reply", "WEB-NAME", "--kind", "decision", "--role", "human", "就叫工作台"], "", deckEnv, execDeck);
+  await humanReply(baseDeck, "WEB-NAME", "就叫工作台");
   const deck = await open({ url: baseDeck, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
   const card = (t) => deck.locator('[data-chat-card="' + t + '"]');
   await step("Chat pending cards: nothing is picked at first, a pick sends nothing, Confirm sends the last pick; a confirmed card leaves Chat and Inbox before the reply returns, also when the Inbox is scoped elsewhere; a failed send brings it back; the last one settled by a human decision leaves no trace", async () => {
@@ -2903,12 +2909,55 @@ scenes.deckConfirm = async () => {
     await feed(["reply", "WEB-GPU", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", LONG_OPT_A, "--option", LONG_OPT_B, "--recommend", LONG_OPT_B, "-"], "asked again", deckEnv, execDeck);
     await next; await deck.waitForTimeout(200);
     await picksAre(card("WEB-GPU"), null, "the question asked again");
-    await feed(["reply", "WEB-GPU", "--kind", "decision", "--role", "human", "先不上"], "", deckEnv, execDeck); // only a human settles an approval question
+    await humanReply(baseDeck, "WEB-GPU", "先不上"); // only a human settles an approval question
     await card("WEB-GPU").waitFor({ state: "detached", timeout: 8000 });
     if (await deck.locator("[data-chat-pending]").count()) throw new Error("an empty lane is left in the chat");
     if ((await deckInbox(deck)) !== "BETA-ASK") throw new Error("the Inbox after the decision lists " + (await deckInbox(deck)));
     await assertNoOverflow(deck);
     await deck.context().close();
+  });
+  await step("an answer given in the worker view, by the timeline's option or typed in the composer, names the card and the commit on screen; the ledger binds an approval to both, and the toast says whether it was one", async () => {
+    const p = await open({ url: baseDeck, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+    await p.locator('[data-terminal="t7"]').click();
+    const w = p.locator('section[data-worker="t7"]');
+    for (const [head, typed, text, note] of [["1".repeat(40), false, "Approve", "approved"], ["2".repeat(40), true, "Approve", "approved"], ["3".repeat(40), true, "Approve it, once the docs are in", "not an approval"]]) {
+      const question = "Ship " + head.slice(0, 7) + "?";
+      await feed(["reply", "WEB-DIST", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--head", head, "--option", "Approve", "--option", "Hold", "--recommend", "Approve", "-"], question, { ...deckEnv, ...worker("t7") }, execDeck);
+      const ask = w.locator('[data-kind="blocked"]').filter({ hasText: question }), card = (await readEvents(fileDeck)).at(-1);
+      await ask.getByRole("radio", { name: /Approve/ }).waitFor();
+      const answered = p.waitForResponse((r) => new URL(r.url()).pathname === "/api/reply");
+      if (typed) { await w.getByLabel(/^Message /).fill(text); await p.keyboard.press("Enter"); } else await pickThenConfirm(ask, /Approve/);
+      const r = await answered, bound = note === "approved" ? [card.id, head] : [null, null];
+      same(r.request().postDataJSON(), { thread: "WEB-DIST", text, expected_event_id: card.id, expected_head: head }, "what the " + (typed ? "composer" : "option") + " sent");
+      if (r.status() !== 200) throw new Error("the server answered " + r.status() + ": " + (await r.text()));
+      await p.getByText("logged as your reply · " + note).waitFor();
+      const said = (await readEvents(fileDeck)).findLast((e) => e.thread === "WEB-DIST" && e.kind === "reply");
+      same([said.role, said.body, said.approval_of ?? null, said.approved_head ?? null], ["human", text, ...bound], "the answer in the log");
+      await ask.getByRole("radio").first().waitFor({ state: "detached" });
+    }
+    await p.context().close();
+  });
+  await step("words sent before the page has shown a new question do not answer it: they come back to the composer with the reason, and Enter again, with the question on screen, is the answer", async () => {
+    const p = await open({ url: baseDeck, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+    await p.locator('[data-terminal="t7"]').click();
+    const w = p.locator('section[data-worker="t7"]'), box = w.getByLabel(/^Message /), question = "Which folder goes first?", text = "web/ first";
+    const send = async () => { const sent = p.waitForResponse((r) => new URL(r.url()).pathname === "/api/reply"); await box.press("Enter"); const r = await sent; return [r.status(), r.request().postDataJSON()]; };
+    await box.fill(text);
+    let letGo;
+    const held = new Promise((r) => (letGo = r));
+    await p.route("**/api/state", async (route) => { await held; await route.continue(); });
+    await feed(["reply", "WEB-DIST", "--kind", "blocked", "--blocked-kind", "needs_input", "-"], question, { ...deckEnv, ...worker("t7") }, execDeck);
+    const card = (await readEvents(fileDeck)).at(-1);
+    expectStatus = 409;
+    same(await send(), [409, { thread: "WEB-DIST", text, expected_event_id: null }], "what a page showing no question sent");
+    await p.getByText("Not sent → WEB-DIST · the question changed").waitFor();
+    await valueOf(box, text);
+    same((await readEvents(fileDeck)).at(-1).id, card.id, "the last event in the log");
+    letGo();
+    await w.locator('[data-kind="blocked"]').filter({ hasText: question }).waitFor();
+    same(await send(), [200, { thread: "WEB-DIST", text, expected_event_id: card.id }], "what the next Enter sent");
+    await p.getByText("logged as your reply").waitFor();
+    await p.context().close();
   });
 };
 

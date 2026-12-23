@@ -7,6 +7,7 @@ import { BRIEF_BYTES, observeExpired, tickObserveLaunch, tickObserveTimeouts } f
 import { spawnExec } from "../cli/runtime.js";
 import { kvKeys } from "../cli/store.js";
 import { checkoutOf } from "../cli/terminals.js";
+import { human } from "./human.js";
 import { seed } from "./store-fixture.js";
 import { stand } from "./verify-fixture.js";
 import { CONTRACT_PATH } from "../core/contract.js";
@@ -318,7 +319,7 @@ describe("R5: the window", () => {
     expect(wrote).toMatchObject([{ kind: "blocked", blocked_kind: "observe_timeout", thread: "T", blocked_head: H1 }]);
     expect(await r.thread()).toMatchObject({ status: "BLOCKED:observe_timeout", observing: false });
     expect((await r.thread("D")).needs_open).toEqual(["T"]);
-    await r.cli("reply", "T", "--kind", "reply", "--role", "human", "keep watching");
+    await human(r.file, "T", "keep watching");
     expect((await r.thread()).status).toBe("OBSERVING:" + s7(H1));
     expect(await tickObserveTimeouts({ file: r.file, now: late + 60_000 })).toEqual([]);
     await r.cli("verify", "--thread", "T", "--summary", "again", "--", "true");
@@ -479,7 +480,7 @@ describe("the contract's observer", () => {
     await tickObserveTimeouts({ file: r.file, now: Date.parse((await r.thread()).verified_at) + 60_001 });
     expect((await r.thread()).status).toBe("BLOCKED:observe_timeout");
     expect(await r.tick()).toEqual([]);
-    await r.cli("reply", "T", "--kind", "reply", "--role", "human", "keep watching");
+    await human(r.file, "T", "keep watching");
     expect((await r.thread()).status).toBe("OBSERVING:" + s7(H1));
     expect([await r.tick(), r.spawned.length]).toEqual([[], 1]);
   });

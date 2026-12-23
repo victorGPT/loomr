@@ -200,7 +200,8 @@ test("loomr reply with LOOMR_OUTBOX writes a draft and never opens the store; on
   expect(out.out).toMatch(/^outbox [0-9a-z]{12}-[0-9a-f]{8} T1\n$/);
   await run(["reply", "T1", "--kind", "blocked", "--blocked-kind", "needs_input", "--option", "A", "--option", "B", "--recommend", "A", "which?"], { env });
   await expect(run(["reply", "T2", "--kind", "progress", "x"], { env })).rejects.toThrow("posts to T1 only");
-  await expect(run(["reply", "T1", "--kind", "reply", "--role", "human", "x"], { env })).rejects.toThrow("posts as its worker");
+  await expect(run(["reply", "T1", "--kind", "reply", "--role", "lead", "x"], { env })).rejects.toThrow("posts as its worker");
+  await expect(run(["reply", "T1", "--kind", "reply", "--role", "human", "x"], { env })).rejects.toThrow(/^role_is_channel: /);
   await expect(run(["reply", "T1", "--kind", "progress", "x"], { env: { ...env, LOOMR_OUTBOX: join(r.root, "nobody") } })).rejects.toThrow("no outbox meta");
   chmodSync(r.file, 0o644);
   expect(logText(r.file)).toBe(before);

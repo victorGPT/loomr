@@ -9,7 +9,7 @@ import {
   loadFeed, viewedThreads, pendingOf, streamOf, streamCards, taskStatus, eventBodyText, evidenceUrl, isNoiseEvent, latestEventOf, historySlice, HISTORY_PAGE, HISTORY_STEP,
   deliverableGroups, GROUP_ROWS, FRESH_WINDOW_MS, freshCount, STATES, threadState, isWorking, isVerified, SNOOZE_1D_MS, SNOOZE_3D_MS, QUOTE_SHARED_KEY,
   feedBin, stateDir, snoozeFile, parseSnooze, pruneSnooze, setSnoozeEntry, nextSnoozeExpiry, snoozeLeft, quoteTextFor, sliceGroup,
-  plain, calmText, summaryOf, fullPostText, SUMMARY_CHARS, postsOf, handleOf, postByline, evidenceLine, foldHint, matches, replyArgs, deliverReply, focusCommand,
+  plain, calmText, summaryOf, fullPostText, SUMMARY_CHARS, postsOf, handleOf, postByline, evidenceLine, foldHint, matches, deliverReply, approvalNote, focusCommand,
   ROLE_NAME, ROLE_TAG, scopeRepo, shownRepo, inScope, offScopeBlocked, choicesOf,
   pinArtifacts, hrefOf, openTarget,
   threadRepos, defaultScope, scopeChips, RECEIPT_MS, receiptOf, liveReceipt, blockedTag,
@@ -17,10 +17,12 @@ import {
   LED_COLOR, TERMINAL_STATES, terminalState, leadState, lru, compactThread, withLive, isPending, isSettled,
 } from "../core/view.js";
 import { SKINS, inkOf, nativeTheme } from "../mods/spec01-kit/skins.js";
+import { OUTLINE_BASE } from "../mods/spec01-panel/outline.js";
 import { fake, reset } from "./loomr/stub/herdr.mjs";
 import { byId, textOf } from "./loomr/stub/ui.mjs";
 import { fakeCx } from "./loomr/fake-cx.mjs";
 import { run } from "../cli/main.js";
+import { NOWHERE, panelServe, realExec } from "./panel-serve.mjs";
 
 const snap = (thread, status, extra = {}) => ({ thread, status, repo: "r", title: thread + " title", updated: "2026-12-07T00:00:00Z", events: 1, terminal: null, needs: [], needs_open: [], verified: String(status).startsWith("VERIFIED"), ...extra });
 const ev = (id, role, kind, extra = {}) => ({ id, ts: "2026-12-07T00:00:00Z", role, kind, terminal: null, body: id + " body", evidence: null, assignee: null, ...extra });
@@ -79,31 +81,17 @@ test("search matches every word across title, body, terminal and evidence", () =
   assert.equal(matches(t, events, "feed nope"), false);
 });
 
-test("a reply is one human reply into the feed; the CLI carries it to the worker, never a raw send first", async () => {
-  const calls = [];
-  const feed = async (args) => { calls.push(args); return { code: 0, stdout: "ok e1 b\nnotified t9\n", stderr: "" }; };
-  assert.deepEqual(await deliverReply(feed, snap("b", "BLOCKED:needs_input", { terminal: "t9" }), "  pick A  "), { ok: true, target: "t9", workerLive: true });
-  assert.deepEqual(calls, [["reply", "b", "--kind", "reply", "--role", "human", "pick A"]]);
-  assert.deepEqual(replyArgs(snap("x", "LIVE:t3", { terminal: "t3" }), "ok"), ["reply", "x", "--kind", "reply", "--role", "human", "ok"]);
-  assert.equal(await deliverReply(feed, snap("b", "OPEN"), "   "), null);
-  assert.equal(calls.length, 1);
-});
-
-test("workerLive only when the reply names the worker's own terminal as notified: a Lead told instead, or nobody, is not the worker", async () => {
-  for (const stdout of ["ok e1 b\n", "ok e1 b\nnotified t1\n", "ok e1 b\nqueued t1 (working)\n", "ok e1 b\nnotified t99\n"]) {
-    const feed = async () => ({ code: 0, stdout, stderr: "" });
-    assert.deepEqual(await deliverReply(feed, snap("b", "BLOCKED:needs_input", { terminal: "t9" }), " A "), { ok: true, target: "b", workerLive: false });
-  }
-  const feed = async () => ({ code: 0, stdout: "ok e1 s\nnotified t3\n", stderr: "" });
-  assert.deepEqual(await deliverReply(feed, snap("s", "STALE", { terminal: null }), "ok"), { ok: true, target: "s", workerLive: false });
-});
-
-test("a reply the feed refuses says so, at the reply step, and nothing else was tried", async () => {
-  const calls = [];
-  const feed = async (args) => { calls.push(args[0]); return { code: 1, stdout: "", stderr: "loomr: feed file is not writable\n" }; };
-  assert.deepEqual(await deliverReply(feed, snap("b", "BLOCKED:needs_input", { terminal: "t9" }), "go"),
-    { ok: false, step: "reply", target: "t9", note: "loomr: feed file is not writable" });
-  assert.deepEqual(calls, ["reply"]);
+test("a reply is one post that names the card on screen and its commit; it is told as sent to whoever the page told, else to the thread", async () => {
+  const posts = [], post = (json) => async (body) => { posts.push(body); return { ok: true, json: { ok: true, ...json } }; };
+  const card = snap("b", "BLOCKED:awaiting_approval", { terminal: "t9", blocked_event_id: "q1", blocked_head: "abc1234" });
+  assert.deepEqual(await deliverReply(post({ sent: "t1", approved: false }), card, "  pick A  "), { ok: true, target: "t1", approved: false });
+  assert.deepEqual(posts, [{ thread: "b", text: "pick A", expected_event_id: "q1", expected_head: "abc1234" }]);
+  assert.deepEqual(await deliverReply(post({ sent: null }), card, "ok"), { ok: true, target: "b", approved: undefined }, "nobody was told: the worker's terminal is not claimed");
+  assert.equal(await deliverReply(post({}), card, "   "), null);
+  assert.equal(posts.length, 2);
+  assert.deepEqual(await deliverReply(async () => ({ ok: false, stale: true, error: "approval stale: b asks nothing now, not q1" }), card, "go"),
+    { ok: false, target: "t9", stale: true, note: "approval stale: b asks nothing now, not q1" });
+  assert.deepEqual([{}, { approved: true }, { approved: false }].map(approvalNote), ["", " · approved", " · not an approval"]);
 });
 
 test("loadFeed is one view call a refresh, and keeps a thread's cached entry while its update stamp holds", async () => {
@@ -166,31 +154,6 @@ test("badge click focuses the pane showing the terminal, else the agent, else pe
   ]);
 });
 
-test("against the real feed CLI, the panel's reply unblocks a thread with no terminal", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "spec01-panel-"));
-  const env = { ...process.env, FEED_FILE: join(dir, "feed.db"), FEED_LIVE: "", FEED_AUTHOR: "test" };
-  const cli = new URL("../cli/main.js", import.meta.url).pathname;
-  const feed = async (args) => {
-    const proc = Bun.spawn(["bun", cli, ...args], { env, stdout: "pipe", stderr: "pipe" });
-    const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-    return { code, stdout, stderr };
-  };
-  try {
-    assert.equal((await feed(["post", "--repo", "r", "--title", "T", "--thread", "T1"])).code, 0);
-    assert.equal((await feed(["reply", "T1", "--kind", "blocked", "--blocked-kind", "needs_input", "A or B?"])).code, 0);
-    const { threads, events } = await loadFeed(feed);
-    const [blocked] = pendingOf(threads);
-    assert.deepEqual([blocked.thread, blocked.blocked_reason], ["T1", "A or B?"]);
-    assert.equal(events.get("T1").events.length, 2);
-    assert.deepEqual(await deliverReply(feed, blocked, "B"), { ok: true, target: "T1", workerLive: false });
-    const after = await loadFeed(feed);
-    assert.deepEqual(pendingOf(after.threads), []);
-    assert.deepEqual(after.events.get("T1").events.map((e) => [e.role, e.kind, e.body]).at(-1), ["human", "reply", "B"]);
-  } finally {
-    await rm(dir, { recursive: true, force: true });
-  }
-});
-
 test("project scope maps the active space to its repo: name, folder basename, or the only <space>-… repo", () => {
   const repos = ["nawaban", "nawaban-rex", "roubao", "herdr-spec01"];
   assert.equal(scopeRepo({ name: "roubao", folder: "/x/y" }, repos), "roubao");
@@ -225,41 +188,159 @@ test("switching the active space re-scopes 待决 and 动态; 全部 shows every
   assert.equal(inScope(threads, null).length, 3);
 });
 
-test("a blocked card's options are its answers, the recommended one marked; a click delivers the label like a typed reply", async () => {
-  const options = [{ label: "A", recommended: false }, { label: "B", recommended: true }];
-  const card = snap("b", "BLOCKED:needs_input", { terminal: "t9", blocked_options: options });
+test("a blocked card's options are its answers, the recommended one marked", () => {
+  const options = [{ label: "A", recommended: false }, { label: "B", recommended: true }], card = snap("b", "BLOCKED:needs_input", { blocked_options: options });
   assert.deepEqual(choicesOf(card), options);
   assert.deepEqual(choicesOf(snap("l", "BLOCKED:needs_input")), []);
   assert.deepEqual(choicesOf({ ...card, blocked_options: null }), []);
-  const calls = [];
-  const feed = async (args) => { calls.push(args); return { code: 0, stdout: "ok e1 b\nnotified t9\n", stderr: "" }; };
-  const recommended = choicesOf(card).find((c) => c.recommended);
-  assert.deepEqual(await deliverReply(feed, card, recommended.label), { ok: true, target: "t9", workerLive: true });
-  assert.deepEqual(calls, [["reply", "b", "--kind", "reply", "--role", "human", "B"]]);
 });
 
-test("against the real feed CLI, a recommended option answers a blocked thread and clears it from 待决", async () => {
-  const dir = await mkdtemp(join(tmpdir(), "spec01-panel-opt-"));
-  const env = { ...process.env, FEED_FILE: join(dir, "feed.db"), FEED_LIVE: "", FEED_AUTHOR: "test" };
-  const cli = new URL("../cli/main.js", import.meta.url).pathname;
+const H1 = "1".repeat(40), H2 = "2".repeat(40);
+async function panelDesk(use) {
+  const dir = await mkdtemp(join(tmpdir(), "spec01-panel-answer-")), file = join(dir, "loomr.db");
+  const env = { FEED_FILE: file, FEED_LIVE: "", FEED_AUTHOR: "lead", FEED_TERMINAL: "", LOOM_NO_NOTIFY: "1" };
   const feed = async (args) => {
-    const proc = Bun.spawn(["bun", cli, ...args], { env, stdout: "pipe", stderr: "pipe" });
-    const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
-    return { code, stdout, stderr };
+    try { const r = await run(args, { env, stdin: () => "" }); return { code: r.code, stdout: r.out, stderr: "" }; }
+    catch (e) { return { code: e.exit ?? 2, stdout: "", stderr: e.message }; }
   };
+  const ok = async (...args) => { const r = await feed(args); assert.equal(r.code, 0, r.stderr); };
+  const ask = (id, head) => ok("reply", id, "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--head", head, "--option", "Approve", "--option", "Hold", "--recommend", "Approve", "Ship " + head.slice(0, 7) + "?");
+  const said = async (id) => JSON.parse((await feed(["show", id, "--json"])).stdout).events.filter((e) => e.role === "human").map((e) => [e.kind, e.author, e.body]);
+  const web = panelServe(file), wire = { base: NOWHERE, held: null };
   try {
-    assert.equal((await feed(["post", "--repo", "r", "--title", "Pick", "--thread", "P1"])).code, 0);
-    const asked = await feed(["reply", "P1", "--kind", "blocked", "--blocked-kind", "needs_input", "--option", "方案甲", "--option", "方案乙", "--recommend", "方案乙", "选哪个？"]);
-    assert.equal(asked.code, 0, asked.stderr);
-    const { threads } = await loadFeed(feed);
-    const [card] = pendingOf(threads);
-    assert.deepEqual(choicesOf(card), [{ label: "方案甲", recommended: false }, { label: "方案乙", recommended: true }]);
-    assert.deepEqual(await deliverReply(feed, card, choicesOf(card).find((c) => c.recommended).label), { ok: true, target: card.thread, workerLive: false });
-    assert.deepEqual(pendingOf((await loadFeed(feed)).threads), []);
+    const { default: Panel } = await import(join(stageMod(new URL("../", import.meta.url).pathname, "spec01-panel", join(dir, "mod")), "main.js"));
+    for (const id of ["ASK", "SHIP"]) await ok("post", "--repo", "r", "--title", id, "--thread", id);
+    await ok("reply", "ASK", "--kind", "blocked", "--blocked-kind", "needs_input", "A or B?");
+    await ok("reply", "SHIP", "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", H1, "green");
+    await ask("SHIP", H1);
+    reset();
+    fake.exec = async (cmd, args) => { if (cmd !== "curl") return feed(args); await wire.held; return realExec(cmd, args.map((a) => a.replace(OUTLINE_BASE, wire.base))); };
+    const cx = { ...fakeCx(), stop_propagation() {} }, panel = new Panel(), last = () => cx.tasks.at(-1);
+    panel.init({}, cx);
+    const load = async () => { panel.dirty = true; panel.loading = false; panel.tick(cx); await last(); assert.equal(panel.error, null); };
+    const card = (id) => panel.pendingCard(panel.threads.find((t) => t.thread === id), Date.now()), at = (id, part) => byId(card(id), part);
+    const box = (id) => panel.inputs.get(id), type = (id, text) => { box(id).set_value(text); box(id)._h.change({}, cx); };
+    const enter = async (id) => { box(id)._h.submit({}, cx); await last(); return box(id)?.value() ?? null; };
+    const receipt = () => [panel.receipt.ok, panel.receipt.text], listed = () => { panel.tab = "pending"; return ["ASK", "SHIP"].filter((id) => byId(panel.body(Date.now(), panel.threads), "pending-" + id)); };
+    await load();
+    await use({ web, wire, ok, ask, said, cx, panel, last, load, card, at, box, type, enter, receipt, listed });
   } finally {
+    web.stop();
     await rm(dir, { recursive: true, force: true });
   }
-});
+}
+
+test("the panel reads by CLI and answers through loomr serve: once, as the human, about the card on screen; what did not land comes back with the reason", () => panelDesk(async ({ web, wire, ok, ask, said, cx, panel, last, load, card, at, box, type, receipt }) => {
+  const send = async (id, text, meanwhile) => { type(id, text); box(id)._h.submit({}, cx); assert.equal(box(id).value(), ""); if (meanwhile) type(id, meanwhile); await last(); return box(id).value(); };
+  const pick = (n) => at("SHIP", "opt-SHIP-" + n)._h.on_click({}, cx), confirm = async () => { at("SHIP", "confirm-SHIP")._h.on_click({}, cx); assert.equal(at("SHIP", "confirm-SHIP")._h.on_click, undefined); await last(); };
+  assert.deepEqual(pendingOf(panel.threads).map((t) => t.thread).sort(), ["ASK", "SHIP"]);
+
+  const down = "loomr serve is not reachable";
+  assert.equal(await send("ASK", "B"), "B", "serve is down: the words are back in the box");
+  assert.deepEqual(receipt(), [false, "Send failed → ASK · " + down]);
+  assert.equal(await send("ASK", "B", "or C"), "or C", "never over what was typed since");
+  pick(0);
+  await confirm();
+  assert.deepEqual([receipt(), at("SHIP", "opt-SHIP-0")._a.aria_selected], [[false, "Send failed → SHIP · " + down], true]);
+  assert.deepEqual([await said("ASK"), await said("SHIP")], [[], []]);
+
+  wire.base = web.base;
+  assert.equal(await send("ASK", "B"), "");
+  assert.deepEqual([receipt(), await said("ASK")], [[true, "Sent → ASK"], [["reply", "victor", "B"]]]);
+
+  await ok("reply", "SHIP", "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", H2, "green again");
+  await ask("SHIP", H2);
+  await confirm();
+  assert.match(panel.receipt.text, /^Send failed → SHIP · approval stale: SHIP now asks e\w+, not e\w+$/);
+  assert.deepEqual(await said("SHIP"), [], "an answer to the question that was on screen is not an answer to the next one");
+  await load();
+  assert.match(textOf(card("SHIP")), /Ship 2222222\?/);
+  assert.equal(at("SHIP", "opt-SHIP-0")._a.aria_selected, false, "the pick was for the old question");
+  pick(0);
+  await confirm();
+  assert.deepEqual([receipt(), await said("SHIP")], [[true, "Sent → SHIP · approved"], [["reply", "victor", "Approve"]]]);
+  await load();
+  assert.deepEqual(pendingOf(panel.threads), []);
+  assert.equal(panel.threads.find((t) => t.thread === "SHIP").approval.head, H2);
+
+  await ask("SHIP", H1);
+  await load();
+  assert.equal(await send("SHIP", "Approve, once the docs are in"), "");
+  assert.deepEqual(receipt(), [true, "Sent → SHIP · not an approval"], "the card is gone either way, so the receipt says which it was");
+  await load();
+  assert.deepEqual([pendingOf(panel.threads), panel.threads.find((t) => t.thread === "SHIP").approval], [[], null]);
+}));
+
+for (const echo of [false, true]) test("words typed under one question never answer the next: they stay, the reason is told, and Enter again answers the question then on screen; " + (echo ? "also" : "not only") + " when setting a box reports a change", () => panelDesk(async ({ web, wire, ask, said, cx, panel, load, box, type, enter, receipt }) => {
+  wire.base = web.base;
+  const set = box("SHIP").set_value, swapped = [false, "Not sent → SHIP · the question changed while you typed"];
+  if (echo) box("SHIP").set_value = (v) => { set(v); box("SHIP")._h.change({}, cx); };
+  const approval = () => panel.threads.find((t) => t.thread === "SHIP").approval?.head ?? null;
+  type("SHIP", "App"); await ask("SHIP", H2); await load(); type("SHIP", "Approve");
+  assert.deepEqual([await enter("SHIP"), receipt(), await said("SHIP")], ["Approve", swapped, []], "the panel has shown the new question already");
+  assert.equal(await enter("SHIP"), "");
+  await load();
+  assert.deepEqual([(await said("SHIP")).length, approval()], [1, H2]);
+
+  await ask("SHIP", H1); await load(); type("SHIP", "Approve"); await ask("SHIP", H2);
+  assert.equal(await enter("SHIP"), "Approve", "only the server has seen the new question");
+  assert.match(panel.receipt.text, /^Send failed → SHIP · approval stale: /);
+  await load();
+  assert.deepEqual([await enter("SHIP"), (await said("SHIP")).length], ["", 2], "told once is enough");
+
+  await ask("SHIP", H1); await load(); type("SHIP", "Approve"); wire.base = NOWHERE;
+  assert.equal(await enter("SHIP"), "Approve");
+  await ask("SHIP", H2); wire.base = web.base; await load();
+  assert.deepEqual([await enter("SHIP"), receipt(), (await said("SHIP")).length], ["Approve", swapped, 2], "words a dead serve gave back are still about the question they were sent for");
+  type("SHIP", ""); type("SHIP", "Hold");
+  assert.deepEqual([await enter("SHIP"), (await said("SHIP")).length], ["", 3], "an emptied box starts over");
+}));
+
+test("unsent words outlive their question: the thread stays in the Inbox, asking nothing, until they are sent or cleared", () => panelDesk(async ({ web, wire, ok, said, panel, last, load, card, box, type, enter, receipt, listed, cx }) => {
+  wire.base = web.base;
+  const close = () => ok("reply", "ASK", "--kind", "decision", "--role", "lead", "A");
+  type("ASK", "B, because it is smaller");
+  await close(); await load();
+  assert.deepEqual([pendingOf(panel.threads).map((t) => t.thread), listed(), box("ASK").value()], [["SHIP"], ["ASK", "SHIP"], "B, because it is smaller"]);
+  assert.match(textOf(card("ASK")), /No longer asking/);
+  assert.deepEqual([byId(card("ASK"), "snz1-ASK"), Boolean(byId(card("SHIP"), "snz1-SHIP"))], [null, true]);
+  assert.deepEqual([await enter("ASK"), receipt(), await said("ASK")], ["B, because it is smaller", [false, "Not sent → ASK · the question closed while you typed"], []]);
+  assert.deepEqual([await enter("ASK"), receipt(), await said("ASK")], ["", [true, "Sent → ASK"], [["reply", "victor", "B, because it is smaller"]]]);
+  await load();
+  assert.deepEqual([listed(), panel.inputs.has("ASK")], [["SHIP"], false]);
+
+  await ok("reply", "ASK", "--kind", "blocked", "--blocked-kind", "needs_input", "And now?"); await load();
+  let letGo;
+  wire.held = new Promise((r) => (letGo = r));
+  type("ASK", "still B"); box("ASK")._h.submit({}, cx);
+  const sending = last();
+  await close(); await load();
+  assert.equal(panel.inputs.has("ASK"), false);
+  letGo(); await sending;
+  assert.deepEqual([box("ASK").value(), listed(), panel.receipt.ok], ["still B", ["ASK", "SHIP"], false], "refused after its box was gone");
+  type("ASK", "");
+  assert.deepEqual(listed(), ["SHIP"]);
+  await load();
+  assert.equal(panel.inputs.has("ASK"), false);
+}));
+
+test("words left from a closed question never answer one the panel has not read: loomr refuses them, they come back, and Enter answers it once it is on screen; a retired thread lets go of its box", () => panelDesk(async ({ web, wire, ok, said, panel, load, card, type, enter, receipt }) => {
+  wire.base = web.base;
+  type("ASK", "B, because it is smaller");
+  await ok("reply", "ASK", "--kind", "decision", "--role", "lead", "A"); await load();
+  assert.deepEqual([await enter("ASK"), receipt()], ["B, because it is smaller", [false, "Not sent → ASK · the question closed while you typed"]]);
+  await ok("reply", "ASK", "--kind", "blocked", "--blocked-kind", "needs_input", "And now?");
+  assert.equal(await enter("ASK"), "B, because it is smaller");
+  assert.match(panel.receipt.text, /^Send failed → ASK · reply stale: ASK now asks e\w+, and this was sent as if it asked nothing$/);
+  assert.deepEqual([await said("ASK"), panel.dirty], [[], true]);
+  await load();
+  assert.match(textOf(card("ASK")), /And now\?/);
+  assert.deepEqual([await enter("ASK"), receipt(), await said("ASK")], ["", [true, "Sent → ASK"], [["reply", "victor", "B, because it is smaller"]]]);
+
+  type("SHIP", "Approve");
+  await ok("withdraw", "SHIP", "obsolete"); await load();
+  assert.deepEqual([panel.inputs.has("SHIP"), panel.about.has("SHIP")], [false, false]);
+}));
 
 test("pins: explicit beats inferred, newest first, one per url, at most 2", () => {
   const pin = (url, ts, explicit, thread = "k") => ({ url, label: url + " label", thread, ts, explicit });
@@ -466,7 +547,11 @@ test("a decision is two steps on every skin: nothing picked at first, a pick sen
     for (const name of Object.keys(SKINS)) {
       reset();
       const sent = [];
-      fake.exec = (_c, args) => { if (args[0] === "reply") sent.push(args.at(-1)); return { code: 0, stdout: args[0] === "ls" ? "[]" : "", stderr: "" }; };
+      fake.exec = (cmd, args) => {
+        if (cmd !== "curl") return { code: 0, stdout: args[0] === "ls" ? "[]" : "", stderr: "" };
+        sent.push(JSON.parse(args[args.indexOf("--data-binary") + 1]).text);
+        return { code: 0, stdout: '{"ok":true,"thread":"T","sent":null}\n200', stderr: "" };
+      };
       Object.assign(INK, SKINS[name]);
       const cx = { ...fakeCx(), stop_propagation() {} }, panel = new Panel();
       panel.init({}, cx);
@@ -582,6 +667,7 @@ export default class Harness extends View {
     this.panel.fullBodies.add("s:K2:e3");
     this.panel.reply = "K2";
     this.panel.syncInputs();
+    this.panel.input("O2").set_value("Words that were not sent before the question closed");
     this.panel.picks.set("P1", { at: undefined, label: threads[0].blocked_options[0].label });
   }
   render() {

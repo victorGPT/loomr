@@ -40,7 +40,7 @@ test("LOOMR_LEAD_AGENT picks the agent, LOOMR_ORCH_AGENT only while it is unset 
 
 test("--help speaks of the lead only", async () => {
   const { out } = await run(["--help"], { env: {} });
-  for (const s of ["loomr lead [--dir", "loomr lead rename <terminal> --name <label>", "LOOMR_LEAD_AGENT", "--role worker|lead|human"]) expect(out).toContain(s);
+  for (const s of ["loomr lead [--dir", "loomr lead rename <terminal> --name <label>", "LOOMR_LEAD_AGENT", "--role worker|lead]"]) expect(out).toContain(s);
   expect(out).not.toMatch(/orchestrator|LOOMR_ORCH|loomr orch/i);
 });
 

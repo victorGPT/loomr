@@ -10,8 +10,11 @@ import { appendEvents, feedSeq, fullBody, LEAD_ROLE, makeEvent, readEvents, read
 import { clearServePid, flushNotifyQueue, KICK_TRIES, readArms, tickWorkerWatchdog, writeServePid } from "../cli/notify-queue.js";
 import { markerOf, writeMarker } from "../cli/registry.js";
 import { postOutboxes, startLoops } from "../cli/serve-loop.js";
-import { FOLD_VERSION, foldThreads, refusesApproval, sameHead, shortHead } from "../core/ledger.js";
+import { approvedBy } from "../core/contract.js";
+import { FOLD_VERSION, foldThreads, sameHead, shortHead } from "../core/ledger.js";
 import { REWORK_LIMIT, reworkRoundsOf } from "../core/ratchet.js";
+import { questionPin } from "../web/src/data.js";
+import { postReply } from "./human.js";
 import { change, refuse, rows } from "./store-fixture.js";
 import { stand } from "./verify-fixture.js";
 
@@ -20,7 +23,7 @@ const ROUNDS = num("LOOMR_DST_ROUNDS", 100), STEPS = num("LOOMR_DST_STEPS", 80),
 const BUDGET_MS = 60_000 + ROUNDS * STEPS * 25, RERUN = (seed) => "LOOMR_DST_SEED=" + seed + " LOOMR_DST_ROUNDS=1 LOOMR_DST_STEPS=" + STEPS + " LOOMR_DST_PCRASH=" + PCRASH + " bun test tests/dst.test.js";
 const REPOS = ["alpha", "beta"], MAX_THREADS = 12, NOTIFY = 2000, OBSERVE = 10_000, HOLD_MS = 5 * 60_000, SETTLE_TICKS = 10;
 const marksOf = (said) => said.match(/watchdog: you stopped .* after \S+|loomr body \S+|\bd\d{4}\b/g) ?? [], RETHINK = "root cause is the boundary; new approach: split the module in two";
-const KNOWN_NO = /^approval stale|breaker tripped|^busy|^stale observation|^verify refused|^cycle/;
+const KNOWN_NO = /^approval (?:stale|unbound)|^dismiss|breaker tripped|^busy|^stale observation|^verify refused|^cycle/;
 
 const mulberry32 = (a) => () => { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const fnv = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(16).padStart(8, "0"); };
@@ -92,33 +95,48 @@ async function asProcess(w, luck, act) {
   finally { allow?.(); }
 }
 
-async function cli(w, who, args, { stdin = "", ...odds } = {}) {
+async function command(w, { did, key, says, odds, unlocks = false }, act) {
   const luck = luckOf(w, odds);
   w.pass(1000 + Math.floor(w.rnd() * 4000));
-  const from = feedSeq(w.file), heard = w.heard.length, key = args[1] === "--idempotency-key" ? args[2] : null, done = key && readEvents(w.file).some((e) => e.idempotency_key === key), locked = readThreads(w.file).filter((t) => t.needs_open.length).map((t) => t.thread);
-  const r = await asProcess(w, luck, (exec) => run(args, { env: { FEED_FILE: w.file, HOME: w.dir, USER: "nobody", ...who }, stdin: () => stdin, ...stand(args, exec) }));
-  bump(w.stat.did, args[0]);
+  const from = feedSeq(w.file), heard = w.heard.length, done = key && readEvents(w.file).some((e) => e.idempotency_key === key), locked = readThreads(w.file).filter((t) => t.needs_open.length).map((t) => t.thread);
+  const r = await asProcess(w, luck, act);
+  bump(w.stat.did, did);
   const no = r.error && !luck.refused ? String(r.error.message) : null;
   const why = no && (KNOWN_NO.exec(no)?.[0] ?? borneOut(w, no) ?? "other");
   if (why) bump(w.stat.refused, why);
-  if (why === "other" || (no && !(r.error instanceof Exit))) viol(w, "command_failed", args.join(" ") + ": " + no);
-  if (done && !r.crashed && !luck.refused && !r.out?.duplicate && !/^dup |, recorded \S+ before|already names/.test(no ?? r.out.out)) viol(w, "retry_not_recognised", args.join(" ") + ": " + (no ?? r.out.out));
+  if (why === "other" || (no && !(r.error instanceof Exit))) viol(w, "command_failed", says + ": " + no);
+  if (done && !r.crashed && !luck.refused && !r.out?.duplicate && !/^dup |, recorded \S+ before|already names/.test(no ?? r.out.out)) viol(w, "retry_not_recognised", says + ": " + (no ?? r.out.out));
   if (w.overlaps) return { ...r, luck };
   const wrote = readEvents(w.file).slice(from).filter((e) => !(e.kind === "progress" && e.role === "system"));
-  if (wrote.length && (r.error || r.out?.duplicate)) viol(w, "refused_or_repeated_command_wrote", args.join(" "));
+  if (wrote.length && (r.error || r.out?.duplicate)) viol(w, "refused_or_repeated_command_wrote", says);
   if (!r.crashed) checkHeard(w, luck, from, heard);
-  if (r.out && args[0] === "verify" && !who.FEED_TERMINAL) checkUnlocked(w, luck, locked, heard);
+  if (r.out && unlocks) checkUnlocked(w, luck, locked, heard);
   checkArmed(w, r);
   return { ...r, luck };
 }
-async function order(w, who, args) {
-  if (!w.chance(0.25)) return cli(w, who, args);
-  const keyed = { who, args: [args[0], "--idempotency-key", "k" + ++w.ids, ...args.slice(1)] }, r = await cli(w, who, keyed.args);
-  w.keyed.push(keyed);
+const cli = (w, who, args, { stdin = "", ...odds } = {}) => command(w, { did: args[0], key: args[1] === "--idempotency-key" ? args[2] : null, says: args.join(" "), odds, unlocks: args[0] === "verify" && !who.FEED_TERMINAL },
+  (exec) => run(args, { env: { FEED_FILE: w.file, HOME: w.dir, USER: "nobody", ...who }, stdin: () => stdin, ...stand(args, exec) }));
+async function web(w, body) {
+  if (!w.serve) bootServe(w);
+  const heard = w.heard.length, key = body.idempotency_key ? "web:" + body.thread + ":" + body.idempotency_key : null;
+  const r = await command(w, { did: "answer", key, says: JSON.stringify(body) }, async (exec) => {
+    const { status, ...said } = await postReply(w.file, body, { env: { HOME: w.dir, USER: "nobody", FEED_AUTHOR: "human" }, exec });
+    if (status !== 200) throw status === 409 || status === 404 ? new Exit(2, said.error) : new Error(status + " " + said.error);
+    return { ...said, out: "", delivered: said.sent, event: said.sent && readEvents(w.file).findLast((e) => e.thread === body.thread && e.role === "human") };
+  });
+  if (r.crashed) buryServe(w, heard);
+  return r;
+}
+async function once(w, act) {
+  if (!w.chance(0.25)) return act(null);
+  const key = "key-" + String(++w.ids).padStart(4, "0"), again = () => act(key), r = await again();
+  w.keyed.push(again);
   if (!r.crashed) return r;
   w.fault("retried_after_a_crash");
-  return cli(w, who, keyed.args);
+  return again();
 }
+const order = (w, who, args) => once(w, (key) => cli(w, who, key ? [args[0], "--idempotency-key", key, ...args.slice(1)] : args));
+const answer = (w, body) => once(w, (key) => web(w, key ? { ...body, idempotency_key: key } : body));
 
 const leadsOf = (w, repo) => [...w.leads].filter(([id, r]) => r === repo && w.terms.has(id)).map(([id]) => id);
 const asLead = (w, repo) => ({ FEED_AUTHOR: "lead", FEED_TERMINAL: leadsOf(w, repo).at(-1) });
@@ -126,6 +144,7 @@ const moot = (t, kind) => Boolean(t.retired || (kind === "evidence" && t.verifie
 const threadsOf = (w) => new Map(readThreads(w.file).map((t) => [t.thread, t]));
 const FACTS = [
   ["retired since", /^thread (\S+) is retired|^retired: (\S+) is /, (t) => t.retired],
+  ["retired since", /^unknown or retired thread: (\S+)$/, (t) => t.retired],
   ["not verified yet", /^thread (\S+) is not verified at /, (t) => !t.verified],
   ["observed before", /^thread (\S+) is already observed ok at /, (t) => t.verified && sameHead(t.observed_ok_head, t.evidence_head)],
 ];
@@ -149,7 +168,7 @@ function checkHeard(w, luck, from, heardAt) {
     if (e.role === LEAD_ROLE && answers && w.terms.has(t.terminal) && !worker) viol(w, "rework_never_reached_its_worker", e.thread + " " + e.id);
     if (!t || moot(t, kind) || !leadsOf(w, e.repo).length) continue;
     if (e.role === "worker" && (e.kind === "evidence" || e.kind === "blocked") && !lead) viol(w, "worker_post_told_nobody", e.thread + " " + kind + " " + e.id);
-    if (e.role === "human" && answers && !worker && !lead) viol(w, "human_answer_told_nobody", e.thread + " " + e.id);
+    if (e.role === "human" && e.kind === "reply" && !worker && !lead) viol(w, "human_answer_told_nobody", e.thread + " " + e.id);
   }
 }
 function checkUnlocked(w, luck, locked, heardAt) {
@@ -321,33 +340,34 @@ function leadHand(w) {
     [0.6, judged, (t) => rework(w, t, "any news?")],
     [4, open.filter((t) => t.blocked_kind === "needs_input"), (t) => rework(w, t, "go left")],
     [0.8, open.filter((t) => t.blocked_kind === "awaiting_approval"), (t) => rework(w, t, "the human decides this one")],
-    [6, open.filter((t) => t.evidence_head && (t.observing || t.blocked_kind === "observe_timeout" || (t.setpoint && !t.verified && w.chance(0.1)))), (t) => observe(w, t)],
+    [3, open.filter((t) => t.evidence_head && (t.observing || t.blocked_kind === "observe_timeout" || (t.setpoint && !t.verified && w.chance(0.1)))), (t) => observe(w, t)],
     [0.6, open.filter((t) => t.verified && !t.blocked_kind), (t) => retire(w, t)],
     [0.4, open, (t) => { if (needed(t)) w.fault("withdrawn_need"); return order(w, asLead(w, t.repo), ["withdraw", t.thread, "no longer needed"]); }],
     [0.4, open.length > 1, () => { const [a, b] = [w.pick(open), w.pick(open)]; return a === b ? null : order(w, asLead(w, a.repo), w.chance(0.4) ? ["supersede", a.thread, "--by", b.thread, "merged"] : ["reparent", a.thread, "--parent", b.thread]); }],
-    [0.8 * serial, w.keyed, (again) => { w.fault("repeated_command"); return cli(w, again.who, again.args); }],
+    [0.8 * serial, w.keyed, (again) => { w.fault("repeated_command"); return again(); }],
   ];
 }
 function humanHand(w) {
-  const open = readThreads(w.file).filter((t) => !t.retired), me = { FEED_AUTHOR: "human" }, asked = readEvents(w.file).filter((e) => e.kind === "blocked");
-  const reply = (thread, id, head, words) => order(w, me, ["reply", thread, "--kind", "reply", "--role", "human", "--for-event", id, ...(head ? ["--for-head", head] : []), words]);
+  const open = readThreads(w.file).filter((t) => !t.retired), cards = open.filter((t) => t.blocked_event_id), asked = readEvents(w.file).filter((e) => e.kind === "blocked");
   return [
-    [5, open.filter((t) => t.blocked_event_id), (t) => reply(t.thread, t.blocked_event_id, t.blocked_head, w.pick(["Approve", "Approve", "Approve", "Not now", "do not ship this yet"]))],
+    [5, cards, (t) => answer(w, { thread: t.thread, text: w.pick(["Approve", "Approve", "Approve", "Not now", "do not ship this yet"]), ...questionPin(t) })],
+    [0.4, cards, (t) => answer(w, { thread: t.thread, dismiss: true, ...questionPin(t) })],
+    [1, cards.filter((t) => t.blocked_kind === "awaiting_approval"), (t) => answer(w, { thread: t.thread, text: "Approve" })],
     [0.8, asked, async (e) => {
-      const now = readThreads(w.file).find((t) => t.thread === e.thread).blocked_event_id, r = await reply(e.thread, e.id, e.blocked_head, "Approve");
+      const now = readThreads(w.file).find((t) => t.thread === e.thread).blocked_event_id, r = await answer(w, { thread: e.thread, text: "Approve", expected_event_id: e.id, ...(e.blocked_head && { expected_head: e.blocked_head }) });
       if (now === e.id || w.overlaps) return r;
       w.fault("answer_to_another_question");
       if (r.out && !r.out.duplicate) viol(w, "late_answer_taken", e.thread + " " + e.id);
       return r;
     }],
-    [0.6, open, (t) => order(w, me, ["reply", t.thread, "--kind", w.pick(["reply", "decision"]), "--role", "human", "also handle the empty case"])],
-    [w.overlaps ? 0 : 0.6, open.filter((t) => t.evidence_head && !t.verified), (t) => verify(w, t, me)],
+    [0.6, open, (t) => answer(w, { thread: t.thread, text: "also handle the empty case" })],
+    [w.overlaps ? 0 : 0.6, open.filter((t) => t.evidence_head && !t.verified), (t) => verify(w, t, { FEED_AUTHOR: "human" })],
   ];
 }
 function worldHand(w) {
   const seats = [...w.terms.values()].filter((s) => s.thread), leads = [...w.leads.keys()].filter((id) => w.terms.has(id));
   return [
-    [0.8, seats, (s) => { w.terms.delete(s.address); w.fault("terminal_killed"); }],
+    [1.4, seats, (s) => { w.terms.delete(s.address); w.fault("terminal_killed"); }],
     [0.4, leads, (id) => { w.terms.delete(id); w.fault("lead_killed"); }],
     [6, REPOS.filter((repo) => !leadsOf(w, repo).length), (repo) => seatLead(w, repo)],
     [0.2, REPOS, (repo) => { seatLead(w, repo); w.fault("second_lead"); }],
@@ -369,10 +389,10 @@ function approvalOracle(events, thread) {
     if (e.kind === "observe_drift" && sameHead(e.head, head)) { drifts.add(shortHead(e.head)); if (drifts.size > 1) q = approved = null; }
     if (e.kind === "blocked") { q = e.blocked_kind === "awaiting_approval" ? [e.id, e.blocked_head ?? null] : null; approved = null; asked ||= Boolean(q); }
     if (!q || (e.kind !== "withdraw" && e.kind !== "supersede" && (e.role !== "human" || (e.kind !== "reply" && e.kind !== "decision")))) continue;
-    if (e.kind === "reply" && e.approval_of === q[0] && (e.approved_head ?? null) === q[1] && !refusesApproval(e.body)) approved = q;
+    if (e.kind === "reply" && e.approval_of === q[0] && (e.approved_head ?? null) === q[1] && e.body === "Approve") approved = q;
     q = null;
   }
-  return { asked, approved, open: q && q[0] };
+  return { asked, approved, head, open: q && q[0] };
 }
 function reworkOracle(events, thread) {
   let rounds = 0, submitted = false, repo = null, head = null;
@@ -426,6 +446,7 @@ function checkState(w) {
     if (rounds !== reworkRoundsOf(events, t.thread).rounds) viol(w, "rework_rounds_miscounted", t.thread);
     if (rounds > REWORK_LIMIT) viol(w, "rework_past_the_breaker", t.thread + " " + rounds);
     if (text([t.approval_asked, t.approval && [t.approval.event_id, t.approval.head]]) !== text([human.asked, human.approved])) viol(w, "approval_not_the_humans", t.thread);
+    if (human.head && Boolean(approvedBy([t], human.head)) !== Boolean(!t.retired && human.approved?.[1] === human.head)) viol(w, "head_approved_by_no_human", t.thread + " " + human.head);
     if (!t.verified && (t.blocked_kind === "awaiting_approval" ? t.blocked_event_id : null) !== human.open) viol(w, "question_closed_without_the_human", t.thread);
     if (proven !== null && t.verified !== proven) viol(w, "verified_without_its_proof", t.thread);
     if (text(t.needs_open) !== text(t.needs.filter((id) => !holdsStill(byId.get(id))))) viol(w, "needs_open_out_of_step", t.thread + " needs " + t.needs + ", open " + t.needs_open);
@@ -503,9 +524,9 @@ test("DST: the same seed writes the same log, " + REPLAY + " seeds replayed in r
 }, BUDGET_MS);
 
 const REACHED = {
-  did: ["post", "apply", "dispatch", "reply", "verify", "observe", "retire", "withdraw", "supersede", "reparent"],
+  did: ["post", "apply", "dispatch", "reply", "answer", "verify", "observe", "retire", "withdraw", "supersede", "reparent"],
   fault: ["crash", "retried_after_a_crash", "repeated_command", "replayed_draft", "forged_draft", "junk_in_outbox", "store_refused", "older_fold", "hc_down", "send_failed", "sent_to_a_prompt", "overlap", "dead_lock_holder", "clock_jump", "serve_stopped", "terminal_killed", "lead_killed", "second_lead", "silent_worker", "withdrawn_need", "answer_to_another_question", "unlocked_by_a_human", "retired_a_live_worker"],
-  refused: ["breaker tripped", "approval stale", "busy", "verify refused", "stale observation", "not verified yet"],
+  refused: ["breaker tripped", "approval stale", "approval unbound", "busy", "verify refused", "stale observation", "not verified yet"],
   wd: ["waiting", "disarmed", "kicked", "escalated"],
   cls: ["verified", "retired", "ready", "worker_stopped", "worker_gone", "evidence_to_judge", "awaiting_approval", "needs_input", "observe_timeout", "needs_open", "needs_a_retired_thread", "waits_for_children"],
 };

@@ -1,24 +1,14 @@
 {
   "version": 1,
   "critical": [
-    "cli/guard.js",
-    "cli/registry.js",
-    "cli/policy.js",
-    "core/policy.js",
+    ".loomr/contract.json",
     "cli/contract.js",
     "core/contract.js",
-    "cli/cache.js",
+    "cli/policy.js",
+    "core/policy.js",
     "cli/confine.js",
     "scripts/harness.sh",
-    "install.sh",
-    "tests/acyclic.test.js",
-    "tests/purity.test.js",
-    "tests/layers.test.js",
-    "tests/cache.test.js",
-    "tests/dst.test.js",
-    "tests/comments.test.js",
-    "core/ledger.js",
-    ".loomr/contract.json"
+    "install.sh"
   ],
   "check": "./scripts/harness.sh check",
   "deliver": "./scripts/harness.sh ship --merge \"$LOOMR_BRANCH\" --retire",

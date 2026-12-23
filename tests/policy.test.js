@@ -14,18 +14,12 @@ test("classifyFiles: docs only is docs; an empty list is standard, never docs", 
   expect(classifyFiles([])).toBe("standard");
 });
 
-test("classifyFiles: the guard, the harness and the installer are critical, alone or among docs and code", () => {
-  for (const f of ["cli/guard.js", "scripts/harness.sh", "install.sh", "cli/policy.js"]) {
+test("classifyFiles: each critical file is critical, alone or among docs and code; the guard, the cache, the ledger and the lint tests are standard", () => {
+  for (const f of CRITICAL) {
     expect([f, classifyFiles([f])]).toEqual([f, "critical"]);
     expect([f, classifyFiles(["README.md", "cli/feed.js", f])]).toEqual([f, "critical"]);
   }
-});
-
-test("classifyFiles: the action cache, the contract reader, the pure halves in core/, the ledger's schema and the contract are critical", () => {
-  for (const f of ["cli/cache.js", "cli/contract.js", "core/contract.js", "core/policy.js", "core/ledger.js", "tests/layers.test.js", ".loomr/contract.json"]) {
-    expect([f, classifyFiles([f])]).toEqual([f, "critical"]);
-    expect([f, classifyFiles(["README.md", "cli/feed.js", f])]).toEqual([f, "critical"]);
-  }
+  for (const f of ["cli/guard.js", "cli/registry.js", "cli/cache.js", "core/ledger.js", "cli/serve.js", "tests/layers.test.js", "tests/dst.test.js"]) expect([f, classifyFiles([f])]).toEqual([f, "standard"]);
 });
 
 test("classifyFiles: docs mixed with code is standard; near misses are not docs or critical", () => {
@@ -47,9 +41,16 @@ test("matchesCritical: exact paths, dir/**, *, **, a/**/b.js, ?, ./ normalized, 
   ];
   for (const [p, f, want] of cases) expect([p, f, matchesCritical(f, [p])]).toEqual([p, f, want]);
   expect([coversPath("infra", "infra/a"), coversPath("*", "a/b/c"), coversPath("", "a")]).toEqual([false, true, false]);
-  expect(criticalFiles(["cli/guard.js", "cli/feed.js", "./install.sh"])).toEqual(["cli/guard.js", "./install.sh"]);
+  expect(criticalFiles(["cli/confine.js", "cli/feed.js", "./install.sh"])).toEqual(["cli/confine.js", "./install.sh"]);
   expect(criticalFiles(["migrations/1.sql", "migrations-doc/a.md"], ["migrations/**"])).toEqual(["migrations/1.sql"]);
   expect(CRITICAL.every((p) => matchesCritical(p))).toBe(true);
+});
+
+test("matchesCritical: a name that a case-insensitive disk takes for a critical file, or for a directory above one, is critical too, and a wildcard keeps every path it had", () => {
+  for (const f of ["Install.sh", "in\u017ftall.sh", "in\ufb06all.sh", "CLI/Confine.js", "cli/con\ufb01ne.js", "scripts/harne\u00df.sh", "scripts/harne\u1e9e.sh", "Cli", "CORE", "\u017fcripts", ".Loomr"])
+    expect([f, classifyFiles([f, "evil/policy.js"])]).toEqual([f, "critical"]);
+  for (const f of ["Installer.sh", "Install.sh.bak", "CLI/Confined.js", "client/confine.js", "Clip", "evil/policy.js"]) expect([f, classifyFiles([f])]).toEqual([f, "standard"]);
+  for (const [p, f] of [["migrations/**", "Migrations"], ["migrations/**", "MIGRATIONS/1.sql"], ["auth/*.ts", "Auth"], ["infra", "Infra/a.tf"], ["caf\u00e9.js", "cafe\u0301.js"], ["a?.txt", "a\u00df.txt"], ["a?.txt", "a\u00e9.txt"]]) expect([p, f, matchesCritical(f, [p])]).toEqual([p, f, true]);
 });
 
 test("evaluatePolicy: standard escalated by the model becomes critical, marked as the decision's doing", async () => {
@@ -69,8 +70,8 @@ test("evaluatePolicy: standard with a normal answer stays standard", async () =>
 
 test("evaluatePolicy: static critical never asks the model, so a normal answer cannot downgrade it", async () => {
   const d = spy(() => answer("normal"));
-  const p = await evaluatePolicy({ files: ["cli/guard.js", "cli/feed.js"], decideFn: d });
-  expect(p).toMatchObject({ tier: "critical", escalatedBy: null, decision: null, reasons: ["cli/guard.js is in the critical set"] });
+  const p = await evaluatePolicy({ files: ["cli/confine.js", "cli/feed.js"], decideFn: d });
+  expect(p).toMatchObject({ tier: "critical", escalatedBy: null, decision: null, reasons: ["cli/confine.js is in the critical set"] });
   expect(d.calls).toHaveLength(0);
 });
 
@@ -121,15 +122,15 @@ test("diffOf: what head changed since it forked from base, a rename naming both 
   const git = (...a) => { const r = Bun.spawnSync(["git", "-C", dir, ...a], { env }); if (r.exitCode) throw new Error(String(r.stderr)); return r.stdout.toString().trim(); };
   const put = (p, t) => { mkdirSync(join(dir, p, ".."), { recursive: true }); writeFileSync(join(dir, p), t); };
   try {
-    git("init", "-q", "-b", "main"); put("cli/guard.js", "guard\n".repeat(20)); put("README.md", "x\n"); git("add", "."); git("commit", "-qm", "one");
-    git("checkout", "-qb", "feat"); git("mv", "cli/guard.js", "cli/gate.js"); git("commit", "-qm", "move");
+    git("init", "-q", "-b", "main"); put("cli/confine.js", "confine\n".repeat(20)); put("README.md", "x\n"); git("add", "."); git("commit", "-qm", "one");
+    git("checkout", "-qb", "feat"); git("mv", "cli/confine.js", "cli/gate.js"); git("commit", "-qm", "move");
     git("checkout", "-q", "main"); put("docs/later.md", "y\n"); git("add", "."); git("commit", "-qm", "main moves on");
     const d = diffOf("main", "feat", dir);
-    expect(d.files.sort()).toEqual(["cli/gate.js", "cli/guard.js"]);
+    expect(d.files.sort()).toEqual(["cli/confine.js", "cli/gate.js"]);
     expect(classifyFiles(d.files)).toBe("critical");
     const r = Bun.spawnSync([process.execPath, join(import.meta.dir, "../cli/policy.js"), "--base", "main", "--head", "feat", "--json"], { cwd: dir, env: { ...env, HOME: dir, LOOMR_DECISION_PROVIDER: "" } });
     expect(r.exitCode).toBe(0);
-    expect(JSON.parse(r.stdout.toString())).toMatchObject({ tier: "critical", escalatedBy: null, reasons: ["cli/guard.js is in the critical set"] });
+    expect(JSON.parse(r.stdout.toString())).toMatchObject({ tier: "critical", escalatedBy: null, reasons: ["cli/confine.js is in the critical set"] });
     const bad = Bun.spawnSync([process.execPath, join(import.meta.dir, "../cli/policy.js"), "--base", "nope", "--head", "feat"], { cwd: dir, env });
     expect(bad.exitCode).toBe(1);
   } finally { rmSync(dir, { recursive: true, force: true }); }

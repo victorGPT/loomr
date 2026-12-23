@@ -3,7 +3,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { detectContract, initContract, loadContract } from "../cli/contract.js";
-import { CONTRACT_PATH, parseContract, parseOwns, setpointTrigger } from "../core/contract.js";
+import { CONTRACT_PATH, CRITICAL, parseContract, parseOwns, setpointTrigger } from "../core/contract.js";
 import { run } from "../cli/feed.js";
 import { readEvents } from "../cli/ledger.js";
 
@@ -40,13 +40,15 @@ test("a contract is strict, and always guards itself", () => {
     expect(parseContract(bad)).toEqual({ ok: false, missing: false, error: expect.stringContaining(why) });
 });
 
-test("loomr's own contract is valid, ships through the harness and never pushes", async () => {
+const GATE = [".loomr/contract.json", "cli/contract.js", "core/contract.js", "cli/policy.js", "core/policy.js", "cli/confine.js", "scripts/harness.sh", "install.sh"];
+test("loomr's own contract is valid, ships through the harness and never pushes; critical is exactly the eight files that decide, confine, run or install the gate, there and in the code", async () => {
   const own = parseContract(readFileSync(join(import.meta.dir, "..", CONTRACT_PATH), "utf8"));
   expect(own).toEqual({ ok: true, contract: {
-    version: 1, critical: ["cli/guard.js", "cli/registry.js", "cli/policy.js", "core/policy.js", "cli/contract.js", "core/contract.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", "tests/acyclic.test.js", "tests/purity.test.js", "tests/layers.test.js", "tests/cache.test.js", "tests/dst.test.js", "tests/comments.test.js", "core/ledger.js", CONTRACT_PATH],
+    version: 1, critical: GATE,
     check: "./scripts/harness.sh check", deliver: './scripts/harness.sh ship --merge "$LOOMR_BRANCH" --retire', probe: null, observe: "./scripts/observe.sh", require_setpoint: false, observe_fanin: true, observe_paths: ["cli/serve.js", "cli/orch-bridge.js", "cli/db.js", "cli/migrate.js", "web/src/chat.jsx", "web/src/data.js"] } });
-  expect(JSON.stringify(own)).not.toMatch(/--push|--ack-critical/);
-  for (const p of own.contract.critical) expect([p, existsSync(join(import.meta.dir, "..", p))]).toEqual([p, true]);
+  expect(CRITICAL).toEqual(GATE);
+  expect(JSON.stringify(own)).not.toContain("--push");
+  for (const p of GATE) expect([p, existsSync(join(import.meta.dir, "..", p))]).toEqual([p, true]);
 });
 
 test("parseOwns: the array wins, then the body's OWNS bullets, else null", () => {

@@ -1,7 +1,7 @@
 import { dirname, join } from "node:path";
 import { homedir } from "node:os";
 import { statSync } from "node:fs";
-import { look, readThreads, feedSeq, sortThreads, liveCandidates, fullBody, staleApproval, DEFAULT_FILE, Exit } from "./ledger.js";
+import { look, readThreads, feedSeq, sortThreads, liveCandidates, fullBody, DEFAULT_FILE, Exit } from "./ledger.js";
 import { closeDb, openDb } from "./db.js";
 import { executeBrief, executeReply, humanCaller } from "./commands.js";
 import { configPath, discoverModels, readWebConfig, saveWebConfig } from "./config.js";
@@ -611,24 +611,17 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
         const idem = idempotencyKey(req, input, thread); if (idem.error) return bad(400, idem.error);
         const pin = {};
         for (const k of ["expected_event_id", "expected_head"]) if (input[k] != null) { if (!str(input, k)) return bad(400, k + " is a non-empty string when set"); pin[k] = input[k]; }
-        const { sentBefore, t } = look(file, (feed) => ({ sentBefore: Boolean(idem.key && feed.keyed(idem.key)), t: feed.thread(thread) }));
-        if (sentBefore) return json({ ok: true, thread, ...(dismiss ? { dismissed: true } : {}), sent: null, duplicate: true });
+        const { before, t } = look(file, (feed) => ({ before: idem.key ? feed.keyed(idem.key) : null, t: feed.thread(thread) }));
+        const said = (e, asked) => (dismiss ? { dismissed: true } : e.approval_of ? { approved: true } : asked === "awaiting_approval" ? { approved: false } : {});
+        if (before) return json({ ok: true, thread, ...said(before), sent: null, duplicate: true });
         if (!t || t.retired) return bad(404, "unknown or retired thread: " + thread);
-        const stale = staleApproval(t, pin.expected_event_id, pin.expected_head) || (dismiss && !t.blocked_kind ? "dismiss: " + thread + " asks nothing now" : null);
-        if (stale) return json({ ok: false, stale: true, error: stale }, 409);
-        const reply = { file, caller: humanCaller(env), thread: t.thread, role: "human", idempotencyKey: idem.key, env, exec };
-        if (dismiss) {
-          let dup = false;
-          try { dup = (await executeReply({ ...reply, kind: "decision", body: DISMISS_TEXT, noNotify: true })).duplicate; }
-          catch (e) { return json({ ok: false, step: "dismiss", error: String(e?.message ?? e) }, 500); }
-          states.poke();
-          return json({ ok: true, thread, dismissed: true, sent: null, ...(dup ? { duplicate: true } : {}) });
-        }
-        let sent = null, dup = false;
-        try { const r = await executeReply({ ...reply, kind: "reply", body: text, forEvent: pin.expected_event_id ?? null, forHead: pin.expected_head ?? null }); sent = r.delivered; dup = r.duplicate; }
-        catch (e) { return json({ ok: false, step: "reply", ...(e?.stale ? { stale: true } : {}), error: String(e?.message ?? e) }, e?.stale ? 409 : 500); }
+        if (dismiss && !t.blocked_kind) return json({ ok: false, stale: true, error: "dismiss: " + thread + " asks nothing now" }, 409);
+        const reply = { file, caller: humanCaller(env), thread: t.thread, role: "human", forEvent: pin.expected_event_id ?? null, forHead: pin.expected_head ?? null, unasked: input.expected_event_id === null, idempotencyKey: idem.key, env, exec };
+        let r;
+        try { r = await executeReply(dismiss ? { ...reply, kind: "decision", body: DISMISS_TEXT, noNotify: true } : { ...reply, kind: "reply", body: text }); }
+        catch (e) { return json({ ok: false, step: dismiss ? "dismiss" : "reply", ...(e?.stale ? { stale: true } : {}), error: String(e?.message ?? e) }, e?.stale ? 409 : 500); }
         states.poke();
-        return json({ ok: true, thread, sent, ...(dup ? { duplicate: true } : {}) });
+        return json({ ok: true, thread, ...said(r.event, r.thread?.blocked_kind), sent: r.delivered, ...(r.duplicate ? { duplicate: true } : {}) });
       }
       return bad(404, "not found");
     } catch (e) { return bad(500, String(e?.message ?? e)); }

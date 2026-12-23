@@ -8,6 +8,7 @@ import { serve } from "../cli/serve.js";
 import { spawnExec } from "../cli/runtime.js";
 import { armWatchdog, evaluateWatchdog, flushNotifyQueue, kickText, readArms, tickWorkerWatchdog, workerNotice, KICK_TRIES, WATCHDOG_GRACE_MS } from "../cli/notify-queue.js";
 import { kvKeys } from "../cli/store.js";
+import { human } from "./human.js";
 import { queued } from "./store-fixture.js";
 
 function fakeHc(terms = {}) {
@@ -41,7 +42,7 @@ async function setup(terms = { t1: "idle", w1: { status: "working", turn: 3 } })
   await as("t1", { LOOM_NO_NOTIFY: "1" })(["post", "--repo", "app", "--title", "T", "--thread", "T"]);
   await as("t1", { LOOM_NO_NOTIFY: "1" })(["dispatch", "T", "--worker", "w", "--terminal", "w1", "--runtime", "hc", "--accept", "go"]);
   hc.reset();
-  return { file, hc, as, lead: as("t1"), worker: as("w1"), human: as(null) };
+  return { file, hc, as, lead: as("t1"), worker: as("w1"), human: (text) => human(file, "T", text, { exec: hc.exec }) };
 }
 const lastEvent = async (file) => (await readEvents(file)).at(-1);
 const idOf = (out) => out.split(" ")[1];
@@ -88,10 +89,9 @@ test("explicit --role and --kind always win over inference; the worker's own ter
   expect(s.hc.sends()).toEqual([]);
 });
 
-test("lead decision (explicit role), human reply (CLI) and human reply (Web) each deliver exactly once; no Lead copy, no receipt file", async () => {
+test("a lead decision (explicit role) and a human reply each deliver exactly once; no Lead copy, no receipt file", async () => {
   const s = await setup();
   const d = await s.as("t1")(["reply", "T", "--kind", "decision", "--role", "lead", "ship A"]);
-  const h = await s.human(["reply", "T", "--kind", "reply", "--role", "human", "approved"]);
   const server = serve({ port: 0, env: { FEED_FILE: s.file, FEED_TERMINAL: "t1" }, exec: s.hc.exec, chat: quietChat, nudgeEveryMs: 0, notifyFlushMs: 0, outlineFlushMs: 0 });
   servers.push(server);
   const w = await fetch("http://127.0.0.1:" + server.port + "/api/reply", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ thread: "T", text: "go web" }) });
@@ -100,7 +100,6 @@ test("lead decision (explicit role), human reply (CLI) and human reply (Web) eac
   expect(web).toMatchObject({ role: "human", kind: "reply", terminal: null, body: "go web" });
   expect(s.hc.sends()).toEqual([
     ["w1", "<loomr> T lead decision (ship A) · loomr body " + idOf(d.out)],
-    ["w1", "<loomr> T human reply (approved) · loomr body " + idOf(h.out)],
     ["w1", "<loomr> T human reply (go web) · loomr body " + web.id],
   ]);
   expect(queued(s.file)).toEqual([]);
@@ -137,8 +136,7 @@ for (const [state, terms, why] of [
 ]) {
   test(`human reply to an ${state} worker interrupts the repo's Lead (no deadlock), and the worker gets nothing`, async () => {
     const s = await setup(terms);
-    const r = await s.human(["reply", "T", "--kind", "reply", "--role", "human", "approve the migration"]);
-    expect(r.out).toContain("notified t1");
+    expect((await s.human("approve the migration")).sent).toBeNull();
     expect(s.hc.sends()).toEqual([["t1", `<loomr> T human answered (approve the migration) · ${why} · loomr show T`]]);
     expect(readArms(s.file)).toEqual([]);
   });
@@ -146,7 +144,7 @@ for (const [state, terms, why] of [
 
 test("a human reply to a live worker never interrupts the Lead; a Lead's reply to a dead worker never interrupts itself", async () => {
   const s = await setup({ t1: "idle", w1: "done" });
-  await s.human(["reply", "T", "--kind", "reply", "--role", "human", "yes"]);
+  expect((await s.human("yes")).sent).toBe("w1");
   expect(s.hc.sends().map((x) => x[0])).toEqual(["w1"]);
   delete s.hc.terms.w1; s.hc.reset();
   const r = await s.lead(["reply", "T", "anyone?"]);
@@ -157,7 +155,8 @@ test("a human reply to a live worker never interrupts the Lead; a Lead's reply t
 test("a human reply to a dead worker while the Lead works is queued (interrupt class) and flushed once it is free", async () => {
   const s = await setup({ t1: "working" });
   writeFileSync(join(dirname(s.file), "serve.pid"), String(process.pid));
-  expect((await s.human(["reply", "T", "--kind", "reply", "--role", "human", "go"])).out).toContain("queued t1 (working)");
+  expect((await s.human("go")).sent).toBeNull();
+  expect([s.hc.sends(), queued(s.file)]).toEqual([[], [expect.objectContaining({ to: "t1", thread: "T", summary: "go" })]]);
   s.hc.terms.t1 = "idle";
   expect(await flushNotifyQueue({ file: s.file, exec: s.hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(s.hc.sends()).toEqual([["t1", "<loomr> T human answered (go) · worker w1 is offline · loomr show T"]]);
@@ -198,8 +197,8 @@ test("a delivery arms the watchdog with its event, the worker's turn and its wor
   const [arm] = readArms(s.file);
   expect(arm).toMatchObject({ thread: "T", repo: "app", terminal: "w1", eventId: idOf(r.out), headAtSend: null, turnAtSend: 7, kicks: 0 });
   expect(typeof arm.sentAt).toBe("number");
-  const r2 = await s.human(["reply", "T", "--kind", "reply", "--role", "human", "second"]);
-  expect(readArms(s.file).map((a) => a.eventId)).toEqual([idOf(r2.out)]);
+  await s.human("second");
+  expect(readArms(s.file).map((a) => a.eventId)).toEqual([(await lastEvent(s.file)).id]);
   expect(armedAt(s.file)).toEqual(["w1"]);
   expect(t.assignee.terminal).toBe("w1");
 });

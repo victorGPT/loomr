@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
 import { Check, FolderGit2, Layers, Menu, Moon, PanelLeftOpen, RotateCw, Search, Settings, Sun, X } from "./icons.jsx";
-import { clip, isPending, quoteTextFor } from "../../core/view.js";
+import { approvalNote, clip, isPending, quoteTextFor } from "../../core/view.js";
 import { Drawer, ScrollArea, Select, Skeleton, TabsList, TabsTrigger, cn } from "./ui.jsx";
 import { Chat } from "./chat.jsx";
 import { Deliverables, Pending, TerminalSheet, livePending } from "./work.jsx";
@@ -123,7 +123,7 @@ export default function App() {
   const notify = (ok, text) => setToast({ ok, text, at: Date.now() });
   const hold = (to, on) => setSending((s) => { const n = new Set(s); if (on) n.add(to); else n.delete(to); return n; });
   const held = (to) => { if (!sending().has(to)) return false; notify(false, "Still sending the last message → " + to); return true; };
-  const failed = (to, err) => "Failed " + (err.step || "http") + " → " + to + " · " + err.message;
+  const failed = (to, err) => (err.stale ? "Not sent → " + to + " · the question changed, here is the new one (" + err.message + ")" : "Failed " + (err.step || "http") + " → " + to + " · " + err.message);
   const unlogged = (err) => "Delivered → " + err.sent + " · not logged: " + err.message;
   async function deliver(to, post, body, done) {
     body.text = String(body.text ?? "").trim();
@@ -136,7 +136,7 @@ export default function App() {
     }
     finally { hold(to, false); feed.reload(); }
   }
-  const replied = (thread) => (j) => "Delivered → " + (j.sent || thread) + " · logged as your reply";
+  const replied = (thread) => (j) => "Delivered → " + (j.sent || thread) + " · logged as your reply" + approvalNote(j);
   const history = createThreadEvents((id) => setOpen((s) => without(s, id)));
   const act = {
     get now() { return feed.now(); },
@@ -167,7 +167,7 @@ export default function App() {
       try { const j = await api("/api/body?id=" + encodeURIComponent(id)); setBodies((b) => Object.fromEntries([...Object.entries(b), [id, j.body]].slice(-BODIES_KEPT))); }
       catch (err) { notify(false, "Expand failed " + id + " · " + err.message); }
     },
-    send: (thread, text) => deliver(thread, (b) => write("/api/reply", b), { thread, text }, replied(thread)),
+    send: (thread, text) => deliver(thread, (b) => write("/api/reply", b), { thread, text, expected_event_id: null, ...questionPin((feed.all()?.threads ?? []).find((t) => t.thread === thread) ?? {}) }, replied(thread)),
     async answer(t, text) {
       const thread = t.thread;
       text = String(text ?? "").trim();
@@ -178,7 +178,7 @@ export default function App() {
       catch (err) {
         if (err.sent) { notify(false, unlogged(err)); return true; }
         setAnswered((m) => { const n = new Map(m); n.delete(thread); return n; });
-        notify(false, err.stale ? "Not sent → " + thread + " · the question changed, here is the new one (" + err.message + ")" : failed(thread, err));
+        notify(false, failed(thread, err));
         return false;
       } finally { hold(thread, false); feed.reload(); }
     },

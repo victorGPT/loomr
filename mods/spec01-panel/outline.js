@@ -2,7 +2,7 @@ import { stateDir, firstLine, taskStatus } from "./core/view.js";
 import { addChild, ancestors, blank, hasChildren, indexOf, nextSibling, outdent, put, shift, subtreeEnd, threadRefs, toSave, visibleRows } from "./core/outline.js";
 
 export const OUTLINE_BASE = "http://127.0.0.1:4200";
-export const OUTLINE_READ_MS = 8000, OUTLINE_REFRESH_MS = 15_000, OUTLINE_RETRY_MS = 3000;
+export const OUTLINE_READ_MS = 8000, OUTLINE_REFRESH_MS = 15_000, OUTLINE_RETRY_MS = 3000, REPLY_WAIT_MS = 60_000;
 export const SAVE_ARG_MAX = 256 * 1024;
 export const outlinesDir = (h) => stateDir(h) + "/outlines";
 
@@ -115,18 +115,20 @@ export function curlArgs(path, body = null, { base = OUTLINE_BASE, seconds = Mat
 export function readCurl(r) {
   if (!r || r.code !== 0) {
     const down = r?.code === 7 || r?.code === 28 || r?.code == null;
-    return { ok: false, down, error: down ? "loomr serve is not reachable" : firstLine(r.stderr || r.stdout) || "curl exit " + r.code };
+    return { ok: false, down, error: r?.code === 28 ? "loomr serve did not answer in time; it may still have it" : down ? "loomr serve is not reachable" : firstLine(r.stderr || r.stdout) || "curl exit " + r.code };
   }
   const out = String(r.stdout ?? ""), cut = out.lastIndexOf("\n"), status = Number(out.slice(cut + 1)), text = cut < 0 ? "" : out.slice(0, cut);
   let json = null;
   try { json = JSON.parse(text); } catch {}
   if (status >= 200 && status < 300 && json?.ok !== false && json) return { ok: true, json };
-  return { ok: false, down: false, error: json?.error ?? "HTTP " + (status || "?") };
+  return { ok: false, down: false, stale: json?.stale === true, error: json?.error ?? "HTTP " + (status || "?") };
 }
-const runCurl = async (exec, path, body, base = OUTLINE_BASE) => {
-  try { return readCurl(await exec("curl", curlArgs(path, body, { base }), { timeout: OUTLINE_READ_MS })); }
+const runCurl = async (exec, path, body, base = OUTLINE_BASE, ms = OUTLINE_READ_MS) => {
+  try { return readCurl(await exec("curl", curlArgs(path, body, { base, seconds: Math.floor(ms / 1000) - 1 }), { timeout: ms })); }
   catch (e) { return { ok: false, down: true, error: firstLine(e?.message ?? e) || "curl failed" }; }
 };
+
+export const replyVia = (exec, body, { base } = {}) => runCurl(exec, "/api/reply", body, base, REPLY_WAIT_MS);
 
 export async function readOutlineVia(exec, bin, repo, { base } = {}) {
   const r = await runCurl(exec, "/api/outline?repo=" + encodeURIComponent(repo), null, base);

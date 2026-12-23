@@ -51,7 +51,7 @@ export function ratchetBrief({ thread, reasons, deadEnds, hotFiles }) {
     "Rules:",
     "1. Add an executable regression test or lint check ONLY. Never add prose warnings to AGENTS.md, AGENT.md or SKILL.md.",
     "2. Prove red-before-green: run it against the broken behavior (the old commit, or the fix reverted) and show it fails, then show it passes on the current HEAD. Post both runs as evidence.",
-    `3. Ship: a test-only change that touches no critical file rides the standard gate and ships on its own. A change that touches a critical file (${CRITICAL.join(", ")}) is halted by the critical gate until a human passes --ack-critical.`,
+    `3. Ship: a test-only change that touches no critical file rides the standard gate and ships on its own. A change that touches a critical file (${CRITICAL.join(", ")}) ships only once a human approved that very commit on the web page: verify it, file the card that harness.sh ship prints, and ship again after the answer.`,
   ].join("\n");
 }
 

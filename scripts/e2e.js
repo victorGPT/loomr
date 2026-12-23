@@ -4,7 +4,7 @@ import { loadFeed, pendingOf, deliverReply } from "../core/view.js";
 
 const bin = new URL("../bin/feed", import.meta.url).pathname;
 const dir = mkdtempSync(tmpdir() + "/spec01-e2e-");
-const env = { ...process.env, FEED_FILE: dir + "/feed.db", FEED_AUTHOR: "e2e", FEED_TERMINAL: "e2e-orch" };
+const env = { ...process.env, FEED_FILE: dir + "/feed.db", FEED_AUTHOR: "e2e", FEED_TERMINAL: "e2e-orch", LOOMR_NO_UPDATE_CHECK: "1" };
 delete env.FEED_LIVE;
 
 async function sh(cmd, cwd = undefined) {
@@ -31,7 +31,13 @@ const head = (await sh(["git", "-C", repo, "rev-parse", "HEAD"])).stdout.trim();
 const started = await sh(["hc", "run", "--bg", "--json", "--no-parent", "--no-notify", "--name", "spec01-e2e-probe", "cat"]);
 const probe = JSON.parse(started.stdout || "{}").address;
 if (!probe) { console.log("FAIL probe · " + (started.stderr || started.stdout)); process.exit(1); }
-console.log(`probe hc terminal ${probe} · FEED_FILE ${env.FEED_FILE}`);
+const web = Bun.spawn([bin, "serve", "--port", "0"], { env, stdout: "pipe", stderr: "inherit" });
+const base = /http:\/\/[^\s/]+/.exec(new TextDecoder().decode((await web.stdout.getReader().read()).value))?.[0];
+const answerVia = async (body) => {
+  const r = await fetch(base + "/api/reply", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), json = await r.json();
+  return json.ok ? { ok: true, json } : { ok: false, error: r.status + " " + json.error };
+};
+console.log(`probe hc terminal ${probe} · serve ${base} · FEED_FILE ${env.FEED_FILE}`);
 
 try {
   const post = await feed(["post", "--repo", "e2e", "--title", "E2E main", "--thread", "E2E-MAIN", "--body", "main post"]);
@@ -49,7 +55,7 @@ try {
   const { threads } = await loadFeed(feed);
   const card = pendingOf(threads).find((t) => t.thread === "E2E-MAIN");
   const answer = "e2e-answer-" + Date.now().toString(36);
-  const sent = card ? await deliverReply(feed, card, answer) : null;
+  const sent = card ? await deliverReply(answerVia, card, answer) : null;
   let screen = "";
   for (let i = 0; i < 20 && !screen.includes(answer); i++) {
     await Bun.sleep(100);
@@ -127,6 +133,8 @@ try {
   check("10 verify --retire", relaunch2.code === 0 && Boolean(probe2) && reclaimed.code === 0 && reclaimed.stdout.includes("retired E2E-LAUNCH · closed " + probe2) && !existsSync(tree) && (await worktrees()) === before - 1 && after["E2E-LAUNCH"].status.startsWith("VERIFIED:"),
     `${reclaimed.stdout.trim()} · worktrees ${await worktrees()} · E2E-LAUNCH ${after["E2E-LAUNCH"].status}`);
 } finally {
+  web.kill();
+  await web.exited;
   for (const t of [probe, ...workers]) {
     await sh(["hc", "kill", t]);
     await sh(["hc", "rm", t]);

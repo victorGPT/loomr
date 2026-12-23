@@ -99,8 +99,8 @@ test("every setting keeps the shape the JSONL release wrote, and the code that u
 });
 
 test("with no FEED_FILE it migrates ~/loomr/.state, and an environment that still names the .jsonl feed migrates that one", () => {
-  const HOME = temp("mig-user-"), plain = legacy(join(HOME, "loomr/.state")), named = legacy(), { FEED_FILE: _, LOOMR_OUTBOX: __, ...clean } = process.env;
-  for (const [old, env] of [[plain, { ...clean, HOME }], [named, { ...clean, HOME, FEED_FILE: named.feed }]]) {
+  const HOME = temp("mig-user-"), plain = legacy(join(HOME, "loomr/.state")), named = legacy();
+  for (const [old, env] of [[plain, { ...process.env, HOME }], [named, { ...process.env, HOME, FEED_FILE: named.feed }]]) {
     const p = Bun.spawnSync(["bun", join(CLI, "main.js"), "migrate", "--json"], { env });
     expect([p.exitCode, p.stderr.toString(), JSON.parse(p.stdout.toString())]).toEqual([0, "", expect.objectContaining({ from: old.feed, to: old.file, backup: backupOf(old.dir) })]);
     holdsAll(old);

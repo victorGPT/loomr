@@ -2,12 +2,14 @@ import { test, expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { makeEvent, readEvents, readThreads } from "../cli/ledger.js";
+import { makeEvent, readEvents, readThread, readThreads } from "../cli/ledger.js";
+import { approvedBy } from "../core/contract.js";
 import { foldThreads, sameHead } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
 import { drainOutboxes } from "../cli/commands.js";
 import { drainOutbox, outboxRoot, prepareOutbox, writeOutboxDraft } from "../cli/confine.js";
 import { startLoops } from "../cli/serve-loop.js";
+import { human, postReply } from "./human.js";
 import { seed } from "./store-fixture.js";
 import { stand } from "./verify-fixture.js";
 
@@ -23,10 +25,9 @@ async function desk(...threads) {
   }
   const worker = async (t, ...args) => { await cli(["reply", t, ...args], { LOOMR_OUTBOX: boxes[t], FEED_THREAD: t, FEED_AUTHOR: "w-" + t, FEED_TERMINAL: "t-" + t }); return drainOutboxes(file); };
   const evidence = (t, head) => worker(t, "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", head, "done");
-  const ask = (t, question = "approve?") => worker(t, "--kind", "blocked", "--blocked-kind", "awaiting_approval", question);
-  const human = (t, ...words) => cli(["reply", t, "--kind", "reply", "--role", "human", ...words], { FEED_AUTHOR: "victor" });
+  const ask = (t, question = "approve?", ...options) => worker(t, "--kind", "blocked", "--blocked-kind", "awaiting_approval", ...options.flatMap((o) => ["--option", o]), question);
   const thread = (t) => foldThreads(readEvents(file)).find((x) => x.thread === t), bodies = () => readEvents(file).map((e) => e.body);
-  return { file, env, boxes, cli, worker, evidence, ask, human, thread, bodies };
+  return { file, env, boxes, cli, worker, evidence, ask, human: (t, said) => human(file, t, said), thread, bodies };
 }
 
 test("R-d: a worker's own reply under its approval question, and a Lead's, leave it open: only a human approves, and for the head it asks about", async () => {
@@ -58,7 +59,7 @@ test("R-a and R-b: an approval is of one head: a new head is asked about anew, a
   expect(d.thread("G")).toMatchObject({ blocked_kind: null, approval: { head: H2 } });
 });
 
-test("F-b: a verify clears an earlier approval question (preserving approval_asked), a post-verify approval stays in Inbox, and an unpinned refusal records no approval", async () => {
+test("F-b: a verify clears an earlier approval question (preserving approval_asked), a post-verify approval stays in Inbox, and a refusal records no approval", async () => {
   const d = await desk("G");
   await d.evidence("G", H1); await d.ask("G");
   await d.cli(["verify", "--thread", "G", "--", "true"]);
@@ -79,6 +80,101 @@ test("a hand-written approval_of that names another question, or another head, o
     seed(d.file, makeEvent({ kind: "reply", role: "human", author: "v", repo: "app", thread: "G", body: "Approve", approval_of: asked.id, approved_head: asked.blocked_head, ...wrong }));
     expect([wrong, d.thread("G")]).toMatchObject([wrong, { blocked_kind: null, approval }]);
   }
+});
+
+test("an answer approves only as the card's one option that starts with Approve (or 批准), or as that word alone; every other answer closes the card and approves nothing, in the event and in the fold", async () => {
+  const d = await desk("G");
+  await d.evidence("G", H1);
+  for (const [said, yes, ...options] of [
+    ["Approve", true], ["approved.", true], ["  APPROVE! ", true], ["批准", true], ["批准。", true], ["Approve", true, "Approve", "Hold"],
+    ["Approve and ship today", true, "Approve and ship today", "Hold"], ["批准合入 #3234", true, "批准合入 #3234", "打回修改"],
+    ["打回修改", false, "批准合入 #3234", "打回修改"], ["Hold", false, "Approve", "Hold"], ["2. Redraw the ring", false, "2. Redraw the ring", "3. Ship it as it is"],
+    ["Approve, but fix the title first", false, "Approve", "Hold"], ["Approve and ship today", false], ["Approve?", false], ["Approver", false], ["批准前先改标题", false], ["不批准", false],
+    ["Do not approve", false], ["ok", false], ["yes", false], ["Ship", false, "Ship", "Wait"],
+    ["批准", true, "批准", "批准前先补测试"], ["批准前先补测试", false, "批准", "批准前先补测试"], ["批准前先补测试", false, "批准前先补测试", "打回修改"], ["批准之前先看截图", false, "批准之前先看截图", "打回修改"],
+    ["Approve", true, "Approve", "Approve once the docs are in"], ["Approve once the docs are in", false, "Approve", "Approve once the docs are in"], ["Approve plan A", false, "Approve plan A", "Approve plan B"],
+  ]) {
+    await d.ask("G", "ship it?", ...options);
+    const card = d.thread("G").blocked_event_id;
+    await d.human("G", said);
+    const last = readEvents(d.file).at(-1), t = d.thread("G");
+    expect([said, options, last.approval_of, last.approved_head, t.blocked_kind, t.approval?.head]).toEqual([said, options, ...(yes ? [card, H1, null, H1] : [undefined, undefined, null, undefined])]);
+  }
+});
+
+test("a card that abbreviates its thread's own commit asks about the whole of it, so its approval is of that commit; a --head too short to name one is refused, and nothing is written", async () => {
+  const d = await desk("G");
+  await d.evidence("G", H1);
+  const card = ["--kind", "blocked", "--blocked-kind", "awaiting_approval", "--head"], lead = (head) => d.cli(["reply", "G", ...card, head, "--role", "lead", "ship it?"]);
+  for (const ask of [(head) => d.worker("G", ...card, head, "ship it?"), lead]) for (const head of [H1.slice(0, 7), H1.slice(0, 12), H1]) {
+    await ask(head);
+    expect([head, d.thread("G").blocked_head]).toEqual([head, H1]);
+    await d.human("G", "Approve");
+    expect([head, approvedBy([d.thread("G")], H1)?.thread]).toEqual([head, "G"]);
+  }
+  await lead(H2.slice(0, 7));
+  expect(d.thread("G").blocked_head).toBe(H2.slice(0, 7));
+  await d.human("G", "Approve");
+  expect([approvedBy([d.thread("G")], H1), approvedBy([d.thread("G")], H2)]).toEqual([null, null]);
+  const before = d.bodies();
+  for (const head of [H1.slice(0, 6), "HEAD", "main-branch"]) for (const ask of [() => lead(head), () => d.worker("G", ...card, head, "ship it?")]) await expect(ask()).rejects.toThrow("--head");
+  for (const head of [H1.slice(0, 6), "HEAD"]) {
+    writeOutboxDraft(d.boxes.G, { kind: "blocked", blocked_kind: "awaiting_approval", blocked_head: head, body: "a draft no loomr wrote" });
+    expect((await drainOutboxes(d.file)).refused.map((x) => x.why)).toEqual([expect.stringContaining("--head")]);
+  }
+  expect([d.bodies(), readdirSync(d.boxes.G)]).toEqual([before, []]);
+});
+
+test("I3: in every one of the 720 orders of evidence, verify and card at H1, its approval, then evidence and verify at H2, no H1 approval ever approves H2, and H1 is approved exactly while the answered card's commit is the evidence", async () => {
+  const file = join(realpathSync(mkdtempSync(join(tmpdir(), "p0-orders-"))), "loomr.db"), env = { FEED_FILE: file, FEED_AUTHOR: "w", FEED_LIVE: "", LOOM_NO_NOTIFY: "1" };
+  const cli = (...args) => run(args, { env, exec: quietExec, stdin: () => "" });
+  const orders = (left) => (left.length ? left.flatMap((x) => orders(left.filter((y) => y !== x)).map((rest) => [x, ...rest])) : [[]]);
+  const all = orders(["evidence1", "verify1", "card1", "approve1", "evidence2", "verify2"]);
+  expect([all.length, new Set(all.map(String)).size]).toEqual([720, 720]);
+  seed(file, all.map((_, i) => makeEvent({ kind: "intent", role: "orchestrator", author: "lead", repo: "r" + i, thread: "T" + i, title: "t" })));
+  const seen = { answered: 0, stale: 0, h1: 0, moved: 0 };
+  for (const [i, order] of all.entries()) {
+    const T = "T" + i, at = (step) => order.indexOf(step), cardOpen = (now) => {
+      const head = at("evidence1") < now && !(at("evidence2") < now && at("evidence2") > at("evidence1")) ? "1" : at("evidence2") < now ? "2" : null, checked = head ? at("verify" + head) : -1;
+      return at("card1") < now && !(checked < now && checked > at("evidence" + head) && checked > at("card1"));
+    };
+    let card = "e-no-card-yet", answered = false;
+    for (const [now, step] of order.entries()) {
+      const head = step.endsWith("1") ? H1 : H2;
+      if (step.startsWith("evidence")) await cli("reply", T, "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", head, "done");
+      else if (step.startsWith("verify")) seed(file, makeEvent({ kind: "verify", role: "system", author: "ci", repo: "r" + i, thread: null, evidence: { cmd: "check", exit: 0, head, summary: null } }));
+      else if (step === "card1") card = (await cli("reply", T, "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--head", H1, "--option", "Approve", "--option", "Hold", "ship H1?")).event.id;
+      else {
+        answered = cardOpen(now);
+        const r = await postReply(file, { thread: T, text: "Approve", expected_event_id: card, expected_head: H1 }, { env: { LOOM_NO_NOTIFY: "1" } });
+        expect([order, r.status]).toEqual([order, answered ? 200 : 409]);
+        seen[answered ? "answered" : "stale"]++;
+      }
+      const t = readThread(file, T), h1 = answered && now >= at("approve1") && t.evidence_head === H1;
+      expect([order, now, approvedBy([t], H2), approvedBy([t], H1)?.thread]).toEqual([order, now, null, h1 ? T : undefined]);
+      if (now === 5) { if (h1) seen.h1++; if (answered && t.evidence_head === H2) seen.moved++; }
+    }
+  }
+  expect(seen.answered + seen.stale).toBe(720);
+  expect(Math.min(seen.answered, seen.stale, seen.h1, seen.moved)).toBeGreaterThan(0);
+  expect((await cli("approved", "--head", H2)).code).toBe(2);
+  expect((await cli("approved", "--head", H1)).code).toBe(0);
+  expect(readThreads(file).filter((t) => t.evidence_head === H2 && t.approval?.head === H2)).toEqual([]);
+}, 60_000);
+
+test("approved(H) is any open thread's: one of two threads on the same commit is enough, a retired one and a thread that moved on are not", async () => {
+  const d = await desk("A", "B"), approved = (h) => approvedBy(readThreads(d.file), h)?.thread ?? null;
+  for (const t of ["A", "B"]) await d.evidence(t, H1);
+  await d.ask("B"); await d.human("B", "Approve");
+  expect([approved(H1), approved(H2), approved(H1.slice(0, 7)), approved(""), approved(null)]).toEqual(["B", null, null, null, null]);
+  await d.evidence("B", H2);
+  expect([approved(H1), approved(H2)]).toEqual([null, null]);
+  await d.evidence("B", H1);
+  expect(approved(H1)).toBe("B");
+  await d.cli(["withdraw", "B"]);
+  expect(approved(H1)).toBeNull();
+  await d.ask("A"); await d.human("A", "Approve");
+  expect(approved(H1)).toBe("A");
 });
 
 const META = { thread: "T1", attempt: "a1", author: "claude-T1", repo: "proj", role: "worker" };

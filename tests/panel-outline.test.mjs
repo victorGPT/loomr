@@ -5,11 +5,11 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as O from "../mods/spec01-panel/outline.js";
 import * as C from "../core/outline.js";
-import { serve } from "../cli/serve.js";
 import { SKINS } from "../mods/spec01-kit/skins.js";
 import { fake, log, reset } from "./loomr/stub/herdr.mjs";
 import { byId, textOf } from "./loomr/stub/ui.mjs";
 import { fakeCx } from "./loomr/fake-cx.mjs";
+import { NOWHERE, panelServe, realExec } from "./panel-serve.mjs";
 import { stageMod } from "./stage-mod.mjs";
 
 let modDir, OutlineTab, A, OUTLINE_KEYS, Spec01Panel, INK;
@@ -185,6 +185,15 @@ test("state dir changes: the outlines dir and anything in it (a repo's file, its
   expect(O.stateChange([d + "outlines/alpha.md.123.abc.tmp", d + "outlines/.lock"])).toEqual({ outline: true, snooze: false, feed: false });
   expect(O.stateChange([d + "snooze.json", d + "loomr.db"])).toEqual({ outline: false, snooze: true, feed: true });
   expect(O.stateChange([d + "outline.md"])).toEqual({ outline: false, snooze: false, feed: true });
+});
+
+test("a reply waits as long as serve may take to wake a terminal, and one that ran out says it may still have landed; a refusal says whether the question moved on", async () => {
+  const asked = [], exec = (r) => async (...a) => { asked.push(a); return r; }, body = { thread: "T", text: "go" };
+  const timedOut = await O.replyVia(exec({ code: 28, stdout: "", stderr: "curl: (28) Operation timed out" }), body);
+  expect(timedOut).toMatchObject({ ok: false, error: "loomr serve did not answer in time; it may still have it" });
+  const [cmd, args, { timeout }] = asked[0];
+  expect([cmd, args.at(-1), args[args.indexOf("--max-time") + 1], timeout, JSON.parse(args[args.indexOf("--data-binary") + 1])]).toEqual(["curl", O.OUTLINE_BASE + "/api/reply", "59", 60_000, body]);
+  for (const stale of [true, false]) expect(await O.replyVia(exec({ code: 0, stdout: JSON.stringify({ ok: false, ...(stale && { stale }), error: "no" }) + "\n409", stderr: "" }), body)).toEqual({ ok: false, down: false, stale, error: "no" });
 });
 
 function fakeServe({ up = true, promote = null } = {}) {
@@ -759,17 +768,10 @@ test("a #tmx chip click opens Threads with the thread unfolded, or the Inbox for
   expect(panel.tab).toBe("pending");
 });
 
-const realExec = async (cmd, args = []) => {
-  const p = Bun.spawn([cmd, ...args], { stdout: "pipe", stderr: "pipe" });
-  const [stdout, stderr, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
-  return { code, stdout, stderr };
-};
 test("against a real loomr serve, per repo: read, save (marks kept), queue, cancel, a refused send and a sent one; beta's outline never sees alpha's", async () => {
   const dir = await mkdtemp(join(tmpdir(), "spec01-outline-serve-")), file = join(dir, "loomr.db");
   const sentTo = [], chat = { watch() {}, send: null };
-  const hcExec = async () => ({ code: 0, stdout: "[]", stderr: "" });
-  const s = serve({ port: 0, env: { FEED_FILE: file, FEED_AUTHOR: "t", LOOM_NO_NOTIFY: "1" }, exec: hcExec, chat, nudgeEveryMs: 0, notifyFlushMs: 0, outlineFlushMs: 0 });
-  const base = "http://127.0.0.1:" + s.port, opt = { base };
+  const opt = panelServe(file, chat);
   try {
     expect(await O.readOutlineVia(realExec, "/nonexistent/loomr", "alpha", opt)).toEqual({ ok: true, nodes: [], rev: "0", via: "serve" });
     expect(await O.readOutlineVia(realExec, "/nonexistent/loomr", "../etc", opt)).toMatchObject({ ok: false });
@@ -807,10 +809,10 @@ test("against a real loomr serve, per repo: read, save (marks kept), queue, canc
     const rewritten = await O.saveOutlineVia(realExec, "alpha", [node("p", 0, "parent"), node("k", 1, "kid, unmarked")], opt);
     expect([rewritten.nodes[1].text, rewritten.nodes[1].promoted]).toEqual(["kid, unmarked", null]);
   } finally {
-    s.stop(true);
+    opt.stop();
     await rm(dir, { recursive: true, force: true });
   }
-  const down = await O.readOutlineVia(realExec, "/nonexistent/loomr", "alpha", { base: "http://127.0.0.1:9" });
+  const down = await O.readOutlineVia(realExec, "/nonexistent/loomr", "alpha", { base: NOWHERE });
   expect(down.ok).toBe(false);
 });
 

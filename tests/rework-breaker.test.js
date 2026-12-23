@@ -6,6 +6,7 @@ import { makeEvent, readEvents } from "../cli/ledger.js";
 import { run } from "../cli/feed.js";
 import { reworkRoundsOf, REWORK_LIMIT, RETHINK_MIN } from "../core/ratchet.js";
 import { spawnExec } from "../cli/runtime.js";
+import { human } from "./human.js";
 import { stand } from "./verify-fixture.js";
 
 const T = "T", HEAD = "abc1234def5678";
@@ -26,12 +27,12 @@ function setup() {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "breaker-"))), file = join(dir, "loomr.db"), hc = fakeHc();
   const as = (author, terminal, extra = {}) => (args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: author, FEED_TERMINAL: terminal, ...extra }, ...stand(args, hc.exec), stdin: () => "" })
     .catch((err) => ({ code: err.exit ?? 2, out: "", err: err.message }));
-  const lead = as("orch", "t1"), worker = as("w1", "t9", { FEED_THREAD: T }), human = as("victor", "t0");
+  const lead = as("orch", "t1"), worker = as("w1", "t9", { FEED_THREAD: T }), says = (said) => human(file, T, said, { exec: hc.exec });
   const lines = () => readEvents(file).length;
   const sends = () => hc.calls.filter((c) => c[0] === "send").length;
   const rounds = async () => reworkRoundsOf(await readEvents(file), T);
   const evidence = async (n = 1, head = HEAD) => { for (let i = 1; i <= n; i++) expect((await worker(["reply", T, "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", head, "--summary", "AC" + i, "ac" + i])).code).toBe(0); };
-  return { dir, file, hc, lead, worker, human, lines, sends, rounds, evidence };
+  return { dir, file, hc, lead, worker, says, lines, sends, rounds, evidence };
 }
 
 async function seeded() {
@@ -111,7 +112,7 @@ test("dispatch --launch on a tripped thread exits 2 before it makes a worktree o
   expect((await spawnExec(["git", "-C", repo, "worktree", "list"])).stdout.trim().split("\n")).toHaveLength(1);
 });
 
-test("a tripped breaker never blocks blocked, progress, evidence or a human; a human reply or decision resets it", async () => {
+test("a tripped breaker never blocks blocked, progress, evidence or a human; a human's answer, or dismissing the question, resets it", async () => {
   const c = await seeded();
   await threeRounds(c);
   await c.evidence(1);
@@ -121,14 +122,16 @@ test("a tripped breaker never blocks blocked, progress, evidence or a human; a h
     [c.worker, ["reply", T, "--kind", "progress", "still here"]],
     [c.worker, ["reply", T, "--kind", "blocked", "--blocked-kind", "needs_input", "A or B?"]],
     [c.worker, ["reply", T, "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", HEAD, "again"]],
-    [c.human, ["reply", T, "--kind", "decision", "--role", "human", "stop patching, rethink the parser"]],
   ]) expect([args.slice(0, 3), (await who(args)).code]).toEqual([args.slice(0, 3), 0]);
+  expect((await c.says("stop patching, rethink the parser")).ok).toBe(true);
   expect(await c.rounds()).toEqual({ rounds: 0, state: "IDLE", tripped: false });
   expect((await c.lead(reworks[0])).code).toBe(0);
   await threeRounds(c);
   await c.evidence(1);
   expect((await c.lead(reworks[1])).code).toBe(2);
-  expect((await c.human(["reply", T, "--kind", "reply", "--role", "human", "go with B"])).code).toBe(0);
+  expect((await c.lead(["reply", T, "--kind", "blocked", "--blocked-kind", "needs_input", "still red: go on?"])).code).toBe(0);
+  expect((await c.says(null)).dismissed).toBe(true);
+  expect(readEvents(c.file).at(-1)).toMatchObject({ role: "human", kind: "decision" });
   expect((await c.rounds()).rounds).toBe(0);
   expect((await c.lead(reworks[1])).code).toBe(0);
 });
@@ -144,7 +147,6 @@ test(`--rethink: under ${RETHINK_MIN} non-space chars exits 2; a real one is rec
     expect(r.err).toContain("--rethink needs the root cause");
   }
   expect((await c.worker(["reply", T, "--kind", "evidence", "--cmd", "x", "--exit", "0", "--head", HEAD, "--rethink", RETHINK, "x"])).code).toBe(2);
-  expect((await c.human(["reply", T, "--kind", "reply", "--role", "human", "--rethink", RETHINK, "x"])).code).toBe(2);
   expect((await c.lead(["reply", T, "--kind", "blocked", "--blocked-kind", "needs_input", "--rethink", RETHINK, "x"])).code).toBe(2);
   expect((await c.lead(["post", "--repo", "app", "--title", "y", "--rethink", RETHINK])).code).toBe(2);
   expect(c.lines()).toBe(before);

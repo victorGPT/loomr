@@ -7,6 +7,7 @@ import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 import { commitLeadCursor, enqueueNotification, flushNotifyQueue, holds, formatMergedNotification, pidPath, readLeadCursor, serveAlive, feedThreads } from "../cli/notify-queue.js";
 import { closeDb } from "../cli/db.js";
+import { human, postReply } from "./human.js";
 import { change, claimAs, claimedBy, queued, rows } from "./store-fixture.js";
 import { stand } from "./verify-fixture.js";
 
@@ -275,7 +276,7 @@ test("serve stop() leaves a serve.pid that belongs to another process; notifyFlu
 const toOrch = (hc) => hc.sends().filter((c) => c[1] === "t1").map((c) => c[2]);
 const as = (ctx, terminal, extra = {}) => (args) =>
   run(args, { env: { FEED_FILE: ctx.file, FEED_AUTHOR: "x", FEED_TERMINAL: terminal, ...extra }, exec: ctx.hc.exec, stdin: () => "" });
-const answer = (t, text) => ["reply", t, "--kind", "reply", "--role", "human", text];
+const answer = (ctx, t, text) => human(ctx.file, t, text, { exec: ctx.hc.exec });
 const block = (t, text, kind = "needs_input") => ["reply", t, "--kind", "blocked", "--blocked-kind", kind, text];
 async function api(ctx, env = {}) {
   const server = serve({ port: 0, env: { FEED_FILE: ctx.file, ...env }, exec: ctx.hc.exec, chat: quietChat, nudgeEveryMs: 0, notifyFlushMs: 0 });
@@ -285,26 +286,26 @@ async function api(ctx, env = {}) {
 
 const noticeOf = async (ctx, text) => { const e = (await readEvents(ctx.file)).at(-1); return `<loomr> ${e.thread} ${e.role === "orchestrator" ? "lead" : e.role} ${e.kind} (${text}) · loomr body ${e.id}`; };
 
-test("human answer (CLI): a live worker gets one notice naming the event, and the Lead is not interrupted", async () => {
-  const ctx = await setup(["T"], { t1: "idle", w1: "working" }), human = as(ctx, "");
+test("human answer: a live worker gets one notice naming the event, and the Lead is not interrupted; a raw send is just that", async () => {
+  const ctx = await setup(["T"], { t1: "idle", w1: "working" });
   markServe(ctx.file);
-  expect((await human(answer("T", "pick B"))).out).toContain("notified w1");
+  expect((await answer(ctx, "T", "pick B")).sent).toBe("w1");
   expect(ctx.hc.sends()).toEqual([["send", "w1", await noticeOf(ctx, "pick B")]]);
   expect(queued(ctx.file)).toEqual([]);
   ctx.hc.calls.length = 0;
-  expect((await human(["send", "--raw", "w1", "pick C"])).out).toBe("sent hc w1\n");
+  expect((await as(ctx, "")(["send", "--raw", "w1", "pick C"])).out).toBe("sent hc w1\n");
   expect(ctx.hc.sends()).toEqual([["send", "w1", "pick C"]]);
   expect(existsSync(join(dirname(ctx.file), "raw-sent.jsonl"))).toBe(false);
   ctx.hc.calls.length = 0; delete ctx.hc.status.w1;
-  await human(answer("T", "pick D"));
+  expect((await answer(ctx, "T", "pick D")).sent).toBeNull();
   expect(ctx.hc.sends()).toEqual([["send", "t1", "<loomr> T human answered (pick D) · worker w1 is offline · loomr show T"]]);
   expect(queued(ctx.file)).toEqual([]);
 });
 
-test("human answer (CLI) no worker takes: a working lead gets it queued, never sent mid-turn", async () => {
+test("human answer no worker takes: a working lead gets it queued, never sent mid-turn", async () => {
   const ctx = await setup(["T"], { t1: "working" });
   markServe(ctx.file);
-  expect((await as(ctx, "")(answer("T", "pick B"))).out).toContain("queued t1 (working)");
+  expect((await answer(ctx, "T", "pick B")).sent).toBeNull();
   expect(ctx.hc.sends()).toEqual([]);
   expect(queued(ctx.file)).toEqual([expect.objectContaining({ to: "t1", thread: "T", kind: "reply", summary: "pick B" })]);
   ctx.hc.status.t1 = "done";
@@ -312,7 +313,7 @@ test("human answer (CLI) no worker takes: a working lead gets it queued, never s
   expect(toOrch(ctx.hc)).toEqual(["<loomr> T human answered (pick B) · worker w1 is offline · loomr show T"]);
 });
 
-test("POST /api/reply: the same bus as the CLI, one notice to the live worker, the lead left alone whether idle or working", async () => {
+test("POST /api/reply: one notice to the live worker, the lead left alone whether idle or working", async () => {
   for (const s of ["idle", "working"]) {
     const ctx = await setup(["T"], { t1: s, w1: "working" });
     expect(await (await (await api(ctx))("T", "ship it")).json()).toEqual({ ok: true, thread: "T", sent: "w1" });
@@ -378,16 +379,18 @@ test("an orchestrator's blocked is not copied to itself, by role or by terminal"
 });
 
 test("LOOM_NO_NOTIFY=1 and a duplicate event neither send nor queue a copy", async () => {
-  for (const s of ["idle", "working"]) for (const args of [answer("T", "B"), block("T", "B?")]) {
-    const ctx = await setup(["T"], { t1: s, w1: "working" });
+  const asks = async (ctx, env, key) => (await as(ctx, "w1", env)([...block("T", "B?"), ...(key ? ["--idempotency-key", key] : [])])).out.startsWith("dup ");
+  const answers = async (ctx, env, key) => {
+    const r = await postReply(ctx.file, { thread: "T", text: "B", ...(key ? { idempotency_key: key } : {}) }, { env, exec: ctx.hc.exec });
+    expect(r.status).toBe(200);
+    return Boolean(r.duplicate);
+  };
+  for (const s of ["idle", "working"]) for (const say of [asks, answers]) {
+    const ctx = await setup(["T"], { t1: s, w1: "working" }), count = () => ctx.hc.sends().length + queued(ctx.file).length;
     markServe(ctx.file);
-    await as(ctx, "w1", { LOOM_NO_NOTIFY: "1" })(args);
-    expect([ctx.hc.sends(), queued(ctx.file)]).toEqual([[], []]);
-    const keyed = [...args, "--idempotency-key", "k1"], count = () => ctx.hc.sends().length + queued(ctx.file).length;
-    await as(ctx, "w1")(keyed);
-    expect(count()).toBe(1);
-    expect((await as(ctx, "w1")(keyed)).out).toStartWith("dup ");
-    expect(count()).toBe(1);
+    expect([await say(ctx, { LOOM_NO_NOTIFY: "1" }), count()]).toEqual([false, 0]);
+    expect([await say(ctx, {}, "key-0001"), count()]).toEqual([false, 1]);
+    expect([await say(ctx, {}, "key-0001"), count()]).toEqual([true, 1]);
   }
 });
 
@@ -396,7 +399,7 @@ test("flush: an answered blocked is dropped, an open one survives its thread's v
   markServe(ctx.file);
   await worker(block("A", "A?"));
   delete ctx.hc.status.w1;
-  await as(ctx, "")(answer("A", "yes"));
+  await answer(ctx, "A", "yes");
   ctx.hc.status.w1 = "working";
   await ctx.evidence("B", "green");
   await ctx.orch(["verify", "--repo", "app", "--head", "abc1234", "--", "true"]);

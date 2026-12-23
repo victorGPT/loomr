@@ -5,6 +5,8 @@ import { dirname, join } from "node:path";
 import { run } from "../cli/feed.js";
 import { orchPlan, startOrch } from "../cli/orch.js";
 import { liveSnapshot } from "../cli/notify-queue.js";
+import { readEvents } from "../cli/ledger.js";
+import { human } from "./human.js";
 
 function fakeHc(terms = {}) {
   const calls = [];
@@ -34,7 +36,7 @@ async function setup(terms, from = "t1") {
     file, hc, as,
     evidence: (summary = "green") => worker(["reply", "T", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234", "--summary", summary, "done"]),
     blocked: (text = "drop it?") => worker(["reply", "T", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "A", "--option", "B", "--recommend", "A", text]),
-    answer: (text = "pick A") => as(null)(["reply", "T", "--kind", "reply", "--role", "human", text]),
+    answer: (text = "pick A", thread = "T") => human(file, thread, text, { exec: hc.exec }),
     decision: (text = "use B") => as("t2")(["reply", "T", "--kind", "decision", "--role", "lead", text]),
   };
 }
@@ -49,7 +51,7 @@ test("(a) the dispatcher exited: evidence, blocked and a human's answer reach th
   expect((await s.evidence("e1")).out).toContain("notified t2");
   expect((await s.blocked("drop it?")).out).toContain("notified t2");
   delete s.hc.terms.w1;
-  expect((await s.answer("pick A")).out).toContain("notified t2");
+  expect((await s.answer("pick A")).sent).toBeNull();
   expect(s.hc.sends()).toEqual([
     ["send", "t2", "<loomr> T evidence ready (e1) · loomr show T"],
     ["send", "t2", "<loomr> T BLOCKED:awaiting_approval (drop it?) · loomr show T"],
@@ -78,11 +80,12 @@ test("(b) loomr lead --force: the newer Lead takes the notices while the old one
   await lead("t1", PAST, async () => {
     outs.push((await s.evidence("before t2")).out);
     await lead("t2", PAST + 60_000, async () => {
-      outs.push((await s.evidence("after t2")).out, (await s.blocked("ok?")).out, (await s.answer("go")).out);
+      outs.push((await s.evidence("after t2")).out, (await s.blocked("ok?")).out);
+      expect((await s.answer("go")).sent).toBe("w1");
     });
     outs.push((await s.evidence("t2 gone")).out);
   });
-  expect(outs.map((o) => o.split("\n").find((l) => l.startsWith("notified")))).toEqual(["notified t1", "notified t2", "notified t2", "notified w1", "notified t1"]);
+  expect(outs.map((o) => o.split("\n").find((l) => l.startsWith("notified")))).toEqual(["notified t1", "notified t2", "notified t2", "notified t1"]);
 });
 
 test("(b) a guarded Lead that started before the dispatch does not take the dispatcher's notices", async () => {
@@ -108,7 +111,7 @@ test("(c) a thread dispatched from no terminal still reaches the repo's live Lea
   expect((await s.evidence("e")).out).toContain("notified t2");
   expect((await s.blocked("b?")).out).toContain("notified t2");
   delete s.hc.terms.w1;
-  expect((await s.answer("a")).out).toContain("notified t2");
+  expect((await s.answer("a")).sent).toBeNull();
   expect(to(s.hc)).toEqual(["t2", "t2", "t2"]);
 });
 
@@ -125,10 +128,11 @@ test("no live Lead for the repo and a dead dispatcher: the reply is recorded, no
   const s = await setup({ t1: "idle", w1: "working" });
   delete s.hc.terms.t1; delete s.hc.terms.w1;
   mark(s.file, "t1", iso(PAST));
-  for (const r of [await s.evidence(), await s.blocked(), await s.answer()]) {
+  for (const r of [await s.evidence(), await s.blocked()]) {
     expect(r.code).toBe(0);
     expect(r.out).not.toContain("notified");
   }
+  expect((await s.answer()).sent).toBeNull();
   expect(s.hc.sends()).toEqual([]);
 });
 
@@ -140,8 +144,8 @@ test("a Lead is never told of its own reply, and a Lead that is the thread's own
   await s.as("t2")(["post", "--repo", "app", "--title", "Q", "--thread", "Q"]);
   await s.as("t2")(["dispatch", "Q", "--worker", "lead", "--terminal", "t2", "--runtime", "hc", "--accept", "go"]);
   s.hc.calls.length = 0;
-  const r = await s.as(null)(["reply", "Q", "--kind", "reply", "--role", "human", "A"]), id = r.out.split(" ")[1];
-  expect(s.hc.sends()).toEqual([["send", "t2", "<loomr> Q human reply (A) · loomr body " + id]]);
+  expect((await s.answer("A", "Q")).sent).toBe("t2");
+  expect(s.hc.sends()).toEqual([["send", "t2", "<loomr> Q human reply (A) · loomr body " + readEvents(s.file).at(-1).id]]);
 });
 
 test("(e) a decision goes to the worker, never to a Lead, even when the worker is gone", async () => {

@@ -49,7 +49,7 @@ test("POST /api/reply on a BLOCKED thread with a live worker records the answer,
   hc.lead = true;
   const r = await post({ thread: "B1", text: "A" });
   expect(r.status).toBe(200);
-  expect(await r.json()).toEqual({ ok: true, thread: "B1", sent: "t9" });
+  expect(await r.json()).toEqual({ ok: true, thread: "B1", approved: false, sent: "t9" });
   const ev = await lastHuman(file);
   expect(ev.body).toBe("A");
   expect(sends(hc)).toEqual([["t9", "<loomr> B1 human reply (A) · loomr body " + ev.id]]);
@@ -62,7 +62,7 @@ test("POST /api/reply on a BLOCKED thread whose worker is gone: recorded, unbloc
   hc.live = false; hc.lead = true;
   const r = await post({ thread: "B1", text: "B" });
   expect(r.status).toBe(200);
-  expect(await r.json()).toEqual({ ok: true, thread: "B1", sent: null });
+  expect(await r.json()).toEqual({ ok: true, thread: "B1", approved: false, sent: null });
   expect(sends(hc)).toEqual([offline("B")]);
   expect((await lastHuman(file)).body).toBe("B");
   expect(await unblocked(file)).toBe(true);
@@ -73,7 +73,7 @@ test("POST /api/reply with no live worker and no live Lead: still recorded and u
   hc.live = false;
   const r = await post({ thread: "B1", text: "B" });
   expect(r.status).toBe(200);
-  expect(await r.json()).toEqual({ ok: true, thread: "B1", sent: null });
+  expect(await r.json()).toEqual({ ok: true, thread: "B1", approved: false, sent: null });
   expect(sends(hc)).toEqual([]);
   expect(await unblocked(file)).toBe(true);
 });
@@ -84,7 +84,7 @@ test("POST /api/reply: a worker that dies before the send (not_found), or any re
     hc.sendAnswer = answer; hc.lead = true;
     const r = await post({ thread: "B1", text: "A" });
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ ok: true, thread: "B1", sent: null });
+    expect(await r.json()).toEqual({ ok: true, thread: "B1", approved: false, sent: null });
     const [first, second, ...rest] = sends(hc);
     expect([first[0], rest]).toEqual(["t9", []]);
     expect(second[0]).toBe("t1");

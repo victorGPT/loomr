@@ -8,6 +8,7 @@ import { run } from "../cli/feed.js";
 import { briefView, formatBrief, unlockedBy, BRIEF_BYTES } from "../cli/commands.js";
 import { pidPath, buildDeltaDigest } from "../cli/notify-queue.js";
 import { closeDb } from "../cli/db.js";
+import { human, postReply } from "./human.js";
 import { change, queued, rows, seed as put } from "./store-fixture.js";
 import { stand } from "./verify-fixture.js";
 import { makeRuntime, runtimeOf, spawnExec } from "../cli/runtime.js";
@@ -253,7 +254,7 @@ test("status precedence: blocked clears on a non-system reply, live needs a live
   expect(await ls("", "blocked")).toMatch(/^1 threads/);
   await appendEvent(file, null, () => makeEvent({ thread: "C", repo: "nawaban", author: "sys", role: "system", kind: "progress", body: "heartbeat" }));
   expect(await ls("t9")).toContain("C BLOCKED:awaiting_approval");
-  await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", "B"]);
+  await human(file, "C", "B");
   expect(await ls("t9")).toContain("C LIVE:t9");
   expect(await ls("t9", "live")).toMatch(/^1 threads/);
   expect(await ls("")).toContain("C STALE nawaban ^P needs:P✗ @t9");
@@ -670,7 +671,7 @@ test("blocked takes options and one recommended answer, exports them in ls and s
   expect((await feed(file, ["show", "OPT"], { live: "" })).out).toContain("  options: A | B (recommended)");
   expect((await feed(file, ["ls"], { live: "" })).out).toContain("OPT BLOCKED:needs_input nawaban");
 
-  await feed(file, ["reply", "OPT", "--kind", "reply", "--role", "human", "B"]);
+  await human(file, "OPT", "B");
   await feed(file, ["reply", "OPT", "--kind", "blocked", "--blocked-kind", "needs_input", "plain question"]);
   const [again] = JSON.parse((await feed(file, ["ls", "--json"], { live: "" })).out);
   expect(again.blocked_options).toBeNull();
@@ -686,7 +687,7 @@ test("reply --option and --recommend are checked: two distinct labels, the recom
     [...base, "--option", "A", "--option", "B", "--recommend", "C", "q"],
     [...base, "--option", "A", "--option", "", "q"],
     [...base, "--recommend", "A", "q"],
-    ["reply", "OPT", "--kind", "reply", "--role", "human", "--option", "A", "--option", "B", "x"],
+    ["reply", "OPT", "--kind", "reply", "--role", "lead", "--option", "A", "--option", "B", "x"],
   ]) {
     expect((await feed(file, args)).code).toBe(2);
   }
@@ -1032,22 +1033,19 @@ test("a human's answer wakes who asked: the Lead for a card it filed, though the
   const ctx = await repoWithThread("ASK-1");
   ctx.fake.live.add("t1");
   const as = (terminal, author) => (args) => run(args, { env: { FEED_FILE: ctx.file, FEED_AUTHOR: author, ...(terminal ? { FEED_TERMINAL: terminal } : {}) }, exec: ctx.fake.exec });
-  const lead = as("t1", "orch"), worker = as(ctx.terminal, "w"), human = as(null, "victor");
+  const lead = as("t1", "orch"), worker = as(ctx.terminal, "w");
   const snap = async () => reduceThreads(await readEvents(ctx.file)).find((t) => t.thread === "ASK-1");
-  const answer = async (text, kind = "reply") => {
+  const answer = async (text) => {
     ctx.fake.calls.length = 0;
-    const r = await human(["reply", "ASK-1", "--kind", kind, "--role", "human", text]);
-    expect(r.code).toBe(0);
-    return { out: r.out, sends: ctx.fake.calls.filter((c) => c[0] === "send").map((c) => c.slice(1, 3)) };
+    const { sent } = await human(ctx.file, "ASK-1", text, { exec: ctx.fake.exec });
+    return { sent, sends: ctx.fake.calls.filter((c) => c[0] === "send").map((c) => c.slice(1, 3)) };
   };
   const ask = (by, kind, ...extra) => by(["reply", "ASK-1", "--kind", "blocked", "--blocked-kind", kind, ...extra, "ship it?"]);
 
-  for (const [kind, text, answerKind] of [["awaiting_approval", "Approve", "reply"], ["needs_input", "use B", "decision"]]) {
+  for (const [kind, text] of [["awaiting_approval", "Approve"], ["needs_input", "use B"]]) {
     expect((await ask(lead, kind, "--role", "lead")).code).toBe(0);
     expect(await snap()).toMatchObject({ blocked_kind: kind, blocked_role: "orchestrator" });
-    const toLead = await answer(text, answerKind);
-    expect(toLead.sends).toEqual([["t1", `<loomr> ASK-1 human answered (${text}) · loomr show ASK-1`]]);
-    expect(toLead.out).toContain("notified t1");
+    expect(await answer(text)).toEqual({ sent: null, sends: [["t1", `<loomr> ASK-1 human answered (${text}) · loomr show ASK-1`]] });
     expect(await snap()).toMatchObject({ blocked_kind: null, blocked_role: null });
   }
 
@@ -1057,8 +1055,7 @@ test("a human's answer wakes who asked: the Lead for a card it filed, though the
   expect((await ask(worker, "awaiting_approval")).code).toBe(0);
   expect(await snap()).toMatchObject({ blocked_kind: "awaiting_approval", blocked_role: "worker" });
   const toWorker = await answer("Approve");
-  expect(toWorker.sends.map(([to]) => to)).toEqual([ctx.terminal]);
-  expect(toWorker.out).toContain("notified " + ctx.terminal);
+  expect([toWorker.sent, toWorker.sends.map(([to]) => to)]).toEqual([ctx.terminal, [ctx.terminal]]);
   expect(await snap()).toMatchObject({ blocked_kind: null, blocked_role: null });
 });
 
@@ -1492,12 +1489,12 @@ test("incremental cache matches a full parse/fold across steady reads, appends h
     ["reply", "K1", "--kind", "progress", "trivial step 1"],
     ["reply", "K1", "--kind", "progress", "trivial step 2"],
     ["reply", "K1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "A", "--option", "B", "--recommend", "A", "choose?"],
-    ["reply", "K1", "--kind", "reply", "--role", "human", "A"],
+    () => human(file, "K1", "A"),
     ["reply", "K1", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abcdef1234", "--url", "https://example.com/pr/1", "done"],
     ["verify", "--repo", "r", "--head", "abcdef1", "--", "true"],
     ["reparent", "K1", "--parent", "none", "detach"],
   ]) {
-    await feed(file, step, { now: now + 5000 });
+    await (typeof step === "function" ? step() : feed(file, step, { now: now + 5000 }));
     await check(["t9"]);
     await check([]);
   }
@@ -1607,13 +1604,13 @@ test("blocked survives orchestrator/worker progress and worker evidence; decisio
   await feed(file, ["reply", "C", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234def", "done"], { author: "w1", terminal: "t9" });
   expect(await status()).toBe("BLOCKED:awaiting_approval");
   expect(JSON.parse((await feed(file, ["ls", "--json", "--filter", "blocked"], { live: "t9" })).out).map((t) => t.thread)).toEqual(["C"]);
-  await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", "B"]);
+  await human(file, "C", "B");
   expect(await status()).toBe("LIVE:t9");
   await block();
   await feed(file, ["reply", "C", "--kind", "decision", "--role", "orchestrator", "go A"]);
   expect(await status()).toBe("LIVE:t9");
   await block();
-  await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", "B"]);
+  await human(file, "C", "B");
   expect(await status()).toBe("LIVE:t9");
   await block();
   await feed(file, ["dispatch", "C", "--worker", "w2", "--terminal", "t7", "--force", "--accept", "x"]);
@@ -1641,12 +1638,13 @@ test("an awaiting_approval question is a human's: worker/lead replies, decisions
   for (const no of ["Not now", "no", "Deny", "reject", "cancel", "do NOT merge this yet"]) {
     await ask();
     expect(await snap()).toMatchObject({ status: "BLOCKED:awaiting_approval", blocked_head: "abc1234def", approval: null, approval_asked: true });
-    const r = await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", no]);
-    expect(r.out).not.toContain("approves");
+    await human(file, "C", no);
+    expect((await readEvents(file)).at(-1)).toMatchObject({ role: "human", body: no });
+    expect((await readEvents(file)).at(-1).approval_of).toBeUndefined();
     expect(await snap()).toMatchObject({ blocked_kind: null, approval: null });
   }
   await ask();
-  await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", "Approve"]);
+  await human(file, "C", "Approve");
   expect(await snap()).toMatchObject({ blocked_kind: null, approval: { head: "abc1234def" } });
 });
 
@@ -1674,7 +1672,7 @@ test("Live is hc's working; an idle/done terminal, or one without a status, is U
   const bare = await bareC();
   expect(bare.terminal_status).toBeNull();
   expect(groupOf(bare)).toBe("unverified");
-  await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", "one more fix"]);
+  await human(file, "C", "one more fix");
   c = await snapC();
   expect(c.delivered_at).toBeNull();
   expect(groupOf(c)).toBe("unverified");
@@ -1825,43 +1823,104 @@ test("post rejects a stray positional (a thread id missing its --thread) with ex
 });
 
 
-test("versioned approval: a blocked pins its head, a human reply approves that one question and head, and a newer question voids it", async () => {
+test("versioned approval: a blocked pins its head, a human's answer approves that one question and head, and a newer question voids it", async () => {
   const file = tempFile();
   await seed(file);
   await feed(file, ["reply", "C", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "aaaaaaa1111", "built"], { author: "w1", terminal: "t9" });
-  const ask = await feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "Ship", "--option", "Wait", "ship it?"], { author: "w1", terminal: "t9" });
+  const ask = await feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "Approve", "--option", "Wait", "ship it?"], { author: "w1", terminal: "t9" });
   expect(ask.code).toBe(0);
   const snap = async () => reduceThreads(await readEvents(file)).find((t) => t.thread === "C");
   expect(await snap()).toMatchObject({ blocked_event_id: idOf(ask), blocked_head: "aaaaaaa1111", approval: null });
   expect((await readEvents(file)).at(-1)).toMatchObject({ kind: "blocked", blocked_head: "aaaaaaa1111" });
   expect((await readEvents(file)).at(-1).evidence).toBeNull();
 
-  const before = lines(file).length;
-  for (const pin of [["--for-event", "enot"], ["--for-head", "bbbbbbb2222"]]) {
-    const r = await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", ...pin, "Ship"]);
-    expect(r.code).toBe(2);
-    expect(r.err).toStartWith("approval stale: C ");
-  }
-  expect(lines(file).length).toBe(before);
-  expect((await feed(file, ["reply", "C", "--kind", "progress", "--for-event", idOf(ask), "x"])).err).toContain("--for-event and --for-head go with --kind reply --role human only");
+  const approve = (id, head) => postReply(file, { thread: "C", text: "Approve", expected_event_id: id, expected_head: head });
+  const refused = async (id, head, why) => {
+    const before = lines(file);
+    expect([id, head, await approve(id, head)]).toEqual([id, head, { status: 409, ok: false, step: "reply", stale: true, error: expect.stringMatching(why) }]);
+    expect(lines(file)).toEqual(before);
+  };
+  const id = idOf(ask);
+  await refused("enot", "aaaaaaa1111", new RegExp("^approval stale: C now asks " + id + ", not enot$"));
+  await refused(id, "bbbbbbb2222", /^approval stale: C asks about aaaaaaa, not bbbbbbb$/);
+  for (const [pinnedId, pinnedHead] of [[], [id], [undefined, "aaaaaaa1111"]]) await refused(pinnedId, pinnedHead, new RegExp("^approval unbound: C now asks " + id + " about aaaaaaa, and this answer does not say it is for that"));
+  expect(await snap()).toMatchObject({ blocked_event_id: id, approval: null });
 
-  const ok = await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", "--for-event", idOf(ask), "--for-head", "aaaaaaa", "Ship"], { author: "victor", terminal: null });
-  expect(ok.code).toBe(0);
-  expect((await readEvents(file)).at(-1)).toMatchObject({ kind: "reply", role: "human", approval_of: idOf(ask), approved_head: "aaaaaaa1111" });
-  const approved = await snap();
-  expect(approved).toMatchObject({ blocked_kind: null, blocked_event_id: null, blocked_head: null, approval: { event_id: idOf(ask), head: "aaaaaaa1111", reply_id: idOf(ok), author: "victor" } });
-  expect((await feed(file, ["show", "C"])).out).toContain("approves " + idOf(ask) + "@aaaaaaa");
-  expect((await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", "--for-event", idOf(ask), "Ship"])).err).toBe("approval stale: C asks nothing now, not " + idOf(ask));
+  expect((await approve(id, "aaaaaaa")).status).toBe(200);
+  const said = (await readEvents(file)).at(-1);
+  expect(said).toMatchObject({ kind: "reply", role: "human", author: "victor", terminal: null, approval_of: id, approved_head: "aaaaaaa1111" });
+  expect(await snap()).toMatchObject({ blocked_kind: null, blocked_event_id: null, blocked_head: null, approval: { event_id: id, head: "aaaaaaa1111", reply_id: said.id, author: "victor" } });
+  expect((await feed(file, ["show", "C"])).out).toContain("approves " + id + "@aaaaaaa");
+  await refused(id, "aaaaaaa1111", new RegExp("^approval stale: C asks nothing now, not " + id + "$"));
 
   const again = await feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--head", "ccccccc3333", "and now?"], { author: "w1", terminal: "t9" });
   expect(await snap()).toMatchObject({ blocked_event_id: idOf(again), blocked_head: "ccccccc3333", approval: null });
-  expect((await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", "--for-event", idOf(ask), "Ship"])).err).toBe("approval stale: C now asks " + idOf(again) + ", not " + idOf(ask));
-  await feed(file, ["reply", "C", "--kind", "decision", "go on"]);
+  await refused(id, "aaaaaaa1111", new RegExp("^approval stale: C now asks " + idOf(again) + ", not " + id + "$"));
   const q = await feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", "needs_input", "which file?"], { author: "w1", terminal: "t9" });
   expect(await snap()).toMatchObject({ blocked_event_id: idOf(q), blocked_head: null });
-  await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", "--for-event", idOf(q), "a.js"]);
+  await human(file, "C", "a.js");
   const answer = (await readEvents(file)).at(-1);
   expect([answer.approval_of, answer.approved_head, (await snap()).approval]).toEqual([undefined, undefined, null]);
+});
+
+test("I1: a command line never speaks for a human: reply and send --role human exit 2 as role_is_channel and write nothing, from any terminal and of any kind; withdraw --role human stays, and approves nothing", async () => {
+  const file = tempFile(), rt = fakeRuntimes({ hc: ["t1", "t9"], rex: [] });
+  await seed(file);
+  await feed(file, ["reply", "C", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "aaaaaaa1111", "built"], { author: "w1", terminal: "t9" });
+  await feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "Approve", "--option", "Hold", "ship it?"], { author: "w1", terminal: "t9" });
+  const before = lines(file), says = ["reply", "C", "--role", "human"];
+  const tries = [
+    [...says, "Approve"], ["reply", "C", "--role=human", "--kind=reply", "Approve"], ["send", "t9", "--role", "human", "<loomr> C Approve"], ["send", "--raw", "t9", "--role", "human", "Approve"],
+    ...["reply", "decision", "progress"].map((kind) => [...says, "--kind", kind, "Approve"]), [...says, "--kind", "blocked", "--blocked-kind", "needs_input", "which?"],
+    [...says, "--kind", "evidence", "--cmd", "true", "--exit", "0", "--head", "aaaaaaa1111", "done"],
+  ];
+  for (const who of [{}, { author: "victor", terminal: null }, { author: "w1", terminal: "t9" }]) for (const args of tries) {
+    expect([args, await feed(file, args, { ...who, exec: rt.exec })]).toEqual([args, { code: 2, out: "", err: expect.stringMatching(/^role_is_channel: /) }]);
+  }
+  const real = Bun.spawnSync([process.execPath, SRC, ...tries[0]], { env: { ...process.env, FEED_FILE: file, FEED_AUTHOR: "victor" } });
+  expect([real.exitCode, real.stdout.toString(), real.stderr.toString()]).toEqual([2, "", expect.stringMatching(/^feed: role_is_channel: /)]);
+  expect([lines(file), rt.calls]).toEqual([before, []]);
+  for (const flag of ["--for-event", "--for-head"]) expect((await feed(file, ["reply", "C", "--kind", "reply", flag, "aaaaaaa1111", "Approve"])).code).toBe(2);
+  expect(lines(file)).toEqual(before);
+
+  expect((await feed(file, ["withdraw", "C", "--role", "human", "not needed"])).code).toBe(0);
+  expect((await readEvents(file)).at(-1)).toMatchObject({ kind: "withdraw", role: "human", thread: "C" });
+  expect(reduceThreads(await readEvents(file)).find((t) => t.thread === "C")).toMatchObject({ status: "WITHDRAWN", blocked_kind: null, approval: null });
+});
+
+test("loomr approved: exit 0 names the approval of that very commit; anything else is approval_missing, what is missing, and the card to file, ready to run", async () => {
+  const file = tempFile(), H = "4f".repeat(20), NEXT = "5a".repeat(20), short = H.slice(0, 7);
+  const asked = async (head = H, ...more) => { const r = await feed(file, ["approved", "--head", head, ...more], { live: "" }); return { ...r, lines: r.out.trim().split("\n") }; };
+  const missing = async (why, first, { head = H, thread = "C" } = {}) => {
+    const r = await asked(head, "--summary", "Ship it's $HOME?");
+    expect([r.code, r.lines]).toEqual([2, ["approval_missing: no human approved " + head.slice(0, 7) + ": " + why,
+      "next: " + first + "loomr reply " + thread + " --kind blocked --blocked-kind awaiting_approval --head " + head + " --option Approve --option Hold --recommend Approve 'Ship it'\\''s $HOME?'"]]);
+    const argv = Bun.spawnSync(["sh", "-c", "printf '%s\\0' " + r.lines[1].slice(r.lines[1].indexOf("loomr reply") + 6)]).stdout.toString().split("\0").slice(0, -1);
+    expect(argv.at(-1)).toBe("Ship it's $HOME?");
+    return argv;
+  };
+  const say = (...args) => feed(file, ["reply", "C", ...args], { author: "w1", terminal: "t9" }), evidence = (head) => say("--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", head, "done");
+  const verify = () => feed(file, ["verify", "--thread", "C", "--", "true"]);
+
+  await missing("no open thread has its evidence at this full sha", "file that evidence on its thread and verify it, then: ", { thread: "'<thread>'" });
+  expect(existsSync(file)).toBe(false);
+  await seed(file);
+  await evidence(H);
+  await missing("C is not verified there", "verify C first, since a passing verify closes a card filed before it, then: ");
+  expect((await verify()).code).toBe(0);
+  const card = await missing("C holds no approval of it", "");
+  const ask = await feed(file, card);
+  expect(ask.code).toBe(0);
+  const before = lines(file);
+  await missing("C asks and waits for the answer", "a human answers " + idOf(ask) + " on the web page. Only to ask anew: ");
+  await human(file, "C", "Approve");
+  expect(await asked()).toMatchObject({ code: 0, lines: ["approved C @" + short + " by victor · " + (await readEvents(file)).at(-1).id] });
+  expect(lines(file)).toHaveLength(before.length + 1);
+
+  expect((await asked(NEXT)).code).toBe(2);
+  for (const bad of [short, "HEAD", H.toUpperCase(), H + "0", ""]) expect([bad, (await asked(bad)).err]).toEqual([bad, expect.stringContaining("approved needs --head <sha>: the full sha")]);
+  await evidence(NEXT);
+  expect([(await asked()).code, (await asked(NEXT)).code]).toEqual([2, 2]);
 });
 
 test("versioned approval keys are checked: blocked_head on a blocked only, approval_of on a human reply only, approved_head beside it", () => {

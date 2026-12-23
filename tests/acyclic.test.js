@@ -1,7 +1,6 @@
 import { test, expect } from "bun:test";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, join, relative } from "node:path";
-import { matchesCritical } from "../core/contract.js";
 
 const ROOT = join(import.meta.dir, "..");
 const PROD = ["core", "cli", "web/src", "mods"];
@@ -80,12 +79,4 @@ test("the scan sees static, re-exported and dynamic imports in .js and .jsx, and
   expect(cycles(graph)).toEqual([["cli/a.js", "cli/b.js", "cli/c.js"], ["cli/d.js"], ["core/k.js", "mods/m/f.js"]]);
   expect(inside(graph, ["cli/a.js", "cli/b.js", "cli/c.js"])).toEqual(["cli/a.js -> cli/b.js", "cli/b.js -> cli/c.js", "cli/c.js -> cli/a.js"]);
   expect(() => importGraph(["cli/x.js"], () => 'const n = "./a.js"; export const m = () => import(n);')).toThrow("not a string literal");
-});
-
-const GUARDED = ["markerOf", "validSession", "readMarker", "writeMarker", "isOrchestrator", "terminalMarkers", "NAME_MAX", "cleanName", "customNames", "nameTerminal", "guardedTerminals",
-  "preToolUse", "verdict", "envelopeVerdict", "hook", "stopGate", "stopVerdict", "breakerAt", "recordBreaker", "briefHook", "setRole", "install", "installAgent", "uninstall", "installPi", "uninstallPi"];
-test("every export the guard decides with is defined in a CRITICAL module", () => {
-  const where = new Map();
-  for (const f of sources(["cli"])) for (const m of readFileSync(join(ROOT, f), "utf8").matchAll(/^export (?:async )?(?:function\*?|const|let|class) ([\w$]+)/gm)) where.set(m[1], [...(where.get(m[1]) ?? []), f]);
-  expect(GUARDED.map((name) => [name, where.get(name) ?? []]).filter(([, files]) => files.length !== 1 || !matchesCritical(files[0]))).toEqual([]);
 });

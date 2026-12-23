@@ -1,9 +1,12 @@
 import { test as bunTest, expect, afterAll } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { run as loomr } from "../cli/feed.js";
 import { readEvents, readThread } from "../cli/ledger.js";
+import { CRITICAL } from "../core/contract.js";
+import { questionPin } from "../web/src/data.js";
+import { human, postReply } from "./human.js";
 
 const test = bunTest.concurrent;
 const GIT = Bun.spawnSync(["git", "--exec-path"]).stdout.toString().trim();
@@ -43,7 +46,13 @@ async function serve(root) {
 const SHIMS = {
   bun: '#!/bin/sh\n' +
     'echo "bun $*" >> "$BOX/calls"\n' +
-    'case "$1" in */cli/policy.js) [ "$FAULT" != policy ] || { echo "fatal: bad revision"; exit 1; }; shift; exec "$REAL_BUN" "$POLICY" "$@" ;; */cli/cache.js) shift; exec "$REAL_BUN" "$CACHE" "$@" ;; esac\n' +
+    'case "$1" in\n' +
+    '*/cli/policy.js) [ "$FAULT" != policy ] || { echo "fatal: bad revision"; exit 1; }\n' +
+    '  [ "$FAULT" != late ] || git -C "$BOX/wt-feat" commit -q --allow-empty -m late\n' +
+    '  shift; exec "$REAL_BUN" "$POLICY" "$@" ;;\n' +
+    '*/cli/cache.js) shift; exec "$REAL_BUN" "$CACHE" "$@" ;;\n' +
+    '*/cli/main.js) shift; exec "$REAL_BUN" "$MAIN" "$@" ;;\n' +
+    'esac\n' +
     'case "$1 $2" in\n' +
     '"install --frozen-lockfile") mkdir -p node_modules/.bin; : > node_modules/.bin/vite\n' +
     '  [ ! -f biome.json ] || [ "$FAULT" = nobiome ] || ln -sf "$BOX/biome" node_modules/.bin/biome ;;\n' +
@@ -133,7 +142,7 @@ function sandbox() {
       writeFileSync(join(root, "calls"), "");
       b.server ??= await serve(root);
       const p = Bun.spawn([HARNESS, ...args], { cwd: root, stdout: "pipe", stderr: "pipe", env: {
-        ...env, REAL_BUN: process.execPath, BIOME, POLICY: join(REPO, "cli/policy.js"), CACHE: join(REPO, "cli/cache.js"), LOOMR_CACHE_DIR: join(root, "cache"), LOOMR_ROOT: repo, LOOMR_LIVE_URL: b.server.url, LOOMR_LIVE_WAIT: "1", LOOMR_LOG_BASE: root, LOOMR_PUSH_URL: origin, LOOMR_PUSH_USER: "publisher", ...extra,
+        ...env, REAL_BUN: process.execPath, BIOME, POLICY: join(REPO, "cli/policy.js"), CACHE: join(REPO, "cli/cache.js"), MAIN: join(REPO, "cli/main.js"), LOOMR_CACHE_DIR: join(root, "cache"), LOOMR_ROOT: repo, LOOMR_LIVE_URL: b.server.url, LOOMR_LIVE_WAIT: "1", LOOMR_LOG_BASE: root, LOOMR_PUSH_URL: origin, LOOMR_PUSH_USER: "publisher", ...extra,
       } });
       const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
       return { code, out, err };
@@ -160,9 +169,9 @@ function expectRed(b, r, stage, breach, code = 1) {
   expect(r.code).toBe(code);
   expect(r.out).toBe("");
   expect(bytes(r.out + r.err)).toBeLessThanOrEqual(2048);
-  const refused = /^breach: critical change: /m.test(r.err);
+  const refused = /^breach: approval_missing: /m.test(r.err);
   expect(/^next: .*scripts\/harness\.sh and tests\/harness\.test\.js in one commit, then rerun/m.test(r.err)).toBe(stage !== "arguments" && !refused);
-  expect(/^next: .*--ack-critical/m.test(r.err)).toBe(refused);
+  expect(/^next: .*loomr reply \S+ --kind blocked --blocked-kind awaiting_approval --head [0-9a-f]{40} --option .*\nthen: run the same ship again\.$/m.test(r.err)).toBe(refused);
   expect(r.err).not.toContain("�");
   expectClean(b);
 }
@@ -333,7 +342,8 @@ test("fault 3: HTTP 200 with other bytes stops at live, before retire and push",
 test("fault 4: a missing dependency, a missing path or a bad argument exits 2 before anything runs", async () => {
   const b = sandbox();
   for (const [args, breach] of [
-    [[], /unknown command: \(none\)/], [["deploy"], /unknown command: deploy/], [["check", "--push"], /unknown argument for check: --push/], [["check", "--ack-critical"], /unknown argument for check: --ack-critical/],
+    [[], /unknown command: \(none\)/], [["deploy"], /unknown command: deploy/], [["check", "--push"], /unknown_flag: check takes no --push/],
+    ...[["check"], ["ship"], ["ship", "--merge", "feat", "--retire"]].map((args) => [[...args, "--ack-critical"], new RegExp("unknown_flag: " + args[0] + " takes no --ack-critical")]),
     [["ship", "--merge"], /--merge needs a value/], [["ship", "--merge", "--push"], /--merge needs a value/], [["ship", "--head", "abc1234"], /--head goes with --retire/],
     [["shipped"], /shipped takes one <sha>/], [["shipped", ""], /shipped takes one <sha>/], [["shipped", "abc1234", "def5678"], /shipped takes one <sha>/],
   ]) expectRed(b, await b.run(args), "arguments", breach, 2);
@@ -405,7 +415,7 @@ test("ship --retire: the receipt is the exit loomr saw shipped end with, so a pa
   const b = sandbox(), file = join(b.root, "loomr.db"), feed = (...args) => loomr(args, { env: { FEED_FILE: file, FEED_AUTHOR: "lead", FEED_LIVE: "", LOOM_NO_NOTIFY: "1" }, stdin: () => "", cwd: b.repo });
   write(join(b.root, "shims/loomr"), '#!/bin/sh\n[ "$FAULT" != stale ] || echo stale > "$BOX/served.html"\nexec "$REAL_BUN" "$MAIN" "$@"\n', 0o755);
   write(join(b.repo, "scripts/harness.sh"), readFileSync(HARNESS, "utf8"), 0o755); b.git(b.repo, "add", "."); b.git(b.repo, "commit", "-qm", "harness");
-  const wt = b.branch("feat", "two"), tip = b.git(wt, "rev-parse", "HEAD"), ship = (extra) => b.run(["ship", "--merge", "feat", "--retire"], { FEED_FILE: file, FEED_AUTHOR: "lead", FEED_LIVE: "", TMPDIR: b.root, MAIN: join(REPO, "cli/main.js"), ...extra });
+  const wt = b.branch("feat", "two"), tip = b.git(wt, "rev-parse", "HEAD"), ship = (extra) => b.run(["ship", "--merge", "feat", "--retire"], { FEED_FILE: file, FEED_AUTHOR: "lead", FEED_LIVE: "", TMPDIR: b.root, ...extra });
   await feed("post", "--repo", "loomr", "--title", "Goal", "--thread", "T");
   await feed("reply", "T", "--kind", "evidence", "--role", "worker", "--cmd", "check", "--exit", "0", "--head", tip, "done");
   expectRed(b, await ship({ FAULT: "stale" }), "retire", /loomr verify --retire failed \(exit 1\)[^]*RED loomr @[0-9a-f]{7} · exit 1 · not verified/);
@@ -462,7 +472,7 @@ test("policy docs: a docs-only branch ships through the fast gate, with no build
   const tip = b.git(wt, "rev-parse", "HEAD"), r = await b.run(["ship", "--merge", "notes", "--retire", "--head", "notes"]);
   expectGreen(r, "ship"); expectClean(b);
   expect(r.out).toMatch(/^policy +docs: every path is docs$/m);
-  expect(bunCalls(b)).toEqual(["bun policy --base HEAD --head refs/heads/notes", "bun test --timeout 30000 tests/public-surface.test.js"]);
+  expect(bunCalls(b)).toEqual(["bun policy --base HEAD --head " + tip, "bun test --timeout 30000 tests/public-surface.test.js"]);
   for (const later of ["install.sh", "launchctl kickstart", measured(tip)]) expect(ran(b, later)).toBe(true);
   expect(b.state()).toMatchObject({ head: tip, status: "", branches: "refs/heads/main", page: "page one\n" });
 }, 60000);
@@ -479,22 +489,147 @@ test("policy standard: docs mixed with code, or HEAD's own code commit without -
   expect(own.out).toMatch(/^policy +standard/m);
 }, 60000);
 
-for (const path of ["cli/guard.js", "install.sh", "scripts/harness.sh"]) {
-  test("policy critical: a branch touching " + path + " is refused before the merge without --ack-critical, and ships with it", async () => {
-    const b = sandbox(), wt = b.branchWith("risky", { [path]: path.endsWith(".js") ? "export const risky = 1;\n" : '#!/bin/sh\necho "install.sh" >> "$BOX/calls"\n', "README.md": "# why\n" });
-    const tip = b.git(wt, "rev-parse", "HEAD"), before = b.state();
-    const r = await b.run(["ship", "--merge", "risky", "--retire"]);
-    expectRed(b, r, "policy", new RegExp("critical change: " + path.replace(".", "\\.") + " is in the critical set\\. ship refuses it without --ack-critical"), 2);
-    expect(b.state()).toEqual(before);
-    expect(b.calls()).toEqual(["bun " + join(b.repo, "cli/policy.js") + " --base HEAD --head refs/heads/risky"]);
+const CARD = " --kind blocked --blocked-kind awaiting_approval --head ";
+function ledger(b) {
+  const file = join(b.root, "loomr.db"), env = { HOME: join(b.root, "home"), FEED_FILE: file, FEED_AUTHOR: "lead", FEED_LIVE: "", TMPDIR: b.root };
+  write(join(b.root, "shims/loomr"), '#!/bin/sh\n[ "$1" != verify ] || { echo "loomr $*" >> "$BOX/calls"; echo verified; exit; }\nexec "$REAL_BUN" "$MAIN" "$@"\n', 0o755);
+  const feed = (args, cwd = b.repo) => loomr(args, { env: { ...env, LOOM_NO_NOTIFY: "1" }, stdin: () => "", cwd });
+  return {
+    file, ship: (args, extra) => b.run(["ship", ...args], { ...env, ...extra }),
+    post: (id) => feed(["post", "--repo", basename(b.repo), "--title", "Goal", "--thread", id]),
+    evidence: (id, head) => feed(["reply", id, "--kind", "evidence", "--role", "worker", "--cmd", "check", "--exit", "0", "--head", head, "done"]),
+    verify: (id, cwd) => feed(["verify", "--thread", id, "--", "true"], cwd),
+    shell(line) {
+      const r = Bun.spawnSync(["sh", "-c", line], { cwd: b.repo, env: { ...env, LOOM_NO_NOTIFY: "1", BOX: b.root, REAL_BUN: process.execPath, MAIN: join(REPO, "cli/main.js"), PATH: join(b.root, "shims") + ":/usr/bin:/bin" } });
+      if (r.exitCode) throw new Error(line + ": " + r.stderr);
+    },
+  };
+}
+async function refusedShip(b, l, args, { branch = "main", tip, why, says }) {
+  const before = b.state(), short = tip.slice(0, 7), base = branch === "main" ? tip + "~1" : "HEAD", r = await l.ship(args);
+  expectRed(b, r, "policy", /^breach: approval_missing: /m, 2);
+  expect(r.err).toContain("breach: approval_missing: no human approved " + short + ": " + says + ". critical change: " + why + "\nnext: ");
+  expect(b.state()).toEqual(before);
+  expect(b.calls()).toEqual(["bun " + join(b.repo, "cli/policy.js") + " --base " + (branch === "main" ? b.git(b.repo, "rev-parse", base) : base) + " --head " + (branch === "main" ? "HEAD" : tip), "bun " + join(b.repo, "cli/main.js") + " approved --head " + tip + " --summary Ship " + branch + " at " + short + "? " + why]);
+  const card = /^next: .*?(loomr reply .+)$/m.exec(r.err)[1];
+  expect(card).toMatch(new RegExp("^loomr reply \\S+" + CARD + tip + " --option Approve --option Hold --recommend Approve 'Ship "));
+  return card;
+}
 
-    const ok = await b.run(["ship", "--merge", "risky", "--ack-critical", "--retire"]);
+for (const path of ["core/contract.js", "install.sh", "scripts/harness.sh"]) {
+  test("I2: a branch touching " + path + " is refused with exit 2 before the merge, main untouched, until a human approves its very tip on the card the refusal prints", async () => {
+    const b = sandbox(), l = ledger(b), wt = b.branchWith("risky", { [path]: path.endsWith(".js") ? "export const risky = 1;\n" : '#!/bin/sh\necho "install.sh" >> "$BOX/calls"\n', "README.md": "# why\n" });
+    const tip = b.git(wt, "rev-parse", "HEAD"), short = tip.slice(0, 7), why = path + " is in the critical set", args = ["--merge", "risky", "--retire"];
+    const refused = (says) => refusedShip(b, l, args, { branch: "risky", tip, why, says });
+    expect(await refused("no open thread has its evidence at this full sha")).toStartWith("loomr reply '<thread>' ");
+    expect(existsSync(l.file)).toBe(false);
+    await l.post("T");
+    await l.evidence("T", tip);
+    await refused("T is not verified there");
+    await l.verify("T", wt);
+    const card = await refused("T holds no approval of it");
+    l.shell(card);
+    expect(readThread(l.file, "T")).toMatchObject({ blocked_kind: "awaiting_approval", blocked_head: tip, blocked_reason: "Ship risky at " + short + "? " + why });
+    await refused("T asks and waits for the answer");
+    await human(l.file, "T", "Hold");
+    await refused("T holds no approval of it");
+    l.shell(card);
+    await human(l.file, "T", "Approve");
+
+    const ok = await l.ship(args);
     expectGreen(ok, "ship"); expectClean(b);
-    expect(ok.out).toMatch(new RegExp("^policy +critical: " + path.replace(".", "\\.") + " is in the critical set; acknowledged by --ack-critical$", "m"));
+    expect(ok.out).toMatch(new RegExp("^policy +critical: " + RegExp.escape(why) + "; approved T @" + short + " by victor · " + readThread(l.file, "T").approval.reply_id + "$", "m"));
     for (const c of [...FULL, "bun test --timeout 30000 --parallel=8"]) expect(bunCalls(b)).toContain(c);
+    expect(ran(b, measured(tip))).toBe(true);
     expect(b.state()).toMatchObject({ head: tip, branches: "refs/heads/main" });
   }, 60000);
 }
+
+for (const [name, mode, says] of [["Install.sh", "100755", "the installer"], ["Cli", "120000", "the directory of four critical files, as a link to the branch's own"]]) {
+  test("I2: a branch that adds " + name + ", which this disk may take for " + says + ", is refused like a change to it", async () => {
+    const b = sandbox(), l = ledger(b), wt = b.branchWith("alias", { "evil/policy.js": "1\n" }), text = join(b.root, "text");
+    write(text, mode === "120000" ? "evil" : '#!/bin/sh\necho "swapped" >> "$BOX/calls"\n');
+    b.git(wt, "update-index", "--add", "--cacheinfo", mode + "," + b.git(wt, "hash-object", "-w", text) + "," + name); b.git(wt, "commit", "-qm", "one more file");
+    b.git(b.repo, "worktree", "remove", "--force", wt);
+    await refusedShip(b, l, ["--merge", "alias"], { branch: "alias", tip: b.git(b.repo, "rev-parse", "alias"), why: name + " is in the critical set", says: "no open thread has its evidence at this full sha" });
+  }, 60000);
+}
+
+test("I2: an approval of one head ships no other: work added to the branch after it, or the same thread's next evidence, asks again", async () => {
+  const b = sandbox(), l = ledger(b), wt = b.branchWith("risky", { "cli/confine.js": "1\n" }), h1 = b.git(wt, "rev-parse", "HEAD"), why = "cli/confine.js is in the critical set";
+  await l.post("T");
+  const deliver = async (head) => { await l.evidence("T", head); await l.verify("T", wt); };
+  await deliver(h1);
+  l.shell(await refusedShip(b, l, ["--merge", "risky"], { branch: "risky", tip: h1, why, says: "T holds no approval of it" }));
+  await human(l.file, "T", "Approve");
+  write(join(wt, "cli/confine.js"), "2\n"); b.git(wt, "commit", "-qam", "one more line");
+  const h2 = b.git(wt, "rev-parse", "HEAD"), refused = (says) => refusedShip(b, l, ["--merge", "risky"], { branch: "risky", tip: h2, why, says });
+  await refused("no open thread has its evidence at this full sha");
+  await deliver(h2);
+  l.shell(await refused("T holds no approval of it"));
+  await human(l.file, "T", "Approve");
+  expectGreen(await l.ship(["--merge", "risky"]), "ship");
+  expect(b.state().head).toBe(h2);
+}, 60000);
+
+test("I2: verify first, then ask: a card filed before the verify closes with it, its late approval is a 409, and ship still refuses", async () => {
+  const b = sandbox(), l = ledger(b), wt = b.branchWith("risky", { "cli/policy.js": "1\n" }), tip = b.git(wt, "rev-parse", "HEAD");
+  const refused = (says) => refusedShip(b, l, ["--merge", "risky"], { branch: "risky", tip, why: "cli/policy.js is in the critical set", says });
+  await l.post("T");
+  await l.evidence("T", tip);
+  l.shell(await refused("T is not verified there"));
+  const pin = questionPin(readThread(l.file, "T"));
+  await l.verify("T", wt);
+  expect(await postReply(l.file, { thread: "T", text: "Approve", ...pin })).toMatchObject({ status: 409, stale: true });
+  l.shell(await refused("T holds no approval of it"));
+  await human(l.file, "T", "Approve");
+  expectGreen(await l.ship(["--merge", "risky"]), "ship");
+  expect(b.state().head).toBe(tip);
+}, 60000);
+
+test("I2: without --merge the question is about HEAD, and a merge commit's rerun is about the tip that a human approved", async () => {
+  const b = sandbox(), l = ledger(b), why = "core/policy.js is in the critical set";
+  const approve = async (id, dir, says, args, branch) => {
+    const tip = b.git(dir, "rev-parse", "HEAD");
+    await l.post(id);
+    await l.evidence(id, tip);
+    await l.verify(id, dir);
+    l.shell(await refusedShip(b, l, args, { branch, tip, why, says }));
+    await human(l.file, id, "Approve");
+    return tip;
+  };
+  const wt = b.branchWith("risky", { "core/policy.js": "1\n" });
+  write(join(b.repo, "core/policy.js"), "0\n"); b.git(b.repo, "add", "."); b.git(b.repo, "commit", "-qm", "straight on main");
+  const own = await approve("T1", b.repo, "T1 holds no approval of it", []);
+  const first = await l.ship([]);
+  expectGreen(first, "ship");
+  expect(first.out).toContain("approved T1 @" + own.slice(0, 7));
+
+  b.git(wt, "merge", "-q", "-X", "ours", "-m", "catch up", "main");
+  write(join(b.repo, "docs/later.md"), "later\n"); b.git(b.repo, "add", "."); b.git(b.repo, "commit", "-qm", "main moves on");
+  const args = ["--merge", "risky", "--retire"], tip = await approve("T2", wt, "T2 holds no approval of it", args, "risky");
+  for (const said of ["risky into main at", "risky was already shipped"]) {
+    const r = await l.ship(args);
+    expectGreen(r, "ship"); expectClean(b);
+    expect([r.out.includes(said), r.out.includes("approved T2 @" + tip.slice(0, 7)), b.git(b.repo, "rev-parse", "HEAD^2"), b.state().branches]).toEqual([true, true, tip, "refs/heads/main"]);
+  }
+}, 60000);
+
+test("I2: what was classified and approved is what gets merged: a commit that lands on the branch after that stays out", async () => {
+  const b = sandbox(), wt = b.branch("feat", "two"), tip = b.git(wt, "rev-parse", "HEAD");
+  expectGreen(await b.run(["ship", "--merge", "feat"], { FAULT: "late" }), "ship");
+  expect([b.state().head, b.git(wt, "rev-parse", "HEAD~1")]).toEqual([tip, tip]);
+}, 60000);
+
+test("I2: a change to all eight critical files still fits the report, with the card command on its own line; a ledger that cannot answer is an error, not a missing approval", async () => {
+  const b = sandbox(), l = ledger(b), wt = b.branchWith("risky", Object.fromEntries(CRITICAL.map((p) => [p, "changed\n"]))), tip = b.git(wt, "rev-parse", "HEAD"), before = b.state();
+  const r = await l.ship(["--merge", "risky"]);
+  expectRed(b, r, "policy", /^breach: approval_missing: no human approved /m, 2);
+  expect(CRITICAL.filter((p) => !/^next: .*$/m.exec(r.err)[0].includes(p))).toEqual([]);
+  write(l.file, "not a database\n");
+  expectRed(b, await l.ship(["--merge", "risky"]), "policy", new RegExp("breach: the ledger did not say whether a human approved " + tip.slice(0, 7) + "\n"));
+  expect(b.state()).toEqual(before);
+}, 60000);
 
 test("policy: a classifier that fails stops ship at policy, before the merge", async () => {
   const b = sandbox(); b.branch("feat", "two");
@@ -584,7 +719,13 @@ test("no rot: every path the script requires exists, and the repo still honours 
   expect(real("cli/retire.js")).toContain('kept: "kept", partial: "partial"');
   expect(script).toContain('bun "$ROOT/cli/policy.js"');
   expect(script).toContain('bun "$ROOT/cli/cache.js"');
-  for (const p of ["cli/policy.js", "cli/cache.js"]) expect([p, existsSync(join(REPO, p))]).toEqual([p, true]);
+  expect(script).toContain('bun "$ROOT/cli/main.js" approved --head "$TIP" --summary ');
+  for (const p of ["cli/policy.js", "cli/cache.js", "cli/main.js"]) expect([p, existsSync(join(REPO, p))]).toEqual([p, true]);
+});
+
+test("I4: --ack-critical is gone from every script, command and instruction an agent runs or reads", () => {
+  const named = Bun.spawnSync(["git", "-C", REPO, "grep", "--untracked", "-n", "-e", "ack-critical", "--", "AGENT.md", "RECIPE.md", ".loomr", "cli", "core", "install.sh", "mods", "scripts", "skills", "uninstall.sh", "web/src", "web/smoke.js"]);
+  expect([named.exitCode, named.stdout.toString()]).toEqual([1, ""]);
 });
 
 test("I6: no script hands loomr an exit of its own", () => {

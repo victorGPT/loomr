@@ -9,6 +9,7 @@ import { installPi, piExtension, hook, verdict, bashTargets, bareHcSend, install
 import { isOrchestrator, customNames, guardedTerminals, markerOf, nameTerminal } from "../cli/registry.js";
 import { checkWaitingForHuman, WAITING_QUESTION } from "../cli/decide.js";
 import { kvKeys } from "../cli/store.js";
+import { human } from "./human.js";
 import { stand } from "./verify-fixture.js";
 
 const box = () => {
@@ -216,7 +217,7 @@ test("stop: a fresh blocked card that is still blocked lets the lead stop; stale
   const later = Date.now() + 11 * 60 * 1000;
   const env = { HOME: b.home, FEED_FILE: b.feed };
   await expect(run(["guard", "stop"], { env, stdin: () => msg, now: later })).rejects.toMatchObject({ exit: 2 });
-  await cli(b, ["reply", "T1", "--kind", "decision", "--role", "human", "A"]);
+  await human(b.feed, "T1", "A");
   expect((await cli(b, ["guard", "stop"], msg)).code).toBe(2);
 });
 
@@ -295,7 +296,7 @@ test("momentum S5: fresh unanswered worker evidence on the lead's repo blocks at
   expect(await p.gate("Done.", m, Date.now() + EVIDENCE_WINDOW_MS + 60_000)).toEqual(["PURE_CHAT", true]);
 });
 
-test("momentum L1: a verify naming the head, a lead's rework reply or decision, a new dispatch or a blocked card answers evidence; other repos and retired threads never owe", async () => {
+test("momentum L1: a verify naming the head, a lead's rework reply, a human's answer, a new dispatch or a blocked card answers evidence; other repos and retired threads never owe", async () => {
   const m = model(false);
   const verified = await momentum();
   await verified.evidence("a".repeat(40));
@@ -305,11 +306,14 @@ test("momentum L1: a verify naming the head, a lead's rework reply or decision, 
   expect((await verified.gate("Done.", m))[0]).not.toBe("L1_STRUCTURE");
   await verified.evidence("c".repeat(40));
   expect(await verified.gate("Done.", m)).toEqual(["L1_STRUCTURE", false]);
-  for (const answer of [["reply", "T1", "--kind", "reply", "--role", "lead", "redo the migration"], ["reply", "T1", "--kind", "decision", "--role", "human", "B"], ["dispatch", "T1", "--worker", "w", "--terminal", "w2", "--accept", "go"], ["reply", "T1", "--kind", "blocked", "--blocked-kind", "needs_input", "which db?"]]) {
+  for (const [how, answer] of Object.entries({
+    rework: (p) => p.cli("reply", "T1", "--kind", "reply", "--role", "lead", "redo the migration"), human: (p) => human(p.b.feed, "T1", "B"),
+    dispatch: (p) => p.cli("dispatch", "T1", "--worker", "w", "--terminal", "w2", "--accept", "go"), blocked: (p) => p.cli("reply", "T1", "--kind", "blocked", "--blocked-kind", "needs_input", "which db?"),
+  })) {
     const p = await momentum();
     await p.evidence("a".repeat(40));
-    await p.cli(...answer);
-    expect([answer[0], (await p.gate("Done.", m))[0]]).not.toEqual([answer[0], "L1_STRUCTURE"]);
+    await answer(p);
+    expect([how, (await p.gate("Done.", m))[0]]).not.toEqual([how, "L1_STRUCTURE"]);
   }
   const p = await momentum();
   await p.evidence("a".repeat(40));
@@ -426,7 +430,7 @@ test("momentum S2: an open blocked card on the lead's repo lets it stop, however
   expect(await p.gate(SOFT_WAIT, m)).toEqual(["INBOX_PRESENT", true]);
   expect(await p.gate(SOFT_WAIT, m, Date.now() + 11 * 60 * 1000)).toEqual(["INBOX_PRESENT", true]);
   expect(m.calls.length).toBe(0);
-  await p.cli("reply", "T1", "--kind", "decision", "--role", "human", "A");
+  await human(p.b.feed, "T1", "A");
   expect(await p.gate(SOFT_WAIT, m)).toEqual(["L2_SEMANTIC", false]);
 });
 

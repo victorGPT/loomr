@@ -6,7 +6,8 @@
 #          The browser smoke is skipped when it already passed on the same inputs (cli/cache.js); all else always runs.
 #   ship   main checkout only: policy -> [merge] -> gate -> install.sh -> restart -> live GET -> [retire] -> [push].
 #          policy is cli/policy.js as main has it before the merge, so a branch cannot reclassify itself. Its tier picks
-#          the gate: docs runs the fast gate, standard the full check, critical the full check after --ack-critical.
+#          the gate: docs runs the fast gate, standard the full check, critical the full check too, and only for a commit
+#          that a human approved on the web page (loomr approved).
 #   shipped  read-only: main contains <sha>, and the live page is main's. ship --retire has loomr verify run it, so the
 #          verdict on a shipped commit is a measured exit, never a claimed one.
 # The whole script is parsed before main runs, so a merge that rewrites this file cannot change a run in progress.
@@ -15,15 +16,16 @@ set -uo pipefail
 usage() {
   cat <<'EOF'
 usage: harness.sh check
-       harness.sh ship [--merge <branch>] [--ack-critical] [--retire] [--head <sha>] [--push] [--message <text>]
+       harness.sh ship [--merge <branch>] [--retire] [--head <sha>] [--push] [--message <text>]
        harness.sh shipped <sha>
-  --merge         merge <branch> into main first; undone if the gate fails
-  --ack-critical  a human reviewed this change: ship refuses a critical tier (cli/policy.js) without it
-  --retire        loomr verify --retire once live, then remove the merged worktree, then its branch
-  --head          the evidence head to verify (default: tip of --merge, else HEAD)
-  --push          publish main's tree as one commit on origin/main as LOOMR_PUSH_USER, then restore the gh account
-  --message       that commit's message (default: HEAD's)
-  shipped         exits 0 only if main contains <sha> and the live page is the one main holds
+  --merge    merge <branch> into main first; undone if the gate fails
+  --retire   loomr verify --retire once live, then remove the merged worktree, then its branch
+  --head     the evidence head to verify (default: tip of --merge, else HEAD)
+  --push     publish main's tree as one commit on origin/main as LOOMR_PUSH_USER, then restore the gh account
+  --message  that commit's message (default: HEAD's)
+  shipped    exits 0 only if main contains <sha> and the live page is the one main holds
+A critical change (cli/policy.js) ships only as the very commit a human approved on the web page. Without that approval ship
+exits 2, leaves main alone and prints the loomr reply that asks for it; nothing waits, so run ship again after the answer.
 env: LOOMR_NO_CACHE=1 runs the browser smoke even if it passed on the same inputs; its receipts are in LOOMR_CACHE_DIR
      LOOMR_LOG_BASE (default TMPDIR, else /tmp) LOOMR_ROOT LOOMR_LIVE_URL LOOMR_LIVE_WAIT LOOMR_SERVICE LOOMR_REPO LOOMR_PUSH_URL LOOMR_PUSH_USER LOOMR_LAUNCHCTL
 EOF
@@ -48,7 +50,7 @@ excerpt() { # <log>: a short log whole; a long one as its key lines (numbered) a
 fail() { # <breach> [log] [exit code]; $NEXT is the advice line
   {
     echo "RED $MODE · stage: $STAGE"
-    printf 'breach: %s\n' "$1" | head -c 420 | utf8
+    printf 'breach: %s' "$1" | head -c 419 | utf8; echo
     if [ -n "${2:-}" ] && [ -s "$2" ]; then excerpt "$2"; echo; echo "log: $2"; fi
     [ "$STAGE" = arguments ] || echo "$NEXT"
   } >&2
@@ -217,11 +219,13 @@ fast_check() {
 # --- ship -----------------------------------------------------------------------------------------------------------
 worktree_of() { git_ worktree list --porcelain | awk -v b="branch refs/heads/$1" '/^worktree /{w=substr($0,10)} $0==b{print w}'; }
 
-# A branch already shipped and deleted: HEAD's reflog names its merge, and that merge is still in HEAD.
+# A branch already shipped and deleted: HEAD's reflog names its merge, and that merge is still in HEAD. A human approved the
+# branch's own tip, so while HEAD is that merge, TIP is the parent it brought in (HEAD itself after a fast-forward).
 already_shipped() {
-  local sha
-  sha=$(git_ reflog --format='%H %gs' HEAD | awk -v m="merge $1:" 'index($0, m)==42 && !s {s=$1} END {print s}')
-  [ -n "$sha" ] && git_ merge-base --is-ancestor "$sha" HEAD
+  local sha how
+  read -r sha how < <(git_ reflog --format='%H %gs' HEAD | awk -v m="merge $1:" 'index($0, m)==42 && !s {s=$0} END {print s}')
+  [ -n "$sha" ] && git_ merge-base --is-ancestor "$sha" HEAD || return 1
+  case "$sha $how" in *": Fast-forward"*) ;; "$TIP "*) TIP=$(git_ rev-parse -q --verify "$sha^2") ;; esac
 }
 
 preflight() {
@@ -250,6 +254,7 @@ preflight() {
     [ -n "$(gh_user)" ] || fail "gh reports no active github.com account to restore" "" 2
     gh auth token -h github.com -u "$PUSH_USER" > /dev/null 2>&1 || fail "gh is not logged in as $PUSH_USER" "" 2
   fi
+  TIP=$(git_ rev-parse HEAD)
   [ -n "$BRANCH" ] || return 0
   [ "$BRANCH" != main ] || fail "--merge main into itself" "" 2
   if ! git_ rev-parse -q --verify "refs/heads/$BRANCH" > /dev/null; then
@@ -257,6 +262,7 @@ preflight() {
     note "$BRANCH was already shipped"; BRANCH=''
     return 0
   fi
+  TIP=$(git_ rev-parse "refs/heads/$BRANCH^{commit}")
   wt=$(worktree_of "$BRANCH")
   if [ -n "$wt" ] && [ -d "$wt" ]; then
     git -C "$wt" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c status.showUntrackedFiles=normal status --porcelain > "$LOGS/preflight.log" 2>&1
@@ -264,30 +270,40 @@ preflight() {
   fi
 }
 
+# main's own cli/main.js asks the ledger whether a human approved TIP. The answer is theirs to give in their own time, so
+# this never waits: it names the card to file, and ship is run again.
+approval() { # <why>
+  LOG="$LOGS/approval.log"
+  (cd "$ROOT" && bun "$ROOT/cli/main.js" approved --head "$TIP" --summary "Ship ${BRANCH:-main} at ${TIP:0:7}? $1") > "$LOG" 2>&1 < /dev/null && return
+  grep -q '^approval_missing: ' "$LOG" || fail "the ledger did not say whether a human approved ${TIP:0:7}" "$LOG"
+  NEXT="$(grep '^next: ' "$LOG")"$'\n''then: run the same ship again.'
+  fail "$(head -n 1 "$LOG"). critical change: $1" "" 2
+}
+
 # Before the merge, by main's own cli/policy.js: a branch cannot reclassify itself. With no --merge, the change is HEAD's
-# own commit (all of it on a root commit). Sets TIER; a critical tier goes on only with --ack-critical.
+# own commit (all of it on a root commit). Sets TIER; a critical tier goes on only with a human's approval of TIP.
 classify() { (cd "$ROOT" && bun "$ROOT/cli/policy.js" "$@"); }
 policy() {
   local base head why
   STAGE=policy
-  if [ -n "$BRANCH" ]; then base=HEAD head="refs/heads/$BRANCH"
+  if [ -n "$BRANCH" ]; then base=HEAD head=$TIP
   else base=$(git_ rev-parse -q --verify 'HEAD~1^{commit}' || git_ hash-object -t tree /dev/null) head=HEAD; fi
   run "cli/policy.js could not classify the change" classify --base "$base" --head "$head"
   TIER=$(sed -n 's/^tier //p' "$LOG")
   case "$TIER" in docs | standard | critical) ;; *) fail "cli/policy.js named no tier (got: ${TIER:-nothing})" "$LOG" ;; esac
   why=$(sed -n 's/^reason //p' "$LOG" | paste -sd ';' - | sed 's/;/; /g')
-  if [ "$TIER" = critical ] && [ -z "$ACK" ]; then
-    NEXT='next: have a human review the change, then rerun the same ship with --ack-critical.'
-    fail "critical change: $why. ship refuses it without --ack-critical" "" 2
-  fi
-  note "$TIER: $why$([ "$TIER" != critical ] || echo '; acknowledged by --ack-critical')"
+  if [ "$TIER" = critical ]; then approval "$why"; why+="; $(cat "$LOG")"; fi
+  note "$TIER: $why"
 }
 
+# TIP, not the branch: a commit that landed on it since policy ran was never classified or approved. The reflog still names
+# the branch, for already_shipped.
+merge_tip() { (export GIT_REFLOG_ACTION="merge $BRANCH"; git_ merge -m "Merge branch '$BRANCH'" "$TIP"); }
 merge() {
   STAGE=merge
-  [ -n "$HEAD_SHA" ] || HEAD_SHA=$(git_ rev-parse "refs/heads/$BRANCH")
+  [ -n "$HEAD_SHA" ] || HEAD_SHA=$TIP
   MERGE_BASE=$(git_ rev-parse HEAD)
-  run "git merge $BRANCH failed" git_ merge --no-edit "$BRANCH"
+  run "git merge $BRANCH failed" merge_tip
   [ "$(git_ rev-parse HEAD)" != "$MERGE_BASE" ] || MERGE_BASE=''
   note "$BRANCH into main at $(git_ rev-parse --short HEAD)"
 }
@@ -369,7 +385,7 @@ ship() {
 
 main() {
   MODE=${1:-} STAGE=arguments SUMMARY='' WORK='' LOG='' LOCK='' GH_ORIG='' MERGE_BASE=''
-  BRANCH='' HEAD_SHA='' RETIRE='' PUSH='' MESSAGE='' ACK='' TIER='' SMOKE_KEY='' SMOKE_PASS='' SHIPPED=''
+  BRANCH='' HEAD_SHA='' RETIRE='' PUSH='' MESSAGE='' TIER='' TIP='' SMOKE_KEY='' SMOKE_PASS='' SHIPPED=''
   case "$MODE" in
     check | ship) shift ;;
     shipped)
@@ -382,13 +398,12 @@ main() {
   while [ $# -gt 0 ]; do
     case "$MODE $1" in
       'ship --retire') RETIRE=1 ;;
-      'ship --ack-critical') ACK=1 ;;
       'ship --push') PUSH=1 ;;
       'ship --merge' | 'ship --head' | 'ship --message')
         case "${2:-}" in '' | --*) fail "$1 needs a value" "" 2 ;; esac
         case "$1" in --merge) BRANCH=$2 ;; --head) HEAD_SHA=$2 ;; --message) MESSAGE=$2 ;; esac
         shift ;;
-      *) usage >&2; fail "unknown argument for $MODE: $1" "" 2 ;;
+      *) usage >&2; fail "unknown_flag: $MODE takes no $1" "" 2 ;;
     esac
     shift
   done

@@ -133,7 +133,7 @@ test("POST /api/reply records the human reply first, then the one bus gives the 
   hc.calls.length = 0;
   const r = await post({ thread: "B1", text: "-h" });
   expect(r.status).toBe(200);
-  expect(await r.json()).toEqual({ ok: true, thread: "B1", sent: "t9" });
+  expect(await r.json()).toEqual({ ok: true, thread: "B1", approved: false, sent: "t9" });
   const events = await readEvents(file);
   expect(events.at(-1)).toMatchObject({ thread: "B1", kind: "reply", role: "human", body: "-h", terminal: null });
   expect(hc.calls.filter((c) => c[1] === "send")).toEqual([["hc", "send", "t9", await lastNotice(file)]]);
@@ -156,7 +156,7 @@ test("POST /api/reply: a send the worker refuses (gone, blocked, unstarted) stil
     hc.calls.length = 0;
     const r = await post({ thread: "B1", text: "A" });
     expect(r.status).toBe(200);
-    expect(await r.json()).toEqual({ ok: true, thread: "B1", sent: null });
+    expect(await r.json()).toEqual({ ok: true, thread: "B1", approved: false, sent: null });
     expect((await readEvents(file)).at(-1)).toMatchObject({ kind: "reply", role: "human", body: "A" });
     expect(hc.calls.filter((c) => c[1] === "send" && c[2] === "t9").length).toBe(1);
   }
@@ -923,42 +923,64 @@ test("GET /api/models: each CLI's live models, cached for a minute, asked again 
 });
 
 
-test("POST /api/reply with the question's version: a match approves it, a stale event id or head is a 409 that sends and writes nothing", async () => {
+test("POST /api/reply with the question's version: a match approves it; a stale event id or head, or an approval that names no card, is a 409 that sends and writes nothing", async () => {
   const { base, file, hc, post } = await setup();
   const row = (await (await fetch(base + "/api/state")).json()).threads.find((t) => t.thread === "B1");
   const ask = (await readEvents(file)).findLast((e) => e.thread === "B1" && e.kind === "blocked");
   expect(row.blocked_event_id).toBe(ask.id);
   const before = (await readEvents(file)).length;
   hc.calls.length = 0;
-  for (const pin of [{ expected_event_id: "eolder" }, { expected_event_id: ask.id, expected_head: "abcdef1" }]) {
-    const r = await post({ thread: "B1", text: "A", ...pin });
-    expect(r.status).toBe(409);
-    const j = await r.json();
-    expect(j).toMatchObject({ ok: false, stale: true });
-    expect(j.error).toStartWith("approval stale: B1 ");
+  for (const [pin, why] of [[{ expected_event_id: "eolder" }, "approval stale: B1 now asks " + ask.id + ", not eolder"], [{ expected_event_id: ask.id, expected_head: "abcdef1" }, "approval stale: B1 asks about no head, not abcdef1"], [{}, "approval unbound: B1 now asks " + ask.id + ", and "]]) {
+    const r = await post({ thread: "B1", text: "Approve", ...pin });
+    expect([pin, r.status, await r.json()]).toEqual([pin, 409, { ok: false, step: "reply", stale: true, error: expect.stringContaining(why) }]);
   }
-  expect((await post({ thread: "B1", text: "A", expected_event_id: 7 })).status).toBe(400);
+  expect((await post({ thread: "B1", text: "Approve", expected_event_id: 7 })).status).toBe(400);
   expect(hc.calls.some((c) => c[1] === "send")).toBe(false);
   expect((await readEvents(file)).length).toBe(before);
 
-  const r = await post({ thread: "B1", text: "A", expected_event_id: ask.id });
-  expect(r.status).toBe(200);
-  expect((await readEvents(file)).at(-1)).toMatchObject({ kind: "reply", role: "human", body: "A", approval_of: ask.id });
+  const r = await post({ thread: "B1", text: "Approve", expected_event_id: ask.id });
+  expect([r.status, await r.json()]).toEqual([200, { ok: true, thread: "B1", approved: true, sent: expect.anything() }]);
+  expect((await readEvents(file)).at(-1)).toMatchObject({ kind: "reply", role: "human", body: "Approve", approval_of: ask.id });
   expect(foldThreads(await readEvents(file)).find((t) => t.thread === "B1").approval).toMatchObject({ event_id: ask.id, head: null });
   const late = await post({ thread: "B1", text: "B", expected_event_id: ask.id });
   expect(late.status).toBe(409);
   expect((await late.json()).error).toBe("approval stale: B1 asks nothing now, not " + ask.id);
 });
 
-test("POST /api/reply: the row carries a pinned head, and an answer naming it approves that head", async () => {
+test("POST /api/reply with expected_event_id null comes from someone who saw no question: a thread that asks one by now is a 409 that sends and writes nothing, and one that asks none takes the words", async () => {
+  const { file, hc, post } = await setup(), count = async () => (await readEvents(file)).length, before = await count();
+  const ask = (await readEvents(file)).findLast((e) => e.thread === "B1" && e.kind === "blocked");
+  hc.calls.length = 0;
+  for (const [step, body] of [["reply", { text: "a note" }], ["reply", { text: "Approve", expected_head: null }], ["dismiss", { dismiss: true }]]) {
+    const r = await post({ thread: "B1", expected_event_id: null, ...body });
+    expect([body, r.status, await r.json()]).toEqual([body, 409, { ok: false, step, stale: true, error: "reply stale: B1 now asks " + ask.id + ", and this was sent as if it asked nothing" }]);
+  }
+  expect([await count(), hc.calls.some((c) => c[1] === "send")]).toEqual([before, false]);
+  const r = await post({ thread: "L1", text: "a note", expected_event_id: null, expected_head: null });
+  expect([r.status, await r.json(), await count()]).toEqual([200, { ok: true, thread: "L1", sent: null }, before + 1]);
+});
+
+test("POST /api/reply: the row carries a pinned head, an approval that leaves it out is a 409, and one that names it approves that head; any other answer needs neither", async () => {
   const { base, file, post } = await setup();
   const env = { FEED_FILE: file, FEED_AUTHOR: "w1", FEED_TERMINAL: "t9" };
   await run(["reply", "B1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--head", "1234567abc", "new ask"], { env, stdin: () => "" });
   const row = (await (await fetch(base + "/api/state")).json()).threads.find((t) => t.thread === "B1");
   expect(row.blocked_head).toBe("1234567abc");
-  const r = await post({ thread: "B1", text: "A", expected_event_id: row.blocked_event_id, expected_head: row.blocked_head });
+  const before = (await readEvents(file)).length;
+  for (const pin of [{}, { expected_event_id: row.blocked_event_id }, { expected_head: row.blocked_head }]) {
+    const r = await post({ thread: "B1", text: "Approve", ...pin });
+    expect([pin, r.status, await r.json()]).toEqual([pin, 409, { ok: false, step: "reply", stale: true, error: "approval unbound: B1 now asks " + row.blocked_event_id + " about 1234567, and this answer does not say it is for that. Approve it on its card" }]);
+  }
+  expect((await readEvents(file)).length).toBe(before);
+  const r = await post({ thread: "B1", text: "Approve", expected_event_id: row.blocked_event_id, expected_head: row.blocked_head });
   expect(r.status).toBe(200);
   expect((await readEvents(file)).at(-1)).toMatchObject({ approval_of: row.blocked_event_id, approved_head: "1234567abc" });
+  await run(["reply", "B1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--head", "1234567abc", "and now?"], { env, stdin: () => "" });
+  const no = await post({ thread: "B1", text: "Approve it, once the docs are in" });
+  expect([no.status, (await no.json()).approved]).toEqual([200, false]);
+  expect(await (await post({ thread: "B1", text: "a note, with nothing asked" })).json()).not.toHaveProperty("approved");
+  const said = (await readEvents(file)).at(-2), b1 = foldThreads(await readEvents(file)).find((t) => t.thread === "B1");
+  expect([said.body, said.approval_of, b1.blocked_kind, b1.approval]).toEqual(["Approve it, once the docs are in", undefined, null, null]);
 });
 
 test("GET /api/state: a card raised after the verify is counted, and served with the open rows rather than the verified window", async () => {
@@ -986,7 +1008,7 @@ test("POST /api/reply {dismiss: true}: a human decision closes the awaiting_appr
   const before = (await readEvents(file)).length;
   hc.calls.length = 0;
   const stale = await post({ thread: "B1", dismiss: true, expected_event_id: "eolder" });
-  expect([stale.status, (await stale.json()).stale]).toEqual([409, true]);
+  expect([stale.status, await stale.json()]).toEqual([409, { ok: false, step: "dismiss", stale: true, error: "approval stale: B1 now asks " + ask.id + ", not eolder" }]);
   expect((await readEvents(file)).length).toBe(before);
 
   const r = await post({ thread: "B1", dismiss: true, expected_event_id: ask.id });
@@ -1090,7 +1112,7 @@ test("POST /api/reply with one idempotency key logs one event however often it c
   const body = { thread: "B1", text: "A", idempotency_key: "k-12345678" };
   const first = await post(body);
   expect(first.status).toBe(200);
-  expect(await first.json()).toEqual({ ok: true, thread: "B1", sent: "t9" });
+  expect(await first.json()).toEqual({ ok: true, thread: "B1", approved: false, sent: "t9" });
   const again = await post(body);
   expect(again.status).toBe(200);
   expect(await again.json()).toEqual({ ok: true, thread: "B1", sent: null, duplicate: true });
@@ -1115,10 +1137,17 @@ test("POST /api/reply with one idempotency key logs one event however often it c
   expect(await (await post(dismiss)).json()).toEqual({ ok: true, thread: "B1", dismissed: true, sent: null, duplicate: true });
   expect(await count()).toBe(before + 5);
 
+  await run(["reply", "B1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "ship?"], { env: { FEED_FILE: file, FEED_AUTHOR: "w1", FEED_TERMINAL: "t9" }, exec: hc.exec, stdin: () => "" });
+  const yes = { thread: "B1", text: "Approve", expected_event_id: (await readEvents(file)).at(-1).id, idempotency_key: "yes-00000001" };
+  const said = await Promise.all([post(yes), post(yes)].map(async (r) => (await r).json()));
+  said.push(await (await post(yes)).json());
+  expect([said.map((j) => j.approved), said.filter((j) => j.duplicate).length]).toEqual([[true, true, true], 2]);
+  expect(await count()).toBe(before + 7);
+
   for (const [b, h] of [[{ thread: "L1", text: "x", idempotency_key: "short" }], [{ thread: "L1", text: "x", idempotency_key: 7 }], [{ thread: "L1", text: "x", idempotency_key: "k-aaaaaaaa" }, keyed("k-bbbbbbbb")], [{ thread: "L1", text: "x" }, keyed("bad key!")]]) {
     expect((await post(b, h)).status).toBe(400);
   }
-  expect(await count()).toBe(before + 5);
+  expect(await count()).toBe(before + 7);
 });
 
 test("the page's write() keeps one key across its retries: a reply whose answer a weak network lost is logged once", async () => {

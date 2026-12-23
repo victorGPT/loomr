@@ -3,14 +3,20 @@ import { pinArtifacts, clip, oneLine } from "./view.js";
 export const RETIRE_KINDS = ["withdraw", "supersede"];
 const RETIRE_SET = new Set(RETIRE_KINDS);
 const UNBLOCK_SET = new Set(["reply", "decision", "dispatch", "withdraw", "supersede"]);
-const REFUSAL = /^(?:no|nope|nah|not|never|deny|denied|declined?|reject(?:ed)?|refused?|cancel(?:l?ed)?|abort(?:ed)?|stop|hold|wait|later|don'?t|do\s+not)\b/i;
-export const refusesApproval = (body) => REFUSAL.test(String(body ?? "").replace(/^[\s"'`*_>(\[-]+/, ""));
+const APPROVE = /^(?:approved?\b|\u6279\u51c6(?!\u4e4b?\u524d))/i, APPROVE_ALONE = /^(?:approved?|\u6279\u51c6)[.!\u3002\uff01]?$/i;
+export function saysApprove(body, options) {
+  const said = String(body ?? "").trim(), yes = (options ?? []).map((o) => o.label.trim()).filter((l) => APPROVE.test(l));
+  return APPROVE_ALONE.test(said) || (yes.length === 1 && yes[0] === said);
+}
 const LINK = /https?:\/\/[^\s"'<>()[\]{}\uff0c\u3002\u3001\uff1b\uff01\uff1f]+/i;
-export const FOLD_VERSION = "3";
+export const FOLD_VERSION = "4";
 
 export const shortHead = (h) => (h ?? "").slice(0, 7);
 export const sameHead = (a, b) => Boolean(a && b) && (a.startsWith(b) || b.startsWith(a)) && Math.min(a.length, b.length) >= 7;
-export const askedHead = (blockedKind, thread) => (blockedKind === "awaiting_approval" ? thread?.evidence_head ?? null : null);
+export function askedHead(blockedKind, thread, named) {
+  const at = thread?.evidence_head ?? null;
+  return named ? (at?.startsWith(named) ? at : named) : blockedKind === "awaiting_approval" ? at : null;
+}
 export const OBSERVE_BREAKER = 2, SETPOINT_CHARS = 500, OBSERVE_WINDOW = [60, 86400];
 export const isSetpoint = (v) => typeof v === "string" && v.trim().length > 0 && v.length <= SETPOINT_CHARS;
 export const isObserveWindow = (v) => Number.isInteger(v) && v >= OBSERVE_WINDOW[0] && v <= OBSERVE_WINDOW[1];
@@ -44,7 +50,7 @@ const blankThread = (thread, e) => ({
 
 const closesQuestion = (t, e) => t.blocked_kind !== "awaiting_approval" || RETIRE_SET.has(e.kind) || ((e.kind === "reply" || e.kind === "decision") && e.role === "human");
 const approves = (t, e) => e.kind === "reply" && e.role === "human" && t.blocked_kind === "awaiting_approval" && Boolean(t.blocked_event_id) && e.approval_of === t.blocked_event_id
-  && (e.approved_head ?? null) === t.blocked_head && !refusesApproval(e.body);
+  && (e.approved_head ?? null) === t.blocked_head && saysApprove(e.body, t.blocked_options);
 const unblock = (t) => Object.assign(t, { blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_event_id: null, blocked_head: null, blocked_role: null });
 const pinDeadEnd = (t, e, text) => { if (text && !t.dead_ends.some((d) => d.text === text)) t.dead_ends = [...t.dead_ends, { id: e.id, ts: e.ts, author: e.author, text }]; };
 

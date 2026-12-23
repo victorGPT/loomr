@@ -470,14 +470,12 @@ export function freshCount(items, now) {
   while (n < items.length && now - items[n].actMs <= FRESH_WINDOW_MS) n++;
   return Math.min(items.length, Math.max(GROUP_ROWS, n));
 }
-export const replyArgs = (t, text) => ["reply", t.thread, "--kind", "reply", "--role", "human", text];
-export async function deliverReply(feed, thread, text) {
-  const body = String(text ?? "").trim();
-  if (!body) return null;
-  const r = await feed(replyArgs(thread, body));
-  if (r.code !== 0) return { ok: false, step: "reply", target: thread.terminal ?? thread.thread, note: firstLine(r.stderr || r.stdout) || "exit " + r.code };
-  const workerLive = Boolean(thread.terminal) && String(r.stdout ?? "").split("\n").includes("notified " + thread.terminal);
-  return { ok: true, target: workerLive ? thread.terminal : thread.thread, workerLive };
+export const approvalNote = ({ approved }) => (approved === undefined ? "" : approved ? " · approved" : " · not an approval");
+export async function deliverReply(post, thread, text) {
+  const said = String(text ?? "").trim();
+  if (!said) return null;
+  const r = await post({ thread: thread.thread, text: said, expected_event_id: thread.blocked_event_id, expected_head: thread.blocked_head });
+  return r.ok ? { ok: true, target: r.json.sent ?? thread.thread, approved: r.json.approved } : { ok: false, target: thread.terminal ?? thread.thread, stale: r.stale, note: r.error };
 }
 export const focusCommand = (terminal, { agents = [], panes = [] } = {}) =>
   panes.some((p) => p.terminal === terminal) ? ["pane.focus", { terminal }] : agents.some((a) => a.address === terminal) ? ["agent.focus", { terminal }] : ["terminal.peek", { terminal }];

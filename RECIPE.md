@@ -165,7 +165,7 @@ The layout names `flockbook-light` and `flockbook`, Flockbook's themes; the repo
 
 ### Programs it runs
 
-- **`loomr`**, the CLI in this repo. The panel calls `~/.local/bin/loomr` with `ls --json`, `show <thread> --json`, `send --raw`, `reply --kind reply --role human` and `withdraw`. The sidebar and composer call `loomr lead rename` and `loomr skills --json`. `feed` is an alias of the same binary.
+- **`loomr`**, the CLI in this repo. The panel calls `~/.local/bin/loomr` with `view --json`, `show <thread> --json` and `withdraw`, and sends your answers to `loomr serve` (`POST http://127.0.0.1:4200/api/reply`, pinned to the question and commit on the card), because the CLI cannot answer as a human. With the server down it says so and keeps what you typed, and it keeps that too when the question changes or closes before you send. The sidebar and composer call `loomr lead rename` and `loomr skills --json`. `feed` is an alias of the same binary.
 - **`hc`** ([herdr-core](https://github.com/herdrdev/herdr-core)), which keeps the terminals alive. The composer uses it to empty an agent's own input box when text is stuck there.
 - **`flockbook-modfeed`**, Flockbook's helper: reads agent logs and the screen, sends messages, and answers approvals.
 - **`osascript`**, the macOS file picker behind the composer's `+`.

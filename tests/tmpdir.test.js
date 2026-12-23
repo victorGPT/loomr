@@ -28,6 +28,29 @@ test("bun test loads the TMPDIR scope before anything else", () => {
   expect(readFileSync(join(ROOT, "bunfig.toml"), "utf8")).toMatch(/preload = \["\.\/tests\/tmpdir\.js"/);
 });
 
+for (const [how, args] of [["one process", []], ["--parallel", ["--parallel=2"]]]) {
+  test(`a run started from an agent's own terminal hides that session's feed, terminal and outbox from the tests and from what they spawn: ${how}`, () => {
+    const f = fixture(["one", "two"], (n) => `import { expect, test } from "bun:test";
+test("${n}", () => { expect([process.env.KEPT, Bun.spawnSync(["env"]).stdout.toString().split("\\n").filter((l) => /^(FEED_|HC_|LOOMR_OUTBOX=)/.test(l))]).toEqual(["1", []]); });`);
+    const r = f.run(args, { FEED_FILE: "/real/loomr.db", FEED_THREAD: "T", HC_TERMINAL_ID: "t1", LOOMR_OUTBOX: "/real/outbox", KEPT: "1" });
+    expect([r.exitCode, r.stderr.toString()]).toEqual([0, expect.stringContaining(" 2 pass")]);
+    f.done();
+  });
+
+  test(`a run finds none of the terminals alive on this computer, and neither does what it spawns: ${how}`, () => {
+    const f = fixture(["one", "two"], (n) => `import { expect, test } from "bun:test"; import { makeRuntime } from ${JSON.stringify(join(ROOT, "cli/runtime.js"))}; import { hcTerminals } from ${JSON.stringify(join(ROOT, "cli/terminals.js"))};
+test("${n}", async () => {
+  const child = Bun.spawnSync(["sh", "-c", "hc ls --json || rex block ls --json"], { env: { PATH: process.env.PATH } });
+  expect([await hcTerminals(), await makeRuntime("rex", { env: {} }).liveTerminals(), child.exitCode, child.stdout.toString()]).toEqual([[], [], 1, ""]);
+});`), host = join(f.dir, "host");
+    mkdirSync(host);
+    for (const [bin, says] of [["hc", { terminals: [{ address: "t1", state: "live", cwd: ROOT }] }], ["rex", { blocks: [{ block_id: "b1" }] }]]) writeFileSync(join(host, bin), `#!/bin/sh\necho '${JSON.stringify(says)}'\n`, { mode: 0o755 });
+    const r = f.run(args, { PATH: host + ":" + process.env.PATH });
+    expect([r.exitCode, r.stderr.toString()]).toEqual([0, expect.stringContaining(" 2 pass")]);
+    f.done();
+  });
+}
+
 for (const [how, args] of [["one file", null], ["several files in one process", []], ["--parallel, a fresh scope per file", ["--parallel=2"]]])
   test(`what a run leaves in its TMPDIR is gone when it ends: ${how}`, () => {
     const f = fixture(args ? ["uninstall", "lead", "self"] : ["uninstall"]), r = f.run(args ?? []);
