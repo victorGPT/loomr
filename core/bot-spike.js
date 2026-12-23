@@ -1,9 +1,7 @@
-import { isObsoleteAsk } from "./view.js";
-
 const byAskedDesc = (a, b) => (a.blocked_at < b.blocked_at ? 1 : a.blocked_at > b.blocked_at ? -1 : 0);
 export function attentionOf(snaps, { inScope, ownPendingWorkspaces = [], reworkTripped }) {
   const out = new Map(), mine = snaps.filter((t) => t.title && !t.retired && inScope(t.repo));
-  for (const t of mine.filter((x) => x.blocked_kind && !isObsoleteAsk(x)).sort(byAskedDesc))
+  for (const t of mine.filter((x) => x.blocked_kind).sort(byAskedDesc))
     out.set("ask|" + t.thread + "|" + t.blocked_event_id + "|" + (t.blocked_head ?? ""), { kind: t.blocked_kind === "awaiting_approval" ? "approval" : "question", card_id: t.thread, repo: t.repo, snap: t });
   for (const t of mine) {
     if (t.verified) continue;

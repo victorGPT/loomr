@@ -6,7 +6,7 @@ const UNBLOCK_SET = new Set(["reply", "decision", "dispatch", "withdraw", "super
 const REFUSAL = /^(?:no|nope|nah|not|never|deny|denied|declined?|reject(?:ed)?|refused?|cancel(?:l?ed)?|abort(?:ed)?|stop|hold|wait|later|don'?t|do\s+not)\b/i;
 export const refusesApproval = (body) => REFUSAL.test(String(body ?? "").replace(/^[\s"'`*_>(\[-]+/, ""));
 const LINK = /https?:\/\/[^\s"'<>()[\]{}\uff0c\u3002\u3001\uff1b\uff01\uff1f]+/i;
-export const FOLD_VERSION = "2";
+export const FOLD_VERSION = "3";
 
 export const shortHead = (h) => (h ?? "").slice(0, 7);
 export const sameHead = (a, b) => Boolean(a && b) && (a.startsWith(b) || b.startsWith(a)) && Math.min(a.length, b.length) >= 7;
@@ -124,7 +124,7 @@ export function projector(store) {
       t.verify = (hit ?? latest).verify;
       t.verified = Boolean(hit && hit.verify.exit === 0 && hit.seq > evidence_seq) && !drifted(t);
       if (t.verified) t.verified_at = hit.verify.ts;
-      if (t.verified && t.blocked_kind && t.blocked_kind !== "awaiting_approval" && t.blocked_kind !== "observe_breaker" && hit.seq > blocked_seq) unblock(t);
+      if (t.verified && t.blocked_kind && t.blocked_kind !== "observe_breaker" && hit.seq > blocked_seq) unblock(t);
     }
     for (const kid of store.children(t.thread)) { t.children.push(kid.thread); if (!kid.retired) t.shell = true; }
     return t;

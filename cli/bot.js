@@ -11,7 +11,7 @@ import { liveSnapshot } from "./notify-queue.js";
 import { spawnExec } from "./runtime.js";
 import { SPEC, BOT_ID_RE, REV_RE, validate, exportMcp, exportOpenApi, relayBody, pendingRelay } from "../core/bot-contract.js";
 import { foldWorkspaces, admitNewWorkspace, knownRepos, askOf as workspaceAsk, PHASE } from "../core/workspace.js";
-import { isObsoleteAsk, clip } from "../core/view.js";
+import { clip } from "../core/view.js";
 import { reworkRoundsOf, REWORK_LIMIT } from "../core/ratchet.js";
 import { attentionOf, leadMessagesOf, ownKeysOf, initSpike, planSpike, commitSpike, failSpike, wakeOf, spikeIdFor, isRetryableWebhookStatus, formatWebhookAuth, WEBHOOK_AUTHS } from "../core/bot-spike.js";
 
@@ -35,7 +35,7 @@ export const revOf = (t) => (t?.blocked_event_id ? "r_" + sha256(t.blocked_event
 const BY = { [LEAD_ROLE]: "lead", worker: "worker", human: "human", system: "loomr", bot: "bot" };
 const KEY_HINT = "<stable per human message>";
 const isApproval = (t) => t.blocked_kind === "awaiting_approval";
-const stateOf = (t) => (t.retired ? "retired" : t.blocked_kind ? (isObsoleteAsk(t) ? "obsolete" : "asking") : t.verified && !t.observing ? "verified" : t.worker ? "dispatched" : "open");
+const stateOf = (t) => (t.retired ? "retired" : t.blocked_kind ? "asking" : t.verified && !t.observing ? "verified" : t.worker ? "dispatched" : "open");
 const noteOf = (a) => (a.note?.trim() ? "\n\n" + a.note.trim() : "");
 const answerBody = (a, approval) => (approval ? relayBody(a.decision, a.rev, a.note?.trim() || null) : a.decision === "choose" ? "choice: " + a.choice.trim() + noteOf(a) : "dismissed" + noteOf(a));
 const answerBodies = (a) => (a.decision === "choose" ? [answerBody(a, false)] : a.decision === "dismiss" ? [answerBody(a, true), answerBody(a, false)] : [answerBody(a, true)]);
@@ -95,14 +95,14 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
     if (!t.blocked_kind) return null;
     const relay = isApproval(t) ? pendingRelay(list, t.blocked_event_id) : null;
     return { kind: isApproval(t) ? "approval" : "question", text: scrub(t.blocked_reason), options: (t.blocked_options ?? []).map((o) => o.label),
-      recommended: (t.blocked_options ?? []).find((o) => o.recommended)?.label ?? null, rev: revOf(t), obsolete: isObsoleteAsk(t),
+      recommended: (t.blocked_options ?? []).find((o) => o.recommended)?.label ?? null, rev: revOf(t), obsolete: false,
       relayed: relay ? { decision: relay.decision, by: relay.by, ts: relay.ts, waiting_for: "the human's confirmation in the Loomr Inbox" } : null };
   };
   const nextOf = (t) => {
     if (t.retired) return t.retired.successor ? [{ verb: "card", args: { card_id: t.retired.successor } }] : [{ verb: "inbox", args: {} }];
     if (!t.blocked_kind) return [{ verb: "events", args: {} }];
     const base = { card_id: t.thread, rev: revOf(t), idempotency_key: KEY_HINT };
-    if (isApproval(t)) return [{ verb: "answer", args: { ...base, decision: isObsoleteAsk(t) ? "dismiss" : "approve|reject" } }];
+    if (isApproval(t)) return [{ verb: "answer", args: { ...base, decision: "approve|reject" } }];
     return [{ verb: "answer", args: { ...base, decision: "choose", choice: (t.blocked_options ?? []).map((o) => o.label).join("|") || "<one of the options>" } }, { verb: "answer", args: { ...base, decision: "dismiss" } }];
   };
   const workspaceOf = (t, workspaces) => {
@@ -135,7 +135,7 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
       const row = (t) => ({ card_id: t.thread, repo: t.repo, title: scrub(t.title), ask: askOf(t, eventsOf(t.thread)) });
       const items = [...attentionFor(events, snaps, { author, inScope: inRepo, workspaces }).values()];
       const cards = items.filter((i) => i.kind === "approval" || i.kind === "question").map((i) => row(i.snap));
-      const obsolete = snaps.filter((t) => t.title && !t.retired && inRepo(t.repo) && t.blocked_kind && isObsoleteAsk(t)).map((t) => ({ ...row(t), why: "its work was verified after it asked: dismiss it, or leave it" }));
+      const obsolete = [];
       const attention = items.filter((i) => i.kind === "rework_tripped").map((i) => ({ card_id: i.card_id, repo: i.repo, title: scrub(i.snap.title), why: "rework breaker tripped: needs a human ruling in Loomr" }));
       const pending_workspaces = items.filter((i) => i.kind === "pending_workspace").map((i) => ({ card_id: i.card_id, repo: i.repo, why: "a new workspace you proposed: waits for the human's confirm in the Loomr Inbox" }));
       return { cards, obsolete, attention, pending_workspaces, scope: principal.repos, allowed_next: cards.slice(0, 3).map((c) => ({ verb: "card", args: { card_id: c.card_id } })) };
@@ -154,7 +154,7 @@ export function makeEngine({ file, principal, roster = [principal], now = () => 
         if (revOf(t) !== a.rev) throw E("STALE_REV", "card " + t.thread + " now asks a different question (rev " + revOf(t) + "), not the one at " + a.rev, [{ verb: "card", args: { card_id: t.thread } }]);
         const approval = isApproval(t), opts = (t.blocked_options ?? []).map((o) => o.label);
         if (approval && a.decision === "choose") throw E("DECISION_INVALID", "an approval takes approve, reject or dismiss, not choose", nextOf(t));
-        if (approval && a.decision === "dismiss" && !isObsoleteAsk(t)) throw E("DECISION_INVALID", "card " + t.thread + " still asks for approval: approve or reject it; dismiss is for an obsolete one", nextOf(t));
+        if (approval && a.decision === "dismiss") throw E("DECISION_INVALID", "card " + t.thread + " still asks for approval: approve or reject it; dismiss is for an obsolete one", nextOf(t));
         if (!approval && (a.decision === "approve" || a.decision === "reject")) throw E("DECISION_INVALID", "a question takes choose (with a choice) or dismiss", nextOf(t));
         if (a.decision === "choose" && !opts.includes(a.choice.trim())) throw E("CHOICE_INVALID", "choice must be one of: " + opts.join(", "), nextOf(t));
         if (!approval) question = t;

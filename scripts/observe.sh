@@ -207,7 +207,7 @@ if (skipDb) {
         const qc = db.query("PRAGMA quick_check").all();
         const qcVal = qc.length === 1 ? Object.values(qc[0])[0] : null;
         if (qcVal !== "ok") dbErr = `PRAGMA quick_check returned ${String(qcVal)}`;
-        else db.query("SELECT event_id FROM events_fts WHERE events_fts MATCH '\''loomr'\'' LIMIT 1").all();
+        else db.query("SELECT rowid FROM events_fts WHERE events_fts MATCH '\''loomr'\'' LIMIT 1").all();
       } catch (err) {
         dbErr = firstLine(err?.message ?? err) || "sqlite check failed";
       } finally {

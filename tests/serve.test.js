@@ -1023,19 +1023,20 @@ test("POST /api/reply {dismiss: true}: a human decision closes the awaiting_appr
   expect((await readEvents(file)).length).toBe(before + 1);
 });
 
-test("GET /api/state: a verified thread with an unanswered awaiting_approval is no blocked count, and Dismiss still closes it in the log", async () => {
+test("GET /api/state: a verify after an earlier awaiting_approval unblocks the thread cleanly in ledger, SQLite, and Web UI while preserving approval_asked", async () => {
   const { base, file, hc, post } = await setup();
   const w = { FEED_FILE: file, FEED_AUTHOR: "w1", FEED_TERMINAL: "t9", LOOM_NO_NOTIFY: "1" };
   await run(["reply", "B1", "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", "abc1234def5678", "done"], { env: w, exec: hc.exec, stdin: () => "" });
   await run(["verify", "--thread", "B1", "--cmd", "check", "--exit", "0"], { env: w, exec: hc.exec, stdin: () => "" });
   const b1 = foldThreads(await readEvents(file)).find((t) => t.thread === "B1");
-  expect([b1.verified, b1.blocked_kind, b1.approval]).toEqual([true, "awaiting_approval", null]);
+  expect(b1).toMatchObject({ status: "VERIFIED:abc1234", verified: true, blocked_kind: null, approval: null, approval_asked: true });
   const s = await (await fetch(base + "/api/state")).json();
   expect(s.repos.find((x) => x.repo === "alpha")).toMatchObject({ blocked: 0, verified: 2 });
   expect(deliverableGroups(s.threads, new Map(), { now: Date.now() }).needsYou).toEqual([]);
+  expect(s.threads.find((t) => t.thread === "B1")).toMatchObject({ status: "VERIFIED:abc1234", verified: true });
+  expect(s.threads.find((t) => t.thread === "B1").blocked_kind).toBeUndefined();
   hc.calls.length = 0;
-  expect((await post({ thread: "B1", dismiss: true, expected_event_id: b1.blocked_event_id })).status).toBe(200);
-  expect(foldThreads(await readEvents(file)).find((t) => t.thread === "B1")).toMatchObject({ blocked_kind: null, approval: null, verified: true });
+  expect((await post({ thread: "B1", dismiss: true })).status).toBe(409);
   expect(hc.calls.filter((c) => c[1] === "send")).toEqual([]);
 });
 

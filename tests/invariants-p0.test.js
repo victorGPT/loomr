@@ -100,7 +100,7 @@ test("R-a and R-b: a human's Not now approves nothing, a worker cannot answer th
   expect(r.ships()).toEqual(["ship --merge wt/g-a1"]);
 });
 
-test("F-b: a verify does not take an approval question out of the Inbox, and an unpinned refusal records no approval", async () => {
+test("F-b: a verify clears an earlier approval question (preserving approval_asked), a post-verify approval stays in Inbox, and an unpinned refusal records no approval", async () => {
   const r = rig();
   await goal(r, "G");
   const h1 = await r.work("G", "src/g.js");
@@ -108,6 +108,8 @@ test("F-b: a verify does not take an approval question out of the Inbox, and an 
   await r.worker("G", ["--kind", "blocked", "--blocked-kind", "awaiting_approval", "approve?"]);
   await r.tick();
   await r.cli(["verify", "--thread", "G", "--cmd", "check", "--exit", "0"]);
+  expect(await r.thread("G")).toMatchObject({ verified: true, status: "VERIFIED:" + h1.slice(0, 7), blocked_kind: null, approval_asked: true, approval: null });
+  await r.cli(["reply", "G", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "post-verify approve?"]);
   expect(await r.thread("G")).toMatchObject({ verified: true, status: "BLOCKED:awaiting_approval", blocked_head: h1 });
   await r.human("G", "do NOT merge this yet");
   const last = (await readEvents(r.file)).at(-1);

@@ -12,7 +12,7 @@ export const STORE_FILE = "loomr.db", DEFAULT_FILE = process.env.HOME + "/loomr/
 const STORE_NAME = /\.(db|sqlite|sqlite3)$/, OPEN_MAX = 16, WAL_TRIES = 10, WAL_WAIT_MS = 50;
 const READ_ONLY = constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI, NO_INDEX = /^SQLITE_(CANTOPEN|READONLY)/;
 
-const EVENTS_FTS_SQL = "CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(event_id UNINDEXED, thread UNINDEXED, repo UNINDEXED, kind UNINDEXED, title, dead_ends, body, tokenize='unicode61')";
+const EVENTS_FTS_SQL = "CREATE VIRTUAL TABLE IF NOT EXISTS events_fts USING fts5(title, dead_ends, body, content='', tokenize='unicode61')";
 
 const SCHEMA = [
   "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)",
@@ -38,7 +38,9 @@ const SCHEMA = [
 ];
 
 const HAN_RUN = /\p{Script=Han}+/gu;
+const FTS_TOKEN = /[\p{L}\p{N}\p{M}]+/gu;
 const HEX_PREFIX = /^[0-9a-f]{7,}$/i;
+const SNIPPET_MAX = 140;
 
 export function cjk2gram(s) {
   return String(s ?? "").toLowerCase().replace(HAN_RUN, (run) => {
@@ -96,10 +98,14 @@ function prepare(db) {
 }
 const refused = (file, e) => (e instanceof Exit ? e : new Exit(1, "cannot open " + file + ": " + e.message));
 function laidDown(db, file) {
-  const meta = metaOf(db);
+  const check = () => {
+    const meta = metaOf(db);
+    return { meta, empty: meta ? false : !db.query("SELECT 1 FROM sqlite_master LIMIT 1").get() };
+  };
+  const { meta, empty } = db.inTransaction ? check() : db.transaction(check).deferred();
   if (!meta) {
     refuseUnmigrated(file);
-    if (db.query("SELECT 1 FROM sqlite_master LIMIT 1").get()) fail(file + " is a SQLite file, but not a loomr store");
+    if (!empty) fail(file + " is a SQLite file, but not a loomr store");
     return false;
   }
   if (meta.schema_version !== SCHEMA_VERSION) fail(file + " has schema " + meta.schema_version + ", this loomr reads schema " + SCHEMA_VERSION);
@@ -236,7 +242,7 @@ const resolveFtsBody = (db, e) => {
   if (!e.body_ref?.sha256) return e.body ?? "";
   return db.query("SELECT body FROM blobs WHERE sha = ?").get(e.body_ref.sha256)?.body ?? e.body ?? "";
 };
-function indexEventFts(db, e) {
+function indexEventFts(db, seq, e) {
   if (!e.thread) return;
   const dead = [...(e.dead_ends ?? []), ...(e.dead_end ? [e.dead_end] : [])];
   const body = [
@@ -248,19 +254,20 @@ function indexEventFts(db, e) {
     e.summary,
     ...(e.options ?? []).map((o) => o.label),
   ].filter(Boolean);
-  db.query("INSERT INTO events_fts(event_id, thread, repo, kind, title, dead_ends, body) VALUES (?, ?, ?, ?, ?, ?, ?)")
-    .run(e.id, e.thread, e.repo, e.kind, cjk2gram(e.title ?? ""), cjk2gram(dead.join("\n")), cjk2gram(body.join("\n")));
+  db.query("INSERT INTO events_fts(rowid, title, dead_ends, body) VALUES (?1, ?2, ?3, ?4)")
+    .run(seq, cjk2gram(e.title ?? ""), cjk2gram(dead.join("\n")), cjk2gram(body.join("\n")));
 }
 
 export function rebuild(db) {
+  db.run("DROP TABLE IF EXISTS events_fts");
   db.run(EVENTS_FTS_SQL);
-  for (const table of ["threads_raw", "threads", "verifies", "seats", "events_fts"]) db.run("DELETE FROM " + table);
+  for (const table of ["threads_raw", "threads", "verifies", "seats"]) db.run("DELETE FROM " + table);
   const entries = db.query("SELECT seq, payload FROM events ORDER BY seq").all().map((r) => ({ seq: r.seq, event: JSON.parse(r.payload) }));
   const memory = foldLedger(entries), store = sqlStore(db);
   for (const raw of memory.raws.values()) { store.put(raw); store.putSnapshot(memory.snapshots.get(raw.thread), raw.last_seq); }
   for (const { repo, ...entry } of memory.checks) store.addVerify(repo, entry);
   for (const [thread, seats] of memory.seats) for (const [attempt, seat] of seats) store.putSeat(thread, attempt, seat);
-  for (const { event } of entries) indexEventFts(db, event);
+  for (const { seq, event } of entries) indexEventFts(db, seq, event);
   setMeta(db, "fold_version", FOLD_VERSION);
 }
 export const insertEvent = (db, e) => Number(db.query("INSERT INTO events(id, ts, thread, repo, kind, role, idempotency_key, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(e.id, e.ts, e.thread, e.repo, e.kind, e.role, e.idempotency_key || null, JSON.stringify(e)).lastInsertRowid);
@@ -268,9 +275,139 @@ export function recordEvents(db, events) {
   if (!foldCurrent(db)) rebuild(db);
   return advance(sqlStore(db), events.map((event) => {
     const seq = insertEvent(db, event);
-    indexEventFts(db, event);
+    indexEventFts(db, seq, event);
     return { event, seq };
   }));
+}
+
+const REGEX_META = /[.*+?^${}()|[\]\\]/g;
+const WRAP_PUNCT = /^["'`()[\]{}]+|["'`()[\]{}]+$/g;
+const ASCII_WORD_START = /^[a-z0-9]/i;
+const ASCII_WORD_END = /[a-z0-9]$/i;
+const escapeRegex = (s) => s.replace(REGEX_META, "\\$&");
+
+function snippetNeedles(rawQuery) {
+  const seen = new Map();
+  const add = (s) => {
+    const trimmed = String(s ?? "").trim();
+    if (!trimmed || !/[\p{L}\p{N}]/u.test(trimmed)) return;
+    const key = trimmed.toLowerCase();
+    if (!seen.has(key)) seen.set(key, trimmed);
+  };
+  for (const chunk of String(rawQuery ?? "").trim().split(/\s+/)) {
+    const cleaned = chunk.replace(WRAP_PUNCT, "");
+    add(cleaned);
+    for (const m of cleaned.match(HAN_RUN) ?? []) add(m);
+    for (const m of cleaned.match(FTS_TOKEN) ?? []) add(m);
+  }
+  return [...seen.values()].sort((a, b) => b.length - a.length);
+}
+
+function findSnippetSpans(text, needles) {
+  if (!text || !needles.length) return [];
+  const collect = (bounded) => {
+    const pattern = needles.map((n) => {
+      const esc = escapeRegex(n);
+      if (!bounded) return esc;
+      return (ASCII_WORD_START.test(n) ? "(?<![a-zA-Z0-9])" : "") + esc + (ASCII_WORD_END.test(n) ? "(?![a-zA-Z0-9])" : "");
+    }).join("|");
+    const spans = [];
+    for (const m of text.matchAll(new RegExp(pattern, "gi"))) {
+      if (m[0].length > 0) spans.push([m.index, m.index + m[0].length, m[0].toLowerCase()]);
+    }
+    return spans;
+  };
+  const strict = collect(true);
+  return strict.length ? strict : collect(false);
+}
+
+function safeSlice(s, start, end) {
+  let a = Math.max(0, start), b = Math.min(s.length, end);
+  if (a > 0 && a < s.length && (s.charCodeAt(a) & 0xfc00) === 0xdc00) a++;
+  if (b > a && b < s.length && (s.charCodeAt(b - 1) & 0xfc00) === 0xd800) b--;
+  return s.slice(a, b);
+}
+
+function formatSnippetWindow(text, spans, maxLen = SNIPPET_MAX) {
+  if (!text) return "";
+  if (!spans.length) {
+    if (text.length <= maxLen) return text;
+    return safeSlice(text, 0, maxLen - 1).trimEnd() + "…";
+  }
+  const [firstStart] = spans[0];
+  let winStart = Math.max(0, firstStart - 40);
+  if (winStart > 0) {
+    const space = text.indexOf(" ", winStart);
+    if (space > winStart && space < firstStart && space - winStart <= 12) winStart = space + 1;
+  }
+  const leadEllipsis = winStart > 0 ? "…" : "";
+  let budget = maxLen - leadEllipsis.length;
+  let out = "";
+  let pos = winStart;
+  let truncated = false;
+
+  const pushPlain = (from, to) => {
+    if (to <= from) return true;
+    const chunk = text.slice(from, to);
+    const reserve = to < text.length ? 1 : 0;
+    if (out.length + chunk.length + reserve <= budget) {
+      out += chunk;
+      pos = to;
+      return true;
+    }
+    const avail = Math.max(0, budget - 1 - out.length);
+    out += safeSlice(chunk, 0, avail).trimEnd();
+    truncated = true;
+    return false;
+  };
+
+  for (const [s, e] of spans) {
+    if (e <= pos) continue;
+    const ms = Math.max(s, pos);
+    if (!pushPlain(pos, ms)) break;
+    const matchText = text.slice(ms, e);
+    const wrapped = "[" + matchText + "]";
+    const reserve = e < text.length ? 1 : 0;
+    if (out.length + wrapped.length + reserve <= budget) {
+      out += wrapped;
+      pos = e;
+    } else {
+      const avail = budget - 3 - out.length;
+      if (avail > 0) out += "[" + safeSlice(matchText, 0, avail) + "]";
+      truncated = true;
+      break;
+    }
+  }
+  if (!truncated && pos < text.length) pushPlain(pos, text.length);
+  return leadEllipsis + out + (truncated ? "…" : "");
+}
+
+function buildSnippet(db, e, rawQuery, maxLen = SNIPPET_MAX) {
+  const fields = [
+    e.title,
+    ...(e.dead_ends ?? []),
+    e.dead_end,
+    resolveFtsBody(db, e),
+    e.evidence?.summary,
+    e.evidence?.cmd,
+    e.evidence?.head,
+    e.summary,
+    ...(e.options ?? []).map((o) => o.label),
+  ].map((s) => (typeof s === "string" ? s.replace(/\s+/g, " ").trim() : "")).filter(Boolean);
+  if (!fields.length) return "";
+  const needles = snippetNeedles(rawQuery);
+  let bestField = fields[0], bestSpans = [], bestScore = -1;
+  for (const field of fields) {
+    const spans = findSnippetSpans(field, needles);
+    if (!spans.length) continue;
+    const distinct = new Set(spans.map((x) => x[2])).size;
+    if (distinct > bestScore) {
+      bestScore = distinct;
+      bestField = field;
+      bestSpans = spans;
+    }
+  }
+  return formatSnippetWindow(bestField, bestSpans, maxLen);
 }
 
 export function searchFts(db, rawQuery, { repo = null, all = false, limit = 5 } = {}) {
@@ -288,7 +425,7 @@ export function searchFts(db, rawQuery, { repo = null, all = false, limit = 5 } 
     if (byId && !merged.has(byId.thread)) {
       const ev = db.query("SELECT id FROM events WHERE thread = ? ORDER BY seq DESC LIMIT 1").get(byId.thread);
       const snap = JSON.parse(byId.snapshot);
-      merged.set(byId.thread, { thread: snap, score: 1000, event_id: ev?.id ?? null, snippet: snap.title ?? "", updated: byId.updated });
+      merged.set(byId.thread, { thread: snap, score: 1000, event_id: ev?.id ?? null, snippet: snap.title ?? "", updated: byId.updated, ftsSeq: null });
     }
     if (HEX_PREFIX.test(w)) {
       const short = w.slice(0, 7).toLowerCase(), low = w.toLowerCase();
@@ -300,7 +437,7 @@ export function searchFts(db, rawQuery, { repo = null, all = false, limit = 5 } 
         const ev = db.query("SELECT id, json_extract(payload, '$.evidence.summary') AS summary, json_extract(payload, '$.evidence.cmd') AS cmd FROM events WHERE thread = ? AND kind = 'evidence' ORDER BY seq DESC LIMIT 1").get(r.thread)
           ?? db.query("SELECT id FROM events WHERE thread = ? ORDER BY seq DESC LIMIT 1").get(r.thread);
         const snap = JSON.parse(r.snapshot);
-        merged.set(r.thread, { thread: snap, score: 1000, event_id: ev?.id ?? null, snippet: [r.head, ev?.summary || ev?.cmd].filter(Boolean).join(" · "), updated: r.updated });
+        merged.set(r.thread, { thread: snap, score: 1000, event_id: ev?.id ?? null, snippet: [r.head, ev?.summary || ev?.cmd].filter(Boolean).join(" · "), updated: r.updated, ftsSeq: null });
       }
     }
   }
@@ -308,19 +445,20 @@ export function searchFts(db, rawQuery, { repo = null, all = false, limit = 5 } 
   const ftsRows = db.query(`
     WITH ranked AS MATERIALIZED (
       SELECT
-        events_fts.event_id,
-        events_fts.thread,
-        bm25(events_fts, 0.0, 0.0, 0.0, 0.0, 3.0, 2.0, 1.0) AS rank,
-        snippet(events_fts, -1, '[', ']', '…', 16) AS snippet,
+        e.seq,
+        e.id AS event_id,
+        e.thread,
+        bm25(events_fts, 3.0, 2.0, 1.0) AS rank,
         t.snapshot,
         t.updated
       FROM events_fts
-      JOIN threads t ON t.thread = events_fts.thread
+      JOIN events e ON e.seq = events_fts.rowid
+      JOIN threads t ON t.thread = e.thread
       WHERE events_fts MATCH ?1
         AND (?2 IS NULL OR t.repo = ?2)
         AND (?3 = 1 OR t.retired = 0)
     )
-    SELECT event_id, thread, MIN(rank) AS rank, snippet, snapshot, updated
+    SELECT seq, event_id, thread, MIN(rank) AS rank, snapshot, updated
     FROM ranked
     GROUP BY thread
     ORDER BY rank ASC, updated DESC
@@ -332,16 +470,27 @@ export function searchFts(db, rawQuery, { repo = null, all = false, limit = 5 } 
     const prev = merged.get(r.thread);
     if (prev) {
       prev.score += ftsScore;
-      if (r.snippet) prev.snippet = r.snippet;
+      prev.ftsSeq = r.seq;
       if (r.event_id && !prev.event_id) prev.event_id = r.event_id;
     } else {
-      merged.set(r.thread, { thread: JSON.parse(r.snapshot), score: ftsScore, event_id: r.event_id, snippet: r.snippet ?? "", updated: r.updated });
+      merged.set(r.thread, { thread: JSON.parse(r.snapshot), score: ftsScore, event_id: r.event_id, snippet: "", updated: r.updated, ftsSeq: r.seq });
     }
   }
 
-  const hits = [...merged.values()]
+  const top = [...merged.values()]
     .sort((a, b) => b.score - a.score || (a.updated < b.updated ? 1 : a.updated > b.updated ? -1 : 0))
     .slice(0, limit);
+
+  const hits = top.map(({ ftsSeq, ...hit }) => {
+    if (ftsSeq != null) {
+      const row = db.query("SELECT payload FROM events WHERE seq = ?").get(ftsSeq);
+      if (row) {
+        const excerpt = buildSnippet(db, JSON.parse(row.payload), rawQuery);
+        if (excerpt) hit.snippet = excerpt;
+      }
+    }
+    return hit;
+  });
   return { hits, total };
 }
 

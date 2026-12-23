@@ -1629,20 +1629,23 @@ test("blocked survives orchestrator/worker progress and worker evidence; decisio
   expect(await status()).toMatch(/^VERIFIED:abc1234/);
 });
 
-test("an awaiting_approval question is a human's: a worker's or a lead's reply, a decision, a dispatch or a verify leave it open, and a refusal closes it approving nothing", async () => {
+test("an awaiting_approval question is a human's: worker/lead replies, decisions and dispatch leave it open; a later verify clears it while preserving approval_asked; a refusal closes it approving nothing", async () => {
   const file = tempFile();
   await seed(file);
-  const snap = async () => JSON.parse((await feed(file, ["ls", "--json"], { live: "t9" })).out).find((t) => t.thread === "C");
+  const snap = async (live = "t9") => JSON.parse((await feed(file, ["ls", "--json"], { live })).out).find((t) => t.thread === "C");
   await feed(file, ["reply", "C", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234def", "done"], { author: "w1", terminal: "t9" });
   const ask = () => feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "ship it?"], { author: "w1", terminal: "t9" });
   await ask();
   for (const args of [["reply", "C", "--kind", "reply", "one more detail"], ["reply", "C", "--kind", "reply", "--role", "lead", "fine by me"], ["reply", "C", "--kind", "decision", "--role", "lead", "go"],
-    ["dispatch", "C", "--worker", "w1", "--terminal", "t9", "--force", "--accept", "x"], ["verify", "--repo", "nawaban", "--head", "abc1234def", "--cmd", "check", "--exit", "0"]]) {
+    ["dispatch", "C", "--worker", "w1", "--terminal", "t9", "--force", "--accept", "x"]]) {
     expect((await feed(file, args, { author: "w1", terminal: "t9" })).code).toBe(0);
     expect(await snap()).toMatchObject({ status: "BLOCKED:awaiting_approval", blocked_head: "abc1234def", approval: null, approval_asked: true });
   }
+  expect((await feed(file, ["verify", "--repo", "nawaban", "--head", "abc1234def", "--cmd", "check", "--exit", "0"], { author: "w1", terminal: "t9" })).code).toBe(0);
+  expect(await snap("")).toMatchObject({ status: "VERIFIED:abc1234", verified: true, blocked_kind: null, approval: null, approval_asked: true });
   for (const no of ["Not now", "no", "Deny", "reject", "cancel", "do NOT merge this yet"]) {
     await ask();
+    expect(await snap()).toMatchObject({ status: "BLOCKED:awaiting_approval", blocked_head: "abc1234def", approval: null, approval_asked: true });
     const r = await feed(file, ["reply", "C", "--kind", "reply", "--role", "human", no]);
     expect(r.out).not.toContain("approves");
     expect(await snap()).toMatchObject({ blocked_kind: null, approval: null });

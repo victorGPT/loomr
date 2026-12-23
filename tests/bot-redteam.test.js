@@ -145,12 +145,12 @@ test("R4: a stale rev (the card asked again) and another card's rev are STALE_RE
   expect((await call("answer", { card_id: CARD.D, decision: "approve", idempotency_key: "k4" })).fields).toEqual([{ field: "rev", problem: "required" }]);
 });
 
-test("G5 dismiss: never a live approval; an obsolete one becomes a relay; a question is closed by it", async () => {
+test("G5 dismiss: never a live approval; a pre-verify approval is already cleared on verify; a question is closed by dismiss", async () => {
   const s = sandbox(), call = engine(s);
   expect((await call("answer", { card_id: CARD.A, rev: await revNow(call, CARD.A), decision: "dismiss", idempotency_key: "d1" })).error_code).toBe("DECISION_INVALID");
-  const j = await call("answer", { card_id: CARD.J, rev: await revNow(call, CARD.J), decision: "dismiss", idempotency_key: "d2" });
-  expect([j.ok, j.state]).toEqual([true, "pending_human_confirm"]);
-  expect((await fold(s.file)).get(CARD.J).blocked_kind).toBe("awaiting_approval");
+  expect(await call("card", { card_id: CARD.J })).toMatchObject({ ok: true, card: { state: "verified", ask: null } });
+  expect((await fold(s.file)).get(CARD.J)).toMatchObject({ verified: true, blocked_kind: null, approval_asked: true });
+  expect((await call("answer", { card_id: CARD.J, rev: "r_000000000000", decision: "dismiss", idempotency_key: "d2" })).error_code).toBe("NOT_ASKING");
   const f = await call("answer", { card_id: CARD.F, rev: await revNow(call, CARD.F), decision: "dismiss", idempotency_key: "d3" });
   expect([f.ok, f.state, (await fold(s.file)).get(CARD.F).blocked_kind]).toEqual([true, "answered", null]);
   expect((await call("answer", { card_id: CARD.F, rev: "r_000000000000", decision: "choose", choice: "btree", idempotency_key: "d4" })).error_code).toBe("NOT_ASKING");

@@ -149,6 +149,11 @@ test("I5_SINGLE_SEARCH_ENGINE: core/search.js is deleted and replaced by SQLite 
   expect(existsSync(join(ROOT, "core/search.js"))).toBe(false);
 });
 
+test("A1_NO_OBSOLETE_ASK_SHIM: isObsoleteAsk is deleted from core/view.js", async () => {
+  expect(read("core/view.js")).not.toMatch(/\bisObsoleteAsk\b/);
+  expect(Object.hasOwn(await import("../core/view.js"), "isObsoleteAsk")).toBe(false);
+});
+
 test("the import scan sees static, re-exported, dynamic and required imports, and names each broken rule", () => {
   const fake = {
     "core/a.js": 'import { b } from "./b.js";\nimport fs from "node:fs";\nexport * from "../cli/c.js";',

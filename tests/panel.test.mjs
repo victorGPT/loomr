@@ -14,7 +14,7 @@ import {
   pinArtifacts, hrefOf, openTarget,
   threadRepos, defaultScope, scopeChips, RECEIPT_MS, receiptOf, liveReceipt, blockedTag,
   cardStatus, isCompactGroup, compactRow, COMPACT_GROUPS, terminalBlocked, terminalAlert, rowTerminal, pastWorker,
-  LED_COLOR, TERMINAL_STATES, terminalState, leadState, lru, compactThread, withLive, isPending, isObsoleteAsk, isSettled,
+  LED_COLOR, TERMINAL_STATES, terminalState, leadState, lru, compactThread, withLive, isPending, isSettled,
 } from "../core/view.js";
 import { SKINS, inkOf, nativeTheme } from "../mods/spec01-kit/skins.js";
 import { fake, reset } from "./loomr/stub/herdr.mjs";
@@ -921,9 +921,8 @@ test("left == right: a terminal and the thread it runs wear the same LED for eve
   const color = { working: "green", blocked: "red", error: "red" };
   for (const s of ["working", "done", "idle", null, undefined, "unauthenticated", "starting", "blocked", "error"])
     for (const status of ["LIVE:t9", "BLOCKED:needs_input", "BLOCKED:awaiting_approval"]) for (const delivered_at of [null, "2026-12-07T00:00:00Z"]) for (const verified of [false, true]) {
-      const asked = { blocked_at: "2026-12-07T00:00:00Z", verify: { exit: 0, ts: "2026-12-07T01:00:00Z" } };
-      const t = snap("P", status, { terminal: "t9", terminal_status: s, delivered_at, verified, ...asked }), name = JSON.stringify({ s, status, delivered_at, verified });
-      const want = status.startsWith("BLOCKED") && !verified ? "red" : color[s] ?? "amber", left = LED_COLOR[terminalState({ address: "t9", status: s }, t).tone], right = taskStatus(t);
+      const t = snap("P", status, { terminal: "t9", terminal_status: s, delivered_at, verified }), name = JSON.stringify({ s, status, delivered_at, verified });
+      const want = status.startsWith("BLOCKED") ? "red" : color[s] ?? "amber", left = LED_COLOR[terminalState({ address: "t9", status: s }, t).tone], right = taskStatus(t);
       assert.equal(left, want, name + " left");
       if (verified && want === "amber") assert.deepEqual([right.tone, right.mark, LED_COLOR[right.tone]], ["done", "✓", undefined], name + " right");
       else assert.equal(LED_COLOR[right.tone], want, name + " right");
@@ -1119,7 +1118,6 @@ test("a question raised after the passing verify asks again: Inbox, counts, badg
     ];
     const [v] = withStatus(foldThreads(events), new Map());
     assert.deepEqual([v.verified, v.status], [true, "BLOCKED:" + blocked_kind]);
-    assert.equal(isObsoleteAsk(v), false);
     assert.deepEqual([isPending(v), isSettled(v), taskStatus(v).label], [true, false, "Blocked"]);
     assert.deepEqual(pendingOf([v]), [v]);
     const g = deliverableGroups([v], new Map(), { now, snoozed: {} });
@@ -1128,13 +1126,9 @@ test("a question raised after the passing verify asks again: Inbox, counts, badg
     const row = compactThread(v, events.filter((x) => x.thread === "V"));
     assert.deepEqual([row.ask.id, isPending(row)], ["v4", true], "the page's compact row agrees");
   }
-  const ask = { status: "BLOCKED:needs_input", verified: true, verify: { ts: at(3) } };
-  assert.equal(isPending({ ...ask, blocked_at: at(2) }), false, "before the verify: obsolete");
-  assert.equal(isPending({ ...ask, blocked_at: at(3) }), true, "a tie keeps the card");
-  assert.equal(isPending(ask), true, "no timestamp keeps the card");
 });
 
-test("a passing verify retires the questions before it: its unanswered awaiting_approval stays in the log but leaves pendingOf, the Inbox, every count and the badge", async () => {
+test("a passing verify clears earlier questions in the ledger: awaiting_approval unblocks cleanly (preserving approval_asked) and leaves pendingOf, Inbox, counts and badge", async () => {
   const { foldThreads, withStatus } = await import("../core/ledger.js");
   const now = Date.parse("2026-12-09T12:00:00Z"), at = (m) => new Date(now - 3600e3 + m * 60e3).toISOString(), HEAD = "abc1234def5678";
   const e = (thread, n, kind, extra = {}) => ({ id: thread + n, ts: at(n), thread, repo: "r", role: "worker", author: "w", terminal: null, body: kind, evidence: null, ...extra, kind });
@@ -1145,7 +1139,7 @@ test("a passing verify retires the questions before it: its unanswered awaiting_
   ];
   const events = [...asks("V"), { id: "v4", ts: at(4), kind: "verify", repo: "r", role: "system", evidence: { cmd: "check", exit: 0, head: HEAD } }, ...asks("Q").map((x) => ({ ...x, repo: "q" }))];
   const threads = withStatus(foldThreads(events), new Map()), v = threads.find((t) => t.thread === "V"), q = threads.find((t) => t.thread === "Q");
-  assert.deepEqual([v.status, v.verified, v.blocked_kind, v.approval], ["BLOCKED:awaiting_approval", true, "awaiting_approval", null]);
+  assert.deepEqual([v.status, v.verified, v.blocked_kind, v.approval, v.approval_asked], ["VERIFIED:abc1234", true, null, null, true]);
   assert.deepEqual([q.status, q.verified], ["BLOCKED:awaiting_approval", false]);
   assert.deepEqual(pendingOf(threads).map((t) => t.thread), ["Q"]);
   const g = deliverableGroups(threads, new Map(), { now, snoozed: {} });

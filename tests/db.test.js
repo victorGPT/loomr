@@ -3,7 +3,7 @@ import { Database } from "bun:sqlite";
 import { chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { closeDb, openDb, rebuild, recordEvents, tryLock, withLock, writeTx } from "../cli/db.js";
+import { closeDb, openDb, rebuild, recordEvents, stageStore, tryLock, withLock, writeTx } from "../cli/db.js";
 import { appendEvents, externalize, feedSeq, fullBody, look, makeEvent, readEvents, readThreads, sha256 } from "../cli/ledger.js";
 import { kvAdvance, kvAll, kvClaim, kvDrop, kvGet, kvKeys, kvPin, kvPut, kvUpdate } from "../cli/store.js";
 import { foldThreads, FOLD_VERSION } from "../core/ledger.js";
@@ -69,11 +69,54 @@ test("eight processes append while a server reads, streams and writes: nobody is
 }, 60_000);
 
 test("eight processes that reach a missing store at once create one between them", async () => {
-  const { file } = home();
-  await race(file, { writers: 8, each: 4 });
-  const bodies = whole(file, 8 * 4);
-  for (let i = 0; i < 8; i++) expect(bodies("w" + i)).toEqual(said("w" + i, 4));
+  for (let round = 0; round < 10; round++) {
+    const { file } = home();
+    await race(file, { writers: 8, each: 4 });
+    const bodies = whole(file, 8 * 4);
+    for (let i = 0; i < 8; i++) expect(bodies("w" + i)).toEqual(said("w" + i, 4));
+  }
 }, 60_000);
+
+test("laidDown reads meta and sqlite_master in one snapshot so a concurrent layDown never triggers a false non-loomr error", () => {
+  const emptyWalStore = () => {
+    const { file } = home(), init = new Database(file, { create: true });
+    init.run("PRAGMA journal_mode = WAL");
+    init.close();
+    return file;
+  };
+  const withConcurrentLayDown = (file, act) => {
+    const origQuery = Database.prototype.query;
+    let injected = false;
+    const spy = spyOn(Database.prototype, "query").mockImplementation(function (sql, ...args) {
+      const stmt = origQuery.call(this, sql, ...args);
+      if (!injected && String(sql).includes("name = 'meta'")) {
+        const origGet = stmt.get.bind(stmt);
+        stmt.get = (...gargs) => {
+          const res = origGet(...gargs);
+          if (!res && !injected) {
+            injected = true;
+            const other = stageStore(file);
+            try { writeTx(other, () => recordEvents(other, [goal("RACE")])); } finally { other.close(); }
+          }
+          return res;
+        };
+      }
+      return stmt;
+    });
+    try { return { out: act(), injected }; } finally { spy.mockRestore(); }
+  };
+
+  const writerFile = emptyWalStore();
+  expect(withConcurrentLayDown(writerFile, () => {
+    const db = openDb(writerFile);
+    return db.query("SELECT value FROM meta WHERE key = 'schema_version'").get();
+  })).toEqual({ out: { value: "2" }, injected: true });
+  expect(readEvents(writerFile).map((e) => e.thread)).toEqual(["RACE"]);
+
+  const readerFile = emptyWalStore();
+  expect(withConcurrentLayDown(readerFile, () => readEvents(readerFile))).toEqual({ out: [], injected: true });
+  expect(readEvents(readerFile).map((e) => e.thread)).toEqual(["RACE"]);
+});
 
 test("a store is one .db file: a .jsonl or .json path, and a directory whose feed was never migrated, are refused with exit 2 and left alone", async () => {
   const { dir, file, env } = home(), legacy = join(dir, "feed-v2.jsonl");
@@ -151,7 +194,7 @@ test("a store opens in WAL with synchronous FULL, a 5 s busy timeout and the agr
   expect(rows(file, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'events_fts_%' ORDER BY name").map((t) => t.name + ": " + columns(t.name))).toEqual([
     "blobs: sha body",
     "events: seq id ts thread repo kind role idempotency_key payload",
-    "events_fts: event_id thread repo kind title dead_ends body",
+    "events_fts: title dead_ends body",
     "kv: ns key value version updated_at",
     "locks: name owner_pid token acquired_at",
     "meta: key value",
@@ -293,7 +336,7 @@ test("a lock has one holder: the next in line waits, another process is told no,
 
 const texts = (list) => list.map((x) => JSON.stringify(x));
 test("after every batch the tables say what a whole fold of the log says, and a rebuild changes nothing", () => {
-  const tables = (db) => ["SELECT * FROM threads_raw ORDER BY rowid", "SELECT * FROM threads ORDER BY rowid", "SELECT * FROM verifies ORDER BY seq", "SELECT * FROM seats ORDER BY thread, attempt", "SELECT event_id, thread, repo, kind, title, dead_ends, body FROM events_fts ORDER BY rowid"].map((sql) => db.query(sql).all());
+  const tables = (db) => ["SELECT * FROM threads_raw ORDER BY rowid", "SELECT * FROM threads ORDER BY rowid", "SELECT * FROM verifies ORDER BY seq", "SELECT * FROM seats ORDER BY thread, attempt", "SELECT rowid FROM events_fts ORDER BY rowid", "SELECT id, sz FROM events_fts_docsize ORDER BY id"].map((sql) => db.query(sql).all());
   for (let n = 1; n <= 60; n++) {
     const db = memoryStore(), events = history(n, 10 + n), r = rng(n * 7);
     for (let i = 0; i < events.length;) {
@@ -311,7 +354,7 @@ test("after every batch the tables say what a whole fold of the log says, and a 
 
 test("a fold that says something new carries a new FOLD_VERSION, or stores already on disk would keep the old words", () => {
   const words = sha256(Array.from({ length: 80 }, (_, i) => texts(foldThreads(history(i + 1, 70))).join("\n")).join("\n")).slice(0, 16);
-  expect([FOLD_VERSION, words]).toEqual(["2", "f834adea5674fa03"]);
+  expect([FOLD_VERSION, words]).toEqual(["3", "63eebe28a1deccbc"]);
 });
 
 test("I1_NO_FULL_SCAN_CLI: ls, brief, show and search never run a full events table scan", async () => {
@@ -357,6 +400,20 @@ test("I1_NO_FULL_SCAN_CLI: ls, brief, show and search never run a full events ta
   }
 });
 
+test("I1_ZERO_CONTENT_DUP: events_fts is contentless with no events_fts_content table and double rebuild is idempotent", () => {
+  const { file } = home(), db = openDb(file);
+  seed(file, goal("T1"), goal("T2"));
+  expect(rows(file, "SELECT name FROM sqlite_master WHERE name = 'events_fts_content'")).toEqual([]);
+  expect(rows(file, "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'events_fts'")[0].sql).toContain("content=''");
+  writeTx(db, () => rebuild(db));
+  const afterFirst = rows(file, "SELECT rowid FROM events_fts ORDER BY rowid");
+  writeTx(db, () => rebuild(db));
+  const afterSecond = rows(file, "SELECT rowid FROM events_fts ORDER BY rowid");
+  expect(afterFirst).toEqual([{ rowid: 1 }, { rowid: 2 }]);
+  expect(afterSecond).toEqual(afterFirst);
+  expect(rows(file, "SELECT name FROM sqlite_master WHERE name = 'events_fts_content'")).toEqual([]);
+});
+
 test("S1_WRITE: a failed writeTx rolls back events_fts together with events", () => {
   const { file } = home(), db = openDb(file);
   seed(file, goal("OK"));
@@ -365,6 +422,7 @@ test("S1_WRITE: a failed writeTx rolls back events_fts together with events", ()
     recordEvents(db, [goal("ROLLBACK_ME")]);
     throw new Error("boom");
   })).toThrow("boom");
-  expect(rows(file, "SELECT thread FROM events_fts")).toEqual([{ thread: "OK" }]);
+  expect(rows(file, "SELECT rowid FROM events_fts")).toEqual([{ rowid: 1 }]);
+  expect(rows(file, "SELECT rowid FROM events_fts WHERE events_fts MATCH '\"rollback\"'")).toEqual([]);
   expect(rows(file, "SELECT thread FROM events")).toEqual([{ thread: "OK" }]);
 });

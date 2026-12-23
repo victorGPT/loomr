@@ -35,7 +35,7 @@ test("cjk2gram splits Han runs into overlapping 2-grams and keeps ASCII/code int
   expect(buildFtsQuery("   ")).toBe("");
 });
 
-test("I2_FTS_SAFE_QUERY: punctuation, FTS operators, 2-char CJK, mixed CJK+ASCII and long blobs never throw syntax error and return snippet + event_id", async () => {
+test("I4_FTS_SAFE_PARITY: punctuation, FTS operators, 2-char CJK, mixed CJK+ASCII and long blobs never throw syntax error and return snippet + event_id", async () => {
   const file = tempFile();
   await feed(file, ["post", "--repo", "app", "--title", "rate-limit 切库SQLite 方案", "--thread", "T-SAFE", "--body", 'handles foo:bar and "quoted" AND OR NOT tokens']);
   await feed(file, ["post", "--repo", "app", "--title", "Other", "--thread", "T-OTHER", "--body", "unrelated"]);
@@ -129,6 +129,25 @@ test("feed search ranks title > dead_ends > body via BM25 column weights", async
   await feed(file, ["post", "--repo", "app", "--title", "sqlite cache design", "--thread", "TITLE"]);
   const ranked = JSON.parse((await feed(file, ["search", "sqlite cache", "--json"])).out);
   expect(ranked.map((t) => t.thread)).toEqual(["TITLE", "TRIED", "MENTION"]);
+});
+
+test("I3_CLEAN_CJK_SNIPPET: CJK search returns unbroken Chinese snippet with [...] highlight, zero 2-gram spacing, and <= 140 chars", async () => {
+  const file = tempFile();
+  await feed(file, ["post", "--repo", "app", "--title", "继续推进切库方案与索引压缩", "--thread", "T-CJK", "--body", "本次变更继续推进切库改造，把全文索引切为无正文存储并消除中文二元切分空格污染。"]);
+  await feed(file, ["post", "--repo", "app", "--title", "长中文正文测试", "--thread", "T-LONG-CJK", "--body", "前置说明内容：".repeat(12) + "核心目标是在生产环境安全完成切库验证并且保证所有中文摘要不超过一百四十个字符。" + "后续补充记录：".repeat(12)]);
+
+  const hit = JSON.parse((await feed(file, ["search", "切库", "--json"])).out);
+  expect(hit[0].thread).toBe("T-CJK");
+  expect(hit[0].snippet).toContain("[切库]");
+  expect(hit[0].snippet).toContain("继续推进[切库]方案与索引压缩");
+  expect(hit[0].snippet).not.toMatch(/继 续|续 推|推 进|方 案/);
+  expect(hit[0].snippet.length).toBeLessThanOrEqual(140);
+
+  const longHit = hit.find((h) => h.thread === "T-LONG-CJK");
+  expect(longHit.snippet).toContain("[切库]");
+  expect(longHit.snippet).toContain("安全完成[切库]验证");
+  expect(longHit.snippet).not.toMatch(/安 全|全 完|完 成/);
+  expect(longHit.snippet.length).toBeLessThanOrEqual(140);
 });
 
 test.skipIf(process.getuid() === 0)("readonly search fails closed with exit 2 when events_fts is missing or fold_version is stale", async () => {

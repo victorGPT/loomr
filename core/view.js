@@ -27,8 +27,7 @@ export function clip(text, max) {
   return done ? s : s.slice(0, cut) + "…";
 }
 
-export const isObsoleteAsk = (t) => isVerified(t) && parseMs(t.blocked_at) > 0 && parseMs(t.blocked_at) < parseMs(t.verify?.ts);
-export const isPending = (t) => t.status.startsWith("BLOCKED") && !isObsoleteAsk(t);
+export const isPending = (t) => t.status.startsWith("BLOCKED");
 export const isLive = (t) => t.status.startsWith("LIVE");
 export const isReady = (t) => !t.retired && !t.shell && t.status === "OPEN" && t.needs_open.length === 0;
 export const isStale = (t) => !t.retired && t.status === "STALE";
