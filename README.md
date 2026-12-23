@@ -7,6 +7,7 @@
 <p align="center"><img src="assets/readme-hero.png" width="960" alt="Loomr workbench: workspaces and live workers left, Lead chat with a pending decision center, threads right"></p>
 
 <p align="center"><strong>Pure JS harness · 4 engines (Claude / Codex / AGY / Pi) · Single embedded SQLite WAL · Zero server/Docker · FTS5 progressive disclosure · 202-LOC merge kernel · OS sandbox · Live OBSERVING feedback · Native desktop + mobile cockpit</strong></p>
+<p align="center">Born out of <strong>Lauren Tan (<code>@poteto</code>)</strong>'s <strong><code>pstack</code></strong> programming methodology — turning <em>"encode lessons in structure, not prose"</em> and <em>"go deep before going parallel"</em> into a deterministic multi-agent harness.</p>
 <p align="center">Built on <a href="https://herdr.dev">Herdr</a> (<a href="https://github.com/herdrdev/herdr-core"><code>hc</code></a>) · Desktop mod forked from <a href="https://github.com/minchenlee/flockbook">Flockbook</a> (MIT)</p>
 
 <p align="center"><a href="#see-loomr-in-action"><b>In Action</b></a> · <a href="#quickstart-3-minutes"><b>Quickstart</b></a> · <a href="#how-it-works"><b>Architecture</b></a> · <a href="#by-the-numbers"><b>Numbers</b></a> · <a href="#commands"><b>Commands</b></a> · <a href="#uninstall"><b>Uninstall</b></a></p>
@@ -84,6 +85,17 @@ Precedence: CLI flags → `LOOMR_*` env → `config.json` → `PATH`. `claude` w
 </details>
 
 ## How it works
+
+### Design philosophy (`pstack` → pure code)
+
+Loomr compiles Lauren Tan (`@poteto`)'s `pstack` engineering principles into deterministic, executable mechanisms:
+
+| `pstack` principle | Loomr mechanism |
+| --- | --- |
+| **Encode lessons in structure, not prose** *(Inverted Trust Pyramid)* | [`cli/guard.js`](cli/guard.js) (`PreToolUse` / `Stop` hard hooks), [`tests/layers.test.js`](tests/layers.test.js) / [`tests/acyclic.test.js`](tests/acyclic.test.js) / [`tests/purity.test.js`](tests/purity.test.js), and 2-strike Auto-Ratchet compiling repeat pitfalls into regression tests. |
+| **Prove it works — evidence over prose** *(Show Me Your Work)* | [`cli/kernel.js`](cli/kernel.js) (202-LOC verifier binding exact command, exit 0, and `HEAD` SHA against `main`) + live `OBSERVING` auto-probes (`observe_fanin`, `observe_paths`, [`scripts/observe.sh`](scripts/observe.sh)). |
+| **Guard the context window & minimize reader load** *(`/no-prose`)* | SQLite-native progressive disclosure (`brief --after <seq>`, `ls --limit 30`, `show` signal folding + `OWNS:`, FTS5 `snippet()`), 80-line Lead source-read slice, and prefix-cache-warm prompts. |
+| **Go deep before going fast — no slop factories** *(100x invariants & property testing)* | OS-level `sandbox-exec` / `bwrap` confinement, `OWNS:` path isolation, lock-free `orthogonalBatch` parallel merges, and 2,000-seed Deterministic Simulation Testing ([`tests/dst.test.js`](tests/dst.test.js), 122,535 steps, 0 invariant violations). |
 
 <p align="center">
   <picture>
@@ -178,6 +190,7 @@ loomr migrate --rollback <backupDir>                          # only to undo it:
 
 ## Built on & Credits
 
+- **Lauren Tan (`@poteto`) — `pstack`** — foundational programming methodology that inspired Loomr's design as an executable, pure-code agent orchestration harness.
 - **[Herdr](https://herdr.dev) & [`herdr-core` (`hc`)](https://github.com/herdrdev/herdr-core)** — persistent terminal runtime and desktop host for live agent sessions and the native `loomr` mod.
 - **[Flockbook](https://github.com/minchenlee/flockbook)** by Minchen Lee (MIT, [`mods/loomr/LICENSE`](mods/loomr/LICENSE)) — upstream base for `mods/loomr` and the SHA256-verified `flockbook-modfeed` helper.
 - **[Kubai Icons](https://github.com/kubai087/kubai-icons)** by Kubai087 — line-style UI icon system shared across desktop and web.

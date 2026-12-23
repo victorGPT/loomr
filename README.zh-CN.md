@@ -7,6 +7,7 @@
 <p align="center"><img src="assets/readme-hero.png" width="960" alt="Loomr 工作台：左侧是工作区和运行中的 worker，中间是与 Lead 的对话和待决卡片，右侧是线程"></p>
 
 <p align="center"><strong>纯 JS Harness · 4 引擎（Claude / Codex / AGY / Pi）· 单文件内嵌 SQLite WAL · 零运维服务/Docker · FTS5 渐进披露 · 202 行合并内核 · OS 沙箱 · 线上 OBSERVING 反馈 · 原生桌面 + 移动驾驶舱</strong></p>
+<p align="center">基于 <strong>Lauren Tan（<code>@poteto</code> / 土豆姐）</strong>的 <strong><code>pstack</code></strong> 编程方法论诞生的一套 Agent 编排系统——将「教训写进结构，而非散文」与「先扎深，再并行」编译成确定性的多 Agent Harness。</p>
 <p align="center">基于 <a href="https://herdr.dev">Herdr</a>（<a href="https://github.com/herdrdev/herdr-core"><code>hc</code></a>）构建 · 桌面端原生 mod fork 自 <a href="https://github.com/minchenlee/flockbook">Flockbook</a>（MIT）</p>
 
 <p align="center"><a href="#实战预览"><b>实战预览</b></a> · <a href="#三分钟上手"><b>快速上手</b></a> · <a href="#工作原理"><b>架构原理</b></a> · <a href="#硬数字"><b>硬数字</b></a> · <a href="#常用命令"><b>常用命令</b></a> · <a href="#零残留卸载"><b>卸载</b></a></p>
@@ -84,6 +85,17 @@ cd ~/your-repo && loomr init && loomr lead                                      
 </details>
 
 ## 工作原理
+
+### 设计哲学（`pstack` → 纯代码）
+
+Loomr 将 Lauren Tan（`@poteto` / 土豆姐）的 `pstack` 工程原则编译为确定性、可执行的机制：
+
+| `pstack` 原则 | Loomr 机制 |
+| --- | --- |
+| **把教训写进结构，而非散文**（*Inverted Trust Pyramid*） | [`cli/guard.js`](cli/guard.js)（`PreToolUse` / `Stop` 硬钩子）、[`tests/layers.test.js`](tests/layers.test.js) / [`tests/acyclic.test.js`](tests/acyclic.test.js) / [`tests/purity.test.js`](tests/purity.test.js)，以及将重复踩坑编译成回归测试的 2-strike 自动棘轮。 |
+| **用证据说话，而非散文**（*Show Me Your Work*） | [`cli/kernel.js`](cli/kernel.js)（202 行校验内核，将精确命令、exit 0 与 `HEAD` SHA 对照 `main` 绑定）+ 线上 `OBSERVING` 自动探测（`observe_fanin`、`observe_paths`、[`scripts/observe.sh`](scripts/observe.sh)）。 |
+| **守护上下文窗口，降低阅读负担**（`/no-prose`） | SQLite 原生渐进披露（`brief --after <seq>`、`ls --limit 30`、`show` 信号折叠 + `OWNS:`、FTS5 `snippet()`）、Lead 80 行源码读片上限与前缀缓存友好的提示词。 |
+| **先扎深再求快，拒绝低质流水线**（*100x invariants & property testing*） | OS 级 `sandbox-exec` / `bwrap` 隔离、`OWNS:` 路径隔离、无锁 `orthogonalBatch` 并行合并，以及 2,000 轮确定性故障仿真（[`tests/dst.test.js`](tests/dst.test.js)，122,535 步，0 不变量违背）。 |
 
 <p align="center">
   <picture>
@@ -178,6 +190,7 @@ loomr migrate --rollback <backupDir>                          # 仅在需要撤�
 
 ## 基于与致谢
 
+- **Lauren Tan（`@poteto` / 土豆姐）—— `pstack`** —— 奠基性的编程方法论，催生了 Loomr 这套可执行的纯代码 Agent 编排 Harness。
 - **[Herdr](https://herdr.dev) 与 [`herdr-core`（`hc`）](https://github.com/herdrdev/herdr-core)** —— 持久终端运行时与桌面宿主，承载实时 Agent 会话与原生 `loomr` mod。
 - **[Flockbook](https://github.com/minchenlee/flockbook)**，作者 Minchen Lee（MIT，[`mods/loomr/LICENSE`](mods/loomr/LICENSE)）—— 原生 `mods/loomr` 的上游基石及 SHA256 校验的 `flockbook-modfeed` 辅助程序。
 - **[Kubai Icons](https://github.com/kubai087/kubai-icons)**，作者 Kubai087 —— 桌面端与 Web 共用的线性 UI 图标系统。
