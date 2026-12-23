@@ -1,12 +1,12 @@
 <p align="right"><a href="README.md">English</a> · <b>简体中文</b></p>
 
 <p align="center"><img src="assets/loomr-logo.svg" width="160" alt="Loomr"></p>
-<h2 align="center">写代码的 Agent 关在 OS 沙箱玻璃后面，<code>main</code> 分支的钥匙握在纯 JavaScript 手里。</h2>
-<p align="center">Claude Code、Codex、AGY 与 Pi 在独立 worktree 里写代码；纯 JavaScript 管 SQLite 账本、跑你的测试、把不可逆决断推到手机，只放行真正跑通的提交。</p>
+<h2 align="center">给编码 Agent 铺设的高铁轨道——正因为每一毫米轨距、道岔和闭塞信号都提前锁死，四个模型才能把油门踩到底全速飞奔。</h2>
+<p align="center">高铁能跑到 320 公里，不是靠司机小心慢开，而是靠脚下精密到毫米的轨道与自动闭塞信号。Loomr 用纯 JavaScript 铺好这套轨道：Claude、Codex、AGY 与 Pi 在各自沙箱股道里全速飞奔，真实测试信号灯自动放行下一区间，线上探针核验到站，你只需在手机上决定下一站去哪。</p>
 
 <p align="center"><img src="assets/readme-hero.png" width="960" alt="Loomr 工作台：左侧是工作区与运行中的 worker，中间是与 Lead 的对话和待决卡片，右侧是线程列表"></p>
 
-<p align="center">Loomr 把 <strong>Lauren Tan（<code>@poteto</code> / 土豆姐）</strong>的 <strong><code>pstack</code></strong> 纪律——<em>把教训写进结构，而非散文；先扎深，再并行</em>——落成你本机上 11,202 行纯 JavaScript。没有服务器集群，没有 Docker 堆栈，也没有靠大语言模型猜测试过没过的监工。每个 worker 关在独立 worktree 的 OS 沙箱玻璃后，一份单文件内嵌 SQLite WAL 数据库（<code>loomr.db</code>）把每项任务牢牢绑到 commit SHA、测试退出码与人工裁决上。</p>
+<p align="center">Loomr 把 <strong>Lauren Tan（<code>@poteto</code> / 土豆姐）</strong>的 <strong><code>pstack</code></strong> 纪律——<em>把教训写进结构，而非散文；先扎深，再并行</em>——落成你本机上 11,202 行纯 JavaScript。没有服务器集群，没有 Docker 堆栈，也没有靠大语言模型猜前方区间是否净空的监工。每个 worker 锁在独立 worktree 的 OS 沙箱股道里全速推进，一份单文件内嵌 SQLite WAL 数据库（<code>loomr.db</code>）把每项任务与 commit SHA、测试退出码和人工裁决逐一联锁。</p>
 
 <p align="center">基于 <a href="https://herdr.dev">Herdr</a>（<a href="https://github.com/herdrdev/herdr-core"><code>hc</code></a>）构建 · 桌面 mod fork 自 <a href="https://github.com/minchenlee/flockbook">Flockbook</a>（MIT）· 内联 Mermaid 由 <a href="https://github.com/obsidianmd/pele">Pele</a> 渲染</p>
 
@@ -15,7 +15,7 @@
 <a id="实战走查"></a>
 ## 看一项任务怎么跑完
 
-**1. 你只跟一位 Lead 对话，worker 在玻璃后面动手。** 打开桌面 Herdr 或手机 Web 驾驶舱，把目标告诉当前仓库的 Lead。守卫钩子拦住 Lead 改源码，也把单次读源码卡在 80 行以内。Lead 转而开一条 **thread**（带明确 `OWNS:` 路径清单的任务线程），在禁写隔离的独立 clone（macOS 用 `sandbox-exec`，Linux 用 `bwrap`）里拉起编码 Agent。worker 碰不到你的主工作区，也不能直写账本；它的回复落进本地 outbox，由宿主统一收割进 `loomr.db`。
+**1. 你只跟一位 Lead 对话，每个 worker 走各自的沙箱股道。** 打开桌面 Herdr 或手机 Web 驾驶舱，把目标告诉当前仓库的 Lead。守卫钩子拦住 Lead 改源码，也把单次读源码卡在 80 行以内。Lead 转而开一条 **thread**（带明确 `OWNS:` 路径清单的任务线程），在禁写隔离的独立 clone（macOS 用 `sandbox-exec`，Linux 用 `bwrap`）里拉起编码 Agent。worker 碰不到你的主工作区，也不能直写账本；它的回复落进本地 outbox，由宿主统一收割进 `loomr.db`。
 
 <p align="center"><img src="assets/readme-mobile.png" width="320" alt="手机上的 Loomr：一张待决卡片，两个选项，其中一个标为推荐，下方是输入框"></p>
 

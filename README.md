@@ -1,12 +1,12 @@
 <p align="right"><b>English</b> · <a href="README.zh-CN.md">简体中文</a></p>
 
 <p align="center"><img src="assets/loomr-logo.svg" width="160" alt="Loomr"></p>
-<h2 align="center">Coding agents behind OS-sandbox glass. Pure JavaScript holds the keys to <code>main</code>.</h2>
-<p align="center">Claude Code, Codex, AGY, and Pi write code in isolated worktrees. Plain JavaScript keeps the SQLite ledger, runs your test suite, sends irreversible calls to your phone, and merges only what passes.</p>
+<h2 align="center">High-speed rails for coding agents—machined so tight that four models can fly at full throttle without ever jumping the track.</h2>
+<p align="center">A bullet train hits 320 km/h not by being cautious, but because every millimeter of rail, every switch, and every signal block is engineered in advance. Loomr lays that track in plain JavaScript: each agent flies down its own sandboxed lane, real test gates clear the next block, live probes verify every arrival, and your phone rings only when you pick the destination.</p>
 
 <p align="center"><img src="assets/readme-hero.png" width="960" alt="Loomr workbench: workspaces and live workers left, Lead chat with a pending decision center, threads right"></p>
 
-<p align="center">Loomr turns <strong>Lauren Tan (<code>@poteto</code>)</strong>'s <strong><code>pstack</code></strong> discipline — <em>encode lessons in structure, not prose; go deep before going parallel</em> — into 11,202 lines of plain JavaScript on your machine. No server cluster, no Docker stack, no supervisor LLM guessing whether tests passed. Every worker runs behind an OS sandbox on its own worktree, while one embedded SQLite WAL file (<code>loomr.db</code>) binds every task to its commit SHA, test exit code, and human ruling.</p>
+<p align="center">Loomr turns <strong>Lauren Tan (<code>@poteto</code>)</strong>'s <strong><code>pstack</code></strong> discipline — <em>encode lessons in structure, not prose; go deep before going parallel</em> — into 11,202 lines of plain JavaScript on your machine. No server cluster, no Docker stack, no supervisor LLM guessing whether the line ahead is clear. Every worker stays locked to its own OS-sandboxed worktree lane, while one embedded SQLite WAL file (<code>loomr.db</code>) interlocks every task with its commit SHA, test exit code, and human ruling.</p>
 
 <p align="center">Built on <a href="https://herdr.dev">Herdr</a> (<a href="https://github.com/herdrdev/herdr-core"><code>hc</code></a>) · Desktop mod forked from <a href="https://github.com/minchenlee/flockbook">Flockbook</a> (MIT) · Inline Mermaid via <a href="https://github.com/obsidianmd/pele">Pele</a></p>
 
@@ -15,7 +15,7 @@
 <a id="walkthrough"></a>
 ## Watch a task move
 
-**1. You talk to one Lead; workers write behind glass.** Open desktop Herdr or the mobile web cockpit and tell your repo's Lead what to build. Guard hooks block the Lead from editing source files or swallowing whole files at once (reads cap at 80 lines). Instead, the Lead opens a **thread**—a tracked task with an explicit `OWNS:` file list—and launches a coding agent inside a write-confined clone (`sandbox-exec` on macOS, `bwrap` on Linux). The worker cannot touch your main checkout or write directly to the ledger; its replies drop into a local outbox that the host drains into `loomr.db`.
+**1. You talk to one Lead; every worker runs on its own sandboxed lane.** Open desktop Herdr or the mobile web cockpit and tell your repo's Lead what to build. Guard hooks block the Lead from editing source files or swallowing whole files at once (reads cap at 80 lines). Instead, the Lead opens a **thread**—a tracked task with an explicit `OWNS:` file list—and launches a coding agent inside a write-confined clone (`sandbox-exec` on macOS, `bwrap` on Linux). The worker cannot touch your main checkout or write directly to the ledger; its replies drop into a local outbox that the host drains into `loomr.db`.
 
 <p align="center"><img src="assets/readme-mobile.png" width="320" alt="Loomr on a phone: a decision card with two options, one recommended, above the message box"></p>
 
