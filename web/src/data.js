@@ -124,7 +124,8 @@ export function createSnooze() {
 }
 
 const RELOAD_WAIT_MS = 5000;
-let reloading = null;
+let reloading = null, pageBuild = null;
+export const getBuildId = () => pageBuild;
 const hardReload = () => (reloading ??= fetch("/", { cache: "reload", signal: AbortSignal.timeout(RELOAD_WAIT_MS) }).catch(() => {}).finally(() => location.reload()));
 
 function createLane(path, land, onBuild) {
@@ -173,7 +174,11 @@ export function createFeed() {
   const tick = () => setNow(Date.now() + skew);
   const [staleBuild, setStaleBuild] = createSignal(false);
   let bootBuild = null;
-  const onBuild = (build) => { if (build && build !== (bootBuild ??= build)) setStaleBuild(true); };
+  const onBuild = (build) => {
+    if (!build) return;
+    pageBuild ??= build;
+    if (build !== (bootBuild ??= build)) setStaleBuild(true);
+  };
   const state = createLane("/api/state", (body) => { skew = (Date.parse(body.now) || Date.now()) - Date.now(); setRows(body); tick(); }, onBuild);
   const terms = createLane("/api/terminals", setLane, onBuild);
   const load = () => { asked = Date.now(); return Promise.all([state.load(), terms.load()]); };

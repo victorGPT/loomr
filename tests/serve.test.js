@@ -1164,13 +1164,22 @@ test("the page's write() keeps one key across its retries: a reply whose answer 
   expect(writeKey()).not.toBe(k);
 });
 
-test("GET /api/health returns 200 JSON with ok, version, and observing count across repos, respecting host boundary", async () => {
-  const { base, file, hc } = await setup();
+test("GET /api/health returns 200 JSON with ok, version, head, build, observing, errors_5xx, client_errors, last_error, respecting host boundary", async () => {
+  const { base, file, hc } = await setup({ buildId: "bld-health", liveHead: "a1".repeat(20) });
   const r0 = await fetch(base + "/api/health");
   expect(r0.status).toBe(200);
   expect(r0.headers.get("content-type")).toBe("application/json; charset=utf-8");
   expect(r0.headers.get("cache-control")).toBe("no-store");
-  expect(await r0.json()).toEqual({ ok: true, version: VERSION, observing: 0 });
+  expect(await r0.json()).toEqual({
+    ok: true,
+    version: VERSION,
+    head: "a1".repeat(20),
+    build: "bld-health",
+    observing: 0,
+    errors_5xx: 0,
+    client_errors: 0,
+    last_error: null,
+  });
   expect((await fetch(base + "/api/health", { headers: { host: "evil.example:4200" } })).status).toBe(403);
 
   const env = { FEED_FILE: file, FEED_AUTHOR: "lead", FEED_TERMINAL: "t1", LOOM_NO_NOTIFY: "1" };
@@ -1183,8 +1192,93 @@ test("GET /api/health returns 200 JSON with ok, version, and observing count acr
   expect(r1.status).toBe(200);
   expect(r1.headers.get("content-type")).toBe("application/json; charset=utf-8");
   expect(r1.headers.get("cache-control")).toBe("no-store");
-  expect(await r1.json()).toEqual({ ok: true, version: VERSION, observing: 1 });
+  expect(await r1.json()).toEqual({
+    ok: true,
+    version: VERSION,
+    head: "a1".repeat(20),
+    build: "bld-health",
+    observing: 1,
+    errors_5xx: 0,
+    client_errors: 0,
+    last_error: null,
+  });
   expect((await fetch(base + "/api/health", { method: "POST" })).status).toBe(404);
+
+  const uncompiled = await setup();
+  const hUncompiled = await (await fetch(uncompiled.base + "/api/health")).json();
+  expect(hUncompiled.head).toBeNull();
+  expect(typeof hUncompiled.build).toBe("string");
+  expect(hUncompiled.build.length).toBeGreaterThan(0);
+});
+
+test("I2_5XX_DRIFT: HTTP 5xx responses increment /api/health.errors_5xx and populate last_error", async () => {
+  const { base, file, post } = await setup();
+  const before = await (await fetch(base + "/api/health")).json();
+  expect([before.errors_5xx, before.client_errors, before.last_error]).toEqual([0, 0, null]);
+
+  const r502 = await fetch(base + "/api/terminal?id=t404");
+  expect(r502.status).toBe(502);
+  const after502 = await (await fetch(base + "/api/health")).json();
+  expect(after502.errors_5xx).toBe(1);
+  expect(after502.last_error).toContain("HTTP 502 GET /api/terminal");
+
+  const allow = refuse(file);
+  const r500 = await post({ thread: "B1", text: "A" });
+  allow();
+  expect(r500.status).toBe(500);
+  const after500 = await (await fetch(base + "/api/health")).json();
+  expect(after500.errors_5xx).toBe(2);
+  expect(after500.last_error).toContain("HTTP 500 POST /api/reply");
+
+  expect((await fetch(base + "/nope")).status).toBe(404);
+  expect((await (await fetch(base + "/api/health")).json()).errors_5xx).toBe(2);
+});
+
+test("I3_CLIENT_ERR_SCOPED: POST /api/client-error enforces Host, 2KB limit, build scoping, and 20-entry ring cap", async () => {
+  const file = join(mkdtempSync(join(tmpdir(), "serve-ce-")), "loomr.db");
+  const h = handler({
+    env: { FEED_FILE: file, HOME: dirname(file) },
+    exec: async () => ({ code: 0, stdout: '{"terminals":[]}', stderr: "" }),
+    chat: { watch: () => {}, close: async () => {} },
+    buildId: "cur-build-1",
+    liveHead: "b2".repeat(20),
+  });
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: h });
+  servers.push(server);
+  const base = "http://127.0.0.1:" + server.port;
+  const sendErr = (body, headers = {}) =>
+    fetch(base + "/api/client-error", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...headers },
+      body: typeof body === "string" ? body : JSON.stringify(body),
+    });
+
+  expect((await sendErr({ message: "x", build: "cur-build-1" }, { host: "evil.example:4200" })).status).toBe(403);
+  expect((await sendErr({ message: "x", build: "cur-build-1" }, { origin: "https://evil.example" })).status).toBe(403);
+  expect((await fetch(base + "/api/client-error")).status).toBe(405);
+  expect((await sendErr("{not-json")).status).toBe(400);
+  expect((await sendErr({ message: "", build: "cur-build-1" })).status).toBe(400);
+  expect((await sendErr({ message: "x" })).status).toBe(400);
+
+  const huge = JSON.stringify({ message: "x".repeat(2100), build: "cur-build-1" });
+  expect(Buffer.byteLength(huge)).toBeGreaterThan(2048);
+  expect((await sendErr(huge)).status).toBe(413);
+
+  const staleRes = await sendErr({ message: "old tab crash", stack: "at old.js:1", build: "old-build-0" });
+  expect(staleRes.status).toBe(204);
+  const afterStale = await (await fetch(base + "/api/health")).json();
+  expect([afterStale.client_errors, afterStale.last_error, h.telemetry.ring.length]).toEqual([0, null, 0]);
+
+  for (let i = 1; i <= 25; i++) {
+    const r = await sendErr({ message: `boom #${i}`, stack: `Error: boom #${i}\n  at app.js:${i}`, build: "cur-build-1" });
+    expect(r.status).toBe(204);
+  }
+  const afterMatch = await (await fetch(base + "/api/health")).json();
+  expect(afterMatch.client_errors).toBe(25);
+  expect(afterMatch.last_error).toContain("boom #25");
+  expect(h.telemetry.ring).toHaveLength(20);
+  expect(h.telemetry.ring[0].message).toBe("boom #6");
+  expect(h.telemetry.ring[19].message).toBe("boom #25");
 });
 
 test("POST /api/orch/rename invalidates hcBox and pokes /api/state/stream on success only", async () => {

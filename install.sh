@@ -59,9 +59,10 @@ fi
 mkdir -p "$dst/layouts" "$dst/mods"
 # Build to a temp name, then rename over bin/loomr: rename(2) is atomic, so a running or just-launched loomr never sees a half-written binary.
 tmp="$src/bin/loomr.tmp.$$"
+head=$(git -C "$src" rev-parse HEAD 2>/dev/null || true)
 # Its own cwd: with a read-only bun (Homebrew), --compile leaves a clone of bun in its cwd.
 cwd=$(mktemp -d)
-(cd "$cwd" && bun build --compile --minify --bytecode "$src/cli/main.js" --outfile "$tmp" >/dev/null)
+(cd "$cwd" && bun build --compile --minify --bytecode --define "__LOOMR_HEAD__=\"$head\"" "$src/cli/main.js" --outfile "$tmp" >/dev/null)
 "$tmp" --help >/dev/null
 mv -f "$tmp" "$src/bin/loomr"
 echo "built  $src/bin/loomr"

@@ -24,6 +24,12 @@ import { firstLine, isPending, isSettled, byActivity, compactThread, streamCards
 import PAGE from "../web/dist/index.html" with { type: "text" };
 
 const BUILD_ID = Bun.hash(PAGE).toString(36);
+const LIVE_HEAD = typeof __LOOMR_HEAD__ === "string" && __LOOMR_HEAD__ ? __LOOMR_HEAD__ : null;
+const CLIENT_ERROR_MAX = 2048, TELEMETRY_RING_MAX = 20;
+const clipTelemetry = (s, max) => {
+  const clean = String(s ?? "").replace(/\s+/g, " ").trim();
+  return clean.length > max ? clean.slice(0, max - 3) + "..." : clean;
+};
 const HC_TTL_MS = 1500, MARKERS_TTL_MS = 60_000;
 export const MODELS_TTL_MS = 60_000;
 export const ORCH_FEED_TTL_MS = 1500, ORCH_FEED_MAX_AGE_MS = 30_000;
@@ -256,8 +262,14 @@ export async function configHandoff({ file, env, exec, repo = null, terminal = n
   return { ok: true, delivered: null, path, reason: repo ? "no live Lead, and no web Chat for " + repo : "no live Lead, and no project picked" };
 }
 
-export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, stateTickMs = STATE_TICK_MS, stateStampMs = STATE_STAMP_MS, buildId = BUILD_ID, update = () => null } = {}) {
+export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, stateTickMs = STATE_TICK_MS, stateStampMs = STATE_STAMP_MS, buildId = BUILD_ID, liveHead = LIVE_HEAD, update = () => null } = {}) {
   const buildHeader = { "x-loomr-build": buildId };
+  const telemetry = { errors_5xx: 0, client_errors: 0, last_error: null, ring: [] };
+  const recordTelemetry = (entry, summary) => {
+    telemetry.ring.push(entry);
+    if (telemetry.ring.length > TELEMETRY_RING_MAX) telemetry.ring.shift();
+    telemetry.last_error = clipTelemetry(summary, 240);
+  };
   const file = env.FEED_FILE || DEFAULT_FILE, runExec = exec ?? spawnExec, respCache = new Map();
   let models = null;
   chat ??= defaultChat(file, env, exec);
@@ -367,15 +379,42 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
   };
 
   const v1 = botHandler({ file, bots: () => readBots(env) });
-  const answer = async (req) => {
-    const url = new URL(req.url), path = url.pathname;
+  const route = async (req, url, path) => {
     if (!hostOk(req.headers.get("host"))) return bad(403, "host not allowed");
     try {
       if (path === "/v1" || path.startsWith("/v1/")) return await v1(req);
       if (req.method === "GET" && path === "/") return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...buildHeader } });
       if (req.method === "GET" && path === "/api/health") {
         const ix = feedIndex(file);
-        return json({ ok: true, version: VERSION, observing: ix.current.filter((t) => t.observing).length }, 200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+        return json({
+          ok: true,
+          version: VERSION,
+          head: liveHead,
+          build: buildId,
+          observing: ix.current.filter((t) => t.observing).length,
+          errors_5xx: telemetry.errors_5xx,
+          client_errors: telemetry.client_errors,
+          last_error: telemetry.last_error,
+        }, 200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
+      }
+      if (path === "/api/client-error") {
+        if (req.method !== "POST") return bad(405, "POST only");
+        if (crossOrigin(req)) return bad(403, "cross-origin request refused");
+        if (Number(req.headers.get("content-length")) > CLIENT_ERROR_MAX) return bad(413, "client-error body over " + CLIENT_ERROR_MAX + " bytes");
+        const bytes = await readCapped(req, CLIENT_ERROR_MAX);
+        if (!bytes) return bad(413, "client-error body over " + CLIENT_ERROR_MAX + " bytes");
+        let input = null;
+        try { input = JSON.parse(new TextDecoder().decode(bytes)); } catch {}
+        if (!input || typeof input !== "object" || Array.isArray(input)) return bad(400, "client-error needs a JSON object");
+        const message = typeof input.message === "string" ? input.message.trim() : "";
+        const build = typeof input.build === "string" ? input.build : "";
+        const stack = input.stack === undefined || input.stack === null ? null : typeof input.stack === "string" ? input.stack : false;
+        if (!message || !build || stack === false) return bad(400, "client-error needs JSON {message, build, stack?}");
+        if (build !== buildId) return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
+        telemetry.client_errors++;
+        const entry = { ts: new Date().toISOString(), message: clipTelemetry(message, 240), stack: stack ? clipTelemetry(stack, 512) : null };
+        recordTelemetry(entry, "client: " + entry.message);
+        return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
       }
       if (req.method === "GET" && path === "/api/state") {
         const repo = url.searchParams.get("repo") || null, hit = await stateOf(repo);
@@ -631,15 +670,32 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
       return bad(404, "not found");
     } catch (e) { return bad(500, String(e?.message ?? e)); }
   };
-  return Object.assign(answer, { close: states.close });
+  const answer = async (req) => {
+    const url = new URL(req.url), path = url.pathname;
+    const res = await route(req, url, path);
+    if (res.status >= 500 && res.status < 600) {
+      telemetry.errors_5xx++;
+      let detail = "";
+      if ((res.headers.get("content-type") ?? "").includes("application/json")) {
+        const body = await res.clone().json().catch(() => null);
+        if (typeof body?.error === "string" && body.error) detail = ": " + body.error;
+      }
+      recordTelemetry(
+        { ts: new Date().toISOString(), method: req.method, path, status: res.status },
+        `HTTP ${res.status} ${req.method} ${path}${detail}`,
+      );
+    }
+    return res;
+  };
+  return Object.assign(answer, { close: states.close, telemetry });
 }
 
-export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, stateTickMs, stateStampMs, buildId, ...loopOptions } = {}) => {
+export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec, chat, stateTickMs, stateStampMs, buildId, liveHead, ...loopOptions } = {}) => {
   const file = env.FEED_FILE || DEFAULT_FILE;
   openDb(file);
   chat ??= defaultChat(file, env, exec);
   const loops = startLoops({ ...loopOptions, file, env, exec, chat });
-  const handle = handler({ env, exec, chat, stateTickMs, stateStampMs, buildId, update: loops.update }), server = Bun.serve({ hostname: host, port, idleTimeout: 0, fetch: handle }), stop = server.stop.bind(server);
+  const handle = handler({ env, exec, chat, stateTickMs, stateStampMs, buildId, liveHead, update: loops.update }), server = Bun.serve({ hostname: host, port, idleTimeout: 0, fetch: handle }), stop = server.stop.bind(server);
   const quit = (_, number) => { try { server.stop(true); } finally { process.exit(128 + number); } }, signals = (act) => { for (const signal of ["SIGINT", "SIGTERM"]) process[act](signal, quit); };
   try { writeServePid(file); } catch {}
   signals("on");
