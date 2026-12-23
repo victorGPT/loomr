@@ -6,7 +6,7 @@
 
 <p align="center"><img src="assets/readme-hero.png" width="960" alt="Loomr workbench: workspaces and live workers left, Lead chat with a pending decision center, threads right"></p>
 
-<p align="center">Loomr turns <strong>Lauren Tan (<code>@poteto</code>)</strong>'s <strong><code>pstack</code></strong> discipline — <em>encode lessons in structure, not prose; go deep before going parallel</em> — into 11,202 lines of plain JavaScript on your machine. No server cluster, no Docker stack, no supervisor LLM guessing whether the line ahead is clear. Every worker stays locked to its own OS-sandboxed worktree lane, while one embedded SQLite WAL file (<code>loomr.db</code>) interlocks every task with its commit SHA, test exit code, and human ruling.</p>
+<p align="center">Loomr turns <strong>Lauren Tan (<code>@poteto</code>)</strong>'s <strong><code>pstack</code></strong> discipline — <em>encode lessons in structure, not prose; go deep before going parallel</em> — into 8,762 lines of plain JavaScript on your machine. No server cluster, no Docker stack, no supervisor LLM guessing whether the line ahead is clear. Every worker stays locked to its own OS-sandboxed worktree lane, while one embedded SQLite WAL file (<code>loomr.db</code>) interlocks every task with its commit SHA, measured exit code, and channel-bound human ruling.</p>
 
 <p align="center">Built on <a href="https://herdr.dev">Herdr</a> (<a href="https://github.com/herdrdev/herdr-core"><code>hc</code></a>) · Desktop mod forked from <a href="https://github.com/minchenlee/flockbook">Flockbook</a> (MIT) · Inline Mermaid via <a href="https://github.com/obsidianmd/pele">Pele</a></p>
 
@@ -19,11 +19,11 @@
 
 <p align="center"><img src="assets/readme-mobile.png" width="320" alt="Loomr on a phone: a decision card with two options, one recommended, above the message box"></p>
 
-**2. Irreversible choices land in your pocket.** Routine status chatter stays folded. When a change hits a critical file, an `L2` gate, or conflicting requirements, Loomr parks one card in **Inbox** with the exact options and commit SHA. One tap records your ruling and wakes the fleet. On mobile, a two-zone **Radial Ring** fans workspaces around your thumb and keeps Focus mode (hiding background chatter) and theme controls a flick away; desktop places Focus in the Chat header. Markdown replies render Mermaid diagrams inline as native-themed SVGs via [`obsidianmd/pele`](https://github.com/obsidianmd/pele).
+**2. Irreversible choices land in your pocket—and only that channel can approve them.** Routine status chatter stays folded. When a change hits one of the 8 critical files or raises conflicting requirements, Loomr parks one card in **Inbox** with the exact options and commit SHA. Tapping **Approve** in the web page or Herdr panel posts through `POST /api/reply`, binding your ruling to that exact card and commit SHA (`loomr reply --role human` is refused with exit 2). On mobile, a two-zone **Radial Ring** fans workspaces around your thumb and keeps Focus mode (hiding background chatter) and theme controls a flick away; desktop places Focus in the Chat header. Markdown replies render Mermaid diagrams inline as native-themed SVGs via [`obsidianmd/pele`](https://github.com/obsidianmd/pele).
 
 <p align="center"><img src="assets/readme-ledger.png" width="900" alt="Verified thread event chain: intent, dispatched, progress, and evidence with command, exit 0 and commit SHA"></p>
 
-**3. Proof beats prose, and live probes watch the landing.** A worker finishes with `loomr submit`, which commits, runs your repo's check script, and undoes the commit if anything fails. `loomr verify --thread <T> -- <command>` runs the acceptance command itself in a clean checkout holding that commit SHA and records the exit code and tree it saw in `loomr.db` (refusing unmeasured self-reports); for autonomous branches, [`cli/kernel.js`](cli/kernel.js) (202 LOC) checks `OWNS`, test integrity, and `main`'s own suite before anything merges. Changes that touch sensitive paths or merge multiple dependencies wait in **OBSERVING** until live probes confirm the running system holds.
+**3. Proof beats prose, and live probes watch the landing.** A worker finishes with `loomr submit`, which commits, runs your repo's check script, and undoes the commit if anything fails. `loomr verify --thread <T> -- <argv>` runs the acceptance command itself in a clean checkout holding that commit SHA and records the measured exit code and tree in `loomr.db` (refusing `--cmd`/`--exit` self-reports). Before [`scripts/harness.sh`](scripts/harness.sh) `ship` merges a critical change, it calls `loomr approved --head <sha>` from `main` and refuses to move `main` without a human's approval for that exact commit. Changes that touch `observe_paths` or combine 2+ dependencies wait in **OBSERVING** until live probes confirm the running system holds.
 
 <a id="quickstart"></a>
 ## Quickstart (3 minutes)
@@ -51,7 +51,7 @@ Switch Herdr to the `loomr` layout on desktop, or run `loomr serve` (`http://127
 | Tab | What happens there |
 | --- | --- |
 | **Chat** | Direct 1:1 line to your repo Lead; routine chatter and delta digests stay collapsed |
-| **Inbox** | Strictly decisions and `L2` gates waiting on your tap |
+| **Inbox** | Strictly decisions and approval cards waiting on your tap |
 | **Threads** | Every task in the ledger, searched via SQLite FTS5, with one-click quoting into Chat |
 | **Outline** | Per-workspace scratchpad (`outlines/<repo>.md`) that feeds queued items to an idle Lead |
 
@@ -65,7 +65,7 @@ Switch Herdr to the `loomr` layout on desktop, or run `loomr serve` (`http://127
 </details>
 
 <details>
-<summary><b>Configure agents, worker profiles &amp; autonomous tiers (<code>~/.config/loomr/config.json</code>)</b></summary>
+<summary><b>Configure agents &amp; worker profiles (<code>~/.config/loomr/config.json</code>)</b></summary>
 
 ### Configure your agents & models
 
@@ -82,11 +82,10 @@ Without config, Loomr picks the first CLI on `PATH`. Edit the file directly, run
 ```
 ```json
 { "lead": { "agent": "agy" }, "worker": { "agent": "claude", "model": "opus" },
-  "workers": [{ "name": "docs", "agent": "claude", "model": "sonnet", "when": "docs and small fixes" }, { "name": "deep", "agent": "codex" }],
-  "auto": { "wip": 2, "l0": ["claude:opus"], "l1": ["claude:opus", "agy"] } }
+  "workers": [{ "name": "docs", "agent": "claude", "model": "sonnet", "when": "docs and small fixes" }, { "name": "deep", "agent": "codex" }] }
 ```
 
-Precedence: CLI flags → `LOOMR_*` env → `config.json` → `PATH`. `claude` workers require `model`; cross-vendor mismatches fail before launch (`pi` routes all vendors); `decision.provider` enables Gate 5's optional one-way brake. Run `loomr config --schema` to inspect every rule.
+Precedence: CLI flags → `LOOMR_*` env → `config.json` → `PATH`. `claude` workers require `model`; cross-vendor mismatches fail before launch (`pi` routes all vendors); `decision.provider` enables optional one-way `standard → critical` escalation in [`cli/policy.js`](cli/policy.js) and light/heavy worker routing on `--launch`. Run `loomr config --schema` to inspect every rule.
 
 </details>
 
@@ -99,10 +98,10 @@ Loomr turns Lauren Tan (`@poteto`)'s `pstack` rules into code that refuses short
 
 | `pstack` principle | Executable code in Loomr |
 | --- | --- |
-| **Encode lessons in structure, not prose** *(Inverted Trust Pyramid)* | [`cli/guard.js`](cli/guard.js) blocks Lead file edits with `PreToolUse` / `Stop` hooks; [`tests/layers.test.js`](tests/layers.test.js), [`tests/acyclic.test.js`](tests/acyclic.test.js), and [`tests/purity.test.js`](tests/purity.test.js) police boundaries; the 2-strike Auto-Ratchet turns repeat pitfalls into regression tests. |
-| **Prove it works — evidence over prose** *(Show Me Your Work)* | [`cli/kernel.js`](cli/kernel.js) (202 LOC) binds exact command, exit 0, and `HEAD` SHA against `main`; live `OBSERVING` probes ([`scripts/observe.sh`](scripts/observe.sh)) test the running service before unlocking downstream work. |
+| **Encode lessons in structure, not prose** *(Inverted Trust Pyramid)* | [`cli/guard.js`](cli/guard.js) blocks Lead file edits with `PreToolUse` / `Stop` hooks; [`tests/layers.test.js`](tests/layers.test.js), [`tests/acyclic.test.js`](tests/acyclic.test.js), and [`tests/purity.test.js`](tests/purity.test.js) police boundaries; the 2-strike Auto-Ratchet ([`core/ratchet.js`](core/ratchet.js)) turns repeat pitfalls into regression tests. |
+| **Prove it works — evidence over prose** *(Show Me Your Work)* | `loomr verify -- <argv>` ([`cli/commands.js`](cli/commands.js)) runs the check itself in a clean checkout and binds `head`, `tree`, and measured `exit`; [`scripts/harness.sh`](scripts/harness.sh) refuses to ship critical commits without `loomr approved --head <sha>`; live `OBSERVING` probes ([`scripts/observe.sh`](scripts/observe.sh)) test the running service before unlocking downstream work. |
 | **Guard the context window & cut prose** *(`/no-prose`)* | SQLite progressive disclosure (`brief --after <seq>`, 30-row `ls`, `show` signal folding + `OWNS:`, contentless FTS5 `snippet()`), an 80-line Lead read cap, and cache-warm prompt prefixes. |
-| **Go deep before going parallel** *(100x invariants & property testing)* | `sandbox-exec` and `bwrap` confine workers to private clones; fail-closed `OWNS:` blocks stray edits; lock-free `orthogonalBatch` merges disjoint branches in parallel; 2,000-seed simulation ([`tests/dst.test.js`](tests/dst.test.js): 122,534 steps, 0 violations) hammers the loop. |
+| **Go deep before going parallel** *(100x invariants & property testing)* | `sandbox-exec` and `bwrap` confine workers to private clones; `OWNS:` scopes each thread (and `loomr apply` posts atomic DAGs); seeded simulation ([`tests/dst.test.js`](tests/dst.test.js): 100 default rounds × 80 steps, 3,830 events, 14 injected-fault detectors, 0 violations) hammers the real Lead, worker, human, and `serve` paths. |
 
 <p align="center">
   <picture>
@@ -113,23 +112,46 @@ Loomr turns Lauren Tan (`@poteto`)'s `pstack` rules into code that refuses short
 
 | Layer | What it does |
 | --- | --- |
-| **1. One SQLite WAL ledger (`loomr.db`)** | `events`, `blobs`, materialized `threads` / `verifies` / `seats`, `kv`, `notify_queue`, `locks`, and `events_fts` commit atomically inside one `bun:sqlite` WAL file — zero JSONL, zero `flock`, zero Docker or Redis. `HEAD`-bound proofs, a 1-shot idle watchdog, and ≤ 400-byte delta digests (`[since last turn: ...]`) keep Lead prompt prefixes cache-warm without noise interrupts. |
-| **2. Progressive disclosure in SQL** | **L0:** `loomr ls` pushes filters and a 30-row cap into SQL (`--limit 0` or `--json` for all), while `loomr brief --after <seq>` streams only new rows with a `seq <N>` cursor. **L1:** `loomr show <T>` pins `OWNS:` and `Dead ends:` at the top and folds superseded `progress` events (`--kind progress` unfolds them). **L2:** `loomr body <id>` reads full blobs, and `loomr search <q>` queries contentless FTS5 (`content=''`, no duplicate text stored) to rank Latin words and CJK 2-grams with C-level `bm25()` and clean `snippet()` excerpts — zero JS full-table scans. |
-| **3. Lock-free `E4 → E0` reconciler & zero-LLM merge** | Every 10 seconds, a stateless fold plans work and runs `launchFn` outside the lock, calling `abandon()` on any race or failure. `L0` single-worker sprints escalate to `L1` cross-engine races (first proven branch cancels the rest); `L2` parks in Inbox. Memoized branch-and-bound `orthogonalBatch` commutes disjoint branches (`loomr apply` posts atomic DAGs), and behind-`main` branches re-judge via `git merge-tree` with zero LLM calls and zero blind retries. |
-| **4. OS sandbox & 202-LOC merge kernel** | Workers run inside `--no-hardlinks` clones write-denied under macOS `sandbox-exec` or Linux `bwrap`, reading `.state` without `-shm` and dropping replies into a host-drained single-writer outbox. [`cli/kernel.js`](cli/kernel.js) runs 5 gates: 3-tier path policy (29 critical paths), fail-closed `OWNS`, Goodhart V2 test-tampering checks + `main`'s own tests, a 45-LOC 5D anomaly manifold ([`core/manifold.js`](core/manifold.js)), and an optional one-way decision-model brake. |
-| **5. Live `OBSERVING` & 2-strike Auto-Ratchet** | [`.loomr/contract.json`](.loomr/contract.json) (`observe`, `observe_fanin`, `observe_paths`) holds verified threads in `OBSERVING`, and `loomr verify` re-checks `observe_paths` against the real git diff. `loomr serve` launches [`scripts/observe.sh`](scripts/observe.sh) once per verified head: **Boot Gate** waits until `/api/health` runs that commit (or a descendant); **L1** checks HTTP endpoints, rejects spoofed `Host` headers, runs SQLite `PRAGMA quick_check` and FTS5, reads live SSE frames, and runs CLI queries; **L2** runs headless Playwright when `web/src/` changed; a **30s soak** checks `errors_5xx` and browser `client_errors` beacons before filing `loomr observe ok` or `drift` (a second drift trips the breaker into Inbox). Repeat pitfalls trip the 2-strike Auto-Ratchet into red-before-green regression tests. |
-| **6. One pure core, two cockpits & `/v1` bots** | Zero-I/O [`core/`](core) (2,289 LOC) drives the CLI, native Herdr desktop mod, Tailscale web/mobile cockpit (foreign-`Origin` 403, two-zone Radial Ring, Focus mode, `obsidianmd/pele` inline Mermaid SVGs, `Edit with Lead` config), and frozen `/v1` HTTP/SSE/MCP `2026-07-28` bots (5 verbs, 11 error codes, HMAC webhooks; bots relay, never approve merges). |
+| **1. One SQLite WAL ledger (`loomr.db`)** | `meta`, `events`, `blobs`, materialized `threads_raw` / `threads` / `verifies`, `kv`, `notify_queue`, `locks`, and `events_fts` commit atomically inside one `bun:sqlite` WAL file — zero JSONL, zero `flock`, zero Docker or Redis. `FOLD_VERSION = "4"` rebuilds projections automatically when the fold changes and refuses older binaries. `HEAD`-bound proofs, a 1-shot idle watchdog, and ≤ 400-byte delta digests (`[since last turn: ...]`) keep Lead prompt prefixes cache-warm without noise interrupts. |
+| **2. SQL-native progressive disclosure** | **L0:** `loomr ls` pushes filters and a 30-row cap into SQL (`--limit 0` or `--json` for all), while `loomr brief --after <seq>` streams only new rows with a `seq <N>` cursor (capped at 3 KB). **L1:** `loomr show <T>` pins `OWNS:` and `Dead ends:` at the top and folds superseded `progress` events (`--kind progress` unfolds them). **L2:** `loomr body <id>` reads full blobs, and `loomr search <q>` queries contentless FTS5 (`content=''`, no duplicate text stored) to rank Latin words and CJK 2-grams with C-level `bm25()` and clean `snippet()` excerpts — zero JS full-table scans. |
+| **3. Measured `verify` & channel-bound approval** | `loomr submit` commits, runs the repo check, and undoes the commit on red. `loomr verify --thread <T> -- <argv>` runs the acceptance command itself in a clean checkout containing `head`, refuses `--cmd`/`--exit` self-reports, records `head`, `tree`, and measured `exit`, and stops after 2 failures until the worker posts new evidence. For approvals, `loomr reply --role human` exits 2 (`role_is_channel`): only `POST /api/reply` (web page or Herdr panel) approves an `awaiting_approval` card, binding `approval_of` and `approved_head` to that exact card and commit (only the card's single `Approve` option or that word alone approves; stale or unbound calls return HTTP 409). [`scripts/harness.sh`](scripts/harness.sh) `ship` classifies from `main` via [`cli/policy.js`](cli/policy.js) and requires `loomr approved --head <tip>` before merging any of the 8 critical files. |
+| **4. OS sandbox & Lead guardrails** | [`cli/confine.js`](cli/confine.js) runs workers inside private clones under macOS `sandbox-exec` or Linux `bwrap` (for engine-less clones), reading `.state` read-only and dropping replies into a host-drained outbox ([`cli/serve-loop.js`](cli/serve-loop.js) flushes every 2 s). [`cli/guard.js`](cli/guard.js) blocks Lead file edits via `PreToolUse` / `Stop` hooks, caps Lead source reads at 80 lines, refuses bare `hc send`, and blocks self-certifying `loomr observe ok`. The rework breaker halts after 3 evidence → rework rounds unless reset with `--rethink` (≥ 20 chars). |
+| **5. Live `OBSERVING` & 2-strike Auto-Ratchet** | [`.loomr/contract.json`](.loomr/contract.json) (`observe`, `observe_fanin`, `observe_paths`) holds verified threads in `OBSERVING`, and `loomr verify` re-checks `observe_paths` against the real git diff. `loomr serve` launches [`scripts/observe.sh`](scripts/observe.sh) once per verified head on its 10 s loop: **Boot Gate** waits until `/api/health` runs that commit (or a descendant); **L1** checks HTTP endpoints, rejects spoofed `Host` headers, runs SQLite `PRAGMA quick_check` and FTS5, reads live SSE frames, and runs CLI queries; **L2** runs headless Playwright when `web/src/` changed; a **30s soak** checks `errors_5xx` and browser `client_errors` beacons before filing `loomr observe ok` or `drift` (a second drifted head trips `observe_breaker` into Inbox). Repeat struggles trip [`core/ratchet.js`](core/ratchet.js) into red-before-green regression tests. |
+| **6. One pure core & two cockpits** | Zero-I/O [`core/`](core) (1,617 LOC, 10 files) drives the CLI, native Herdr desktop mods ([`mods/loomr`](mods/loomr), [`mods/spec01-panel`](mods/spec01-panel)), and Tailscale web/mobile cockpit (host check + foreign-`Origin` 403, two-zone Radial Ring, Focus mode, `obsidianmd/pele` inline Mermaid SVGs, `Edit with Lead` config). |
 
 <details>
-<summary><b>Repo contract (<code>.loomr/contract.json</code> — 9 fields, 29 critical paths, 6 observe paths)</b></summary>
+<summary><b>Repo contract (<code>.loomr/contract.json</code> — 9 fields, 8 critical paths, 6 observe paths)</b></summary>
 
 [`cli/contract.js`](cli/contract.js) reads this file strictly from `main`, and `.loomr/contract.json` itself is always `critical`. Setting `"require_setpoint": true` demands a live setpoint on every thread; `"observe_fanin": true` narrows that to threads with 2+ `needs`, and `"observe_paths"` to threads owning or touching a listed path (re-checked against the real git diff on `loomr verify`; `--setpoint` moves the thread into `OBSERVING`). `"observe": "./scripts/observe.sh"` runs once per verified head entering `OBSERVING`. **Golden Path** rules: **Drift & Stop-the-line** fixes contract and test together, **Contract Ratcheting** only tightens, **Contract Pruning** drops a rule and its test in one commit.
 
 ```json
-{ "version": 1, "check": "./scripts/harness.sh check", "deliver": "./scripts/harness.sh ship --merge \"$LOOMR_BRANCH\" --retire", "probe": null,
-  "observe": "./scripts/observe.sh", "require_setpoint": false, "observe_fanin": true,
-  "observe_paths": ["cli/serve.js", "cli/orch-bridge.js", "cli/db.js", "cli/migrate.js", "web/src/chat.jsx", "web/src/data.js"],
-  "critical": ["cli/guard.js", "cli/registry.js", "cli/policy.js", "core/policy.js", "cli/kernel.js", "cli/contract.js", "core/contract.js", "core/manifold.js", "cli/cache.js", "cli/confine.js", "scripts/harness.sh", "install.sh", "tests/acyclic.test.js", "tests/purity.test.js", "tests/layers.test.js", "tests/cache.test.js", "tests/dst.test.js", "tests/comments.test.js", "core/bot-contract.js", "core/bot-contract.lock.json", "tests/bot-contract.test.js", "tests/bot-redteam.test.js", "core/workspace.js", "tests/workspace-phase.test.js", "core/bot-spike.js", "tests/bot-webhook.test.js", "core/ledger.js", "core/reconciler.js", ".loomr/contract.json"] }
+{
+  "version": 1,
+  "critical": [
+    ".loomr/contract.json",
+    "cli/contract.js",
+    "core/contract.js",
+    "cli/policy.js",
+    "core/policy.js",
+    "cli/confine.js",
+    "scripts/harness.sh",
+    "install.sh"
+  ],
+  "check": "./scripts/harness.sh check",
+  "deliver": "./scripts/harness.sh ship --merge \"$LOOMR_BRANCH\" --retire",
+  "probe": null,
+  "observe": "./scripts/observe.sh",
+  "require_setpoint": false,
+  "observe_fanin": true,
+  "observe_paths": [
+    "cli/serve.js",
+    "cli/orch-bridge.js",
+    "cli/db.js",
+    "cli/migrate.js",
+    "web/src/chat.jsx",
+    "web/src/data.js"
+  ]
+}
 ```
 
 </details>
@@ -139,18 +161,16 @@ Loomr turns Lauren Tan (`@poteto`)'s `pstack` rules into code that refuses short
 
 | Number | What it measures | Checked by |
 | --- | --- | --- |
-| **11,202 LOC pure JS** | `core/` (2,289 LOC, 17 files, zero I/O/clock/random) + `cli/` (8,913 LOC, 39 files); all state lives in one embedded SQLite WAL file (`loomr.db`) | [`tests/purity.test.js`](tests/purity.test.js), [`cli/db.js`](cli/db.js) |
-| **4 engines, 1 harness** | Claude Code, Codex, AGY, and Pi share `L0`/`L1` execution, Lead edit guards, and 80-line source read slices | [`cli/reconciler.js`](cli/reconciler.js), [`cli/guard.js`](cli/guard.js) |
-| **1,875 pass · 187/187 smoke** | Full test suite (115 files, 140,002 assertions), deterministic `web/dist/index.html` build, and 187/187 browser smoke checks via `./scripts/harness.sh check` | [`scripts/harness.sh`](scripts/harness.sh) |
-| **3 × 2,000 DST rounds** | Seeded simulation of the autonomous reconciler (`122,534` steps, `26,690` faults, `1,395` crashes, 0 invariant violations), flaky bot webhooks, and crashing workspace ticks | [`tests/dst.test.js`](tests/dst.test.js), [`tests/bot-webhook.test.js`](tests/bot-webhook.test.js), [`tests/workspace-phase.test.js`](tests/workspace-phase.test.js) |
-| **Contentless FTS5 + CJK 2-gram** | Native C-level `bm25()` + clean `snippet()` across `events` and `blobs`, SQL-capped `ls` (30 rows), and stateless `brief --after <seq>` — zero JS full-table scans | [`cli/db.js`](cli/db.js), [`tests/search.test.js`](tests/search.test.js) |
-| **~150 ms Biome lint** | Correctness, suspicious, and security rules checked across 249 files before every build | [`biome.json`](biome.json) |
+| **8,762 LOC pure JS** | `core/` (1,617 LOC, 10 files, zero I/O/clock/random) + `cli/` (7,145 LOC, 35 files); all state lives in one embedded SQLite WAL file (`loomr.db`, `FOLD_VERSION = "4"`) | [`tests/purity.test.js`](tests/purity.test.js), [`cli/db.js`](cli/db.js) |
+| **4 engines, 1 harness** | Claude Code, Codex, AGY, and Pi share Lead edit guards, 80-line source read slices, and `dispatch --launch` worker profiles | [`cli/guard.js`](cli/guard.js), [`cli/launch.js`](cli/launch.js) |
+| **1,675 pass · 189/189 smoke** | Full test suite (105 files, 21 env-gated skips, 17,833 assertions), deterministic `web/dist/index.html` build, and 189/189 browser smoke checks via `./scripts/harness.sh check` | [`scripts/harness.sh`](scripts/harness.sh) |
+| **100 × 80 DST rounds** | Default seeded simulation of the real Lead, worker, human, and `serve` paths (`3,830` events, 14 injected-fault detectors, 0 violations, settles within 5 ticks; reverse replay across 8 seeds) | [`tests/dst.test.js`](tests/dst.test.js) |
+| **Contentless FTS5 + CJK 2-gram** | Native C-level `bm25()` + clean `snippet()` across `events` and `blobs`, SQL-capped `ls` (30 rows), and stateless `brief --after <seq>` (≤ 3 KB) — zero JS full-table scans | [`cli/db.js`](cli/db.js), [`tests/search.test.js`](tests/search.test.js) |
+| **79 ms Biome lint** | Correctness, suspicious, and security rules checked across 229 files before every build | [`biome.json`](biome.json) |
 | **0 · 0 · 0** | Import cycles, duplicate helpers, and non-URL prose comments | [`tests/acyclic.test.js`](tests/acyclic.test.js), [`tests/layers.test.js`](tests/layers.test.js), [`tests/comments.test.js`](tests/comments.test.js) |
-| **202 + 45 LOC** | 5-gate merge kernel (`cli/kernel.js`) + zero-import 5D health manifold (`core/manifold.js`) | [`cli/kernel.js`](cli/kernel.js), [`core/manifold.js`](core/manifold.js) |
-| **29 critical · 6 observe paths** | Critical paths refuse autonomous merge (`--ack-critical` required); `observe_paths` + `observe_fanin` enforce live setpoints on real git diffs | [`.loomr/contract.json`](.loomr/contract.json) |
-| **0 LLM calls / merge** | Behind-`main` branches re-judge via `git merge-tree` with memoized `orthogonalBatch`; only real text conflicts bounce | [`tests/reconciler.test.js`](tests/reconciler.test.js), [`core/reconciler.js`](core/reconciler.js) |
-| **5 verbs · 11 error codes** | Frozen `/v1` HTTP, SSE, and stateless MCP `2026-07-28` bot contract with HMAC-signed webhooks | [`tests/bot-redteam.test.js`](tests/bot-redteam.test.js) |
-| **1 core · 2 cockpits** | The same `core/` powers the CLI, native Herdr desktop mod, and Tailscale mobile/web workbench | [`core/`](core) |
+| **8 critical · 6 observe paths** | Critical paths ship only with channel-bound human approval for that exact full commit SHA (`loomr approved --head <sha>`, HTTP 409 on stale/unbound); `observe_paths` + `observe_fanin` enforce live setpoints on real git diffs | [`.loomr/contract.json`](.loomr/contract.json), [`core/contract.js`](core/contract.js) |
+| **2-fail verify · 3-round breaker** | `loomr verify` stops after 2 failures on a head until new evidence lands; rework breaker halts Lead rework after 3 rounds without `--rethink` (≥ 20 chars); `observe_breaker` trips on 2 drifted heads | [`cli/commands.js`](cli/commands.js), [`core/ratchet.js`](core/ratchet.js) |
+| **1 core · 2 cockpits** | The same zero-I/O `core/` powers the CLI, native Herdr desktop mods, and Tailscale mobile/web workbench | [`core/`](core) |
 
 <a id="commands"></a>
 ## Commands
@@ -162,20 +182,18 @@ Loomr turns Lauren Tan (`@poteto`)'s `pstack` rules into code that refuses short
 | `loomr ls [--filter blocked\|live\|all] [--limit N]` | L0 SQL-pushdown thread list (blocked first, 30-row default; `--limit 0` or `--json` for all) |
 | `loomr show <T> [--since <id>] [--kind <k>] [--full]` | L1 detail: explicit `OWNS:`, `Dead ends:`, and signal folding (`--kind progress` unfolds) |
 | `loomr body <id>` · `loomr search <q> [--repo <r>] [--all]` | L2 full blob read and contentless FTS5 `bm25()` + CJK 2-gram `snippet()` search |
-| `loomr post --repo <r> --title "..." --launch [--worker <p>\|--model <m>]` | Open a thread and launch an OS-confined worker |
-| `loomr post --repo <r> --title "..." --auto --tier L0\|L1\|L2 --owns <p> [--setpoint "..."]` | Queue an autonomous goal (with optional live setpoint and `--observe-window`) |
+| `loomr post --repo <r> --title "..." [--owns <p>] [--setpoint "..."] [--launch]` | Open a thread (with optional live setpoint and `--observe-window`) and optionally launch a confined worker |
 | `loomr apply [<file>\|-] [--dry-run]` | Atomically post an approved multi-step JSON DAG |
-| `loomr reply <T> --kind evidence\|blocked\|decision\|progress\|reply` | File proof, raise an Inbox card, or pin `--dead-end` (routed via outbox inside a sandbox) |
+| `loomr reply <T> --kind evidence\|blocked\|decision\|progress\|reply` | File proof, raise an Inbox card, or pin `--dead-end` (routed via outbox inside a sandbox; `--role human` exits 2) |
 | `loomr submit [<T>] -m "<msg>" --summary "<outcome>"` | Worker one-step close-out: commit, run the repo's check script, and file `HEAD` evidence |
-| `loomr verify --thread <T> [--setpoint "..."] [--retire] -- <command>` | Run the acceptance command itself in a clean checkout containing `head`, record the measured exit code (checking `observe_paths` on real diff), run Auto-Ratchet, and reclaim |
+| `loomr verify --thread <T> [--setpoint "..."] [--retire] -- <argv>` | Run the acceptance command itself in a clean checkout containing `head`, record `head`/`tree`/`exit` (checking `observe_paths` on real diff), run Auto-Ratchet, and reclaim |
+| `loomr approved --head <sha> [--summary <s>]` | Check whether a human approved that exact full commit SHA via `POST /api/reply` (exit 0 or 2 `approval_missing`; used by `harness.sh ship`) |
 | `loomr observe ok\|drift <T> --head <sha>` | Rule on an `OBSERVING` setpoint (`ok` needs `--summary` + `--witness` or `--url`; `drift` triggers rework) |
-| `loomr auto status\|tick` · `auto hold\|resume <T>` · `auto pause\|unpause` | Inspect or advance the lock-free reconciler, hold a goal, or pause a repo |
 | `loomr outline [read]` · `outline add <text> [--queue]` | Read or queue items in `outlines/<repo>.md` |
 | `loomr config [--schema]` · `config set <k> <v>` · `config apply` | Inspect or atomically update agent, model, and profile config |
-| `loomr bot add\|ls\|revoke` · `bot webhook set\|clear\|test <id>` | Manage external bot tokens and signed outbound webhooks |
-| `loomr serve [--host 127.0.0.1] [--port 4200]` | Run web/mobile cockpit, live `OBSERVING` probe launcher, outline idle pull, and 10 s reconciler loop |
+| `loomr serve [--host 127.0.0.1] [--port 4200]` | Run web/mobile cockpit, 2 s outbox drain/watchdog/notify flush, outline idle pull, and 10 s `OBSERVING` probe/timeout loop |
 
-Run `loomr --help` for the rest (`retire`, `ratchet`, `withdraw`, `supersede`, `prune`, `update`, `migrate`, env vars).
+Run `loomr --help` for the rest (`retire`, `ratchet`, `decide`, `withdraw`, `supersede`, `reparent`, `prune`, `update`, `migrate`, env vars).
 
 <a id="uninstall"></a>
 ## Upgrade & Uninstall
@@ -208,8 +226,8 @@ loomr migrate --rollback <backupDir>                          # undo: restore ev
 - **[Amp](https://ampcode.com)** — inspiration for named prompts and pinned one-tap composer buttons.
 - **[MiniMax Code](https://arxiv.org/abs/2612.13801)** — prefix-cache-friendly prompt layout and harness efficiency, surfaced by [@\_changyo\_](https://x.com/_changyo_/status/2133782160532210029).
 - **[@realwezzard](https://x.com/realwezzard/status/2133202305172586791)** — stateless dynamic Lead addressing.
-- **[@javsolgar](https://x.com/javsolgar/status/2133109881901130228)** — controlled autonomous routing and decision-model delegation.
-- **[@syeerzy](https://x.com/syeerzy/status/2133493494303916538)** — 5D health manifold, Merkle action caching, and orthogonal concurrency.
+- **[@javsolgar](https://x.com/javsolgar/status/2133109881901130228)** — optional decision-model routing and escalation.
+- **[@syeerzy](https://x.com/syeerzy/status/2133493494303916538)** — Merkle content-addressed action caching ([`cli/cache.js`](cli/cache.js)).
 - **[@teach\_fireworks](https://x.com/teach_fireworks/status/2133505979832779212)** — HITL Versioned Approval binding human sign-offs to immutable snapshots.
 - **[@huangruiteng](https://x.com/huangruiteng/status/2133913552016851294)** — agent-first, non-interrupting inbox keeping the human on the loop.
 

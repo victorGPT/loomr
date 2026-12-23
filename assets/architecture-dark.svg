@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1474 516" width="1474" height="516" role="img" lang="en" aria-labelledby="loomr-arch-title loomr-arch-desc" data-theme="dark">
   <title id="loomr-arch-title">Loomr Pure-Code Deterministic Control Plane Architecture</title>
-  <desc id="loomr-arch-desc">Loomr architecture showing Human Cockpit, Lead Orchestrators, SQLite-native Progressive Disclosure, Pure Kernel (core/), Single Embedded SQLite WAL Bus (loomr.db with events_fts), CLI Shell &amp; 202-LOC Kernel (cli/), OS-sandboxed Confined Workers, Lock-Free Reconciler &amp; Merge, and Live OBSERVING Auto-Probe with 2-strike Auto-Ratchet.</desc>
+  <desc id="loomr-arch-desc">Loomr architecture showing Human Cockpit with channel-bound POST /api/reply approvals, Lead Orchestrators, SQLite-native Progressive Disclosure, Pure Kernel (core/ · 1,617 LOC), Single Embedded SQLite WAL Bus (loomr.db with events_fts), CLI Shell &amp; Gates (cli/ · 7,145 LOC), OS-sandboxed Confined Workers, Verify/Approval/Ship Gate (verify -- argv, loomr approved --head, 8 critical files), and Live OBSERVING Auto-Probe with 2-strike Auto-Ratchet.</desc>
   <style><![CDATA[
     text { font-family: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, Helvetica, Arial, sans-serif; }
     .t-title { font-size: 13.5px; font-weight: 700; fill: #f8fafc; letter-spacing: -0.01em; }
@@ -24,6 +24,9 @@
       <polygon points="0 0, 9 3.25, 0 6.5" fill="#34d399"/>
     </marker>
     <marker id="arrow-security" markerWidth="9" markerHeight="6.5" refX="8" refY="3.25" orient="auto">
+      <polygon points="0 0, 9 3.25, 0 6.5" fill="#fb7185"/>
+    </marker>
+    <marker id="arrow-security-bi" markerWidth="9" markerHeight="6.5" refX="8" refY="3.25" orient="auto-start-reverse">
       <polygon points="0 0, 9 3.25, 0 6.5" fill="#fb7185"/>
     </marker>
     <marker id="arrow-dashed" markerWidth="9" markerHeight="6.5" refX="8" refY="3.25" orient="auto">
@@ -50,7 +53,7 @@
   </g>
   <g data-edge-id="db-to-cockpit">
     <path d="M 610 184 L 610 140 Q 610 132 602 132 L 226 132 Q 218 132 218 124 L 218 104" fill="none" stroke="#020617" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="M 610 184 L 610 140 Q 610 132 602 132 L 226 132 Q 218 132 218 124 L 218 104" fill="none" stroke="#fb7185" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-security)"/>
+    <path d="M 610 184 L 610 140 Q 610 132 602 132 L 226 132 Q 218 132 218 124 L 218 104" fill="none" stroke="#fb7185" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-start="url(#arrow-security-bi)" marker-end="url(#arrow-security-bi)"/>
   </g>
   <g data-edge-id="lead-to-db">
     <path d="M 737 104 L 737 184" fill="none" stroke="#020617" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
@@ -72,11 +75,11 @@
     <path d="M 1062 244 L 942 244" fill="none" stroke="#020617" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
     <path d="M 1062 244 L 942 244" fill="none" stroke="#fb7185" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-security)"/>
   </g>
-  <g data-edge-id="db-to-reconciler">
+  <g data-edge-id="db-to-verify-ship">
     <path d="M 712 278 L 712 352" fill="none" stroke="#020617" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
     <path d="M 712 278 L 712 352" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-default)"/>
   </g>
-  <g data-edge-id="reconciler-to-db">
+  <g data-edge-id="verify-ship-to-db">
     <path d="M 762 352 L 762 278" fill="none" stroke="#020617" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
     <path d="M 762 352 L 762 278" fill="none" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="5 3.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-dashed)"/>
   </g>
@@ -84,15 +87,15 @@
     <path d="M 1256 352 L 1256 278" fill="none" stroke="#020617" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
     <path d="M 1256 352 L 1256 278" fill="none" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="5 3.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-dashed)"/>
   </g>
-  <g data-edge-id="reconciler-to-workers">
+  <g data-edge-id="verify-ship-to-workers">
     <path d="M 532 384 L 412 384" fill="none" stroke="#020617" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
     <path d="M 532 384 L 412 384" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-default)"/>
   </g>
-  <g data-edge-id="workers-to-reconciler">
+  <g data-edge-id="workers-to-verify-ship">
     <path d="M 412 416 L 532 416" fill="none" stroke="#020617" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
     <path d="M 412 416 L 532 416" fill="none" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="5 3.5" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-dashed)"/>
   </g>
-  <g data-edge-id="reconciler-to-observing">
+  <g data-edge-id="verify-ship-to-observing">
     <path d="M 942 399 L 1062 399" fill="none" stroke="#020617" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
     <path d="M 942 399 L 1062 399" fill="none" stroke="#34d399" stroke-width="1.85" stroke-linecap="round" stroke-linejoin="round" marker-end="url(#arrow-emphasis)"/>
   </g>
@@ -107,7 +110,7 @@
     </g>
     <text x="218" y="45" class="t-title" text-anchor="middle">Human Cockpit</text>
     <text x="218" y="67" class="t-sub" text-anchor="middle">Herdr Desktop · Mobile/Web · Inbox · Outline</text>
-    <text x="218" y="88" class="t-tag" fill="#67e8f9" text-anchor="middle">Tailscale · /v1 Bots (5 verbs · 11 codes · HMAC)</text>
+    <text x="218" y="88" class="t-tag" fill="#67e8f9" text-anchor="middle">Tailscale · POST /api/reply approval channel</text>
   </g>
 
   <g id="node-lead" data-node-id="lead" data-node-kind="backend">
@@ -138,9 +141,9 @@
     <g transform="translate(34 194) scale(0.85)" fill="none" stroke="#6ee7b7" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="color:#6ee7b7">
       <path d="M5.5 3.5 2.5 8l3 4.5M10.5 3.5l3 4.5-3 4.5"/>
     </g>
-    <text x="218" y="212" class="t-title" text-anchor="middle">Pure Kernel (core/ · 2,292 LOC)</text>
-    <text x="218" y="236" class="t-sub" text-anchor="middle">ledger · reconciler · contract · policy · ratchet · manifold</text>
-    <text x="218" y="258" class="t-tag" fill="#6ee7b7" text-anchor="middle">Zero I/O &amp; clock · 2,000-seed DST (122,535 steps)</text>
+    <text x="218" y="212" class="t-title" text-anchor="middle">Pure Kernel (core/ · 1,617 LOC)</text>
+    <text x="218" y="236" class="t-sub" text-anchor="middle">ledger · view · herd · contract · policy · ratchet</text>
+    <text x="218" y="258" class="t-tag" fill="#6ee7b7" text-anchor="middle">Zero I/O &amp; clock · 10 pure modules · FOLD v4</text>
   </g>
 
   <g id="node-db" data-node-id="db" data-node-kind="messagebus">
@@ -150,7 +153,7 @@
       <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11"/><circle cx="5" cy="4.5" r="1.1" fill="currentColor" stroke="none"/><circle cx="10.5" cy="8" r="1.1" fill="currentColor" stroke="none"/><circle cx="7" cy="11.5" r="1.1" fill="currentColor" stroke="none"/>
     </g>
     <text x="737" y="207" class="t-title" text-anchor="middle">loomr.db · SQLite WAL (Single Bus)</text>
-    <text x="737" y="227" class="t-sub" text-anchor="middle">events + blobs + materialized threads / verifies / seats</text>
+    <text x="737" y="227" class="t-sub" text-anchor="middle">events + blobs + materialized threads / verifies</text>
     <text x="737" y="246" class="t-mono-accent" fill="#fdba74" text-anchor="middle">events_fts (CJK 2-gram BM25) · kv · notify_queue · locks</text>
     <text x="737" y="265" class="t-tag" fill="#94a3b8" text-anchor="middle">Zero JSONL · Zero flock · Zero server / Docker</text>
   </g>
@@ -161,9 +164,9 @@
     <g transform="translate(1072 194) scale(0.85)" fill="none" stroke="#fda4af" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="color:#fda4af">
       <path d="M8 2 13 3.9v3.6c0 3.1-1.8 5.4-5 6.5-3.2-1.1-5-3.4-5-6.5V3.9Z"/><path d="m5.8 8 1.5 1.5 3-3"/>
     </g>
-    <text x="1256" y="212" class="t-title" text-anchor="middle">CLI Shell &amp; TCB (cli/ · 8,565 LOC)</text>
-    <text x="1256" y="236" class="t-sub" text-anchor="middle">serve · guard · reconciler · kernel · db · migrate</text>
-    <text x="1256" y="258" class="t-tag" fill="#fda4af" text-anchor="middle">202-LOC kernel · 5 gates · 29 critical · fail-closed OWNS</text>
+    <text x="1256" y="212" class="t-title" text-anchor="middle">CLI Shell &amp; Gates (cli/ · 7,145 LOC)</text>
+    <text x="1256" y="236" class="t-sub" text-anchor="middle">serve · guard · commands · policy · db · migrate</text>
+    <text x="1256" y="258" class="t-tag" fill="#fda4af" text-anchor="middle">8 critical files · 409 approval pin · role_is_channel</text>
   </g>
 
   <g id="node-workers" data-node-id="workers" data-node-kind="security">
@@ -177,15 +180,15 @@
     <text x="218" y="426" class="t-tag" fill="#fda4af" text-anchor="middle">Read-only .state (no -shm) · Outbox drained by host</text>
   </g>
 
-  <g id="node-reconciler" data-node-id="reconciler" data-node-kind="backend">
+  <g id="node-verify-ship" data-node-id="verify-ship" data-node-kind="backend">
     <rect x="532" y="352" width="410" height="94" rx="9" fill="#0b1222"/>
     <rect x="532" y="352" width="410" height="94" rx="9" fill="#0d2b28" stroke="#34d399" stroke-width="1.4"/>
     <g transform="translate(542 362) scale(0.85)" fill="none" stroke="#6ee7b7" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" style="color:#6ee7b7">
       <path d="M5.5 3.5 2.5 8l3 4.5M10.5 3.5l3 4.5-3 4.5"/>
     </g>
-    <text x="737" y="380" class="t-title" text-anchor="middle">Lock-Free Reconciler &amp; Merge</text>
-    <text x="737" y="404" class="t-sub" text-anchor="middle">E4→E0 · L0→L1 race · launchFn outside lock + abandon()</text>
-    <text x="737" y="426" class="t-tag" fill="#6ee7b7" text-anchor="middle">orthogonalBatch · git merge-tree (0 LLM) · 0 blind retries</text>
+    <text x="737" y="380" class="t-title" text-anchor="middle">Verify, Approval &amp; Ship Gate</text>
+    <text x="737" y="404" class="t-sub" text-anchor="middle">verify -- &lt;argv&gt; · loomr approved --head · submit</text>
+    <text x="737" y="426" class="t-tag" fill="#6ee7b7" text-anchor="middle">HEAD + tree + exit · 8 critical · 3-round rework breaker</text>
   </g>
 
   <g id="node-observing" data-node-id="observing" data-node-kind="cloud">
@@ -205,22 +208,22 @@
     <text x="34" y="163.5" class="t-frame" fill="#fbbf24">Local Pure-Code Control Plane &amp; Single SQLite Bus</text>
   </g>
   <g>
-    <rect x="24" y="319" width="352" height="18" rx="5" fill="#241621" stroke="#74374a" stroke-width="0.9"/>
-    <text x="34" y="331.5" class="t-frame" fill="#fb7185">Deterministic Execution, OS Sandbox &amp; Live Feedback (0 LLM)</text>
+    <rect x="24" y="319" width="366" height="18" rx="5" fill="#241621" stroke="#74374a" stroke-width="0.9"/>
+    <text x="34" y="331.5" class="t-frame" fill="#fb7185">Deterministic Verification, OS Sandbox &amp; Live Feedback (0 LLM)</text>
   </g>
 
   <!-- Connection Label Pills -->
   <g data-edge-label-for="cockpit-to-lead">
-    <rect x="418.0" y="38.5" width="108" height="17" rx="5.5" fill="#0f172a" stroke="#334155" stroke-width="0.8"/>
-    <text x="472" y="50.4" class="t-edge" fill="#6ee7b7" text-anchor="middle">intent / approval</text>
+    <rect x="422.0" y="38.5" width="100" height="17" rx="5.5" fill="#0f172a" stroke="#334155" stroke-width="0.8"/>
+    <text x="472" y="50.4" class="t-edge" fill="#6ee7b7" text-anchor="middle">intent / prompt</text>
   </g>
   <g data-edge-label-for="disclosure-to-lead">
     <rect x="953.0" y="38.5" width="98" height="17" rx="5.5" fill="#0f172a" stroke="#334155" stroke-width="0.8"/>
     <text x="1002" y="50.4" class="t-edge" fill="#c4b5fd" text-anchor="middle">L0/L1/L2 views</text>
   </g>
   <g data-edge-label-for="db-to-cockpit">
-    <rect x="344.0" y="123.5" width="140" height="17" rx="5.5" fill="#0f172a" stroke="#334155" stroke-width="0.8"/>
-    <text x="414" y="135.4" class="t-edge" fill="#fda4af" text-anchor="middle">L2 / blocked / timeout</text>
+    <rect x="346.0" y="123.5" width="136" height="17" rx="5.5" fill="#0f172a" stroke="#334155" stroke-width="0.8"/>
+    <text x="414" y="135.4" class="t-edge" fill="#fda4af" text-anchor="middle">Inbox ⇄ /api/reply</text>
   </g>
   <g data-edge-label-for="lead-to-db">
     <rect x="683.0" y="123.5" width="108" height="17" rx="5.5" fill="#0f172a" stroke="#334155" stroke-width="0.8"/>
@@ -232,7 +235,7 @@
   </g>
   <g data-edge-label-for="core-to-db">
     <rect x="419.0" y="207.5" width="106" height="17" rx="5.5" fill="#0f172a" stroke="#334155" stroke-width="0.8"/>
-    <text x="472" y="219.4" class="t-edge" fill="#cbd5e1" text-anchor="middle">pure fold / plan</text>
+    <text x="472" y="219.4" class="t-edge" fill="#cbd5e1" text-anchor="middle">pure fold / rules</text>
   </g>
   <g data-edge-label-for="db-to-cli">
     <rect x="954.0" y="194.5" width="96" height="17" rx="5.5" fill="#0f172a" stroke="#334155" stroke-width="0.8"/>
@@ -240,29 +243,29 @@
   </g>
   <g data-edge-label-for="cli-to-db">
     <rect x="954.0" y="250.5" width="96" height="17" rx="5.5" fill="#0f172a" stroke="#334155" stroke-width="0.8"/>
-    <text x="1002" y="262.4" class="t-edge" fill="#fda4af" text-anchor="middle">5-gate verdict</text>
+    <text x="1002" y="262.4" class="t-edge" fill="#fda4af" text-anchor="middle">guard / outbox</text>
   </g>
-  <g data-edge-label-for="db-to-reconciler">
-    <rect x="597.0" y="297.5" width="90" height="17" rx="5.5" fill="#0f172a" stroke="#334155" stroke-width="0.8"/>
-    <text x="642" y="309.4" class="t-edge" fill="#cbd5e1" text-anchor="middle">10s WAL fold</text>
+  <g data-edge-label-for="db-to-verify-ship">
+    <rect x="587.0" y="297.5" width="104" height="17" rx="5.5" fill="#0f172a" stroke="#334155" stroke-width="0.8"/>
+    <text x="639" y="309.4" class="t-edge" fill="#cbd5e1" text-anchor="middle">evidence / head</text>
   </g>
-  <g data-edge-label-for="reconciler-to-db">
+  <g data-edge-label-for="verify-ship-to-db">
     <rect x="784.0" y="297.5" width="104" height="17" rx="5.5" fill="#0f172a" stroke="#334155" stroke-width="0.8"/>
-    <text x="836" y="309.4" class="t-edge" fill="#c4b5fd" text-anchor="middle">proofs / outbox</text>
+    <text x="836" y="309.4" class="t-edge" fill="#c4b5fd" text-anchor="middle">measured verify</text>
   </g>
   <g data-edge-label-for="observing-to-cli">
     <rect x="1191.0" y="297.5" width="130" height="17" rx="5.5" fill="#0f172a" stroke="#334155" stroke-width="0.8"/>
     <text x="1256" y="309.4" class="t-edge" fill="#c4b5fd" text-anchor="middle">ok | drift · ratchet</text>
   </g>
-  <g data-edge-label-for="reconciler-to-workers">
-    <rect x="419.0" y="360.5" width="106" height="17" rx="5.5" fill="#0f172a" stroke="#334155" stroke-width="0.8"/>
-    <text x="472" y="372.4" class="t-edge" fill="#cbd5e1" text-anchor="middle">launch (no lock)</text>
+  <g data-edge-label-for="verify-ship-to-workers">
+    <rect x="417.0" y="360.5" width="110" height="17" rx="5.5" fill="#0f172a" stroke="#334155" stroke-width="0.8"/>
+    <text x="472" y="372.4" class="t-edge" fill="#cbd5e1" text-anchor="middle">rework / dead-ends</text>
   </g>
-  <g data-edge-label-for="workers-to-reconciler">
-    <rect x="426.0" y="422.5" width="92" height="17" rx="5.5" fill="#0f172a" stroke="#334155" stroke-width="0.8"/>
-    <text x="472" y="434.4" class="t-edge" fill="#c4b5fd" text-anchor="middle">outbox drafts</text>
+  <g data-edge-label-for="workers-to-verify-ship">
+    <rect x="418.0" y="422.5" width="108" height="17" rx="5.5" fill="#0f172a" stroke="#334155" stroke-width="0.8"/>
+    <text x="472" y="434.4" class="t-edge" fill="#c4b5fd" text-anchor="middle">submit / HEAD sha</text>
   </g>
-  <g data-edge-label-for="reconciler-to-observing">
+  <g data-edge-label-for="verify-ship-to-observing">
     <rect x="956.0" y="375.5" width="92" height="17" rx="5.5" fill="#0f172a" stroke="#334155" stroke-width="0.8"/>
     <text x="1002" y="387.4" class="t-edge" fill="#6ee7b7" text-anchor="middle">verified head</text>
   </g>
@@ -271,36 +274,36 @@
   <g data-legend="true">
     <text x="24" y="493" class="t-legend-hd">Legend</text>
     <g>
-      <rect x="90" y="484" width="14" height="10" rx="2.5" fill="#0e2b3e" stroke="#22d3ee" stroke-width="1.2"/>
-      <text x="110" y="492.5" class="t-legend">Cockpit &amp; /v1 Bots</text>
+      <rect x="86" y="484" width="14" height="10" rx="2.5" fill="#0e2b3e" stroke="#22d3ee" stroke-width="1.2"/>
+      <text x="106" y="492.5" class="t-legend">Cockpit (Web · Herdr)</text>
     </g>
     <g>
-      <rect x="242" y="484" width="14" height="10" rx="2.5" fill="#0d2b28" stroke="#34d399" stroke-width="1.2"/>
-      <text x="262" y="492.5" class="t-legend">Pure Core &amp; Reconciler</text>
+      <rect x="248" y="484" width="14" height="10" rx="2.5" fill="#0d2b28" stroke="#34d399" stroke-width="1.2"/>
+      <text x="268" y="492.5" class="t-legend">Pure Core &amp; Verify/Ship</text>
     </g>
     <g>
-      <rect x="422" y="484" width="14" height="10" rx="2.5" fill="#2c1c12" stroke="#fb923c" stroke-width="1.2"/>
-      <text x="442" y="492.5" class="t-legend">SQLite WAL Bus</text>
+      <rect x="424" y="484" width="14" height="10" rx="2.5" fill="#2c1c12" stroke="#fb923c" stroke-width="1.2"/>
+      <text x="444" y="492.5" class="t-legend">SQLite WAL Bus</text>
     </g>
     <g>
-      <rect x="562" y="484" width="14" height="10" rx="2.5" fill="#1e1a3a" stroke="#a78bfa" stroke-width="1.2"/>
-      <text x="582" y="492.5" class="t-legend">Progressive Disclosure</text>
+      <rect x="554" y="484" width="14" height="10" rx="2.5" fill="#1e1a3a" stroke="#a78bfa" stroke-width="1.2"/>
+      <text x="574" y="492.5" class="t-legend">Progressive Disclosure</text>
     </g>
     <g>
-      <rect x="736" y="484" width="14" height="10" rx="2.5" fill="#2b1625" stroke="#fb7185" stroke-width="1.2"/>
-      <text x="756" y="492.5" class="t-legend">TCB Kernel &amp; OS Sandbox</text>
+      <rect x="722" y="484" width="14" height="10" rx="2.5" fill="#2b1625" stroke="#fb7185" stroke-width="1.2"/>
+      <text x="742" y="492.5" class="t-legend">Gates &amp; OS Sandbox</text>
     </g>
     <g>
-      <rect x="930" y="484" width="14" height="10" rx="2.5" fill="#292111" stroke="#fbbf24" stroke-width="1.2"/>
-      <text x="950" y="492.5" class="t-legend">Live OBSERVING &amp; Ratchet</text>
+      <rect x="880" y="484" width="14" height="10" rx="2.5" fill="#292111" stroke="#fbbf24" stroke-width="1.2"/>
+      <text x="900" y="492.5" class="t-legend">Live OBSERVING &amp; Ratchet</text>
     </g>
-    <g transform="translate(1152 489)">
+    <g transform="translate(1090 489)">
       <line x1="0" y1="0" x2="22" y2="0" stroke="#34d399" stroke-width="1.8" marker-end="url(#arrow-emphasis)"/>
       <text x="28" y="3.5" class="t-legend">Flow</text>
       <line x1="74" y1="0" x2="96" y2="0" stroke="#a78bfa" stroke-width="1.5" stroke-dasharray="4 3" marker-end="url(#arrow-dashed)"/>
       <text x="102" y="3.5" class="t-legend">Async / Feedback</text>
       <line x1="204" y1="0" x2="226" y2="0" stroke="#fb7185" stroke-width="1.5" marker-end="url(#arrow-security)"/>
-      <text x="232" y="3.5" class="t-legend">TCB / Gate</text>
+      <text x="232" y="3.5" class="t-legend">Gate / Approval</text>
     </g>
   </g>
 </svg>
