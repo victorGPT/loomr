@@ -1,12 +1,12 @@
 import { readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { RUNTIMES, makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
+import { RUNTIMES, SEND_NOTE, makeRuntime, noAnswer, runtimeOf, spawnExec } from "./runtime.js";
 import { look, readThreads } from "./ledger.js";
 import { claimGone, dropClaim, newClaim, openDb, readTx, writeTx } from "./db.js";
 import { sameHead } from "../core/ledger.js";
 import { kvAdvance, kvAll, kvGet, kvPin, kvPut, kvUpdate } from "./store.js";
 import { markerOf, terminalMarkers } from "./registry.js";
-import { hcTerminals, listLiveOrchestrators } from "./terminals.js";
+import { listLiveOrchestrators, queryHc } from "./terminals.js";
 
 export const pidPath = (file) => join(dirname(file), "serve.pid");
 
@@ -53,14 +53,15 @@ const bare = (t) => String(t ?? "").replace(/^hc:/, "");
 const mtimeOf = (p) => { try { return statSync(p).mtimeMs; } catch { return Number.NaN; } };
 
 export function liveSnapshot({ file, env = process.env, exec = spawnExec } = {}) {
-  const lives = new Map(), leads = new Map(), silent = new Set();
-  let terminals = null, starts = null;
-  const asking = (runtime) => async (cmd) => { const r = await exec(cmd).catch((e) => ({ code: 127, stdout: "", stderr: String(e?.message ?? e) })); if (r.code !== 0) silent.add(runtime); return r; };
-  const hcList = async () => (terminals ??= await hcTerminals(asking("hc")));
-  const live = async (runtime) => {
-    if (!lives.has(runtime)) lives.set(runtime, runtime === "hc" ? new Map(RUNTIMES.hc.live({ terminals: await hcList() })) : await makeRuntime(runtime, { env, exec: asking(runtime) }).liveStatus());
-    return lives.get(runtime);
+  const asked = new Map(), leads = new Map(), silent = new Map();
+  let starts = null;
+  const ask = async (runtime) => {
+    if (!asked.has(runtime)) asked.set(runtime, await makeRuntime(runtime, { env, exec }).query());
+    const got = asked.get(runtime);
+    if (!got.ok) silent.set(runtime, noAnswer(runtime, got.why));
+    return got.list;
   };
+  const hcList = () => ask("hc"), live = async (runtime) => new Map(RUNTIMES[runtime].live(await ask(runtime)));
   const leadsOf = async (repo) => {
     if (!leads.has(repo)) leads.set(repo, repo ? await listLiveOrchestrators({ file, env, exec, repo, terminals: await hcList() }) : []);
     return leads.get(repo);
@@ -185,13 +186,13 @@ export async function flushNotifyQueue({ file, env = process.env, exec, now = Da
     const rows = claimQueued(file, token);
     if (!rows.length) return { sent: 0, dropped: 0, pending: 0 };
     let out;
-    try { out = await deliverBatch(rows, { file, env, exec, now, maxWaitMs }); } catch { out = { sent: 0, dropped: 0, keep: rows }; }
-    return { sent: out.sent, dropped: out.dropped, pending: settleClaim(file, token, out.keep) };
+    try { out = await deliverBatch(rows, { file, env, exec, now, maxWaitMs }); } catch (e) { out = { sent: 0, dropped: 0, keep: rows, faults: [String(e?.message ?? e)] }; }
+    return { sent: out.sent, dropped: out.dropped, pending: settleClaim(file, token, out.keep), ...(out.faults.length ? { faults: out.faults } : {}) };
   } finally { dropClaim(token); }
 }
 
 async function deliverBatch(rows, { file, env, exec, now, maxWaitMs }) {
-  const groups = new Map(), keep = [];
+  const groups = new Map(), keep = [], faults = new Set();
   let sent = 0, dropped = 0, snap = null;
   const threads = feedThreads(file), lastEvidence = new Map();
   for (const { id, item: i } of rows) if ((i.kind ?? "evidence") === "evidence") lastEvidence.set(i.thread, id);
@@ -205,8 +206,12 @@ async function deliverBatch(rows, { file, env, exec, now, maxWaitMs }) {
       dest = toLead
         ? await snap.lead({ repo: i.repo ?? t?.repo ?? null, preferred: i.to, runtime: i.runtime, since: t?.dispatched_at ?? null })
         : (await snap.live(i.runtime)).has(i.to) ? { to: i.to, runtime: i.runtime, status: (await snap.live(i.runtime)).get(i.to) ?? null } : null;
-    } catch { keep.push(row); continue; }
-    if (!dest) { if (snap.silent.has(i.runtime) || (toLead && snap.silent.has("hc"))) keep.push(row); else dropped++; continue; }
+    } catch (e) { keep.push(row); faults.add(String(e?.message ?? e)); continue; }
+    if (!dest) {
+      const dark = snap.silent.get(i.runtime) ?? (toLead ? snap.silent.get("hc") : undefined);
+      if (dark) { keep.push(row); faults.add(dark); } else dropped++;
+      continue;
+    }
     const k = dest.runtime + "\0" + dest.to;
     if (!groups.has(k)) groups.set(k, { dest, held: [] });
     groups.get(k).held.push({ id, item: { ...i, to: dest.to, runtime: dest.runtime, repo: i.repo ?? t?.repo ?? null } });
@@ -218,11 +223,13 @@ async function deliverBatch(rows, { file, env, exec, now, maxWaitMs }) {
       if (holds(status) && now - oldest < maxWaitMs) { keep.push(...held); continue; }
       const rt = makeRuntime(runtime, { env, exec }), msg = formatMergedNotification(group);
       const lead = group.every((i) => (i.role ?? "lead") === "lead"), repo = lead ? [...new Set(group.map((i) => i.repo).filter(Boolean))][0] ?? null : null;
-      const ok = repo ? (await deliverToLead({ file, repo, terminal: to, msg, send: (text) => rt.send(to, text) })).ok : (await rt.send(to, msg)).ok;
-      if (ok) sent += held.length; else keep.push(...held);
-    } catch { keep.push(...held); }
+      const result = repo ? (await deliverToLead({ file, repo, terminal: to, msg, send: (text) => rt.send(to, text) })).result : await rt.send(to, msg);
+      if (result.ok) { sent += held.length; continue; }
+      keep.push(...held);
+      if (!SEND_NOTE[result.kind]) faults.add("not delivered to " + to + ": " + result.note);
+    } catch (e) { keep.push(...held); faults.add(String(e?.message ?? e)); }
   }
-  return { sent, dropped, keep };
+  return { sent, dropped, keep, faults: [...faults] };
 }
 
 const shown = (role) => (role === "orchestrator" ? "lead" : role);
@@ -261,9 +268,8 @@ export async function tickWorkerWatchdog({ file, env = process.env, exec, now = 
   const out = { kicked: [], escalated: [], disarmed: [], waiting: [] };
   const arms = readArms(file);
   if (!arms.length) return out;
-  const ls = await exec(["hc", "ls", "--json"]).catch(() => null);
-  if (ls?.code !== 0) return { ...out, waiting: arms.map((a) => a.thread) };
-  const terminals = await hcTerminals(async () => ls);
+  const { ok, list: terminals, why: silence } = await queryHc(exec);
+  if (!ok) return { ...out, waiting: arms.map((a) => a.thread), faults: [noAnswer("hc", silence)] };
   const threads = new Map(readThreads(file).map((t) => [t.thread, t]));
   for (const arm of arms) {
     const t = threads.get(arm.thread);

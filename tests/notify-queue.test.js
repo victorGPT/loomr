@@ -145,7 +145,7 @@ test("a failed send keeps the items for the next flush", async () => {
   const file = tempFile(), hc = fakeHc({ t1: "idle" });
   enqueueNotification(file, { to: "t1", runtime: "hc", thread: "A", summary: "s", msg: "m" });
   const failing = async (cmd) => (cmd[1] === "send" ? { code: 1, stdout: "", stderr: "boom" } : hc.exec(cmd));
-  expect(await flushNotifyQueue({ file, exec: failing })).toEqual({ sent: 0, dropped: 0, pending: 1 });
+  expect(await flushNotifyQueue({ file, exec: failing })).toEqual({ sent: 0, dropped: 0, pending: 1, faults: ["not delivered to t1: boom"] });
   expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
 });
 
@@ -177,13 +177,23 @@ for (const [name, settle] of [
   });
 }
 
+test("a send hc turns down for what the terminal is doing keeps the notice and is no fault of the loop: text in the input box, an open question, a terminal just closed", async () => {
+  const file = tempFile(), hc = fakeHc({ t1: "idle" });
+  enqueueNotification(file, { to: "t1", runtime: "hc", thread: "A", summary: "s", msg: "m" });
+  for (const kind of ["box_not_empty", "blocked", "not_found"]) {
+    const no = async (cmd) => (cmd[1] === "send" ? { code: 1, stdout: "", stderr: JSON.stringify({ error: { kind, message: "no" } }) } : hc.exec(cmd));
+    expect([kind, await flushNotifyQueue({ file, exec: no })]).toEqual([kind, { sent: 0, dropped: 0, pending: 1 }]);
+  }
+  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
+});
+
 test("flushNotifyQueue: an hc that does not answer drops nothing; the batch waits and goes out once hc is back", async () => {
   const { file, hc, evidence } = await setup(["A"]);
   markServe(file);
   expect((await evidence("A", "a1")).out).toContain("queued t1 (working)");
   hc.status.t1 = "idle"; hc.calls.length = 0;
-  for (const down of [async () => ({ code: 1, stdout: "", stderr: "herdr-core is not running" }), async () => { throw new Error("spawn hc ENOENT"); }])
-    expect(await flushNotifyQueue({ file, exec: down })).toEqual({ sent: 0, dropped: 0, pending: 1 });
+  const silences = [["herdr-core is not running", async () => ({ code: 1, stdout: "", stderr: "herdr-core is not running" })], ["spawn hc ENOENT", async () => { throw new Error("spawn hc ENOENT"); }], ["ls --json printed no list of terminals", async () => ({ code: 0, stdout: "<html>", stderr: "" })]];
+  for (const [why, down] of silences) expect(await flushNotifyQueue({ file, exec: down })).toEqual({ sent: 0, dropped: 0, pending: 1, faults: ["hc did not answer: " + why] });
   expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t1", "<loomr> A evidence ready (a1) \u00b7 loomr show A"]]);
 });
@@ -194,7 +204,7 @@ test("flushNotifyQueue: a runtime that does not answer holds only the notices th
     const file = tempFile(), exec = async (cmd) => ((cmd[1] === "block" ? "rex" : "hc") === down ? mute : none);
     for (const [runtime, role] of [["rex", "worker"], ["hc", "worker"], ["rex", "lead"], ["hc", "lead"]])
       enqueueNotification(file, { to: runtime === "rex" ? "block:gone" : "gone", runtime, thread: runtime + " " + role, repo: "app", role, summary: "s", msg: "m" });
-    expect([down, await flushNotifyQueue({ file, exec })]).toEqual([down, { sent: 0, dropped: 4 - left.length, pending: left.length }]);
+    expect([down, await flushNotifyQueue({ file, exec })]).toEqual([down, { sent: 0, dropped: 4 - left.length, pending: left.length, faults: [down + " did not answer: not running"] }]);
     expect([down, queued(file).map((i) => i.thread)]).toEqual([down, left]);
   }
 });

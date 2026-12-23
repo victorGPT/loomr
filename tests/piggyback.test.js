@@ -6,7 +6,9 @@ import { readEvents } from "../cli/ledger.js";
 import { run } from "../cli/feed.js";
 import { spawnExec } from "../cli/runtime.js";
 import { serve } from "../cli/serve.js";
-import { buildDeltaDigest, commitLeadCursor, flushNotifyQueue, formatDigest, leadKey, pidPath, readLeadCursor } from "../cli/notify-queue.js";
+import { outboxRoot, prepareOutbox } from "../cli/confine.js";
+import { startLoops } from "../cli/serve-loop.js";
+import { buildDeltaDigest, commitLeadCursor, enqueueNotification, flushNotifyQueue, formatDigest, leadKey, pidPath, readLeadCursor } from "../cli/notify-queue.js";
 import { rows } from "./store-fixture.js";
 import { stand } from "./verify-fixture.js";
 
@@ -51,6 +53,24 @@ function rig() {
 }
 const promptOf = (plan) => { const i = plan.args.indexOf("--append-system-prompt"); return i >= 0 ? plan.args[i + 1] : null; };
 const staticPart = (prompt) => prompt.split("\n\nL0 brief")[0];
+
+test("a fresh outbox post and a queued notice that fall due together carry the digest once: serve tells the lead one thing at a time", async () => {
+  const r = rig(), worker = { FEED_AUTHOR: "w", FEED_TERMINAL: "w9", LOOM_NO_NOTIFY: "1" };
+  await r.api()("start");
+  await r.verified("V1", "1234567");
+  for (const id of ["F1", "Q1"]) await r.cli(["post", "--repo", "app", "--title", "Goal " + id, "--thread", id]);
+  await r.cli(["reply", "Q1", "--kind", "blocked", "--blocked-kind", "needs_input", "A or B?"], worker);
+  enqueueNotification(r.file, { to: "lead1", runtime: "hc", thread: "Q1", repo: "app", kind: "blocked", summary: "A or B?", text: "BLOCKED:needs_input (A or B?)", msg: "" });
+  await r.cli(["reply", "F1", "--kind", "blocked", "--blocked-kind", "needs_input", "C or D?"], { ...worker, LOOMR_OUTBOX: prepareOutbox(outboxRoot(r.file), "f1-launch", { thread: "F1", attempt: "launch", author: "w", repo: "app" }) });
+  r.hc.sent.length = 0;
+  const slow = async (...call) => { await Bun.sleep(5); return r.exec(...call); };
+  const loops = startLoops({ file: r.file, env: { FEED_FILE: r.file }, exec: slow, chat: quietChat, nudgeEveryMs: 0, notifyFlushMs: 20, outlineFlushMs: 0, observeMs: 0, updateMs: 0 });
+  try { for (let n = 0; n < 200 && r.toLead().length < 2; n++) await Bun.sleep(10); } finally { loops.stop(); }
+  expect(r.toLead().map(([, text]) => text)).toEqual([
+    "[since last turn: V1 verified 1234567]\n<loomr> F1 BLOCKED:needs_input (C or D?) · loomr show F1",
+    "<loomr> Q1 BLOCKED:needs_input (A or B?) · loomr show Q1",
+  ]);
+});
 
 test("B1..B3 routine verifies send nothing to the Lead; the next human send carries them as one <= 400 B digest line, once", async () => {
   const r = rig(), send = r.api();
@@ -115,7 +135,7 @@ test("a failed interrupt keeps the cursor too: the queued notice and its digest 
   expect(await r.cli(["reply", "Q1", "--kind", "blocked", "--blocked-kind", "needs_input", "A or B?"], { FEED_AUTHOR: "w", FEED_TERMINAL: "w7" })).toContain("queued lead1");
   const before = cursorRow(r.file, leadKey("app", "lead1"));
   r.hc.live.get("lead1").status = "idle"; r.hc.sent.length = 0; r.hc.fail = true;
-  expect(await flushNotifyQueue({ file: r.file, exec: r.exec })).toEqual({ sent: 0, dropped: 0, pending: 1 });
+  expect(await flushNotifyQueue({ file: r.file, exec: r.exec })).toEqual({ sent: 0, dropped: 0, pending: 1, faults: ["not delivered to lead1: hc: transport down"] });
   expect(cursorRow(r.file, leadKey("app", "lead1"))).toEqual(before);
   r.hc.fail = false;
   expect(await flushNotifyQueue({ file: r.file, exec: r.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });

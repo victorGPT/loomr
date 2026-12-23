@@ -1,7 +1,8 @@
+import { basename } from "node:path";
 import { feedSeq, look, readEvents, readThreads, relTime } from "./ledger.js";
-import { withStatus } from "../core/ledger.js";
-import { drainOutboxes, liveTerminals, noticeOutboxPosts, tickObserveLaunch, tickObserveTimeouts } from "./commands.js";
-import { makeRuntime, spawnExec } from "./runtime.js";
+import { clip } from "../core/view.js";
+import { drainOutboxes, liveTerminals, noticeOutboxPosts, showStatus, tickObserveLaunch, tickObserveTimeouts } from "./commands.js";
+import { makeRuntime, noAnswer, spawnExec } from "./runtime.js";
 import { flushNotifyQueue, tickWorkerWatchdog } from "./notify-queue.js";
 import { guardedTerminals } from "./registry.js";
 import { bare, checkoutOf, hcTerminals, mapTerminals, terminalRepos } from "./terminals.js";
@@ -23,7 +24,7 @@ export function idleThreads(snapshots, { now = Date.now(), minIdleMs = DAY_MS } 
       const c = byId.get(stack.pop());
       if (!c || c.retired || seen.has(c.thread)) continue;
       seen.add(c.thread);
-      busy = /^(LIVE|BLOCKED)/.test(c.status);
+      busy = /^(LIVE|BLOCKED|UNKNOWN)/.test(c.status);
       if ((c.updated ?? "") > last) last = c.updated;
       stack.push(...c.children);
     }
@@ -33,69 +34,90 @@ export function idleThreads(snapshots, { now = Date.now(), minIdleMs = DAY_MS } 
 }
 
 export async function nudgeIdle({ file, env = process.env, exec = spawnExec, chat = null, now = Date.now(), minIdleMs = DAY_MS, nudgedMap = new Map() } = {}) {
-  try {
-    const snaps = readThreads(file);
-    withStatus(snaps, await liveTerminals(snaps, env, exec));
-    const due = idleThreads(snaps, { now, minIdleMs }).filter((t) => !(now - (nudgedMap.get(t.thread) ?? -Infinity) < DAY_MS));
-    if (!due.length) return 0;
-    let agents = null;
-    const hcAgents = async () => {
-      if (agents) return agents;
-      const guarded = new Set([...guardedTerminals(file)].map(bare));
-      const list = await hcTerminals(exec);
-      agents = mapTerminals(list, terminalRepos({ file, threads: snaps, terminals: list }))
-        .filter((t) => !t.parent && !t.thread && t.agent && !SHELLS.has(String(t.agent).toLowerCase()))
-        .sort((a, b) => Number(guarded.has(bare(b.address))) - Number(guarded.has(bare(a.address))));
-      return agents;
-    };
-    const hc = makeRuntime("hc", { env, exec });
-    const deliver = async (repo, text) => {
-      try { if (chat?.running?.(repo)) { await chat.ipc(repo, text); return true; } } catch {}
-      for (const t of (await hcAgents()).filter((a) => a.repo === repo)) if ((await hc.send(t.address, text)).ok) return true;
-      return false;
-    };
-    let sent = 0;
-    for (const t of due) if (await deliver(t.repo, nudgeText(t.thread, relTime(t.last, now)))) { nudgedMap.set(t.thread, now); sent++; }
-    return sent;
-  } catch { return 0; }
+  const snaps = readThreads(file), seen = await liveTerminals(snaps, env, exec);
+  showStatus(snaps, seen);
+  const faults = new Set(snaps.filter((t) => t.status.startsWith("UNKNOWN")).map((t) => noAnswer(t.runtime, seen.unknown.get(t.runtime))));
+  let agents = null, sent = 0;
+  const findAgents = async () => {
+    const guarded = new Set([...guardedTerminals(file)].map(bare)), list = await hcTerminals(exec);
+    return mapTerminals(list, terminalRepos({ file, threads: snaps, terminals: list }))
+      .filter((t) => !t.parent && !t.thread && t.agent && !SHELLS.has(String(t.agent).toLowerCase()))
+      .sort((a, b) => Number(guarded.has(bare(b.address))) - Number(guarded.has(bare(a.address))));
+  };
+  const hcAgents = () => (agents ??= findAgents()), hc = makeRuntime("hc", { env, exec });
+  const deliver = async (repo, text) => {
+    try { if (chat?.running?.(repo)) { await chat.ipc(repo, text); return true; } } catch {}
+    for (const t of (await hcAgents()).filter((a) => a.repo === repo)) if ((await hc.send(t.address, text)).ok) return true;
+    return false;
+  };
+  for (const t of idleThreads(snaps, { now, minIdleMs })) {
+    if (now - (nudgedMap.get(t.thread) ?? -Infinity) < DAY_MS) continue;
+    try { if (await deliver(t.repo, nudgeText(t.thread, relTime(t.last, now)))) { nudgedMap.set(t.thread, now); sent++; } } catch (e) { faults.add(e.message); }
+  }
+  if (faults.size) throw new Error([...faults].join("; "));
+  return sent;
 }
 
 export const NOTIFY_FLUSH_MS = 2000, OBSERVE_TICK_MS = 10_000, UPDATE_REFRESH_MS = 3600_000;
-export async function postOutboxes({ file, env, exec, state }) {
+export async function postOutboxes({ file, state }) {
   state.seen ??= feedSeq(file);
-  await drainOutboxes(file);
+  const got = await drainOutboxes(file);
+  return { ...got, faults: (got?.failed ?? []).map(({ file: at, why }) => "outbox kept " + basename(at) + ": " + why) };
+}
+export async function noticePosts({ file, env, exec, state }) {
+  if (state.seen === undefined) return { said: [], faults: [] };
   const { seq, fresh } = look(file, (feed) => ({ seq: feed.seq(), fresh: feed.since(state.seen) }));
-  state.seen = seq;
-  return noticeOutboxPosts({ file, env, exec, posted: fresh.filter((e) => e.role === "worker" && String(e.idempotency_key ?? "").startsWith("outbox:")) });
+  const posted = [...(state.owed ?? []), ...fresh.filter((e) => e.role === "worker" && String(e.idempotency_key ?? "").startsWith("outbox:"))];
+  state.seen = seq; state.owed = posted;
+  const { said, owed, faults } = await noticeOutboxPosts({ file, env, exec, posted });
+  state.owed = owed;
+  return { said, faults };
 }
 
-export function startLoops({ file, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue, watchdog = tickWorkerWatchdog, outbox = postOutboxes, outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, observeMs = OBSERVE_TICK_MS, observeTick = tickObserveTimeouts, observeLaunch = tickObserveLaunch, liveHead = null, updateMs = UPDATE_REFRESH_MS, updateCheck = checkUpdate }) {
-  const watch = () => { let events; try { events = readEvents(file); } catch { return; } chat.watch(events); }, nudgedMap = new Map();
-  watch();
-  const timers = [setInterval(watch, 3000)];
-  if (nudgeEveryMs > 0) timers.push(setInterval(() => Promise.resolve().then(() => nudge({ file, env, exec, chat, now: Date.now(), nudgedMap })).catch(() => {}), nudgeEveryMs));
-  const every = (ms, job) => {
-    let busy = false;
-    timers.push(setInterval(() => {
-      if (busy) return;
-      busy = true;
-      Promise.resolve().then(job).catch(() => {}).finally(() => { busy = false; });
-    }, ms));
+export const RED_AFTER = 3, STUCK_MS = 180_000;
+function tracked(job) {
+  let since = null, last_ok = null, last_error = null, failures = 0;
+  const stamp = (ms) => new Date(ms).toISOString();
+  return {
+    async run() {
+      if (since !== null) return;
+      since = Date.now();
+      try {
+        const faults = (await job())?.faults ?? [];
+        if (faults.length) throw new Error(faults.join("; "));
+        last_ok = stamp(Date.now()); failures = 0;
+      } catch (e) { failures++; last_error = { at: stamp(Date.now()), message: clip(e?.message ?? e, 300) }; }
+      since = null;
+    },
+    view(now = Date.now()) {
+      const stuck = since !== null && now - since > STUCK_MS;
+      return { ok: failures < RED_AFTER && !stuck, last_ok, last_error, failures, ...(stuck ? { running_since: stamp(since) } : {}) };
+    },
   };
-  const outboxState = {};
-  if (notifyFlushMs > 0) every(notifyFlushMs, async () => {
-    try { await watchdog({ file, env, exec, now: Date.now() }); } catch {}
-    try { await outbox({ file, env, exec, state: outboxState }); } catch {}
-    await flush({ file, env, exec, now: Date.now() });
-  });
-  if (outlineFlushMs > 0) every(outlineFlushMs, () => outlineFlush({ file, env, exec, now: Date.now() }));
-  if (observeMs > 0) {
-    every(observeMs, () => observeTick({ file, now: Date.now() }));
-    every(observeMs, () => observeLaunch({ file, repos: (repo) => checkoutOf({ file, repo, env, exec }), env, exec, liveHead, now: Date.now() }));
-  }
-  let update = null;
-  const refreshUpdate = async () => { const r = await updateCheck({ file, env, now: Date.now() }); update = r ? updateNotice(r) : null; };
-  if (updateMs > 0) { every(updateMs, refreshUpdate); refreshUpdate().catch(() => {}); }
+}
+
+export function startLoops({ file, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, outbox = postOutboxes, notices = noticePosts, watchdog = tickWorkerWatchdog, flush = flushNotifyQueue,
+  outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, observeMs = OBSERVE_TICK_MS, observeTick = tickObserveTimeouts, observeLaunch = tickObserveLaunch, liveHead = null, updateMs = UPDATE_REFRESH_MS, updateCheck = checkUpdate }) {
+  const loops = new Map(), timers = [], nudgedMap = new Map(), state = {};
+  let update = null, telling = Promise.resolve();
+  const inTurn = (tell) => (telling = telling.then(tell, tell));
+  const every = (name, ms, job) => {
+    if (!(ms > 0)) return () => {};
+    const loop = tracked(job);
+    loops.set(name, loop);
+    timers.push(setInterval(loop.run, ms));
+    return loop.run;
+  };
+  every("chat", 3000, () => chat.watch(readEvents(file)))();
+  every("nudge", nudgeEveryMs, () => nudge({ file, env, exec, chat, now: Date.now(), nudgedMap }));
+  every("outbox", notifyFlushMs, () => outbox({ file, env, exec, state }));
+  every("notices", notifyFlushMs, () => inTurn(() => notices({ file, env, exec, state })));
+  every("watchdog", notifyFlushMs, () => watchdog({ file, env, exec, now: Date.now() }));
+  every("queue", notifyFlushMs, () => inTurn(() => flush({ file, env, exec, now: Date.now() })));
+  every("outline", outlineFlushMs, async () => ({ faults: ((await outlineFlush({ file, env, exec, now: Date.now() }))?.waiting ?? []).filter((w) => !w.repo).map((w) => w.reason) }));
+  every("observe", observeMs, () => observeTick({ file, now: Date.now() }));
+  every("observe_launch", observeMs, () => observeLaunch({ file, repos: (repo) => checkoutOf({ file, repo, env, exec }), env, exec, liveHead, now: Date.now() }));
+  every("update", updateMs, async () => { const r = await updateCheck({ file, env, now: Date.now() }); update = r ? updateNotice(r) : null; })();
   for (const t of timers) t.unref?.();
-  return { update: () => update, stop: () => { for (const t of timers) clearInterval(t); } };
+  return { update: () => update, health: () => Object.fromEntries([...loops].map(([name, loop]) => [name, loop.view()])), stop: () => { for (const t of timers) clearInterval(t); } };
 }

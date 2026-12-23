@@ -2,6 +2,8 @@ import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { AGENTS } from "../cli/launch.js";
+import { ORCH_AGENTS } from "../cli/orch.js";
 import { strays } from "./strays.js";
 
 const ROOT = join(import.meta.dir, ".."), SCOPE = join(import.meta.dir, "tmpdir.js");
@@ -28,6 +30,11 @@ test("bun test loads the TMPDIR scope before anything else", () => {
   expect(readFileSync(join(ROOT, "bunfig.toml"), "utf8")).toMatch(/preload = \["\.\/tests\/tmpdir\.js"/);
 });
 
+test("a test that forgets to inject a spawn starts no real agent: every one loomr can launch refuses", () => {
+  const names = [...new Set([...Object.keys(AGENTS), ...Object.keys(ORCH_AGENTS)])].sort();
+  expect(names.map((name) => { const r = Bun.spawnSync([name, "-i", "hi"]); return [name, r.exitCode, r.stderr.toString()]; })).toEqual(names.map((name) => [name, 97, expect.stringContaining("a test run starts no agent")]));
+});
+
 for (const [how, args] of [["one process", []], ["--parallel", ["--parallel=2"]]]) {
   test(`a run started from an agent's own terminal hides that session's feed, terminal and outbox from the tests and from what they spawn: ${how}`, () => {
     const f = fixture(["one", "two"], (n) => `import { expect, test } from "bun:test";
@@ -40,8 +47,8 @@ test("${n}", () => { expect([process.env.KEPT, Bun.spawnSync(["env"]).stdout.toS
   test(`a run finds none of the terminals alive on this computer, and neither does what it spawns: ${how}`, () => {
     const f = fixture(["one", "two"], (n) => `import { expect, test } from "bun:test"; import { makeRuntime } from ${JSON.stringify(join(ROOT, "cli/runtime.js"))}; import { hcTerminals } from ${JSON.stringify(join(ROOT, "cli/terminals.js"))};
 test("${n}", async () => {
-  const child = Bun.spawnSync(["sh", "-c", "hc ls --json || rex block ls --json"], { env: { PATH: process.env.PATH } });
-  expect([await hcTerminals(), await makeRuntime("rex", { env: {} }).liveTerminals(), child.exitCode, child.stdout.toString()]).toEqual([[], [], 1, ""]);
+  const child = Bun.spawnSync(["sh", "-c", "hc ls --json && rex block ls --json; hc send t1 hi"], { env: { PATH: process.env.PATH } });
+  expect([await hcTerminals(), await makeRuntime("rex", { env: {} }).liveTerminals(), child.exitCode, child.stdout.toString()]).toEqual([[], [], 1, '{"terminals":[]}\\n{"blocks":[]}\\n']);
 });`), host = join(f.dir, "host");
     mkdirSync(host);
     for (const [bin, says] of [["hc", { terminals: [{ address: "t1", state: "live", cwd: ROOT }] }], ["rex", { blocks: [{ block_id: "b1" }] }]]) writeFileSync(join(host, bin), `#!/bin/sh\necho '${JSON.stringify(says)}'\n`, { mode: 0o755 });

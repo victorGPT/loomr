@@ -5,11 +5,11 @@ import { look, readThreads, feedSeq, sortThreads, liveCandidates, fullBody, DEFA
 import { closeDb, openDb } from "./db.js";
 import { executeBrief, executeReply, humanCaller } from "./commands.js";
 import { configPath, discoverModels, readWebConfig, saveWebConfig } from "./config.js";
-import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
+import { bounded, makeRuntime, NoAnswer, noAnswer, runtimeOf, spawnExec } from "./runtime.js";
 import { writeServePid, clearServePid } from "./notify-queue.js";
 import { chatHub, REPO_RE } from "./chat.js";
 import { readOrchFeed, sendToOrch, interruptOrch, sendKeysOrch, sendCode, liveTerminal, renameOrch, readOrchCard, answerOrch, approveOrch, modfeedBin, ORCH_TERMINAL_RE, FEED_LIMIT, PicRegistry, attachPics, helperCommands, readPicture, saveUpload, pasteFile, typeOfPath, IMAGE_TYPES, UPLOAD_MAX } from "./orch-bridge.js";
-import { mapTerminals, terminalRepos, listLiveOrchestrators } from "./terminals.js";
+import { mapTerminals, terminalRepos, listLiveOrchestrators, queryHc } from "./terminals.js";
 import { isDir, scanSkills } from "./skills.js";
 import { closeWorkspace, openWorkspace, workspaceList } from "./leads.js";
 import { readPrompts, writePrompts } from "./prompts.js";
@@ -37,12 +37,6 @@ const json = (v, status = 200, headers = {}) => Response.json(v, { status, heade
 const bad = (status, error) => json({ ok: false, error }, status);
 const str = (o, k, trim = false) => (typeof o?.[k] === "string" ? (trim ? o[k].trim() : o[k]) : "");
 
-async function queryHc(exec = spawnExec) {
-  const r = await exec(["hc", "ls", "--json"]).catch(() => null), raw = r?.code === 0 ? r.stdout : "";
-  try { const list = JSON.parse(raw).terminals; return Array.isArray(list) ? { list, sig: String(Bun.hash(raw)) } : { list: [], sig: "0" }; }
-  catch { return { list: [], sig: "0" }; }
-}
-
 const INDEX = new WeakMap();
 const feedIndex = (file) => look(file, (feed) => {
   const events = feed.events();
@@ -59,14 +53,15 @@ const rowOf = (ix, t, hit = null) => compactThread(t, ix.eventsOf.get(t.thread),
 const inRepo = (list, repo) => (repo ? list.filter((t) => t.repo === repo) : list);
 
 export async function terminalsView(file, { env = process.env, exec = spawnExec, hcData = null } = {}) {
-  const hc = hcData ?? (await queryHc(exec)), ix = feedIndex(file);
+  const hc = hcData ?? (await queryHc(exec)), ix = feedIndex(file), rex = env.FEED_LIVE === undefined && hasRex(ix) ? await makeRuntime("rex", { env, exec }).status() : null;
+  const dark = [!hc.ok && noAnswer("hc", hc.why), rex && !rex.ok && noAnswer("rex", rex.why)].filter(Boolean).join("; ");
   const all = env.FEED_LIVE !== undefined
     ? new Map(env.FEED_LIVE.split(",").map((t) => t.trim()).filter(Boolean).map((id) => [id, null]))
     : new Map([...hc.list.filter((t) => t?.state === "live").flatMap((t) => [t.address, t.name].filter(Boolean).map((id) => [id, t.status ?? null])),
-      ...(hasRex(ix) ? await makeRuntime("rex", { env, exec }).liveStatus() : [])]);
+      ...(rex?.live ?? [])]);
   const live = {};
   for (const t of ix.current) if (t.terminal && all.has(t.terminal)) live[t.terminal] = all.get(t.terminal) ?? null;
-  return { terminals: mapTerminals(hc.list, terminalRepos({ file, threads: ix.snapshots, terminals: hc.list })), live };
+  return { terminals: mapTerminals(hc.list, terminalRepos({ file, threads: ix.snapshots, terminals: hc.list })), live, ...(dark ? { unknown: dark } : {}) };
 }
 const hasRex = (ix) => liveCandidates(ix.snapshots).some((t) => t.runtime === "rex");
 
@@ -232,7 +227,7 @@ export const configHandoffText = (path) => [
   "4. Right after applying, verify end to end: run loomr config (every role, every named worker profile and the decision model status, with no ! problem line) and loomr lead --print-cmd (the Lead's launch command resolves with the new config). Only then report what changed and what these checks showed, failures included.",
   "Config file: " + path,
 ].join("\n");
-export async function configHandoff({ file, env, exec, repo = null, terminal = null, terminals = null, chat = null }) {
+export async function configHandoff({ file, env, exec, repo = null, terminal = null, terminals = null, dark = null, chat = null }) {
   const path = configPath(env), text = configHandoffText(path), id = terminal?.replace(/^hc:/, "") ?? null;
   const leads = await listLiveOrchestrators({ file, env, exec, terminals });
   const [lead, mode] = [[id && leads.find((o) => o.terminal === id), "terminal"], [repo && leads.find((o) => o.repo === repo), "repo_lead"], [leads.find((o) => o.guarded), "any_lead"]].find(([o]) => o) ?? [];
@@ -241,6 +236,7 @@ export async function configHandoff({ file, env, exec, repo = null, terminal = n
     if (r.ok || r.kind === "not_started") return { ok: true, delivered: { terminal: lead.terminal, repo: lead.repo, mode, ...(r.ok ? {} : { note: r.error }) }, path };
     return { ok: true, delivered: null, path, reason: "the send to Lead " + lead.terminal + " failed: " + r.error };
   }
+  if (dark) return { ok: true, delivered: null, path, reason: dark };
   if (repo && chat?.send) {
     try { await chat.send(repo, text); return { ok: true, delivered: { terminal: null, repo, mode: "chat" }, path }; }
     catch (e) { return { ok: true, delivered: null, path, reason: "the web Chat of " + repo + " did not start: " + String(e?.message ?? e) }; }
@@ -248,19 +244,30 @@ export async function configHandoff({ file, env, exec, repo = null, terminal = n
   return { ok: true, delivered: null, path, reason: repo ? "no live Lead, and no web Chat for " + repo : "no live Lead, and no project picked" };
 }
 
-export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, stateTickMs = STATE_TICK_MS, stateStampMs = STATE_STAMP_MS, buildId = BUILD_ID, liveHead = LIVE_HEAD, update = () => null } = {}) {
+export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, stateTickMs = STATE_TICK_MS, stateStampMs = STATE_STAMP_MS, buildId = BUILD_ID, liveHead = LIVE_HEAD, update = () => null, loops = () => ({}) } = {}) {
   const buildHeader = { "x-loomr-build": buildId };
-  const telemetry = { errors_5xx: 0, client_errors: 0, last_error: null, ring: [] };
+  const telemetry = { errors_5xx: 0, client_errors: 0, last_error: null, ring: [], get loops() { return loops(); } };
   const recordTelemetry = (entry, summary) => {
     telemetry.ring.push(entry);
     if (telemetry.ring.length > TELEMETRY_RING_MAX) telemetry.ring.shift();
     telemetry.last_error = clipTelemetry(summary, 240);
   };
-  const file = env.FEED_FILE || DEFAULT_FILE, runExec = exec ?? spawnExec, respCache = new Map();
+  const file = env.FEED_FILE || DEFAULT_FILE, anyExec = exec ?? spawnExec, hcExec = bounded(anyExec), runExec = (cmd, options) => (cmd[0] === "hc" ? hcExec(cmd) : anyExec(cmd, options)), respCache = new Map();
   let models = null;
   chat ??= defaultChat(file, env, exec);
-  let hcBox = null, hcFlight = null;
-  const getHc = () => (hcBox && Date.now() - hcBox.at < HC_TTL_MS ? Promise.resolve(hcBox.data) : (hcFlight ??= queryHc(runExec).then((data) => { hcBox = { at: Date.now(), data }; hcFlight = null; return data; })));
+  let hcGood = null, hcSeen = null, hcAt = 0, hcFlight = null;
+  const askHc = () => (hcFlight ??= queryHc(runExec).then((got) => {
+    if (got.ok) hcGood = got;
+    hcSeen = got.ok ? got : { ...got, list: hcGood?.list ?? [], sig: got.why + "|" + hcGood?.sig, never: !hcGood };
+    hcAt = Date.now(); hcFlight = null;
+    return hcSeen;
+  }));
+  const getHc = async () => {
+    if (hcSeen && Date.now() - hcAt < HC_TTL_MS) return hcSeen;
+    const flight = askHc();
+    return hcSeen && !hcSeen.ok ? hcSeen : flight;
+  };
+  const hcNow = async () => { const { ok, list, why } = await (hcSeen && !hcSeen.ok ? askHc() : getHc()); if (!ok) throw new NoAnswer(noAnswer("hc", why)); return list; };
   let termBox = null;
   const terminalsOf = async () => {
     const hcData = await getHc(), sig = feedSeq(file) + "|" + hcData.sig;
@@ -282,7 +289,7 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
     return hit;
   };
   const sendRaw = (id, text, runtime = runtimeOf(id)) => makeRuntime(runtime, { env, exec: runExec }).send(id, text);
-  const states = stateHub({ file, build: buildId, etagsOf: async () => ({ etag: (await stateOf(null)).etag, termEtag: (await terminalsOf()).etag }), onFeed: () => { hcBox = null; }, tickMs: stateTickMs, stampMs: stateStampMs });
+  const states = stateHub({ file, build: buildId, etagsOf: async () => ({ etag: (await stateOf(null)).etag, termEtag: (await terminalsOf()).etag }), onFeed: () => { hcAt = 0; }, tickMs: stateTickMs, stampMs: stateStampMs });
   const orchFeeds = new Map(), modfeedRuns = new Map();
   const feedExec = (cmd) => {
     if (cmd[0] !== modfeedBin(env)) return runExec(cmd);
@@ -367,9 +374,9 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
     try {
       if (req.method === "GET" && path === "/") return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...buildHeader } });
       if (req.method === "GET" && path === "/api/health") {
-        const ix = feedIndex(file);
+        const ix = feedIndex(file), running = loops();
         return json({
-          ok: true,
+          ok: Object.values(running).every((l) => l.ok),
           version: VERSION,
           head: liveHead,
           build: buildId,
@@ -377,6 +384,7 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
           errors_5xx: telemetry.errors_5xx,
           client_errors: telemetry.client_errors,
           last_error: telemetry.last_error,
+          loops: running,
         }, 200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
       }
       if (path === "/api/client-error") {
@@ -450,7 +458,7 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
         const repo = input?.repo ?? null, terminal = input?.terminal ?? null;
         if (repo !== null && (typeof repo !== "string" || !REPO_RE.test(repo))) return bad(400, "repo must match " + REPO_RE.source);
         if (terminal !== null && (typeof terminal !== "string" || !ORCH_TERMINAL_RE.test(terminal.replace(/^hc:/, "")))) return bad(400, "terminal must match " + ORCH_TERMINAL_RE.source);
-        const r = await configHandoff({ file, env, exec: runExec, repo, terminal, terminals: (await getHc()).list, chat });
+        const hc = await getHc(), r = await configHandoff({ file, env, exec: runExec, repo, terminal, terminals: hc.list, dark: hc.ok ? null : noAnswer("hc", hc.why), chat });
         if (r.delivered?.terminal) dropFeed(r.delivered.terminal);
         return json(r, 200, { "cache-control": "no-store" });
       }
@@ -463,7 +471,7 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
       if (req.method === "GET" && path === "/api/terminal") {
         const id = url.searchParams.get("id") ?? "";
         if (!TERMINAL_RE.test(id)) return bad(400, "terminal id must match " + TERMINAL_RE.source);
-        const r = await runExec(["hc", "read", id]).catch((e) => ({ code: 127, stdout: "", stderr: String(e?.message ?? e) }));
+        const r = await runExec(["hc", "read", id]);
         return r.code !== 0 ? bad(502, firstLine(r.stderr || r.stdout) || "hc read exited " + r.code) : json({ ok: true, id, text: r.stdout });
       }
       if (path === "/api/terminal/send") {
@@ -475,9 +483,11 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
         return r.ok ? json({ ok: true, id }) : json({ ok: false, id, ...(r.kind ? { kind: r.kind } : {}), error: r.note }, sendCode(r.kind));
       }
       if (req.method === "GET" && path === "/api/orch/list") {
-        const repo = url.searchParams.get("repo") || null, hc = await getHc(), orchestrators = await listLiveOrchestrators({ file, env, exec: runExec, repo, terminals: hc.list });
+        const repo = url.searchParams.get("repo") || null, hc = await getHc(), dark = hc.ok ? null : noAnswer("hc", hc.why);
+        if (hc.never) return json({ ok: false, repo, error: dark }, 200, { "cache-control": "no-store" });
+        const orchestrators = await listLiveOrchestrators({ file, env, exec: runExec, repo, terminals: hc.list });
         const workspaces = repo ? null : await workspaceList({ file, env, exec: runExec, terminals: hc.list, leads: orchestrators });
-        return json({ ok: true, repo, orchestrators, ...(workspaces ? { workspaces } : {}) }, 200, { "cache-control": "no-store" });
+        return json({ ok: true, repo, orchestrators, ...(workspaces ? { workspaces } : {}), ...(dark ? { unknown: dark } : {}) }, 200, { "cache-control": "no-store" });
       }
       if (req.method === "GET" && path === "/api/orch/feed") {
         const terminal = url.searchParams.get("terminal") ?? "", limit = Number.parseInt(url.searchParams.get("limit") ?? "", 10) || FEED_LIMIT;
@@ -488,21 +498,21 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
       }
       if (path === "/api/orch/send") {
         const { input, error } = await jsonPost(req); if (error) return error;
-        const r = await sendToOrch({ terminal: input?.terminal, text: input?.text, files: input?.files, env, exec: runExec, terminals: (await getHc()).list, feed: file, interrupt: input?.interrupt === true });
+        const r = await sendToOrch({ terminal: input?.terminal, text: input?.text, files: input?.files, env, exec: runExec, terminals: await hcNow(), feed: file, interrupt: input?.interrupt === true });
         if (!r.ok) return json({ ok: false, terminal: r.terminal, ...(r.kind ? { kind: r.kind } : {}), error: r.error }, r.code ?? 502);
         dropFeed(r.terminal);
         return json({ ok: true, terminal: r.terminal, synced: r.synced ?? [] });
       }
       if (path === "/api/orch/interrupt") {
         const { input, error } = await jsonPost(req); if (error) return error;
-        const r = await interruptOrch({ terminal: input?.terminal, timeout: input?.timeout, env, exec: runExec, terminals: (await getHc()).list });
+        const r = await interruptOrch({ terminal: input?.terminal, timeout: input?.timeout, env, exec: runExec, terminals: await hcNow() });
         if (!r.ok) return json({ ok: false, terminal: r.terminal, error: r.error }, r.code ?? 502);
         dropFeed(r.terminal);
         return json({ ok: true, terminal: r.terminal, result: r.result });
       }
       if (path === "/api/orch/keys") {
         const { input, error } = await jsonPost(req); if (error) return error;
-        const r = await sendKeysOrch({ terminal: input?.terminal, keys: input?.keys, env, exec: runExec, terminals: (await getHc()).list });
+        const r = await sendKeysOrch({ terminal: input?.terminal, keys: input?.keys, env, exec: runExec, terminals: await hcNow() });
         if (!r.ok) return json({ ok: false, terminal: r.terminal, error: r.error }, r.code ?? 502);
         dropFeed(r.terminal);
         return json({ ok: true, terminal: r.terminal, keys: r.keys });
@@ -518,7 +528,7 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
           if (!got.input || typeof got.input !== "object" || Array.isArray(got.input)) return bad(400, "needs a JSON object body");
           input = got.input;
         }
-        const common = { terminal: input.terminal, env, exec: card && req.method === "GET" ? feedExec : runExec, terminals: (await getHc()).list, timeoutMs: modfeedTimeoutMs };
+        const reads = req.method === "GET", common = { terminal: input.terminal, env, exec: reads ? feedExec : runExec, terminals: reads ? (await getHc()).list : await hcNow(), timeoutMs: modfeedTimeoutMs };
         const r = card ? await readOrchCard({ ...common, all: input.all ?? false, answers: input.answers ?? null, question: input.question ?? null })
           : path === "/api/orch/answer" ? await answerOrch({ ...common, request: input.request, answers: input.answers })
           : await approveOrch({ ...common, request: input.request, allow: input.allow });
@@ -530,15 +540,15 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
       if (path === "/api/workspace/open" || path === "/api/workspace/close") {
         const { input, error } = await jsonPost(req); if (error) return error;
         const go = path === "/api/workspace/open" ? openWorkspace : closeWorkspace;
-        const { code, ...r } = await go({ file, env, exec: runExec, terminals: (await getHc()).list, input });
-        hcBox = null;
+        const { code, ...r } = await go({ file, env, exec: runExec, terminals: await hcNow(), input });
+        hcAt = 0;
         states.poke();
         return json(r, r.ok ? 200 : code ?? 500, { "cache-control": "no-store" });
       }
       if (path === "/api/orch/rename") {
         const { input, error } = await jsonPost(req); if (error) return error;
-        const r = await renameOrch({ terminal: input?.terminal, name: input?.name, file, env, exec: runExec, terminals: (await getHc()).list });
-        if (r.ok) { hcBox = null; termBox = null; states.poke(); }
+        const r = await renameOrch({ terminal: input?.terminal, name: input?.name, file, env, exec: runExec, terminals: await hcNow() });
+        if (r.ok) { hcAt = 0; termBox = null; states.poke(); }
         return r.ok ? json({ ok: true, terminal: r.terminal, name: r.name }) : json({ ok: false, terminal: r.terminal, error: r.error }, r.code);
       }
       if (path === "/api/orch/upload") {
@@ -596,7 +606,7 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
         if (!input || typeof input !== "object" || Array.isArray(input)) return bad(400, "needs a JSON object body");
         const r = path === "/api/outline/save" ? await saveOutline({ file, repo: input.repo, nodes: input.nodes })
           : await promoteOutlineNode({ file, repo: input.repo, nodeId: input.nodeId, targetRepo: input.targetRepo ?? null, terminal: input.terminal ?? null, includeAncestors: input.includeAncestors ?? true,
-            mode: input.mode ?? "now", env, exec: runExec, terminals: (await getHc()).list, chat });
+            mode: input.mode ?? "now", env, exec: runExec, terminals: (input.mode ?? "now") === "now" ? await hcNow() : null, chat });
         if (!r.ok) return json({ ok: false, error: r.error, ...(r.kind ? { kind: r.kind } : {}) }, r.code ?? 500);
         if (r.delivered?.terminal) dropFeed(r.delivered.terminal);
         const { code, ...out } = r;
@@ -616,15 +626,16 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
         if (before) return json({ ok: true, thread, ...said(before), sent: null, duplicate: true });
         if (!t || t.retired) return bad(404, "unknown or retired thread: " + thread);
         if (dismiss && !t.blocked_kind) return json({ ok: false, stale: true, error: "dismiss: " + thread + " asks nothing now" }, 409);
-        const reply = { file, caller: humanCaller(env), thread: t.thread, role: "human", forEvent: pin.expected_event_id ?? null, forHead: pin.expected_head ?? null, unasked: input.expected_event_id === null, idempotencyKey: idem.key, env, exec };
+        const reply = { file, caller: humanCaller(env), thread: t.thread, role: "human", forEvent: pin.expected_event_id ?? null, forHead: pin.expected_head ?? null, unasked: input.expected_event_id === null, idempotencyKey: idem.key, env, exec: runExec };
         let r;
         try { r = await executeReply(dismiss ? { ...reply, kind: "decision", body: DISMISS_TEXT, noNotify: true } : { ...reply, kind: "reply", body: text }); }
         catch (e) { return json({ ok: false, step: dismiss ? "dismiss" : "reply", ...(e?.stale ? { stale: true } : {}), error: String(e?.message ?? e) }, e?.stale ? 409 : 500); }
         states.poke();
-        return json({ ok: true, thread, ...said(r.event, r.thread?.blocked_kind), sent: r.delivered, ...(r.duplicate ? { duplicate: true } : {}) });
+        const untold = r.notes.find((note) => /^(?:lead not told|notice failed): /.test(note));
+        return json({ ok: true, thread, ...said(r.event, r.thread?.blocked_kind), sent: r.delivered, ...(untold ? { warning: untold } : {}), ...(r.duplicate ? { duplicate: true } : {}) });
       }
       return bad(404, "not found");
-    } catch (e) { return bad(500, String(e?.message ?? e)); }
+    } catch (e) { return bad(e instanceof NoAnswer ? 502 : 500, String(e?.message ?? e)); }
   };
   const answer = async (req) => {
     const url = new URL(req.url), path = url.pathname;
@@ -651,7 +662,7 @@ export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec
   openDb(file);
   chat ??= defaultChat(file, env, exec);
   const loops = startLoops({ ...loopOptions, file, env, exec, chat, liveHead });
-  const handle = handler({ env, exec, chat, stateTickMs, stateStampMs, buildId, liveHead, update: loops.update }), server = Bun.serve({ hostname: host, port, idleTimeout: 0, fetch: handle }), stop = server.stop.bind(server);
+  const handle = handler({ env, exec, chat, stateTickMs, stateStampMs, buildId, liveHead, update: loops.update, loops: loops.health }), server = Bun.serve({ hostname: host, port, idleTimeout: 0, fetch: handle }), stop = server.stop.bind(server);
   const quit = (_, number) => { try { server.stop(true); } finally { process.exit(128 + number); } }, signals = (act) => { for (const signal of ["SIGINT", "SIGTERM"]) process[act](signal, quit); };
   try { writeServePid(file); } catch {}
   signals("on");

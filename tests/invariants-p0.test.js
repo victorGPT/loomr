@@ -102,7 +102,7 @@ test("an answer approves only as the card's one option that starts with Approve 
   }
 });
 
-test("a card that abbreviates its thread's own commit asks about the whole of it, so its approval is of that commit; a --head too short to name one is refused, and nothing is written", async () => {
+test("a card that abbreviates its thread's own commit asks about the whole of it, so its approval is of that commit; a --head too short to name one is refused: no card is written, and a draft's thread is told", async () => {
   const d = await desk("G");
   await d.evidence("G", H1);
   const card = ["--kind", "blocked", "--blocked-kind", "awaiting_approval", "--head"], lead = (head) => d.cli(["reply", "G", ...card, head, "--role", "lead", "ship it?"]);
@@ -122,7 +122,9 @@ test("a card that abbreviates its thread's own commit asks about the whole of it
     writeOutboxDraft(d.boxes.G, { kind: "blocked", blocked_kind: "awaiting_approval", blocked_head: head, body: "a draft no loomr wrote" });
     expect((await drainOutboxes(d.file)).refused.map((x) => x.why)).toEqual([expect.stringContaining("--head")]);
   }
-  expect([d.bodies(), readdirSync(d.boxes.G)]).toEqual([before, []]);
+  const now = d.bodies(), told = "refused and deleted an outbox draft of w-G: a card's --head is the sha it asks about";
+  expect([now.slice(0, before.length), now.slice(before.length), readdirSync(d.boxes.G)]).toEqual([before, Array(2).fill(expect.stringContaining(told)), []]);
+  expect(d.thread("G")).toMatchObject({ blocked_kind: null, approval: { head: H2.slice(0, 7) } });
 });
 
 test("I3: in every one of the 720 orders of evidence, verify and card at H1, its approval, then evidence and verify at H2, no H1 approval ever approves H2, and H1 is approved exactly while the answered card's commit is the evidence", async () => {
@@ -183,8 +185,8 @@ test("C-a.5: a directory, or a dir nobody may read, in a worker's outbox is refu
   mkdirSync(join(box, "aaa.json", "deep"), { recursive: true }); writeFileSync(join(box, "aaa.json", "deep", "x"), "x");
   mkdirSync(join(box, "bbb.json")); chmodSync(join(box, "bbb.json"), 0o000);
   writeOutboxDraft(box, { kind: "progress", body: "still here" });
-  const out = await drainOutbox(root, { append: async (f) => { posted.push(f.body); return f; } });
-  expect(posted).toEqual(["still here"]);
+  const out = await drainOutbox(root, { check: () => {}, append: async (f) => { posted.push([f.role, f.body]); return f; } });
+  expect(posted).toEqual([["worker", "still here"], ...["aaa.json", "bbb.json"].map((f) => ["system", `refused and deleted an outbox draft of claude-T1: not a regular file ("${f}")`])]);
   expect(out.refused.map((x) => [x.file.slice(box.length + 1), x.why])).toEqual([["aaa.json", "not a regular file"], ["bbb.json", "not a regular file"]]);
   expect(readdirSync(box)).toEqual([]);
 });
@@ -194,7 +196,7 @@ test("C-a.5e: a worker's mkdir in its outbox stops no drain, of its thread or an
   mkdirSync(join(d.boxes.G, "zzz.json"));
   writeOutboxDraft(d.boxes.X, { kind: "progress", body: "in the next box" });
   expect((await d.worker("G", "--kind", "progress", "beside the dir")).refused.map((x) => x.why)).toEqual(["not a regular file"]);
-  expect([existsSync(join(d.boxes.G, "zzz.json")), d.bodies().slice(-2)]).toEqual([false, ["beside the dir", "in the next box"]]);
+  expect([existsSync(join(d.boxes.G, "zzz.json")), d.bodies().slice(-3)]).toEqual([false, ["beside the dir", 'refused and deleted an outbox draft of w-G: not a regular file ("zzz.json")', "in the next box"]]);
   writeOutboxDraft(d.boxes.X, { kind: "progress", body: "kept" });
   chmodSync(root, 0o000);
   let ticks = 0;
@@ -203,9 +205,12 @@ test("C-a.5e: a worker's mkdir in its outbox stops no drain, of its thread or an
   try {
     await expect(drainOutboxes(d.file)).rejects.toThrow(/EACCES|permission denied/i);
     await until(() => ticks > 1);
+    await until(() => !loops.health().outbox.ok);
+    expect(loops.health().outbox).toMatchObject({ last_ok: null, last_error: { message: expect.stringMatching(/EACCES|permission denied/i) } });
     expect(d.bodies()).not.toContain("kept");
     chmodSync(root, 0o700);
     await until(() => d.bodies().includes("kept"));
+    await until(() => loops.health().outbox.ok);
   } finally { chmodSync(root, 0o700); loops.stop(); }
 });
 

@@ -6,13 +6,14 @@ import { readEvents } from "../cli/ledger.js";
 import { reduceThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
+import { refuse } from "./store-fixture.js";
 
 function fakeHc() {
   const calls = [];
-  const box = { calls, live: true, lead: false, sendAnswer: { code: 0, stdout: "", stderr: "" } };
+  const box = { calls, live: true, lead: false, leadStatus: "idle", sendAnswer: { code: 0, stdout: "", stderr: "" } };
   box.exec = async (cmd) => {
     calls.push(cmd);
-    if (cmd[1] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: [...(box.live ? [{ address: "t9", state: "live", status: "done", turn: 2 }] : []), ...(box.lead ? [{ address: "t1", state: "live", status: "idle" }] : [])] }), stderr: "" };
+    if (cmd[1] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: [...(box.live ? [{ address: "t9", state: "live", status: "done", turn: 2 }] : []), ...(box.lead ? [{ address: "t1", state: "live", status: box.leadStatus }] : [])] }), stderr: "" };
     if (cmd[1] === "send") return cmd[2] === "t9" ? box.sendAnswer : { code: 0, stdout: "", stderr: "" };
     return { code: 0, stdout: "", stderr: "" };
   };
@@ -76,6 +77,17 @@ test("POST /api/reply with no live worker and no live Lead: still recorded and u
   expect(await r.json()).toEqual({ ok: true, thread: "B1", approved: false, sent: null });
   expect(sends(hc)).toEqual([]);
   expect(await unblocked(file)).toBe(true);
+});
+
+test("POST /api/reply that could tell nobody says so: the answer stays recorded and the response carries why the Lead was not told", async () => {
+  const { file, hc, post } = await setup();
+  hc.live = false; hc.lead = true; hc.leadStatus = "working";
+  const allow = refuse(file, "1", "notify_queue"), r = await post({ thread: "B1", text: "B" });
+  allow();
+  expect([r.status, await r.json()]).toEqual([200, { ok: true, thread: "B1", approved: false, sent: null, warning: "lead not told: the store refused" }]);
+  expect(sends(hc)).toEqual([]);
+  expect((await lastHuman(file)).body).toBe("B");
+  expect(await (await post({ thread: "B1", text: "again" })).json()).toEqual({ ok: true, thread: "B1", sent: null });
 });
 
 test("POST /api/reply: a worker that dies before the send (not_found), or any refused send, leaves the answer recorded and goes to the Lead", async () => {

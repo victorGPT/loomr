@@ -1,8 +1,8 @@
 import { closeSync, existsSync, fstatSync, mkdtempSync, openSync, readSync, rmSync } from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
-import { SAFE_GIT, drainOutbox, outboxRoot, realPath } from "./confine.js";
+import { makeRuntime, runtimeOf, spawnExec, spawnGroup } from "./runtime.js";
+import { SAFE_GIT, drainOutbox, outboxFields, outboxRoot, readOutboxMeta, realPath, writeOutboxDraft } from "./confine.js";
 import { openDb } from "./db.js";
 import { loadContract } from "./contract.js";
 import { kvClaim, kvDrop, kvKeys } from "./store.js";
@@ -28,15 +28,22 @@ export const appendAs = ({ file, caller, key = null, now = Date.now() }, build) 
   appendEvent(file, key, (feed) => makeEvent({ author: caller.author, terminal: caller.terminal, idempotency_key: key, ...externalize(feed, build(feed)) }, now));
 
 export async function liveTerminals(snapshots, env, exec) {
-  if (env.FEED_LIVE !== undefined) return env.FEED_LIVE.split(",").map((t) => t.trim()).filter(Boolean);
-  return new Map((await Promise.all([...new Set(liveCandidates(snapshots).map((t) => t.runtime))].map((n) => makeRuntime(n, { env, exec }).liveStatus()))).flatMap((m) => [...m]));
+  if (env.FEED_LIVE !== undefined) return { live: new Map(env.FEED_LIVE.split(",").map((t) => t.trim()).filter(Boolean).map((id) => [id, null])), unknown: new Map() };
+  const names = [...new Set(liveCandidates(snapshots).filter((t) => !t.retired).map((t) => t.runtime))], seen = await Promise.all(names.map((n) => makeRuntime(n, { env, exec }).status()));
+  return { live: new Map(seen.flatMap((s) => [...s.live])), unknown: new Map(names.flatMap((n, i) => (seen[i].ok ? [] : [[n, seen[i].why]]))) };
 }
+export function showStatus(snapshots, { live, unknown }) {
+  withStatus(snapshots, live);
+  for (const t of snapshots) if (t.status === "STALE" && t.terminal && unknown.has(t.runtime)) t.status = "UNKNOWN:" + t.terminal;
+  return snapshots;
+}
+export const unknownNote = (unknown) => (unknown?.size ? "terminals unknown (" + [...unknown].map(([name, why]) => name + ": " + why).join("; ") + ")" : null);
 export async function liveThreads({ file, env, exec }) {
   const { seq, threads } = look(file, (feed) => ({ seq: feed.seq(), threads: feed.threads() }));
-  withStatus(threads, await liveTerminals(threads, env, exec));
-  return { seq, threads };
+  const seen = await liveTerminals(threads, env, exec);
+  return { seq, threads: showStatus(threads, seen), unknown: seen.unknown };
 }
-function buildBriefView(snapshots, { repo = null, now = Date.now(), seq = 0, after = null, cursor, ratchet }) {
+function buildBriefView(snapshots, { repo = null, now = Date.now(), seq = 0, after = null, cursor, ratchet, unknown = null }) {
   const row = (t) => ({ thread: t.thread, status: t.status, repo: t.repo, cursor: cursor.get(t.thread), updated: t.updated, title: t.title });
   const pick = (filter) => selectThreads(snapshots, { filter, repo }).map(row);
   const queue = (filter) => { const all = pick(filter); return { count: all.length, top: all.slice(0, 5) }; };
@@ -44,7 +51,8 @@ function buildBriefView(snapshots, { repo = null, now = Date.now(), seq = 0, aft
     .sort((a, b) => (a.updated < b.updated ? -1 : a.updated > b.updated ? 1 : 0)).map(row);
   const observing = sortThreads(snapshots).filter((t) => (!repo || t.repo === repo) && t.observing)
     .map((t) => ({ ...row(t), head: t.evidence_head, setpoint: t.setpoint, observe_window_s: t.observe_window_s, verified_at: t.verified_at }));
-  return { repo, seq, ...(after !== null ? { after } : {}), idle, blocked: pick("blocked"), live: pick("live"), observing, ready: queue("ready"), stale: queue("stale"), ratchet };
+  const dark = unknownNote(unknown) && { why: unknownNote(unknown), threads: sortThreads(snapshots).filter((t) => (!repo || t.repo === repo) && t.status.startsWith("UNKNOWN")).map(row) };
+  return { repo, seq, ...(after !== null ? { after } : {}), ...(dark ? { unknown: dark } : {}), idle, blocked: pick("blocked"), live: pick("live"), observing, ready: queue("ready"), stale: queue("stale"), ratchet };
 }
 
 export function briefView(events, snapshots, { repo = null, now = Date.now(), seq = events.length } = {}) {
@@ -105,7 +113,7 @@ export function formatBrief(view, now = Date.now()) {
     const idle = [...view.idle.slice(0, cap).map((t) => `${t.thread}(${relTime(t.updated, now)})`), view.idle.length > cap && `+${view.idle.length - cap} more`].filter(Boolean);
     const obs = view.observing ?? [];
     const rat = view.ratchet ?? [], ratchet = [...rat.slice(0, cap).map((t) => `${t.thread}(${clip(t.reasons.join("; "), 48)})`), rat.length > cap && `+${rat.length - cap} more`].filter(Boolean);
-    out = [head, ...(view.idle.length ? [`IDLE ${view.idle.length}: ${idle.join(", ")}`] : []), "BLOCKED " + view.blocked.length, ...fold(view.blocked, view.blocked.length, tLine(true)), "LIVE " + view.live.length, ...fold(view.live, view.live.length, tLine(true)), ...(obs.length ? ["OBSERVING " + obs.length, ...fold(obs, obs.length, obsLine)] : []), "ready " + view.ready.count, ...fold(view.ready.top, view.ready.count, tLine(false)), "stale " + view.stale.count, ...fold(view.stale.top, view.stale.count, tLine(false)), ...(rat.length ? [`RATCHET ${rat.length}: ${ratchet.join(", ")} · loomr ratchet <T>`] : []), BRIEF_HINT, seqLine].join("\n") + "\n";
+    out = [head, ...(view.idle.length ? [`IDLE ${view.idle.length}: ${idle.join(", ")}`] : []), "BLOCKED " + view.blocked.length, ...fold(view.blocked, view.blocked.length, tLine(true)), "LIVE " + view.live.length, ...fold(view.live, view.live.length, tLine(true)), ...(view.unknown ? [view.unknown.why + " " + view.unknown.threads.length, ...fold(view.unknown.threads, view.unknown.threads.length, tLine(true))] : []), ...(obs.length ? ["OBSERVING " + obs.length, ...fold(obs, obs.length, obsLine)] : []), "ready " + view.ready.count, ...fold(view.ready.top, view.ready.count, tLine(false)), "stale " + view.stale.count, ...fold(view.stale.top, view.stale.count, tLine(false)), ...(rat.length ? [`RATCHET ${rat.length}: ${ratchet.join(", ")} · loomr ratchet <T>`] : []), BRIEF_HINT, seqLine].join("\n") + "\n";
     if (Buffer.byteLength(out) <= BRIEF_BYTES) break;
   }
   return out;
@@ -123,11 +131,12 @@ export async function executeBrief({ file, repo = null, cwd = undefined, after =
   });
   const snapshots = rows.map((r) => r.snap);
   const cursor = new Map(rows.map((r) => [r.snap.thread, r.cursor]));
-  withStatus(snapshots, await liveTerminals(snapshots, env, exec));
+  const seen = await liveTerminals(snapshots, env, exec);
+  showStatus(snapshots, seen);
   const since = now - WINDOW_DAYS * 864e5;
   const cands = snapshots.filter((t) => t.verified && !t.retired && (!scope || t.repo === scope) && Date.parse(t.verify?.ts ?? "") >= since);
   const ratchet = ratchetRowsTargeted({ cands, verifies, trails, now, cursor });
-  const view = buildBriefView(snapshots, { repo: scope, now, seq, after, cursor, ratchet });
+  const view = buildBriefView(snapshots, { repo: scope, now, seq, after, cursor, ratchet, unknown: seen.unknown });
   return { view, text: formatBrief(view, now) };
 }
 
@@ -138,38 +147,43 @@ function routeReply({ kind, role, body, summary, blockedKind }) {
   if (kind === "blocked" && role !== LEAD_ROLE) return { kind, lead: true, summary: short, text: `BLOCKED:${blockedKind} (${short})` };
   return null;
 }
+const checkDraft = (fields) => { makeEvent(fields); askableHead(fields.blocked_head); };
 export async function drainOutboxes(file) {
   const root = outboxRoot(file);
   if (!existsSync(root)) return null;
   openDb(file);
-  return drainOutbox(root, { append: (fields) => {
-    makeEvent(fields); askableHead(fields.blocked_head);
-    try {
-      return appendEvent(file, fields.idempotency_key, (feed) => makeEvent(externalize(feed, { ...fields, blocked_head: askedHead(fields.blocked_kind, feed.thread(fields.thread), fields.blocked_head) }))).event;
-    } catch (e) { throw typeof e?.code === "string" ? e : Object.assign(new Error(String(e?.message ?? e)), { code: "STORE" }); }
-  } });
+  return drainOutbox(root, { check: checkDraft, append: (fields) => appendEvent(file, fields.idempotency_key,
+    (feed) => makeEvent(externalize(feed, { ...fields, blocked_head: askedHead(fields.blocked_kind, feed.thread(fields.thread), fields.blocked_head) }))).event });
 }
 export async function noticeOutboxPosts({ file, env, exec, posted }) {
-  if (!posted.length || env.LOOM_NO_NOTIFY === "1") return [];
-  const snap = liveSnapshot({ file, env, exec }), said = [];
+  const said = [], owed = [], faults = new Set();
+  if (!posted.length || env.LOOM_NO_NOTIFY === "1") return { said, owed, faults: [] };
+  const snap = liveSnapshot({ file, env, exec });
   for (const e of posted) {
-    const target = readThread(file, e.thread), note = target && routeReply({ kind: e.kind, role: e.role, body: e.body, summary: e.evidence?.summary || e.body, blockedKind: e.blocked_kind });
-    if (note) said.push(await noticeToLead({ file, env, exec, snap, target, note, sender: null }).catch(() => null));
+    try {
+      const target = readThread(file, e.thread), note = target && routeReply({ kind: e.kind, role: e.role, body: e.body, summary: e.evidence?.summary || e.body, blockedKind: e.blocked_kind });
+      if (note) said.push(await noticeToLead({ file, env, exec, snap, target, note, sender: null, serving: true }));
+    } catch (err) { owed.push(e); faults.add(String(err?.message ?? err)); }
   }
-  return said;
+  return { said, owed, faults: [...faults] };
 }
-async function noticeToLead({ file, env, exec, snap, target, note, sender }) {
-  const dest = await snap.lead({ repo: target.repo, preferred: target.dispatcher_terminal, since: target.dispatched_at });
-  const to = dest?.to;
-  const rt = !dest || bareId(to) === bareId(sender) ? null : makeRuntime(dest.runtime, { env, exec }), live = rt ? await snap.live(rt.name) : null;
-  if (!live?.has(to)) return null;
-  const msg = `<loomr> ${target.thread} ${note.text} · loomr show ${target.thread}`;
-  if (holds(live.get(to)) && serveAlive(file)) {
-    enqueueNotification(file, { to, runtime: rt.name, thread: target.thread, repo: target.repo, role: "lead", kind: note.kind, summary: note.summary, text: note.text, msg });
-    return `queued ${to} (${live.get(to)})`;
+async function noticeToLead({ file, env, exec, snap, target, note, sender, serving = serveAlive(file) }) {
+  const { thread, repo, dispatcher_terminal: boss } = target, msg = `<loomr> ${thread} ${note.text} · loomr show ${thread}`;
+  const dest = await snap.lead({ repo, preferred: boss, since: target.dispatched_at });
+  const to = dest?.to ?? boss, runtime = dest?.runtime ?? (boss ? runtimeOf(boss) : "hc");
+  let why = dest ? null : snap.silent.get(runtime) ?? snap.silent.get("hc");
+  if ((!dest && !why) || (sender && bareId(to) === bareId(sender))) return null;
+  if (dest && serving && holds(dest.status)) why = dest.status;
+  else if (dest) {
+    const rt = makeRuntime(runtime, { env, exec }), { ok, result } = await deliverToLead({ file, repo, terminal: to, msg, send: (text) => rt.send(to, text) });
+    if (ok) return "notified " + to;
+    why = result.note;
   }
-  return (await deliverToLead({ file, repo: target.repo, terminal: to, msg, send: (text) => rt.send(to, text) })).ok ? "notified " + to : null;
+  if (!serving) return "lead not told: " + why;
+  enqueueNotification(file, { to, runtime, thread, repo, role: "lead", kind: note.kind, summary: note.summary, text: note.text, msg });
+  return `queued ${to ?? "for the lead"} (${why})`;
 }
+const tellLead = (job) => noticeToLead(job).catch((e) => "lead not told: " + clip(e?.message ?? e, 160));
 async function isGuardedLead(file, terminal, repo) {
   try { return terminalMarkers(file).some((m) => bareId(m.terminal) === bareId(terminal) && m.repo === repo); } catch { return false; }
 }
@@ -180,7 +194,7 @@ export async function headOf(exec, dir) {
 }
 
 export const VERIFY_LIMIT_MS = 900e3, VERIFY_FAILS = 2, VERIFY_TAIL_BYTES = 1200;
-const COMMIT = /^[0-9a-f]{7,64}$/, LOOMR_ENV = /^(?:FEED_|HC_|LOOMR_OUTBOX$)/, STOPS = ["SIGHUP", "SIGINT", "SIGTERM"];
+const COMMIT = /^[0-9a-f]{7,64}$/, LOOMR_ENV = /^(?:FEED_|HC_|LOOMR_OUTBOX$)/;
 const askableHead = (head) => { if (head != null && !COMMIT.test(head)) usage("a card's --head is the sha it asks about, 7 to 64 hex digits, not " + head); };
 function lastBytes(fd, bytes) {
   const size = fstatSync(fd).size, buf = Buffer.alloc(Math.min(size, bytes));
@@ -189,21 +203,19 @@ function lastBytes(fd, bytes) {
 }
 export async function runCheck(argv, { cwd, env = process.env, limitMs = VERIFY_LIMIT_MS }) {
   const cmd = argv.map(quoted).join(" "), log = join(mkdtempSync(join(tmpdir(), "loomr-verify-")), "output.log"), fd = openSync(log, "w+");
-  let child = null, timer = null, expired = false, exit = null;
-  const killGroup = () => { if (child) try { process.kill(-child.pid, "SIGKILL"); } catch {} };
-  const stop = (signal) => { killGroup(); for (const s of STOPS) process.off(s, stop); process.kill(process.pid, signal); };
-  for (const s of STOPS) process.on(s, stop);
+  let group = null, timer = null, expired = false, exit = null;
   try {
-    try { child = Bun.spawn(argv, { cwd, env: Object.fromEntries(Object.entries(env).filter(([k]) => !LOOMR_ENV.test(k))), stdio: ["ignore", fd, fd], detached: true }); }
+    try { group = spawnGroup(argv, { cwd, env: Object.fromEntries(Object.entries(env).filter(([k]) => !LOOMR_ENV.test(k))), stdio: ["ignore", fd, fd] }); }
     catch (e) { fail("verify could not start " + cmd + ", nothing ran: " + firstLine(e.message) + ". -- takes the command as separate words; a shell line goes as -- sh -c '<line>'"); }
-    timer = setTimeout(() => { expired = true; killGroup(); }, limitMs);
+    const { child } = group;
+    timer = setTimeout(() => { expired = true; group.kill(); }, limitMs);
     await child.exited;
     exit = expired ? 124 : child.exitCode ?? 128 + (osConstants.signals[child.signalCode] ?? 0);
     return { cmd, exit, expired, tail: lastBytes(fd, VERIFY_TAIL_BYTES), log: exit === 0 ? null : log };
   } finally {
     clearTimeout(timer);
-    for (const s of STOPS) process.off(s, stop);
-    killGroup();
+    group?.kill();
+    group?.release();
     closeSync(fd);
     if (!exit) rmSync(dirname(log), { recursive: true, force: true });
   }
@@ -288,8 +300,8 @@ function replyDeadEnds(kind, deadEnds) {
   return [...new Set(texts)];
 }
 
-export async function outboxMeta(caller, thread) {
-  const { readOutboxMeta } = await import("./confine.js"), meta = readOutboxMeta(caller.outbox);
+export function outboxMeta(caller, thread) {
+  const meta = readOutboxMeta(caller.outbox);
   if (!meta) fail("LOOMR_OUTBOX " + caller.outbox + " has no outbox meta beside it: nothing would post it");
   if (thread !== meta.thread) usage("this outbox posts to " + meta.thread + " only, not " + thread);
   return meta;
@@ -312,9 +324,11 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
   if (!body) usage("reply needs a body (text or -)");
   if (caller.outbox) {
     if (role !== "worker") usage("an outbox posts as its worker: drop --role " + shownRole(role));
-    await outboxMeta(caller, thread);
-    const { writeOutboxDraft } = await import("./confine.js"), path = writeOutboxDraft(caller.outbox, { kind, body, evidence, options: opts, dead_ends: dead, idempotency_key: idempotencyKey, blocked_kind: blockedKind ?? null, blocked_head: blocking ? blockedHead : null });
-    return { outbox: path, thread };
+    const draft = { kind, body, evidence, options: opts, dead_ends: dead, idempotency_key: idempotencyKey, blocked_kind: blockedKind ?? null, blocked_head: blocking ? blockedHead : null };
+    const { fields, why } = outboxFields(draft, outboxMeta(caller, thread), "draft");
+    if (why) usage("a confined worker's outbox does not take this, nothing was written: " + why);
+    checkDraft(fields);
+    return { outbox: writeOutboxDraft(caller.outbox, draft), thread };
   }
   let target = null, prevUpdated = null;
   const written = appendAs({ file, caller, key: idempotencyKey, now }, (feed) => {
@@ -332,17 +346,18 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
   const notes = [];
   let delivered = null;
   if (!written.duplicate && target && !noNotify && env.LOOM_NO_NOTIFY !== "1") {
+    const snap = liveSnapshot({ file, env, exec }), summary = evidence?.summary || body;
     try {
-      const snap = liveSnapshot({ file, env, exec }), summary = evidence?.summary || body;
       let note = routeReply({ kind, role, body, summary, blockedKind });
       if (role !== "worker" && (kind === "reply" || kind === "decision")) {
         const leadAsked = role === "human" && Boolean(target.blocked_kind) && target.blocked_role === LEAD_ROLE;
         const wt = !leadAsked && target.terminal && bareId(target.terminal) !== bareId(caller.terminal) ? target.terminal : null;
         let miss = null;
         if (wt) {
-          const rt = makeRuntime(target.runtime ?? runtimeOf(wt), { env, exec }), live = await snap.live(rt.name);
+          const rt = makeRuntime(target.runtime ?? runtimeOf(wt), { env, exec }), live = await snap.live(rt.name), dark = snap.silent.get(rt.name);
           const key = [wt, bareId(wt)].find((k) => live.has(k)), status = key === undefined ? "offline" : live.get(key);
-          if (status === "offline" || status === "error") miss = `worker ${wt} is ${status}`;
+          if (dark) miss = `not delivered to ${wt}: ${dark}`;
+          else if (status === "offline" || status === "error") miss = `worker ${wt} is ${status}`;
           else {
             const sent = await rt.send(wt, workerNotice({ thread: target.thread, role, kind, summary, eventId: written.event.id }));
             if (sent.ok) {
@@ -359,10 +374,10 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
         if (miss && !note) notes.push("recorded only, " + miss);
       }
       if (note) {
-        const said = await noticeToLead({ file, env, exec, snap, target, note, sender: caller.terminal });
+        const said = await tellLead({ file, env, exec, snap, target, note, sender: caller.terminal });
         if (said) notes.push(said);
       }
-    } catch {}
+    } catch (e) { notes.push("notice failed: " + clip(e?.message ?? e, 160)); }
   }
   return { event: written.event, duplicate: written.duplicate, thread: target, prevUpdated, delivered, notes };
 }
@@ -375,8 +390,7 @@ export async function announceUnlocked({ file, env, exec, sender, changes }) {
   const snap = !unlocked.length || env.LOOM_NO_NOTIFY === "1" ? null : liveSnapshot({ file, env, exec });
   for (const t of unlocked) {
     const needs = t.needs.join(","), note = { kind: "needs_unlocked", summary: "needs " + needs + " verified", text: `needs_unlocked (needs ${needs} verified: ready to dispatch)` };
-    let said = null;
-    if (snap) try { said = await noticeToLead({ file, env, exec, snap, target: t, note, sender }); } catch {}
+    const said = snap && (await tellLead({ file, env, exec, snap, target: t, note, sender }));
     lines.push(`unlocked ${t.thread} (needs ${needs} verified)${said ? " · " + said : ""}`);
   }
   return { unlocked, lines };
@@ -432,7 +446,7 @@ export async function executeObserve({ file, caller, verdict, thread, head, summ
   }
   if (after.blocked_kind !== "observe_breaker" && env.LOOM_NO_NOTIFY !== "1") {
     const short = clip(dead ?? written.event.summary, 80), note = { kind, summary: short, text: `observe_drift @${shortHead(written.event.head)} (${short}): rework needed, dead end pinned` };
-    const told = await noticeToLead({ file, env, exec, snap: liveSnapshot({ file, env, exec }), target: after, note, sender: caller.terminal }).catch(() => null);
+    const told = await tellLead({ file, env, exec, snap: liveSnapshot({ file, env, exec }), target: after, note, sender: caller.terminal });
     if (told) notes.push(told);
   }
   return { event: written.event, duplicate: false, thread: after, notes, unlocked: [] };
@@ -464,10 +478,10 @@ export async function tickObserveLaunch({ file, repos, env = process.env, exec =
   const waiting = readThreads(file).filter((t) => !t.retired && t.setpoint && t.evidence_head && awaitsObservation(t));
   const current = new Set(waiting.map(observeKey)), before = new Set(kvKeys(file, LAUNCHED));
   kvDrop(file, LAUNCHED, [...before].filter((k) => !current.has(k)));
-  const seats = new Map(), launched = [];
+  const seats = new Map(), launched = [], faults = new Set();
   const hasLiveHead = typeof liveHead === "string" && liveHead.length > 0;
-  const seatOf = async (repo) => {
-    const cwd = await repos(repo), read = cwd ? await loadContract(cwd, { exec }) : null;
+  const seatOf = async (cwd) => {
+    const read = cwd ? await loadContract(cwd, { exec }) : null;
     if (!read?.contract?.observe) return null;
     const known = hasLiveHead
       ? await exec(["git", "-C", cwd, "rev-parse", "--verify", "--quiet", "--end-of-options", liveHead + "^{commit}"]).catch(() => null)
@@ -483,11 +497,15 @@ export async function tickObserveLaunch({ file, repos, env = process.env, exec =
   for (const t of waiting) {
     const key = observeKey(t);
     if (!t.observing || before.has(key)) continue;
-    if (!seats.has(t.repo)) seats.set(t.repo, await seatOf(t.repo).catch(() => null));
+    if (!seats.has(t.repo)) {
+      const cwd = await repos(t.repo).catch((e) => { faults.add(t.repo + " has no checkout to observe from: " + String(e?.message ?? e)); return null; });
+      seats.set(t.repo, await seatOf(cwd).catch(() => null));
+    }
     const seat = seats.get(t.repo);
     if (!seat || !(await liveReady(seat, t.evidence_head)) || !kvClaim(file, LAUNCHED, key, new Date(now).toISOString())) continue;
     startObserver({ ...seat, env: observerEnv({ env, file, t }), thread: t.thread, spawn });
     launched.push({ thread: t.thread, head: t.evidence_head, verify: t.verify?.id ?? null });
   }
+  if (faults.size) throw new Error([...faults].join("; "));
   return launched;
 }

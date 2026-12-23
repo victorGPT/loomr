@@ -488,7 +488,9 @@ describe("the contract's observer", () => {
   test("no command on main, no known checkout or no setpoint starts and marks nothing; a command added later starts it", async () => {
     const r = launcher(null);
     await r.post("T", "--setpoint", "no 5xx"); await r.post("L"); await r.deliver(H1); await r.deliver(H1, "L");
-    expect([await r.tick(), await r.tick({ repos: async () => null }), await r.tick({ repos: async () => { throw new Error("no hc"); } }), r.marks()]).toEqual([[], [], [], []]);
+    expect([await r.tick(), await r.tick({ repos: async () => null }), r.marks()]).toEqual([[], [], []]);
+    await expect(r.tick({ repos: async () => { throw new Error("no hc"); } })).rejects.toThrow("app has no checkout to observe from: no hc");
+    expect(r.marks()).toEqual([]);
     r.app.save("./observe.sh");
     expect((await r.tick()).map((l) => l.thread)).toEqual(["T"]);
   });
@@ -700,6 +702,17 @@ describe("selective triggers", () => {
     expect((await r.thread("F")).verified).toBe(true);
     r.commit({ [CONTRACT_PATH]: "{" });
     await r.refused("observe_paths cannot be read", "verify", "--thread", "T", ...r.pass);
+  });
+
+  test("verify in a clone loomr cannot place, with hc silent or down: the contract is read where the check runs, so the rule neither lapses nor waits for hc", async () => {
+    const r = gated(PATHS), clone = join(r.env.HOME, "fresh-clone"), home = mkdtempSync(join(tmpdir(), "nowhere-")), head = r.commit({ "db/x.sql": "1" });
+    r.git("clone", "-q", r.dir, clone);
+    await r.post(); await r.evidence(head);
+    const verify = (hc, ...more) => run(["verify", "--thread", "T", ...more, ...r.pass], { env: { ...r.env, HOME: home }, cwd: clone, stdin: () => "", exec: (cmd) => (cmd[0] === "git" ? spawnExec(cmd) : hc()) }).then(({ code, out }) => [code, out], (e) => [e.exit, e.message]);
+    for (const hc of [async () => ({ code: 5, stdout: "", stderr: "cannot open core start lock" }), async () => ({ code: 0, stdout: "<html>", stderr: "" }), async () => { throw new Error("ENOENT: hc"); }, async () => ({ code: 0, stdout: '{"terminals":[]}', stderr: "" })])
+      expect(await verify(hc)).toEqual([2, expect.stringMatching(/touches observe_paths and T has no setpoint: db\/x\.sql/)]);
+    expect((await r.events()).map((e) => e.kind)).toEqual(["intent", "evidence"]);
+    expect(await verify(async () => ({ code: 5, stdout: "", stderr: "down" }), "--setpoint", "no 5xx")).toEqual([0, expect.stringContaining("observing T @" + s7(head))]);
   });
 
   test("verify --setpoint starts the observation, holds dependents, and a rework after drift needs no second one", async () => {

@@ -299,14 +299,15 @@ test("nudgeIdle falls back to a top-level non-shell hc agent of the repo, guarde
   expect(hc.sends()).toEqual([["hc", "send", "t8", nudgeText("OLD1", "25h")]]);
 });
 
-test("nudgeIdle with no live lead stays silent: returns 0, sends nothing, never throws", async () => {
+test("nudgeIdle with no live lead stays silent: returns 0 and sends nothing; an hc that does not answer is an error, not an empty house", async () => {
   const file = await idleFeed(), hc = fakeHc([{ address: "t5", state: "live", agent: "zsh", cwd: "/u/alpha" }]), nudgedMap = new Map();
   expect(await nudgeIdle({ file, env: { FEED_LIVE: "t9" }, exec: hc.exec, chat: chatFake([]), now: BASE, nudgedMap })).toBe(0);
   expect(hc.sends()).toEqual([]);
   expect(nudgedMap.size).toBe(0);
   const boom = async () => { throw new Error("hc gone"); };
-  expect(await nudgeIdle({ file, env: {}, exec: boom, now: BASE })).toBe(0);
-  expect(await nudgeIdle({ file: join(tmp(), "missing.jsonl"), env: {}, exec: boom, now: BASE })).toBe(0);
+  await expect(nudgeIdle({ file, env: {}, exec: boom, now: BASE, nudgedMap })).rejects.toThrow("hc did not answer: hc gone");
+  expect(nudgedMap.size).toBe(0);
+  expect(await nudgeIdle({ file: join(tmp(), "missing.db"), env: {}, exec: boom, now: BASE })).toBe(0);
 });
 
 const servers = [];

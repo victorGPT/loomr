@@ -1,7 +1,7 @@
 import { basename, dirname, isAbsolute, join } from "node:path";
 import { homedir } from "node:os";
 import { readFileSync, statSync } from "node:fs";
-import { spawnExec } from "./runtime.js";
+import { makeRuntime, NoAnswer, noAnswer, spawnExec } from "./runtime.js";
 import { readWorkspaceRoot } from "./config.js";
 import { customNames, guardedTerminals, terminalMarkers } from "./registry.js";
 import { readThreads, repoOfCwd, DEFAULT_FILE } from "./ledger.js";
@@ -10,11 +10,8 @@ import { REPO_RE } from "./chat.js";
 export const SHELLS = new Set(["zsh", "bash", "fish", "sh", "shell", "nu", "pwsh", "tmux"]);
 export const bare = (a) => String(a ?? "").replace(/^hc:/, "");
 
-export async function hcTerminals(exec = spawnExec) {
-  const r = await exec(["hc", "ls", "--json"]).catch(() => null);
-  if (r?.code !== 0) return [];
-  try { const l = JSON.parse(r.stdout).terminals; return Array.isArray(l) ? l : []; } catch { return []; }
-}
+export const queryHc = (exec = spawnExec) => makeRuntime("hc", { exec }).query();
+export const hcTerminals = (exec = spawnExec) => makeRuntime("hc", { exec }).rows();
 
 const GENERIC = new Set([...SHELLS, "antigravity", "agy", "claude code", "claude-code", "claude", "codex", "pi", "agent", "terminal"]);
 function customName(t, names) {
@@ -52,7 +49,9 @@ export function homeCheckouts(env, repo) {
 export async function checkoutOf({ file, repo, env, exec }) {
   const here = (dir) => gitRepoName(dir) === repo;
   const trees = readThreads(file).filter((t) => t.repo === repo && t.worktree).sort((a, b) => (a.dispatched_at < b.dispatched_at ? 1 : -1)).map((t) => t.worktree);
-  const dir = trees.find(here) ?? (await hcTerminals(exec)).map((t) => t.cwd).find(here) ?? homeCheckouts(env, repo)[0];
+  const seen = trees.some(here) ? null : await queryHc(exec);
+  const dir = trees.find(here) ?? seen.list.map((t) => t.cwd).find(here) ?? homeCheckouts(env, repo)[0];
+  if (!dir && !seen.ok) throw new NoAnswer(noAnswer("hc", seen.why));
   if (!dir) return null;
   const r = await exec(["git", "-C", dir, "rev-parse", "--path-format=absolute", "--git-common-dir"]).catch(() => null), common = r?.code === 0 ? String(r.stdout).trim() : "";
   return common.endsWith("/.git") ? dirname(common) : dir;
@@ -103,24 +102,22 @@ export function mapTerminals(list, identity) {
 }
 
 export async function listLiveOrchestrators({ file = DEFAULT_FILE, env = process.env, exec = spawnExec, repo = null, terminals = null } = {}) {
-  try {
-    const list = terminals ?? (await hcTerminals(exec));
-    const guarded = new Set([...(file ? guardedTerminals(file) : [])].map(bare));
-    const names = file ? customNames(file) : new Map(), marks = newestMarks(file);
-    let threads = [];
-    if (file) { try { threads = readThreads(file); } catch {} }
-    const workers = new Set(threads.filter((t) => !t.retired && t.terminal).map((t) => bare(t.terminal))), identity = terminalRepos({ file, threads, terminals: list });
-    const out = [];
-    for (const t of list) {
-      if (t?.state !== "live" || !t.address || t.parent) continue;
-      const id = bare(t.address), agent = t.agent ? String(t.agent) : null, g = guarded.has(id) || (t.name != null && guarded.has(bare(t.name)));
-      if (!g && (!agent || SHELLS.has(agent.toLowerCase()) || workers.has(id))) continue;
-      const { repo: r, workspace } = identity(t);
-      if (repo && r !== repo) continue;
-      const custom = customName(t, names), mark = markOf(marks, t), model = word(mark?.model), effort = word(mark?.effort);
-      out.push({ terminal: id, repo: r, workspace, cwd: t.cwd ?? null, agent, name: t.name ?? null, status: t.status ?? null, guarded: g, turn: Number.isFinite(t.turn) ? t.turn : null, ...(custom ? { custom_name: custom } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
-    }
-    const busy = (o) => (o.status === "working" ? 1 : 0);
-    return out.sort((a, b) => Number(b.guarded) - Number(a.guarded) || busy(b) - busy(a) || (b.turn ?? 0) - (a.turn ?? 0) || a.terminal.localeCompare(b.terminal));
-  } catch { return []; }
+  const list = terminals ?? (await hcTerminals(exec));
+  const guarded = new Set([...(file ? guardedTerminals(file) : [])].map(bare));
+  const names = file ? customNames(file) : new Map(), marks = newestMarks(file);
+  let threads = [];
+  if (file) { try { threads = readThreads(file); } catch {} }
+  const workers = new Set(threads.filter((t) => !t.retired && t.terminal).map((t) => bare(t.terminal))), identity = terminalRepos({ file, threads, terminals: list });
+  const out = [];
+  for (const t of list) {
+    if (t?.state !== "live" || !t.address || t.parent) continue;
+    const id = bare(t.address), agent = t.agent ? String(t.agent) : null, g = guarded.has(id) || (t.name != null && guarded.has(bare(t.name)));
+    if (!g && (!agent || SHELLS.has(agent.toLowerCase()) || workers.has(id))) continue;
+    const { repo: r, workspace } = identity(t);
+    if (repo && r !== repo) continue;
+    const custom = customName(t, names), mark = markOf(marks, t), model = word(mark?.model), effort = word(mark?.effort);
+    out.push({ terminal: id, repo: r, workspace, cwd: t.cwd ?? null, agent, name: t.name ?? null, status: t.status ?? null, guarded: g, turn: Number.isFinite(t.turn) ? t.turn : null, ...(custom ? { custom_name: custom } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
+  }
+  const busy = (o) => (o.status === "working" ? 1 : 0);
+  return out.sort((a, b) => Number(b.guarded) - Number(a.guarded) || busy(b) - busy(a) || (b.turn ?? 0) - (a.turn ?? 0) || a.terminal.localeCompare(b.terminal));
 }

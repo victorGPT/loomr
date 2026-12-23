@@ -81,7 +81,7 @@ test("listLiveOrchestrators: guarded first, then working; drops child workers, s
   expect((await listLiveOrchestrators({ file, exec, env: {}, repo: "beta" })).map((o) => [o.terminal, o.agent])).toEqual([["t14", "pi"]]);
   const unguarded = join(mkdtempSync(join(tmpdir(), "orch-bridge-")), "loomr.db");
   expect((await listLiveOrchestrators({ file: unguarded, exec, env: {}, repo: "alpha" })).map((o) => o.terminal)).toEqual(["t11", "t10"]);
-  expect(await listLiveOrchestrators({ file: unguarded, env: {}, exec: async () => { throw new Error("no hc"); } })).toEqual([]);
+  await expect(listLiveOrchestrators({ file: unguarded, env: {}, exec: async () => { throw new Error("no hc"); } })).rejects.toThrow("hc did not answer: no hc");
 });
 
 test("parseModfeed + foldOrch: keeps user/assistant/footer, folds <loomr>/<hc> notes and tool chips into quiet chips", () => {
@@ -107,7 +107,7 @@ test("readOrchFeed: runs modfeed with --terminal/--home, returns newest limit ro
   expect(herdrHome({ HOME: "/h", HERDR_HOME: "/x" })).toBe("/x");
   expect(await readOrchFeed({ terminal: "t99", env, exec: box.exec })).toMatchObject({ ok: false, error: "no terminal t99 in herdr-core", rows: [] });
   expect(await readOrchFeed({ terminal: "t10", env, exec: fakeExec({ modfeedThrows: true }).exec })).toMatchObject({ ok: false, rows: [] });
-  const hung = await readOrchFeed({ terminal: "t10", env, timeoutMs: 30, exec: async (c) => (c[0] === "hc" ? { code: 0, stdout: "{}", stderr: "" } : new Promise(() => {})) });
+  const hung = await readOrchFeed({ terminal: "t10", env, timeoutMs: 30, exec: async (c) => (c[0] === "hc" ? box.exec(c) : new Promise(() => {})) });
   expect(hung).toMatchObject({ ok: false, rows: [] });
   expect(hung.error).toContain("timed out");
   const bad = await readOrchFeed({ terminal: "t1; rm -rf /", env, exec: box.exec });

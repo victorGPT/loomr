@@ -1,17 +1,17 @@
 import { statSync, existsSync } from "node:fs";
 import { dirname } from "node:path";
-import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
+import { makeRuntime, NoAnswer, noAnswer, runtimeOf, spawnExec } from "./runtime.js";
 import { armWatchdog, serveAlive } from "./notify-queue.js";
 import { isOrchestrator } from "./registry.js";
 import { quoted } from "../core/herd.js";
-import { clip, oneLine, isLive, viewedThreads } from "../core/view.js";
+import { clip, oneLine, viewedThreads } from "../core/view.js";
 import { formatRatchet, ratchetNotice, REWORK_LIMIT, RETHINK_MIN } from "../core/ratchet.js";
 import { fail, usage, setpointProblem, observeWindowProblem, KINDS, LEAD_ROLE, shownRole, DEFAULT_FILE, Exit, newEventId, look, readFeed, readThread, readThreads, sha256, preview, fullBody, bodyOrPreview, parseDuration, pruneCandidates, sortThreads, FILTERS, selectThreads, relTime, fmtElapsed } from "./ledger.js";
 import { withLock } from "./db.js";
-import { RETIRE_KINDS, shortHead, sameHead, expansions, threadStatus, withStatus } from "../core/ledger.js";
+import { RETIRE_KINDS, shortHead, sameHead, expansions, threadStatus } from "../core/ledger.js";
 import { CONTRACT_PATH, approvedBy, matchesCritical, parseOwns, setpointTrigger } from "../core/contract.js";
 import { decisionOf } from "./config.js";
-import { callerOf, appendAs, liveTerminals, liveThreads, executeBrief, executeReply, headOf, pickRole, reworkGate, announceUnlocked, executeObserve, executeVerify, VERIFY_FAILS, VERIFY_LIMIT_MS } from "./commands.js";
+import { callerOf, appendAs, liveTerminals, liveThreads, showStatus, unknownNote, executeBrief, executeReply, headOf, pickRole, reworkGate, announceUnlocked, executeObserve, executeVerify, VERIFY_FAILS, VERIFY_LIMIT_MS } from "./commands.js";
 
 export const SHOW_TAIL = 3, LS_DEFAULT_LIMIT = 30;
 const writtenLine = (event, duplicate) => `${duplicate ? "dup " : "ok "}${event.id} ${event.thread ?? event.repo}\n`;
@@ -26,13 +26,13 @@ const verifyTag = ({ thread, verify: v }) => (v && (!v.thread || v.thread === th
 const needsTag = (t) => t.needs.length && "needs:" + t.needs.map((k) => k + (k in t.needs_retired ? "⊘" + (t.needs_retired[k] ? "→" + t.needs_retired[k] : "") : t.needs_open.includes(k) ? "✗" : "✓")).join(",");
 export const formatLsLine = (t, now = Date.now()) => [
   t.thread, t.status, t.repo, t.parent_thread && "^" + t.parent_thread, needsTag(t),
-  t.terminal && FILTERS.open(t) && !isLive(t) && "@" + t.terminal,
+  t.terminal && FILTERS.open(t) && !t.status.endsWith(":" + t.terminal) && "@" + t.terminal,
   verifyTag(t), relTime(t.updated, now), clip(t.title ?? "(no intent)", 40), t.blocked_kind && "⟂ " + clip(t.blocked_reason, 36),
 ].filter(Boolean).join(" ");
-export function formatLs(shown, now = Date.now(), hidden = 0, clipped = 0) {
+export function formatLs(shown, now = Date.now(), hidden = 0, clipped = 0, dark = null) {
   const c = (p) => shown.filter((t) => t.status.startsWith(p)).length;
   return [
-    `${shown.length} threads · blocked ${c("BLOCKED")} · live ${c("LIVE")} · open ${shown.filter(FILTERS.open).length}${hidden ? ` · ${hidden} retired hidden, --all shows them` : ""}`,
+    `${shown.length} threads · blocked ${c("BLOCKED")} · live ${c("LIVE")} · open ${shown.filter(FILTERS.open).length}${dark ? " · " + dark : ""}${hidden ? ` · ${hidden} retired hidden, --all shows them` : ""}`,
     ...shown.map((t) => formatLsLine(t, now)),
     ...(clipped ? [`⋯ ${clipped} more threads hidden · loomr ls --limit 0`] : []),
   ].join("\n") + "\n";
@@ -51,11 +51,12 @@ function threadView(feed, id, since, kind = null) {
   return { thread, events: kind ? sliced.filter((e) => e.kind === kind) : sliced, cursor: own.at(-1).id };
 }
 const KEEP_KINDS = new Set(["intent", "dispatch", "decision", "evidence", "blocked", "verify", "observe_ok", "observe_drift"]);
-export function formatShow({ thread: t, events, cursor }, { since = null, now = Date.now(), full = false, kind = null, workerThread = null } = {}) {
+export function formatShow({ thread: t, events, cursor }, { since = null, now = Date.now(), full = false, kind = null, workerThread = null, dark = null } = {}) {
   const lines = [
     [t.thread, t.status, t.repo, t.parent_thread && "^" + t.parent_thread, needsTag(t), t.children.length && "children:" + t.children.join(","), verifyTag(t), relTime(t.updated, now)].filter(Boolean).join(" "),
     "# " + (t.title ?? "(no intent)"),
   ];
+  if (dark) lines.push(dark);
   if (t.owns?.length) lines.push("OWNS: " + t.owns.join(", "));
   if (t.setpoint) lines.push("Setpoint: " + oneLine(t.setpoint) + (t.observe_window_s ? " · window " + t.observe_window_s + "s" : "") + (t.observed_ok_head ? " · ok @" + shortHead(t.observed_ok_head) : "") + (t.observe_drift_heads.length ? " · drift @" + t.observe_drift_heads.join(", @") : ""));
   if (t.dead_ends.length) lines.push("Dead ends:", ...t.dead_ends.map((d) => "- " + (full ? oneLine(d.text) : clip(d.text, 200)) + " (" + d.author + " " + d.id + ")"));
@@ -105,7 +106,7 @@ export const USAGE = [
   "loomr dispatch <t> (--worker <w> --terminal <id> --accept <t>|- | --launch [--worker <profile>] [--agent claude|agy|codex|pi] [--model <m>] [--effort <e>] [--repo-dir <d>] [--cmd <c>] [--sandbox|--no-sandbox]) [--runtime auto|hc|rex] [--force] [--rethink <reason>]   without --launch --worker names the worker; with it a profile from the config file's workers (loomr config lists them). --launch confines the worker to its worktree with sandbox-exec when macOS has it (its own branch only, no host secrets, replies through an outbox that serve posts within 2s); --no-sandbox or LOOMR_NO_SANDBOX=1 runs it unconfined, --sandbox refuses to launch without it. --rethink: see reply",
   "loomr reply <t> --kind progress|evidence|decision|blocked|reply [--role worker|lead] [--blocked-kind needs_input|awaiting_approval [--head <sha>]] [--option <a> ... [--recommend <a>]] [--cmd <c> --exit <n> --head <h> | --file <p>] [--summary <s>] [--url <u>] [--dead-end <tried X; failed because Y> ...] [--rethink <reason>] <text>|-   A lead's or a human's reply or decision reaches the thread's live worker as one notice naming the event (read it with loomr body <id>); a human's answer to a card the Lead filed, or one that no live worker takes, goes to the repo's Lead. Without --role, the thread's dispatcher or a guarded Lead of its repo writes as lead, and --kind defaults to reply. --dead-end records a failed path (not with --kind reply): show lists them all, --launch hands the worker the last 5. A human answers on the web page or in the Herdr panel, never here: --role human exits 2 (role_is_channel) and writes nothing. A blocked's --head pins the commit it asks about, in 7 hex digits or more (awaiting_approval: the evidence head by default); the human's answer approves that one question and head when it is the card's one option that starts with Approve (or \u6279\u51c6), or that word alone: give a card no two such options. A passing verify closes a card filed before it, so verify first, then ask. Rework breaker: after " + REWORK_LIMIT + " rounds of worker evidence answered by lead rework with no human ruling or passing verify, a lead's reply, decision, dispatch or send on the thread exits 2 and writes nothing; file a blocked card, retire the thread, or pass --rethink \"<root cause and new approach, >=" + RETHINK_MIN + " chars>\" (recorded on the event) to reset it",
   "loomr submit [<thread>] -m|--message <commit-msg> --summary <outcome> [--pre <fast-cmd>] [--cmd <check-cmd>] [--url <u>] [--body <notes>|-] [--json]   a worker's close-out in one step: --pre, git add -A and commit, the check (default: scripts/harness.sh check, else the contract's check), then the evidence reply naming HEAD. A red check undoes that commit (changes stay staged), writes nothing and exits with its code. <thread> defaults to FEED_THREAD; -m may be left out on a clean worktree",
-  "loomr verify (--thread <t> | --repo <r> --head <h>) [--retire] [--setpoint <1..500 chars>] [--summary <s>] [--json] [--repo-dir <d>] (-- <argv> | --file <p>)   runs <argv> here and records the exit it saw, the only proof of a commit there is. <argv> is the acceptance command as separate words, no shell (a shell line: -- sh -c '<line>'); it gets no FEED_*, HC_* or LOOMR_OUTBOX, and its whole process group is killed after " + VERIFY_LIMIT_MS / 1000 + "s (exit 124). The head is a commit sha, never a name such as HEAD. Stand in a clean checkout whose HEAD contains it: anywhere else it exits 2, runs nothing and writes nothing. Exit 0: the threads at that head are VERIFIED, or OBSERVING with a setpoint. Any other exit: recorded with the end of the output, not verified, and loomr exits 1. HEAD moved while it ran: exit 1, nothing written. After " + VERIFY_FAILS + " failures on a head it exits 2 until the worker posts evidence again. --thread takes the repo and the head from the thread's evidence and binds to that thread alone; without it, every thread of the repo at that head is verified (exit 2 if the thread has no evidence head, or if a --repo or --head also given disagrees). --file <p> checks a file's sha256 instead: --head is the expected digest. When the repo's contract sets observe_paths, it first reads the files the head really touches from git (the whole branch when it is ahead of main; checkout: --repo-dir, here, else the one loomr finds for the repo): if one matches and a thread it names has no setpoint, or git cannot tell, it exits 2 before anything runs. --setpoint gives those threads one, so they go to OBSERVING. A passing verify also runs the ratchet on the threads it verifies and prints one line for each that struck (--json: ratchet[]); --retire then removes their worktrees and terminals",
+  "loomr verify (--thread <t> | --repo <r> --head <h>) [--retire] [--setpoint <1..500 chars>] [--summary <s>] [--json] [--repo-dir <d>] (-- <argv> | --file <p>)   runs <argv> here and records the exit it saw, the only proof of a commit there is. <argv> is the acceptance command as separate words, no shell (a shell line: -- sh -c '<line>'); it gets no FEED_*, HC_* or LOOMR_OUTBOX, and its whole process group is killed after " + VERIFY_LIMIT_MS / 1000 + "s (exit 124). The head is a commit sha, never a name such as HEAD. Stand in a clean checkout whose HEAD contains it: anywhere else it exits 2, runs nothing and writes nothing. Exit 0: the threads at that head are VERIFIED, or OBSERVING with a setpoint. Any other exit: recorded with the end of the output, not verified, and loomr exits 1. HEAD moved while it ran: exit 1, nothing written. After " + VERIFY_FAILS + " failures on a head it exits 2 until the worker posts evidence again. --thread takes the repo and the head from the thread's evidence and binds to that thread alone; without it, every thread of the repo at that head is verified (exit 2 if the thread has no evidence head, or if a --repo or --head also given disagrees). --file <p> checks a file's sha256 instead: --head is the expected digest. When the repo's contract sets observe_paths, it first reads the files the head really touches from git (the whole branch when it is ahead of main; checkout: --repo-dir, here when it is named like the repo, the one loomr finds for it, else here all the same: it holds the head): if one matches and a thread it names has no setpoint, or git cannot tell, it exits 2 before anything runs. --setpoint gives those threads one, so they go to OBSERVING. A passing verify also runs the ratchet on the threads it verifies and prints one line for each that struck (--json: ratchet[]); --retire then removes their worktrees and terminals",
   "loomr approved --head <sha> [--summary <s>]   did a human approve this very commit? Exit 0 names the approval: the newest answer to an awaiting_approval card on an open thread whose card and evidence both name <sha> (the full sha). Exit 2 (approval_missing) says what is missing and prints the loomr reply that asks for it, with <s> as its text. It writes nothing. scripts/harness.sh ship runs it before it merges a critical change",
   "loomr observe ok|drift <t> --head <sha> [--summary <1..500 chars>] [--dead-end <text>] [--witness <json object, 2KB at most>] [--url <u>] [--role lead|human] [--json]   rule on the setpoint of a verified thread at the head it runs; any other head exits 2 and writes nothing. ok: the thread is VERIFIED and unlocks its dependents; it needs --summary and proof, a non-empty --witness or a --url, else it exits 2 and writes nothing. drift: needs neither; that head never counts as verified again, --dead-end (else the summary) is pinned as a dead end, and the repo's Lead is told to rework it; drift on a second head blocks the thread (observe_breaker) for a ruling. The same ruling on the same head counts once. --witness holds aggregates such as {\"p95_ms\": 180}: arrays are refused, so no raw rows reach the ledger",
   "loomr ratchet <t> [--files <a,b>] [--repo-dir <d>] [--json]   2-strike detector: the rework breaker ever tripped on the thread, a dead end, or 2+ lead rejections; or, on a fix thread only, one of its changed files (--files, else its evidence head's diff in --repo-dir) fixed 3+ times in 14 days (git log of --repo-dir, and fix threads); prints the verdict and, when it strikes, a worker brief to lock the pitfall into a red-before-green test",
@@ -293,7 +294,6 @@ export async function run(argv, deps = {}) {
     return emit(r, formatMigration(r));
   }
   const file = env.FEED_FILE || DEFAULT_FILE, caller = callerOf(env), { author, terminal } = caller, key = v["idempotency-key"] ?? null;
-  const live = async () => (await liveThreads({ file, env, exec })).threads;
   const threadIn = (feed, id) => { if (!id) usage(command + " needs <thread>"); return feed.thread(id) ?? usage("unknown thread: " + id); };
   const openIn = (feed, id) => {
     const t = threadIn(feed, id);
@@ -305,7 +305,11 @@ export async function run(argv, deps = {}) {
   const claim = (id, k, act) => withLock(file, "claim:" + (id || usage(command + " needs <thread>")), async () => {
     const { prior, t } = look(file, (feed) => { const prior = k === null ? null : feed.keyed(k); return { prior, t: prior ? null : openIn(feed, id) }; });
     if (prior) return written(prior, true);
-    if (t.terminal && !v.force && await makeRuntime(t.runtime, { env, exec }).isLive(t.terminal)) throw new Exit(1, `busy: ${t.thread} is held by live ${t.runtime} terminal ${t.terminal} (worker ${t.worker}); --force takes it over`);
+    if (t.terminal && !v.force) {
+      const { ok, live, why } = await makeRuntime(t.runtime, { env, exec }).status();
+      if (!ok) throw new Exit(1, `busy: ${t.runtime} terminal ${t.terminal} (worker ${t.worker}) may still hold ${t.thread}: ${noAnswer(t.runtime, why)}; --force takes it over`);
+      if (live.has(t.terminal)) throw new Exit(1, `busy: ${t.thread} is held by live ${t.runtime} terminal ${t.terminal} (worker ${t.worker}); --force takes it over`);
+    }
     const allowed = (feed) => {
       if (openIn(feed, id).terminal !== t.terminal) throw new Exit(1, `busy: ${id} was dispatched to another terminal meanwhile`);
       reworkGate(feed.trail(id), id, rethink);
@@ -389,9 +393,15 @@ export async function run(argv, deps = {}) {
       armWatchdog(file, { thread: done.event.thread, repo: done.event.repo, terminal: started.id, eventId: done.event.id, headAtSend: await headOf(exec, started.worktree), turnAtSend: 0, sentAt: now });
     return started ? { code: 0, out: done.out + profileLine(picked) + routedLine(picked) + `launched ${runtime} ${started.id} in ${started.worktree}${sandbox ? " · confined by " + sandbox + ", replies post through its outbox" + (serveAlive(file) ? "" : " (serve is not running: they wait there until loomr serve drains them)") : ""}\n` } : done;
   };
+  const dark = new Map();
   const reclaim = async (targets, opts = {}) => {
-    const { retireOne, retireLine } = await import("./retire.js"), results = [];
-    for (const t of targets) results.push(await retireOne(t, { exec, env, ...opts, record: (x, body) => write(() => ({ kind: "progress", role: "system", thread: x.thread, repo: x.repo, body }), null) }));
+    const { retireOne, retireLine, retirable } = await import("./retire.js"), results = [], record = (x, body) => write(() => ({ kind: "progress", role: "system", thread: x.thread, repo: x.repo, body }), null);
+    for (const t of targets) {
+      const kept = () => ({ thread: t.thread, terminal: t.terminal, worktree: t.worktree, action: "kept", note: dark.get(t.runtime) });
+      if (t.terminal && retirable(t) && dark.has(t.runtime)) { results.push(kept()); continue; }
+      try { results.push(await retireOne(t, { exec, env, ...opts, record })); }
+      catch (e) { if (!(e instanceof NoAnswer)) throw e; dark.set(t.runtime, e.message); results.push(kept()); }
+    }
     return { results, retireLine, text: results.filter((r) => r.action !== "skip" && r.action !== "nothing").map(retireLine).join("\n") };
   };
   const reclaimRetired = async (ids) => {
@@ -429,8 +439,8 @@ export async function run(argv, deps = {}) {
     const [{ loadContract }, { cwdRepo }] = await Promise.all([import("./contract.js"), import("./outline.js")]);
     const cwd = deps.cwd ?? process.cwd(), given = v["repo-dir"];
     if (given !== undefined && (await cwdRepo(given, exec)) !== repo) usage("--repo-dir is not a checkout of " + repo + ": " + given);
-    const dir = given ?? ((await cwdRepo(cwd, exec)) === repo ? cwd : await (await import("./terminals.js")).checkoutOf({ file, repo, env, exec }));
-    if (!dir) return [];
+    const known = async () => (await import("./terminals.js")).checkoutOf({ file, repo, env, exec }).catch((e) => { if (e instanceof NoAnswer) return null; throw e; });
+    const dir = given ?? ((await cwdRepo(cwd, exec)) === repo ? cwd : (await known()) ?? cwd);
     const read = await loadContract(dir, { exec });
     if (!read.ok) {
       const there = !read.missing && (await Promise.resolve().then(() => exec(["git", "-C", dir, "cat-file", "-e", "refs/heads/main:" + CONTRACT_PATH])).catch(() => null))?.code === 0;
@@ -450,9 +460,10 @@ export async function run(argv, deps = {}) {
     const limit = v.limit === undefined ? 5 : /^[1-9]\d*$/.test(v.limit) ? Number(v.limit) : usage("--limit must be a positive integer");
     const { hits, total } = look(file, (feed) => feed.search(query, { repo: v.repo ?? null, all: Boolean(v.all), limit }));
     const snaps = hits.map((h) => h.thread);
-    if (snaps.length) withStatus(snaps, await liveTerminals(snaps, env, exec));
+    const seen = await liveTerminals(snaps, env, exec), note = unknownNote(seen.unknown);
+    showStatus(snaps, seen);
     const ranked = hits.map((h) => ({ ...h.thread, score: h.score, event_id: h.event_id, snippet: h.snippet }));
-    return emit(ranked, ranked.length ? ranked.map((t) => formatSearchHit(t, now)).join("\n") + "\n" : `no hits for "${query}" in ${total} threads (--all includes retired)\n`);
+    return emit(ranked, ranked.length ? [...ranked.map((t) => formatSearchHit(t, now)), ...(note ? [note] : [])].join("\n") + "\n" : `no hits for "${query}" in ${total} threads (--all includes retired)\n`);
   }
   const lsFilter = () => (v.all ? "all" : v.ready ? "ready" : v.stale ? "stale" : v.filter ?? "current");
   if (command === "ls") {
@@ -460,27 +471,28 @@ export async function run(argv, deps = {}) {
     if (!FILTERS[filter]) usage("filter must be one of " + Object.keys(FILTERS).join("|"));
     const limit = v.limit === undefined ? (v.json ? 0 : LS_DEFAULT_LIMIT) : /^\d+$/.test(v.limit) ? Number(v.limit) : usage("--limit must be a non-negative integer");
     const candidates = look(file, (feed) => feed.lsLiveCandidates(repo));
-    const liveMap = await liveTerminals(candidates, env, exec);
-    const liveIds = [...(liveMap instanceof Map ? liveMap.keys() : liveMap)];
-    const { rows: shown, total, retiredHidden } = look(file, (feed) => feed.ls({ filter, repo, liveIds, limit }));
-    withStatus(shown, liveMap);
+    const seen = await liveTerminals(candidates, env, exec);
+    const maybe = filter === "live" || filter === "stale" ? candidates.filter((t) => seen.unknown.has(t.runtime)).map((t) => t.terminal) : [];
+    const { rows: shown, total, retiredHidden } = look(file, (feed) => feed.ls({ filter, repo, liveIds: [...new Set([...seen.live.keys(), ...maybe])], limit }));
+    showStatus(shown, seen);
     const clipped = Math.max(0, total - shown.length);
-    return emit(shown, formatLs(shown, now, retiredHidden, clipped));
+    return emit(shown, formatLs(shown, now, retiredHidden, clipped, unknownNote(seen.unknown)));
   }
   if (command === "view") {
     if (positionals.length) usage("view takes no positional arguments: --threads <a,b> names threads");
-    const { seq, threads: snapshots } = await liveThreads({ file, env, exec }), threads = selectThreads(snapshots, { filter: lsFilter(), repo: v.repo ?? null });
+    const { seq, threads: snapshots, unknown } = await liveThreads({ file, env, exec }), note = unknownNote(unknown), threads = selectThreads(snapshots, { filter: lsFilter(), repo: v.repo ?? null });
     const named = (v.threads ?? "").split(",").map((t) => t.trim()).filter(Boolean), own = look(file, (feed) => new Map(viewedThreads(threads, named).map((t) => [t.thread, feed.timeline(t.thread, 0, seq)])));
-    return emit({ threads, events: Object.fromEntries(own) }, formatLs(threads, now, 0) + `events of ${own.size} threads: --json prints them\n`);
+    return emit({ threads, events: Object.fromEntries(own), ...(note ? { unknown: note } : {}) }, formatLs(threads, now, 0, 0, note) + `events of ${own.size} threads: --json prints them\n`);
   }
   if (command === "show") {
     const id = positionals[0] || usage("show needs <thread>");
     const kind = v.kind ?? null;
     if (kind !== null && !KINDS.includes(kind)) usage("--kind must be one of " + KINDS.join("|"));
     const view = look(file, (feed) => threadView(feed, id, v.since ?? null, kind));
-    withStatus([view.thread], await liveTerminals([view.thread], env, exec));
+    const seen = await liveTerminals([view.thread], env, exec);
+    showStatus([view.thread], seen);
     if (v.full) view.events = view.events.map((e) => (e.body_ref ? { ...e, body: fullBody(file, e) } : e));
-    return emit(view, formatShow(view, { since: v.since ?? null, now, full: Boolean(v.full), kind, workerThread: env.FEED_THREAD ?? null }));
+    return emit(view, formatShow(view, { since: v.since ?? null, now, full: Boolean(v.full), kind, workerThread: env.FEED_THREAD ?? null, dark: unknownNote(seen.unknown) }));
   }
   if (command === "brief") {
     const after = v.after === undefined ? null : /^\d+$/.test(v.after) ? Number(v.after) : usage("--after must be a non-negative integer");
@@ -508,9 +520,9 @@ export async function run(argv, deps = {}) {
     if (v["print-cmd"]) return { code: 0, out: JSON.stringify(plan) + "\n" };
     const others = v.force ? [] : otherOrchs(file, { repo, env });
     if (others.length) {
-      const up = await liveTerminals(others.map((o) => ({ terminal: o.terminal, runtime: runtimeOf(o.terminal) })), env, exec);
-      const ids = new Set(up instanceof Map ? up.keys() : up), live = others.filter((o) => ids.has(o.terminal));
+      const up = await liveTerminals(others.map((o) => ({ terminal: o.terminal, runtime: runtimeOf(o.terminal) })), env, exec), live = others.filter((o) => up.live.has(o.terminal));
       if (live.length) throw new Exit(1, refusal(repo, live));
+      if (up.unknown.size) throw new Exit(1, `${repo} may already have a live lead (${others.map((o) => o.terminal).join(", ")}), ${unknownNote(up.unknown)}; pass --force to start another`);
     }
     return { code: (await startOrch(plan, { file, env, now, spawn: deps.spawnTty })) ?? 0, out: "" };
   }
@@ -672,9 +684,9 @@ export async function run(argv, deps = {}) {
   }
   if (command === "prune") {
     const dur = v["older-than"] ?? "48h", olderThan = parseDuration(dur) ?? usage("--older-than must be <N>m|<N>h|<N>d, e.g. 48h");
-    const stale = pruneCandidates(await live(), { repo: v.repo ?? null, olderThan, now });
-    if (!stale.length) return { code: 0, out: `nothing to prune: no OPEN/STALE thread idle > ${dur}\n` };
-    const rows = stale.map((t) => formatLsLine(t, now)).join("\n") + "\n";
+    const { threads: snapshots, unknown } = await liveThreads({ file, env, exec }), stale = pruneCandidates(snapshots, { repo: v.repo ?? null, olderThan, now }), note = unknownNote(unknown) ? unknownNote(unknown) + ": their threads are kept\n" : "";
+    if (!stale.length) return { code: 0, out: `nothing to prune: no OPEN/STALE thread idle > ${dur}\n${note}` };
+    const rows = stale.map((t) => formatLsLine(t, now)).join("\n") + "\n" + note;
     if (v["dry-run"]) return { code: 0, out: `would prune ${stale.length} threads idle > ${dur} (dry run, nothing written)\n${rows}` };
     let out = `pruned ${stale.length} threads idle > ${dur}\n${rows}`;
     for (const t of stale) out += write(() => ({ kind: "withdraw", role: LEAD_ROLE, thread: t.thread, repo: t.repo, body: `pruned: stale thread > ${dur}` }), "prune:" + t.thread).out;
@@ -684,7 +696,7 @@ export async function run(argv, deps = {}) {
   if (command === "retire") {
     const all = v.all !== undefined;
     if (all === Boolean(positionals[0])) usage(all ? "retire takes <thread> or --all, not both" : "retire needs <thread> or --all");
-    const snapshots = await live(), named = all ? null : snapshots.find((t) => t.thread === positionals[0]) ?? usage("unknown thread: " + positionals[0]);
+    const { threads: snapshots } = await liveThreads({ file, env, exec }), named = all ? null : snapshots.find((t) => t.thread === positionals[0]) ?? usage("unknown thread: " + positionals[0]);
     const { results, retireLine, text } = await reclaim(named ? [named] : snapshots, { dry: Boolean(v["dry-run"]), force: Boolean(v.force) });
     return named ? { code: ["skip", "kept", "partial"].includes(results[0].action) ? 1 : 0, out: retireLine(results[0]) + "\n" } : { code: 0, out: text ? text + "\n" : "no finished threads to retire\n" };
   }

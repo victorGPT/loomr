@@ -17,6 +17,7 @@ import { CODEX_FALLBACK, DECISION_PROVIDERS, EFFORT_LEVELS } from "../cli/config
 import { API_FORMATS } from "../cli/decide.js";
 import { VERSION } from "../cli/update.js";
 import { closeDb } from "../cli/db.js";
+import { outboxRoot, prepareOutbox, writeOutboxDraft } from "../cli/confine.js";
 import { refuse, seed } from "./store-fixture.js";
 import { stand } from "./verify-fixture.js";
 
@@ -308,7 +309,7 @@ test("web/src/orch.js: rapid-fire and multi-line optimistic sends settle on newl
   expect([settled(one, exactLine), settled(go, exactLine)]).toEqual([true, true]);
 });
 
-test("GET /api/terminals lists hc's live terminals tied to threads and repos, and degrades to [] when hc fails", async () => {
+test("GET /api/terminals lists hc's live terminals tied to threads and repos; when hc fails it says they are unknown", async () => {
   const { base, file } = await setup();
   const hcOut = { terminals: [
     { address: "t9", name: "w1", agent: "claude-code", state: "live", status: "working", parent: "t1", cwd: "/x/alpha-wt", where: "other / 1", turn: 3, extra: "dropped" },
@@ -319,7 +320,8 @@ test("GET /api/terminals lists hc's live terminals tied to threads and repos, an
   ] };
   const env = { FEED_FILE: file };
   const view = (stdout, code = 0) => terminalsView(file, { env, exec: async (cmd) => (cmd[1] === "ls" && cmd[2] === "--json" ? { code, stdout, stderr: "" } : { code: 1, stdout: "", stderr: "" }) });
-  const { terminals, live } = await view(JSON.stringify(hcOut));
+  const { terminals, live, unknown } = await view(JSON.stringify(hcOut));
+  expect([unknown, (await view('{"terminals":[]}')).unknown]).toEqual([undefined, undefined]);
   expect(terminals).toEqual([
     { address: "t9", name: "w1", agent: "claude-code", state: "live", status: "working", parent: "t1", cwd: "/x/alpha-wt", where: "other / 1", turn: 3, repo: "alpha", workspace: "other", thread: "B1" },
     { address: "t1", name: null, agent: "antigravity", state: "live", status: "done", parent: null, cwd: "/x/nawaban", where: "nawaban / 5", turn: null, repo: "nawaban", workspace: "nawaban", thread: null },
@@ -331,8 +333,8 @@ test("GET /api/terminals lists hc's live terminals tied to threads and repos, an
   expect((await view(JSON.stringify(hcOut))).terminals.find((t) => t.address === "t6").thread).toBe("L1");
   await run(["withdraw", "L1"], { env, stdin: () => "" });
   expect((await view(JSON.stringify(hcOut))).terminals.find((t) => t.address === "t6").thread).toBe(null);
-  for (const [out, code] of [["not json", 0], [JSON.stringify(hcOut), 1], ["{}", 0], ['{"terminals":{}}', 0]]) expect((await view(out, code)).terminals).toEqual([]);
-  expect((await terminalsView(file, { env, exec: async () => { throw new Error("spawn hc ENOENT"); } })).terminals).toEqual([]);
+  for (const [out, code] of [["not json", 0], [JSON.stringify(hcOut), 1], ["{}", 0], ['{"terminals":{}}', 0]]) expect(await view(out, code)).toEqual({ terminals: [], live: {}, unknown: expect.stringMatching(/^hc did not answer: /) });
+  expect(await terminalsView(file, { env, exec: async () => { throw new Error("spawn hc ENOENT"); } })).toEqual({ terminals: [], live: {}, unknown: "hc did not answer: spawn hc ENOENT" });
   const r = await fetch(base + "/api/terminals"), s = await r.json();
   expect((await fetch(base + "/api/terminals", { headers: { "if-none-match": r.headers.get("etag") } })).status).toBe(304);
   const h = handler({ env: { ...env, HOME: "/h" }, exec: async () => ({ code: 0, stdout: JSON.stringify(hcOut), stderr: "" }), chat: { watch: () => {}, close: async () => {} } });
@@ -1179,13 +1181,22 @@ test("the page's write() keeps one key across its retries: a reply whose answer 
   expect(writeKey()).not.toBe(k);
 });
 
-test("GET /api/health returns 200 JSON with ok, version, head, build, observing, errors_5xx, client_errors, last_error, respecting host boundary", async () => {
+const LOOPS = ["chat", "nudge", "outbox", "notices", "watchdog", "queue", "outline", "observe", "observe_launch", "update"];
+const quietLoops = { notifyFlushMs: 5, nudgeEveryMs: 0, outlineFlushMs: 0, observeMs: 0, updateMs: 0 };
+const healthOf = async (base) => { const r = await fetch(base + "/api/health"); return { status: r.status, ...(await r.json()) }; };
+async function healthUntil(base, done) {
+  for (let i = 0; i < 600; i++) { const h = await healthOf(base); if (done(h)) return h; await Bun.sleep(5); }
+  throw new Error("health never got there: " + JSON.stringify(await healthOf(base)));
+}
+test("GET /api/health returns 200 JSON with ok, version, head, build, observing, errors_5xx, client_errors, last_error, loops, respecting host boundary", async () => {
   const { base, file, hc } = await setup({ buildId: "bld-health", liveHead: "a1".repeat(20) });
   const r0 = await fetch(base + "/api/health");
   expect(r0.status).toBe(200);
   expect(r0.headers.get("content-type")).toBe("application/json; charset=utf-8");
   expect(r0.headers.get("cache-control")).toBe("no-store");
-  expect(await r0.json()).toEqual({
+  const { loops, ...first } = await r0.json();
+  expect(loops).toEqual(Object.fromEntries(LOOPS.map((name) => [name, { ok: true, last_ok: ["chat", "update"].includes(name) ? expect.stringMatching(/^\d{4}-.*Z$/) : null, last_error: null, failures: 0 }])));
+  expect(first).toEqual({
     ok: true,
     version: VERSION,
     head: "a1".repeat(20),
@@ -1208,6 +1219,7 @@ test("GET /api/health returns 200 JSON with ok, version, head, build, observing,
   expect(r1.headers.get("content-type")).toBe("application/json; charset=utf-8");
   expect(r1.headers.get("cache-control")).toBe("no-store");
   expect(await r1.json()).toEqual({
+    loops: expect.any(Object),
     ok: true,
     version: VERSION,
     head: "a1".repeat(20),
@@ -1224,6 +1236,43 @@ test("GET /api/health returns 200 JSON with ok, version, head, build, observing,
   expect(hUncompiled.head).toBeNull();
   expect(typeof hUncompiled.build).toBe("string");
   expect(hUncompiled.build.length).toBeGreaterThan(0);
+});
+
+test("health_red_when_a_loop_fails: the third failure in a row turns /api/health red and names the loop and why, one pass turns it green, and no other loop stops for it", async () => {
+  let broken = false, fails = 0, passes = 0;
+  const { base, file } = await setup({ ...quietLoops, flush: async () => { passes++; }, watchdog: async () => { if (!broken) return { faults: [] }; fails++; throw new Error("boom " + fails); } });
+  expect(await healthUntil(base, (h) => h.loops.watchdog.last_ok)).toMatchObject({ status: 200, ok: true, loops: { watchdog: { ok: true, failures: 0, last_error: null } } });
+  broken = true;
+  const seen = [];
+  const red = await healthUntil(base, (h) => { seen.push([h.loops.watchdog.failures, h.ok]); return !h.ok; });
+  expect(seen.filter(([n, ok]) => ok !== n < 3)).toEqual([]);
+  expect(red).toMatchObject({ status: 200, ok: false, errors_5xx: 0, loops: { watchdog: { ok: false, last_ok: expect.any(String), last_error: { at: expect.any(String), message: expect.stringMatching(/^boom \d+$/) } }, queue: { ok: true }, outbox: { ok: true } } });
+  const before = passes;
+  await healthUntil(base, () => passes > before + 2);
+  broken = false;
+  expect(await healthUntil(base, (h) => h.ok)).toMatchObject({ loops: { watchdog: { ok: true, failures: 0, last_error: { message: expect.stringMatching(/^boom/) } } } });
+
+  const box = prepareOutbox(outboxRoot(file), "b1-launch", { thread: "B1", attempt: "launch", author: "w1", repo: "alpha" });
+  const allow = refuse(file, "json_extract(NEW.payload, '$.body') = 'will not fit'"), stuck = writeOutboxDraft(box, { kind: "progress", body: "will not fit" });
+  writeOutboxDraft(box, { kind: "progress", body: "goes in" });
+  const kept = await healthUntil(base, (h) => !h.ok);
+  expect([kept.loops.outbox.last_error.message, readEvents(file).at(-1).body, existsSync(stuck)]).toEqual([expect.stringMatching(/^outbox kept \S+\.json: not recorded \(SQLITE_/), "goes in", true]);
+  allow();
+  await healthUntil(base, (h) => h.ok);
+  expect([readEvents(file).at(-1).body, existsSync(stuck)]).toEqual(["will not fit", false]);
+});
+
+test("a loop that never comes back is red after three minutes, and the loops beside it go on: a healthy draft still lands", async () => {
+  const { base, file } = await setup({ ...quietLoops, watchdog: () => new Promise(() => {}), flush: async () => {} });
+  const box = prepareOutbox(outboxRoot(file), "b1-launch", { thread: "B1", attempt: "launch", author: "w1", repo: "alpha" });
+  await healthUntil(base, (h) => h.loops.queue.last_ok);
+  writeOutboxDraft(box, { kind: "progress", body: "past the hung loop" });
+  await healthUntil(base, () => readEvents(file).at(-1).body === "past the hung loop");
+  expect((await healthOf(base)).loops.watchdog).toEqual({ ok: true, last_ok: null, last_error: null, failures: 0 });
+  try {
+    setSystemTime(new Date(Date.now() + 181_000));
+    expect(await healthOf(base)).toMatchObject({ ok: false, loops: { watchdog: { ok: false, last_ok: null, running_since: expect.any(String) } } });
+  } finally { setSystemTime(); }
 });
 
 test("I2_5XX_DRIFT: HTTP 5xx responses increment /api/health.errors_5xx and populate last_error", async () => {

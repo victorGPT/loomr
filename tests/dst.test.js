@@ -1,15 +1,16 @@
 import { test, expect, spyOn, setSystemTime } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
+import { tickObserveLaunch, tickObserveTimeouts } from "../cli/commands.js";
 import { run } from "../cli/feed.js";
-import { drainOutboxes, tickObserveLaunch, tickObserveTimeouts } from "../cli/commands.js";
-import { outboxRoot, prepareOutbox, writeOutboxDraft } from "../cli/confine.js";
+import { drainOutbox, outboxRoot, prepareOutbox, writeOutboxDraft } from "../cli/confine.js";
 import { closeDb, dropClaim, Exit } from "../cli/db.js";
-import { appendEvents, feedSeq, fullBody, LEAD_ROLE, makeEvent, readEvents, readThreads } from "../cli/ledger.js";
+import { appendEvent, appendEvents, feedSeq, fullBody, LEAD_ROLE, makeEvent, readEvents, readThreads } from "../cli/ledger.js";
 import { clearServePid, flushNotifyQueue, KICK_TRIES, readArms, tickWorkerWatchdog, writeServePid } from "../cli/notify-queue.js";
 import { markerOf, writeMarker } from "../cli/registry.js";
-import { postOutboxes, startLoops } from "../cli/serve-loop.js";
+import { noticePosts, postOutboxes, startLoops } from "../cli/serve-loop.js";
+import { queryHc } from "../cli/terminals.js";
 import { approvedBy } from "../core/contract.js";
 import { FOLD_VERSION, foldThreads, sameHead, shortHead } from "../core/ledger.js";
 import { REWORK_LIMIT, reworkRoundsOf } from "../core/ratchet.js";
@@ -23,17 +24,17 @@ const ROUNDS = num("LOOMR_DST_ROUNDS", 100), STEPS = num("LOOMR_DST_STEPS", 80),
 const BUDGET_MS = 60_000 + ROUNDS * STEPS * 25, RERUN = (seed) => "LOOMR_DST_SEED=" + seed + " LOOMR_DST_ROUNDS=1 LOOMR_DST_STEPS=" + STEPS + " LOOMR_DST_PCRASH=" + PCRASH + " bun test tests/dst.test.js";
 const REPOS = ["alpha", "beta"], MAX_THREADS = 12, NOTIFY = 2000, OBSERVE = 10_000, HOLD_MS = 5 * 60_000, SETTLE_TICKS = 10;
 const marksOf = (said) => said.match(/watchdog: you stopped .* after \S+|loomr body \S+|\bd\d{4}\b/g) ?? [], RETHINK = "root cause is the boundary; new approach: split the module in two";
-const KNOWN_NO = /^approval (?:stale|unbound)|^dismiss|breaker tripped|^busy|^stale observation|^verify refused|^cycle/;
+const KNOWN_NO = /^approval (?:stale|unbound)|^dismiss|breaker tripped|^busy|^stale observation|^verify refused|^cycle|outbox does not take this, nothing was written|^a card's --head/;
 
 const mulberry32 = (a) => () => { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const fnv = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(16).padStart(8, "0"); };
 const bump = (o, k, n = 1) => { o[k] = (o[k] ?? 0) + n; };
 const viol = (w, kind, detail = "") => { w.viol.push({ kind, detail }); };
-const pad = (n) => String(n).padStart(2, "0"), text = (list) => list.map((x) => JSON.stringify(x)).join("\n");
+const pad = (n) => String(n).padStart(2, "0"), text = (list) => list.map((x) => JSON.stringify(x)).join("\n"), turn = () => new Promise((done) => setImmediate(done));
 
 function newWorld(seed, { pcrash = PCRASH, parts = {} } = {}) {
   const rnd = mulberry32(seed), dir = realpathSync(mkdtempSync(join(tmpdir(), "dst-")));
-  const w = { seed, rnd, pcrash, parts, dir, file: join(dir, "state/loomr.db"), now: Date.UTC(2026, 0, 1), writes: 0, ids: 0, seats: 0, terms: new Map(), leads: new Map(), boxes: new Map(), heard: [], log: [], keyed: [], untold: {}, serve: null, overlaps: false, mood: Array.from({ length: 5 }, () => [0.3, 1, 1, 3][Math.floor(rnd() * 4)]), size: [2, 3, 5, 9][Math.floor(rnd() * 4)], viol: [], stat: { did: {}, fault: {}, refused: {}, wd: {} } };
+  const w = { seed, rnd, pcrash, parts, dir, file: join(dir, "state/loomr.db"), now: Date.UTC(2026, 0, 1), writes: 0, ids: 0, seats: 0, terms: new Map(), leads: new Map(), boxes: new Map(), timers: new Map(), heard: [], log: [], keyed: [], untold: {}, serve: null, overlaps: false, mood: Array.from({ length: 5 }, () => [0.3, 1, 1, 3][Math.floor(rnd() * 4)]), size: [2, 3, 5, 9][Math.floor(rnd() * 4)], viol: [], stat: { did: {}, fault: {}, refused: {}, wd: {} } };
   w.pick = (xs) => xs[Math.floor(rnd() * xs.length)];
   w.chance = (p) => rnd() < p;
   w.fault = (kind) => bump(w.stat.fault, kind);
@@ -42,7 +43,10 @@ function newWorld(seed, { pcrash = PCRASH, parts = {} } = {}) {
   return w;
 }
 async function inWorld(w, act) {
+  let timers = 0;
   const noise = mulberry32(~w.seed), spies = [
+    spyOn(globalThis, "setTimeout").mockImplementation((fire, ms) => { w.timers.set(++timers, { fire, ms }); return timers; }),
+    spyOn(globalThis, "clearTimeout").mockImplementation((id) => { w.timers.delete(id); }),
     spyOn(crypto, "getRandomValues").mockImplementation((bytes) => { for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(noise() * 256); return bytes; }),
     spyOn(performance, "now").mockImplementation(() => w.now + ++w.writes / 100),
   ];
@@ -59,8 +63,30 @@ function deal(w, hand) {
 }
 
 const said = (code, stdout = "") => ({ code, stdout, stderr: "" });
-function hc(w, luck, [verb, id, words]) {
+const BOUND_MS = { ls: 15_000, send: 75_000 };
+const silent = (luck) => Boolean(luck.down || luck.garbled || luck.hung === "ls");
+function hang(w, luck, verb, signal) {
+  return new Promise((answer) => {
+    luck.stuck.push({ verb, signal, answer });
+    if (luck.stuck.length > 1) return;
+    setImmediate(async () => {
+      await luck.started;
+      if (luck.dead) return;
+      luck.meanwhile?.(luck);
+      const due = [...w.timers.values()], stuck = luck.stuck.splice(0), waited = Math.max(0, ...due.map(({ ms }) => ms));
+      w.timers.clear();
+      w.pass(waited);
+      for (const { fire } of due) fire();
+      if (waited > BOUND_MS[verb]) viol(w, "hung_runtime_stalls_the_loop", "hc " + verb + " held it for " + waited + " ms");
+      for (const call of stuck) { if (!call.signal?.aborted) viol(w, "hung_runtime_stalls_the_loop", "nothing ever stops hc " + call.verb); call.answer(said(1)); }
+    });
+  });
+}
+function hc(w, luck, [verb, id, words], signal) {
+  luck.asked = true;
+  if (luck.hung === verb) { w.fault("hc_hung"); luck.missed ||= verb === "send"; return hang(w, luck, verb, signal); }
   if (luck.down) { w.fault("hc_down"); return said(1); }
+  if (luck.garbled && verb === "ls") { w.fault("hc_garbled"); return said(0, w.pick(["", "<html>", "{}", "[]", "{\"terminals\":{}}", "{\"terminals\":[null]}"])); }
   if (verb === "ls") return said(0, JSON.stringify({ terminals: [...w.terms.values()].map(({ address, status, turn, agent, cwd }) => ({ address, state: "live", status, turn, agent, cwd })) }));
   const t = w.terms.get(id);
   if (!t) return said(1, "{\"error\":{\"kind\":\"not_found\"}}");
@@ -74,23 +100,25 @@ function hc(w, luck, [verb, id, words]) {
   return said(0, "{\"started\":true}");
 }
 function luckOf(w, { calm = w.overlaps, dies = true } = {}) {
-  const luck = { left: Infinity, late: false, down: false, mute: false, refused: false, missed: false };
+  const luck = { left: Infinity, late: false, down: false, garbled: false, hung: false, mute: false, refused: false, spike: null, missed: false, asked: false, dead: false, stuck: [] };
   if (calm) return luck;
   if (dies && w.chance(w.pcrash)) Object.assign(luck, { left: Math.floor(w.rnd() * 3), late: w.chance(0.5) });
-  return Object.assign(luck, { down: w.chance(0.04), mute: w.chance(0.05), refused: w.chance(0.03) });
+  return Object.assign(luck, { down: w.chance(0.03), garbled: w.chance(0.03), hung: w.chance(0.04) && w.pick(["ls", "send"]), mute: w.chance(0.05), refused: w.chance(0.03) && w.pick(["events", "threads_raw", "notify_queue"]) });
 }
 async function asProcess(w, luck, act) {
   let blow;
-  const death = new Promise((resolve) => { blow = () => { w.fault("crash"); resolve({ crashed: true }); return new Promise(() => {}); }; });
-  const exec = async ([bin, ...args]) => {
-    for (let n = w.overlaps ? Math.floor(w.rnd() * 5) : 0; n > 0; n--) await null;
+  w.timers.clear();
+  const death = new Promise((resolve) => { blow = () => { w.fault("crash"); luck.dead = true; resolve({ crashed: true }); return new Promise(() => {}); }; });
+  const exec = async ([bin, ...args], { signal = null } = {}) => {
+    if (luck.dead) return new Promise(() => {});
+    for (let n = w.overlaps ? Math.floor(w.rnd() * 5) : 0; n > 0; n--) await turn();
     const dies = luck.left-- === 0;
     if (dies && !luck.late) return blow();
-    const answer = bin === "hc" ? hc(w, luck, args) : said(1);
+    const answer = bin === "hc" ? hc(w, luck, args, signal) : said(1);
     return dies ? blow() : answer;
   };
-  const allow = luck.refused ? refuse(w.file, "1", w.pick(["events", "threads_raw"])) : null;
-  if (allow) w.fault("store_refused");
+  const allow = luck.refused ? refuse(w.file, "1", luck.refused) : luck.spike ? refuse(w.file, "instr(json_extract(NEW.payload, '$.idempotency_key'), '" + basename(luck.spike) + "')") : null;
+  if (allow) w.fault(luck.spike ? "one_draft_refused" : luck.refused === "notify_queue" ? "queue_refused" : "store_refused");
   try { return await Promise.race([death, Promise.resolve().then(() => act(exec)).then((out) => ({ out }), (error) => ({ error }))]); }
   finally { allow?.(); }
 }
@@ -98,7 +126,7 @@ async function asProcess(w, luck, act) {
 async function command(w, { did, key, says, odds, unlocks = false }, act) {
   const luck = luckOf(w, odds);
   w.pass(1000 + Math.floor(w.rnd() * 4000));
-  const from = feedSeq(w.file), heard = w.heard.length, done = key && readEvents(w.file).some((e) => e.idempotency_key === key), locked = readThreads(w.file).filter((t) => t.needs_open.length).map((t) => t.thread);
+  const from = feedSeq(w.file), seen = before(w), heard = w.heard.length, done = key && readEvents(w.file).some((e) => e.idempotency_key === key), locked = readThreads(w.file).filter((t) => t.needs_open.length).map((t) => t.thread);
   const r = await asProcess(w, luck, act);
   bump(w.stat.did, did);
   const no = r.error && !luck.refused ? String(r.error.message) : null;
@@ -106,11 +134,13 @@ async function command(w, { did, key, says, odds, unlocks = false }, act) {
   if (why) bump(w.stat.refused, why);
   if (why === "other" || (no && !(r.error instanceof Exit))) viol(w, "command_failed", says + ": " + no);
   if (done && !r.crashed && !luck.refused && !r.out?.duplicate && !/^dup |, recorded \S+ before|already names/.test(no ?? r.out.out)) viol(w, "retry_not_recognised", says + ": " + (no ?? r.out.out));
+  checkSilence(w, luck, seen, JSON.stringify(r.out ?? no));
   if (w.overlaps) return { ...r, luck };
   const wrote = readEvents(w.file).slice(from).filter((e) => !(e.kind === "progress" && e.role === "system"));
   if (wrote.length && (r.error || r.out?.duplicate)) viol(w, "refused_or_repeated_command_wrote", says);
-  if (!r.crashed) checkHeard(w, luck, from, heard);
-  if (r.out && unlocks) checkUnlocked(w, luck, locked, heard);
+  const out = JSON.stringify(r.out ?? null);
+  if (!r.crashed) checkHeard(w, luck, from, heard, out);
+  if (r.out && unlocks) checkUnlocked(w, luck, locked, heard, out);
   checkArmed(w, r);
   return { ...r, luck };
 }
@@ -150,7 +180,7 @@ const FACTS = [
 ];
 const borneOut = (w, no) => FACTS.find(([, says, holds]) => { const id = says.exec(no), t = id && threadsOf(w).get(id[1] ?? id[2]); return t && holds(t); })?.[0];
 const queue = (w) => rows(w.file, "SELECT payload FROM notify_queue ORDER BY id").map((r) => JSON.parse(r.payload));
-const drafts = (dir) => readdirSync(dir).filter((f) => f.endsWith(".json")).sort().map((f) => join(dir, f));
+const drafts = (dir) => readdirSync(dir).filter((f) => f.endsWith(".json")).sort().map((f) => join(dir, f)), boxed = (w) => [...w.boxes.keys()].flatMap(drafts), isJunk = (f) => basename(f).startsWith("0junk");
 const reached = (w, list, i) => list.some((h) => leadsOf(w, i.repo).includes(h.to) && h.text.includes(i.thread));
 function seatLead(w, repo) {
   const id = "L" + pad(++w.seats);
@@ -159,44 +189,55 @@ function seatLead(w, repo) {
   w.leads.set(id, repo);
   writeMarker(markerOf(w.file, id), { terminal: id, repo, agent: "claude", ts: new Date(w.now).toISOString() });
 }
-function checkHeard(w, luck, from, heardAt) {
-  if (luck.down || luck.missed) return;
+const before = (w) => ({ arms: text(readArms(w.file)), queued: queue(w).map((i) => i.text), heardAt: w.heard.length });
+function checkSilence(w, luck, { arms, queued, heardAt }, out = "") {
+  const told = [out, ...queue(w).map((i) => i.text).filter((words) => !queued.includes(words)), ...w.heard.slice(heardAt).map((h) => h.text)];
+  for (const [claim, id] of told.flatMap((words) => [...words.matchAll(/(\w+) is offline/g)])) if (silent(luck) || w.terms.has(id)) viol(w, "silent_runtime_reported_offline", claim);
+  if (silent(luck) && text(readArms(w.file)) !== arms) viol(w, "silent_runtime_reported_offline", "a watch was dropped while hc said nothing: " + arms);
+}
+const missed = (luck) => silent(luck) || luck.missed;
+const admits = (w, luck, out) => (luck.refused || (missed(luck) && !w.serve)) && /lead not told/.test(out);
+function checkHeard(w, luck, from, heardAt, out = "") {
   const waits = queue(w), heard = w.heard.slice(heardAt), threads = threadsOf(w);
   for (const e of readEvents(w.file).slice(from)) {
     const t = threads.get(e.thread), answers = e.kind === "reply" || e.kind === "decision", kind = answers ? "reply" : e.kind;
     const worker = heard.some((h) => h.to === t?.terminal && h.text.includes(e.id)), lead = waits.some((i) => i.thread === e.thread && i.kind === kind) || reached(w, heard, e);
-    if (e.role === LEAD_ROLE && answers && w.terms.has(t.terminal) && !worker) viol(w, "rework_never_reached_its_worker", e.thread + " " + e.id);
-    if (!t || moot(t, kind) || !leadsOf(w, e.repo).length) continue;
+    if (e.role === LEAD_ROLE && answers && w.terms.has(t.terminal) && !worker && !(missed(luck) && /not delivered to/.test(out))) viol(w, "rework_never_reached_its_worker", e.thread + " " + e.id);
+    if (admits(w, luck, out) || !t || moot(t, kind) || !leadsOf(w, e.repo).length) continue;
     if (e.role === "worker" && (e.kind === "evidence" || e.kind === "blocked") && !lead) viol(w, "worker_post_told_nobody", e.thread + " " + kind + " " + e.id);
     if (e.role === "human" && e.kind === "reply" && !worker && !lead) viol(w, "human_answer_told_nobody", e.thread + " " + e.id);
   }
 }
-function checkUnlocked(w, luck, locked, heardAt) {
+function checkUnlocked(w, luck, locked, heardAt, out) {
   for (const t of readThreads(w.file)) {
     if (!locked.includes(t.thread) || t.needs_open.length || t.retired || t.verified || !leadsOf(w, t.repo).length) continue;
     w.fault("unlocked_by_a_human");
-    if (!luck.down && !luck.missed && !queue(w).some((i) => i.thread === t.thread && i.kind === "needs_unlocked") && !reached(w, w.heard.slice(heardAt), t)) viol(w, "unlock_told_nobody", t.thread);
+    if (!admits(w, luck, out) && !queue(w).some((i) => i.thread === t.thread && i.kind === "needs_unlocked") && !reached(w, w.heard.slice(heardAt), t)) viol(w, "unlock_told_nobody", t.thread);
   }
 }
 async function retire(w, t) {
   const live = Boolean(t.terminal && w.terms.has(t.terminal)), r = await cli(w, asLead(w, t.repo), ["retire", t.thread]);
-  if (!live || r.crashed || r.luck.down || !/^(retired|nothing to reclaim) /m.test(r.out?.out)) return r;
+  if (!live || r.crashed || !/^(retired|nothing to reclaim) /m.test(r.out?.out)) return r;
   w.fault("retired_a_live_worker");
   if (w.terms.has(t.terminal)) viol(w, "retired_worker_left_running", t.thread + " " + t.terminal);
   return r;
 }
 function checkArmed(w, r) {
-  if (r.out?.delivered && !readArms(w.file).some((a) => a.eventId === r.out.event.id)) viol(w, "delivered_reply_left_unwatched", r.out.event.id);
+  const sent = r.out?.delivered && r.out.event;
+  if (!sent || readArms(w.file).some((a) => a.eventId === sent.id)) return;
+  const events = readEvents(w.file), after = events.slice(events.findLastIndex((e) => e.id === sent.id));
+  if (!after.some((e) => e.thread === sent.thread && e.role === "worker")) viol(w, "delivered_reply_left_unwatched", sent.id);
 }
 
 function bootServe(w) {
-  const jobs = new Map(), serve = { jobs, exec: null, done: null, threw: null, gaveUp: [] }, parts = { watchdog: tickWorkerWatchdog, outbox: postOutboxes, flush: flushNotifyQueue, observeTick: tickObserveTimeouts, ...w.parts };
-  const seen = (part) => async (job) => { try { return await part(job); } catch (e) { serve.threw = e; throw e; } }, last = (part) => async (job) => { try { return await seen(part)(job); } finally { serve.done(); } };
-  const watchdog = seen(async (job) => { const did = await parts.watchdog(job); serve.gaveUp = did.escalated ?? []; for (const [k, v] of Object.entries(did)) if (v.length) bump(w.stat.wd, k, v.length); });
+  const jobs = new Map(), serve = { jobs, exec: null, health: null, threw: null, gaveUp: [], owed: [] }, parts = { watchdog: tickWorkerWatchdog, ...w.parts };
+  const seen = (part) => async (job) => { try { return await part(job); } catch (e) { serve.threw = e; throw e; } };
+  const watchdog = seen(async (job) => { const did = await parts.watchdog(job); serve.gaveUp = did.escalated ?? []; for (const [k, v] of Object.entries(did)) if (v.length) bump(w.stat.wd, k, v.length); return did; });
+  const { outbox, notices, flush, observeTick, observeLaunch } = Object.fromEntries(Object.entries({ outbox: postOutboxes, notices: noticePosts, flush: flushNotifyQueue, observeTick: tickObserveTimeouts, observeLaunch: tickObserveLaunch, ...parts }).map(([name, part]) => [name, seen(part)]));
   const spy = spyOn(globalThis, "setInterval").mockImplementation((job, ms) => { jobs.set(ms, [...(jobs.get(ms) ?? []), job]); return {}; });
   try {
-    startLoops({ file: w.file, env: { FEED_FILE: w.file, HOME: w.dir, USER: "serve" }, exec: (cmd) => serve.exec(cmd), chat: { watch() {} }, nudgeEveryMs: 0, outlineFlushMs: 0, updateMs: 0,
-      notifyFlushMs: NOTIFY, watchdog, outbox: seen(parts.outbox), flush: last(parts.flush), observeMs: OBSERVE, observeTick: last(parts.observeTick), observeLaunch: last(tickObserveLaunch) });
+    serve.health = startLoops({ file: w.file, env: { FEED_FILE: w.file, HOME: w.dir, USER: "serve" }, exec: (...call) => serve.exec(...call), chat: { watch() {} }, nudgeEveryMs: 0, outlineFlushMs: 0, updateMs: 0,
+      notifyFlushMs: NOTIFY, outbox, notices, watchdog, flush, observeMs: OBSERVE, observeTick, observeLaunch }).health;
   } finally { spy.mockRestore(); }
   writeServePid(w.file);
   w.serve = serve;
@@ -207,50 +248,86 @@ function buryServe(w, heardAt = w.heard.length) {
   clearServePid(w.file);
   w.serve = null;
 }
-async function beat(w, ms, odds) {
+async function beat(w, ms, odds, { spike = null, full = null, meanwhile = null } = {}) {
   if (!w.serve) bootServe(w);
-  const luck = luckOf(w, odds), heard = w.heard.length, serve = w.serve;
+  let begun;
+  const luck = Object.assign(luckOf(w, odds), { meanwhile, started: new Promise((resolve) => { begun = resolve; }) }), seen = before(w), serve = w.serve;
+  if (!luck.refused) Object.assign(luck, full ? { refused: "notify_queue" } : { spike });
   w.pass(NOTIFY);
+  const at = w.now;
   const r = await asProcess(w, luck, async (exec) => {
+    const running = [];
     Object.assign(serve, { exec, threw: null, gaveUp: [] });
-    for (const job of serve.jobs.get(ms)) { const done = new Promise((resolve) => { serve.done = resolve; }); job(); await done; await new Promise((resolve) => setImmediate(resolve)); }
+    for (const job of serve.jobs.get(ms)) {
+      running.push(job());
+      await turn();
+      if (luck.dead) return new Promise(() => {});
+    }
+    begun();
+    return Promise.all(running);
   });
-  if (r.crashed) buryServe(w, heard);
+  checkSilence(w, luck, seen);
+  if (r.crashed) buryServe(w, seen.heardAt);
   const threw = r.error ?? serve.threw;
-  if (threw && !luck.refused) viol(w, "serve_loop_threw", threw.message);
-  return { luck, sound: !r.crashed && !luck.refused };
+  if (threw && !luck.refused && !(silent(luck) && /did not answer/.test(threw.message))) viol(w, "serve_loop_threw", threw.message);
+  return { luck, at, sound: !r.crashed && !luck.refused };
 }
 function eyes(w) {
   const threads = threadsOf(w), waits = queue(w), over = (i) => moot(threads.get(i.thread), i.kind), held = waits.filter((i) => !over(i)), idle = new Set(REPOS.filter((repo) => { const ids = leadsOf(w, repo); return ids.length && ids.every((id) => w.terms.get(id).status === "idle"); }));
   return { from: feedSeq(w.file), heardAt: w.heard.length, held, stale: waits.filter(over), idle };
 }
-function checkTick(w, luck, { from, heardAt, held, stale, idle }) {
-  checkHeard(w, luck, from, heardAt);
-  for (const dir of w.boxes.keys()) if (drafts(dir).length) viol(w, "draft_left_after_one_tick", drafts(dir).join(", "));
+function checkTick(w, luck, { from, heardAt, held, stale, idle }, out) {
+  checkHeard(w, luck, from, heardAt, out);
+  const stuck = boxed(w).filter((f) => f !== luck.spike);
+  if (stuck.length) viol(w, luck.spike ? "one_bad_draft_blocks_another" : "draft_left_after_one_tick", stuck.join(", "));
+  if (luck.spike && existsSync(luck.spike) && !w.serve.health().outbox.last_error?.message.includes(basename(luck.spike))) viol(w, "one_bad_draft_blocks_another", "health never names " + luck.spike);
   const left = queue(w), heard = w.heard.slice(heardAt), threads = threadsOf(w);
   for (const i of held) {
     if (moot(threads.get(i.thread), i.kind) || !leadsOf(w, i.repo).length) continue;
-    if (!left.some((x) => x.thread === i.thread && x.kind === i.kind) && !reached(w, heard, i)) viol(w, "held_notice_dropped", (luck.down ? "hc down: " : "") + JSON.stringify(i));
-    if (idle.has(i.repo) && !luck.down && !luck.missed && !heard.some((h) => leadsOf(w, i.repo).includes(h.to))) viol(w, "idle_lead_left_waiting", JSON.stringify(i));
+    if (!left.some((x) => x.thread === i.thread && x.kind === i.kind) && !reached(w, heard, i)) viol(w, "held_notice_dropped", (silent(luck) ? "hc silent: " : "") + JSON.stringify(i));
+    if (idle.has(i.repo) && !missed(luck) && !heard.some((h) => leadsOf(w, i.repo).includes(h.to))) viol(w, "idle_lead_left_waiting", JSON.stringify(i));
   }
   for (const i of stale) if (moot(threads.get(i.thread), i.kind) && heard.some((h) => [i.text, "(" + i.summary + ")"].some((said) => h.text.includes(i.thread + " " + said)))) viol(w, "stale_notice_sent", JSON.stringify(i));
   for (const id of w.serve?.gaveUp ?? []) {
     const t = threads.get(id), told = { thread: id, repo: t.repo };
     if (!t.retired && leadsOf(w, t.repo).length && !left.some((i) => i.thread === id && i.kind === "hold") && !reached(w, heard, told)) viol(w, "escalation_told_nobody", id);
   }
-  if (!luck.down && !luck.missed) for (const i of left) if (w.now - Date.parse(i.ts) > HOLD_MS + NOTIFY) viol(w, "notice_held_too_long", JSON.stringify(i));
+  if (!missed(luck)) for (const i of left) if (w.now - Date.parse(i.ts) > HOLD_MS + NOTIFY) viol(w, "notice_held_too_long", JSON.stringify(i));
+}
+function checkGone(w, files) {
+  const left = boxed(w), gone = files.filter((f) => !left.includes(f)), events = gone.length ? readEvents(w.file) : [];
+  for (const f of gone) {
+    const { thread } = w.boxes.get(dirname(f)), key = thread + ":launch:" + basename(f), on = events.filter((e) => e.thread === thread);
+    const told = on.some((e) => e.idempotency_key === "outbox:" + key || (String(e.idempotency_key).startsWith("outbox_refused:" + key + ":") && /^refused and deleted an outbox draft of \S+: ./.test(e.body)));
+    if (!told) viol(w, "refused_draft_told_nobody", key);
+  }
+}
+function checkOwed(w, sound, { from, heardAt }) {
+  const threads = threadsOf(w), waits = queue(w), heard = w.heard.slice(heardAt), posts = readEvents(w.file).slice(from).filter((e) => (e.kind === "evidence" || e.kind === "blocked") && String(e.idempotency_key).startsWith("outbox:"));
+  const owed = [...w.serve.owed, ...posts].filter((e) => !moot(threads.get(e.thread), e.kind) && leadsOf(w, e.repo).length && !waits.some((i) => i.thread === e.thread && i.kind === e.kind) && !reached(w, heard, e));
+  if (sound) for (const e of owed) viol(w, "worker_post_told_nobody", "from an outbox, by the end of a tick that worked: " + e.thread + " " + e.kind + " " + e.id);
+  w.serve.owed = sound ? [] : owed;
+}
+function lateDraft(w, f) {
+  const { wrote } = w.boxes.get(dirname(f)), at = isJunk(f) ? -1 : wrote.indexOf(JSON.parse(readFileSync(f, "utf8")).body);
+  if (at >= 0) wrote.push(...wrote.splice(at, 1));
 }
 async function serveStep(w, odds) {
-  const seen = eyes(w), all = [...w.boxes.keys()].flatMap(drafts).filter((f) => !f.includes("junk")), kept = !w.overlaps && !odds?.calm && all.length && w.chance(0.2) ? w.pick(all) : null, copy = kept && readFileSync(kept, "utf8");
-  const { luck, sound } = await beat(w, NOTIFY, odds);
+  const seen = eyes(w), files = boxed(w), faulty = !w.overlaps && !odds?.calm, some = (list, p) => (faulty && list.length && w.chance(p) ? w.pick(list) : null), kept = some(files.filter((f) => !isJunk(f)), 0.2), copy = kept && readFileSync(kept, "utf8");
+  const meanwhile = (luck) => { const waiting = boxed(w).filter((f) => f !== luck.spike); if (waiting.length && !luck.refused) viol(w, "hung_runtime_stalls_the_loop", "while hc hangs these wait: " + waiting.join(", ")); };
+  const { luck, sound } = await beat(w, NOTIFY, odds, { spike: some(files.length > 1 ? files.slice(0, -1) : files, 0.25), full: some(files, 0.1), meanwhile });
+  checkGone(w, files);
+  if (w.serve) checkOwed(w, sound, seen);
   if (sound && !w.overlaps) checkTick(w, luck, seen);
+  if (luck.spike && existsSync(luck.spike)) lateDraft(w, luck.spike);
   if (copy && !existsSync(kept)) { writeFileSync(kept, copy); w.fault("replayed_draft"); }
   return luck;
 }
 const unasked = (w) => { const asked = readEvents(w.file).filter((e) => e.blocked_kind === "observe_timeout"); return readThreads(w.file).filter((t) => t.observing && t.observe_window_s && !asked.some((e) => e.thread === t.thread && e.ts > t.verified_at)); };
 async function observeStep(w, odds) {
-  if (!(await beat(w, OBSERVE, odds)).sound) return;
-  for (const t of unasked(w)) if (w.now - Date.parse(t.verified_at) > t.observe_window_s * 1000) viol(w, "observe_window_stays_open", t.thread);
+  const { sound, at } = await beat(w, OBSERVE, odds);
+  if (!sound) return;
+  for (const t of unasked(w)) if (at - Date.parse(t.verified_at) > t.observe_window_s * 1000) viol(w, "observe_window_stays_open", t.thread);
 }
 async function overlapStep(w) {
   const seen = eyes(w);
@@ -258,7 +335,7 @@ async function overlapStep(w) {
   w.overlaps = true;
   let luck, r;
   try { [luck, r] = await Promise.all([serveStep(w), deal(w, w.chance(0.5) ? leadHand(w) : humanHand(w))]); } finally { w.overlaps = false; }
-  checkTick(w, { missed: luck.missed || r?.luck?.missed }, seen);
+  checkTick(w, { missed: luck.missed || r?.luck?.missed }, seen, JSON.stringify(r?.out ?? null));
   checkArmed(w, r ?? {});
 }
 
@@ -266,6 +343,11 @@ async function says(w, s, kind, args, words) {
   const body = "d" + String(++w.ids).padStart(4, "0") + " " + words;
   const r = await cli(w, { FEED_THREAD: s.thread, FEED_AUTHOR: s.author, HC_TERMINAL_ID: s.address, ...(s.box ? { LOOMR_OUTBOX: s.box } : {}) }, ["reply", s.thread, "--kind", kind, ...args, body]);
   if (s.box && r.out) w.boxes.get(s.box).wrote.push(body);
+  return r;
+}
+async function turnedAway(w, s) {
+  const had = text(drafts(s.box)), [kind, ...args] = w.pick([["decision"], ["blocked", "--blocked-kind", "awaiting_approval", "--head", ""]]), r = await says(w, s, kind, args, "not a worker's to say");
+  if (r.out || text(drafts(s.box)) !== had) viol(w, "refused_draft_told_nobody", "the outbox took a " + kind + " it will never post");
 }
 function litter(w, box) {
   const at = join(box, "0junk" + ++w.ids + ".json");
@@ -291,6 +373,7 @@ function workerHand(w) {
     [2.5, seats, (s) => { w.fault("silent_worker"); stop(s); }],
     [1, boxed, (s) => litter(w, s.box)],
     [0.7, boxed, (s) => forge(w, s)],
+    [0.8, boxed, (s) => turnedAway(w, s)],
   ];
 }
 
@@ -310,7 +393,7 @@ async function dispatch(w, t, { force = false } = {}) {
   const tripped = reworkRoundsOf(readEvents(w.file), t.thread).tripped;
   const r = await cli(w, asLead(w, t.repo), ["dispatch", t.thread, "--worker", author, "--terminal", address, "--accept", "go", ...(force ? ["--force"] : []), ...(tripped ? ["--rethink", RETHINK] : [])], { dies: false });
   if (!r.out) w.terms.delete(address);
-  else if (held && !force && !r.luck.down) viol(w, "dispatch_took_a_live_seat", t.thread);
+  else if (held && !force) viol(w, "dispatch_took_a_live_seat", t.thread);
   return r;
 }
 const verify = (w, t, who) => order(w, who, ["verify", ...(w.chance(0.3) ? ["--repo", t.repo, "--head", w.chance(0.5) ? t.evidence_head.slice(0, 12) : t.evidence_head] : ["--thread", t.thread]), "--", w.chance(0.2) ? "false" : "true"]);
@@ -326,6 +409,12 @@ async function rework(w, t, words = "tighten it") {
     [2, true, () => cli(w, asLead(w, t.repo), [...args, "blocked", "--blocked-kind", "awaiting_approval", "three rounds did not converge: keep going?"])],
     [1, true, () => r],
   ]);
+}
+async function survey(w, repo) {
+  const r = await cli(w, asLead(w, repo), w.pick([["ls"], ["brief", "--repo", repo]])), out = r.out?.out ?? "", dark = silent(r.luck) && r.luck.asked;
+  if (!r.out) return;
+  if (dark ? /\bSTALE\b|^stale [1-9]/m.test(out) || !out.includes("terminals unknown") : /unknown/i.test(out)) viol(w, "silent_runtime_reported_offline", (dark ? "hc said nothing: " : "hc answered: ") + out);
+  for (const t of readThreads(w.file)) if (w.terms.has(t.terminal) && out.includes(t.thread + " STALE")) viol(w, "silent_runtime_reported_offline", t.thread + " is live and shown STALE");
 }
 function leadHand(w) {
   const ts = readThreads(w.file), events = readEvents(w.file), open = ts.filter((t) => !t.retired && leadsOf(w, t.repo).length), room = open.length < w.size && ts.length < MAX_THREADS ? REPOS.filter((repo) => leadsOf(w, repo).length) : [];
@@ -345,6 +434,7 @@ function leadHand(w) {
     [0.4, open, (t) => { if (needed(t)) w.fault("withdrawn_need"); return order(w, asLead(w, t.repo), ["withdraw", t.thread, "no longer needed"]); }],
     [0.4, open.length > 1, () => { const [a, b] = [w.pick(open), w.pick(open)]; return a === b ? null : order(w, asLead(w, a.repo), w.chance(0.4) ? ["supersede", a.thread, "--by", b.thread, "merged"] : ["reparent", a.thread, "--parent", b.thread]); }],
     [0.8 * serial, w.keyed, (again) => { w.fault("repeated_command"); return again(); }],
+    [1, REPOS.filter((repo) => leadsOf(w, repo).length), (repo) => survey(w, repo)],
   ];
 }
 function humanHand(w) {
@@ -524,9 +614,9 @@ test("DST: the same seed writes the same log, " + REPLAY + " seeds replayed in r
 }, BUDGET_MS);
 
 const REACHED = {
-  did: ["post", "apply", "dispatch", "reply", "answer", "verify", "observe", "retire", "withdraw", "supersede", "reparent"],
-  fault: ["crash", "retried_after_a_crash", "repeated_command", "replayed_draft", "forged_draft", "junk_in_outbox", "store_refused", "older_fold", "hc_down", "send_failed", "sent_to_a_prompt", "overlap", "dead_lock_holder", "clock_jump", "serve_stopped", "terminal_killed", "lead_killed", "second_lead", "silent_worker", "withdrawn_need", "answer_to_another_question", "unlocked_by_a_human", "retired_a_live_worker"],
-  refused: ["breaker tripped", "approval stale", "approval unbound", "busy", "verify refused", "stale observation", "not verified yet"],
+  did: ["post", "apply", "dispatch", "reply", "answer", "verify", "observe", "retire", "withdraw", "supersede", "reparent", "ls", "brief"],
+  fault: ["crash", "retried_after_a_crash", "repeated_command", "replayed_draft", "forged_draft", "junk_in_outbox", "store_refused", "queue_refused", "one_draft_refused", "older_fold", "hc_down", "hc_garbled", "hc_hung", "send_failed", "sent_to_a_prompt", "overlap", "dead_lock_holder", "clock_jump", "serve_stopped", "terminal_killed", "lead_killed", "second_lead", "silent_worker", "withdrawn_need", "answer_to_another_question", "unlocked_by_a_human", "retired_a_live_worker"],
+  refused: ["breaker tripped", "approval stale", "approval unbound", "busy", "verify refused", "stale observation", "not verified yet", "outbox does not take this, nothing was written", "a card's --head"],
   wd: ["waiting", "disarmed", "kicked", "escalated"],
   cls: ["verified", "retired", "ready", "worker_stopped", "worker_gone", "evidence_to_judge", "awaiting_approval", "needs_input", "observe_timeout", "needs_open", "needs_a_retired_thread", "waits_for_children"],
 };
@@ -536,10 +626,29 @@ test.skipIf(ROUNDS < 100 || STEPS < 80)("DST: the rounds reach every command, fa
 }, BUDGET_MS);
 
 const after = (sql, tick) => (job) => { change(job.file, sql); return tick(job); };
+const drain = (append) => async ({ file, state }) => {
+  state.seen ??= feedSeq(file);
+  const { failed } = await drainOutbox(outboxRoot(file), { check: makeEvent, append: (fields) => append(fields, () => appendEvent(file, fields.idempotency_key, () => makeEvent(fields)).event) });
+  return { faults: failed.map((f) => f.file) };
+};
+const credulous = (exec) => async (...call) => {
+  const r = await exec(...call);
+  try { if (r.code === 0 && Array.isArray(JSON.parse(r.stdout).terminals)) return r; } catch {}
+  return said(0, "{\"terminals\":[]}");
+};
 const BROKEN = [
   ["draft_left_after_one_tick", "an outbox tick that drains nothing", { outbox: async () => [] }],
-  ["worker_post_told_nobody", "a drain that tells nobody", { outbox: async ({ file }) => drainOutboxes(file) }],
-  ["told_twice", "an outbox tick that forgets what it told", { outbox: (job) => postOutboxes({ ...job, state: { seen: 0 } }) }],
+  ["worker_post_told_nobody", "a serve that posts and tells nobody", { notices: async () => ({}) }],
+  ["worker_post_told_nobody", "a serve that gives up on a notice it could not write down", { notices: async (job) => { const did = await noticePosts(job); job.state.owed = []; return did; } }],
+  ["told_twice", "a serve that forgets what it told", { notices: (job) => noticePosts({ ...job, state: { seen: 0 } }) }],
+  ["refused_draft_told_nobody", "a drain that bins a refused draft in silence", { outbox: drain((fields, post) => (fields.idempotency_key.startsWith("outbox_refused:") ? null : post())) }],
+  ["one_bad_draft_blocks_another", "a drain that stops at the first draft the store refuses", { outbox: (job) => {
+    let stopped = null;
+    return drain((_, post) => { if (stopped) throw stopped; try { return post(); } catch (e) { stopped = e; throw e; } })(job);
+  } }],
+  ["hung_runtime_stalls_the_loop", "an outbox that waits for hc before it drains", { outbox: async (job) => { await queryHc(job.exec); return postOutboxes(job); } }],
+  ["hung_runtime_stalls_the_loop", "a watchdog that waits for hc without a limit", { watchdog: async (job) => { await job.exec(["hc", "ls", "--json"]); return tickWorkerWatchdog(job); } }],
+  ["silent_runtime_reported_offline", "a watchdog that takes silence for an empty list", { watchdog: (job) => tickWorkerWatchdog({ ...job, exec: credulous(job.exec) }) }],
   ["serve_loop_threw", "an observe tick that throws", { observeTick: async () => { throw new Error("boom"); } }],
   ["draft_lost", "a drain that bins the drafts", { outbox: async ({ file }) => { const root = outboxRoot(file); if (existsSync(root)) for (const f of readdirSync(root, { recursive: true })) if (/\/[^/]+\.json$/.test(f)) rmSync(join(root, f), { recursive: true, force: true }); } }],
   ["held_notice_dropped", "a flush that bins the queue", { flush: async ({ file }) => { change(file, "DELETE FROM notify_queue"); } }],
@@ -558,6 +667,6 @@ const BROKEN = [
 ];
 for (const [kind, what, parts] of BROKEN) test("DST: " + what + " is caught as " + kind, async () => {
   const seen = new Set();
-  for (let seed = SEED0; seed < SEED0 + 20 && !seen.has(kind); seed++) for (const v of (await runOne(seed, { parts })).w.viol) seen.add(v.kind);
+  for (let seed = SEED0; seed < SEED0 + 60 && !seen.has(kind); seed++) for (const v of (await runOne(seed, { parts })).w.viol) seen.add(v.kind);
   expect([...seen]).toContain(kind);
 }, BUDGET_MS);
