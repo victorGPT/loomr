@@ -7,6 +7,8 @@
 #   ship   main checkout only: policy -> [merge] -> gate -> install.sh -> restart -> live GET -> [retire] -> [push].
 #          policy is cli/policy.js as main has it before the merge, so a branch cannot reclassify itself. Its tier picks
 #          the gate: docs runs the fast gate, standard the full check, critical the full check after --ack-critical.
+#   shipped  read-only: main contains <sha>, and the live page is main's. ship --retire has loomr verify run it, so the
+#          verdict on a shipped commit is a measured exit, never a claimed one.
 # The whole script is parsed before main runs, so a merge that rewrites this file cannot change a run in progress.
 set -uo pipefail
 
@@ -14,12 +16,14 @@ usage() {
   cat <<'EOF'
 usage: harness.sh check
        harness.sh ship [--merge <branch>] [--ack-critical] [--retire] [--head <sha>] [--push] [--message <text>]
+       harness.sh shipped <sha>
   --merge         merge <branch> into main first; undone if the gate fails
   --ack-critical  a human reviewed this change: ship refuses a critical tier (cli/policy.js) without it
   --retire        loomr verify --retire once live, then remove the merged worktree, then its branch
   --head          the evidence head to verify (default: tip of --merge, else HEAD)
   --push          publish main's tree as one commit on origin/main as LOOMR_PUSH_USER, then restore the gh account
   --message       that commit's message (default: HEAD's)
+  shipped         exits 0 only if main contains <sha> and the live page is the one main holds
 env: LOOMR_NO_CACHE=1 runs the browser smoke even if it passed on the same inputs; its receipts are in LOOMR_CACHE_DIR
      LOOMR_LOG_BASE (default TMPDIR, else /tmp) LOOMR_ROOT LOOMR_LIVE_URL LOOMR_LIVE_WAIT LOOMR_SERVICE LOOMR_REPO LOOMR_PUSH_URL LOOMR_PUSH_USER LOOMR_LAUNCHCTL
 EOF
@@ -63,7 +67,7 @@ note() { SUMMARY+="$(printf '%-8s %s' "$STAGE" "$1")"$'\n'; }
 sha1() { shasum -a 1 "$1" | cut -d' ' -f1; }
 need() { local c; for c in "$@"; do command -v "$c" > /dev/null || fail "missing dependency: $c is not on PATH" "" 2; done; }
 # Hooks and fsmonitor off: a merged branch, or anything else that wrote .git, must not run code in the main checkout.
-git_() { git -C "$ROOT" -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }
+git_() { git -C "$ROOT" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c status.showUntrackedFiles=normal "$@"; }
 
 # Every run leaves its log directory to be read, so only the newest 10 of a log base are kept, this run's among them.
 rotate_logs() {
@@ -221,7 +225,7 @@ already_shipped() {
 }
 
 preflight() {
-  local common wt
+  local common wt head
   STAGE=preflight
   need git bun curl shasum "$LAUNCHCTL"
   common=$(git_ rev-parse --path-format=absolute --git-common-dir 2> /dev/null) || fail "not a git checkout: $ROOT" "" 2
@@ -234,7 +238,11 @@ preflight() {
   [ "$(git_ symbolic-ref -q --short HEAD)" = main ] || fail "ship needs main checked out in $ROOT" "" 2
   git_ status --porcelain > "$LOGS/preflight.log" 2>&1
   [ ! -s "$LOGS/preflight.log" ] || fail "uncommitted changes in $ROOT" "$LOGS/preflight.log" 2
-  [ -z "$HEAD_SHA" ] || git_ rev-parse -q --verify "$HEAD_SHA^{commit}" > /dev/null || fail "unknown --head: $HEAD_SHA" "" 2
+  # Pinned here: loomr verify takes a sha only, and a name such as HEAD would mean another commit once the merge moved it.
+  if [ -n "$HEAD_SHA" ]; then
+    head=$(git_ rev-parse -q --verify "$HEAD_SHA^{commit}") || fail "unknown --head: $HEAD_SHA" "" 2
+    HEAD_SHA=$head
+  fi
   if [ -n "$RETIRE" ]; then need loomr; fi
   if [ -n "$PUSH" ]; then
     need gh; unset GH_TOKEN GITHUB_TOKEN
@@ -251,7 +259,7 @@ preflight() {
   fi
   wt=$(worktree_of "$BRANCH")
   if [ -n "$wt" ] && [ -d "$wt" ]; then
-    git -C "$wt" -c core.hooksPath=/dev/null -c core.fsmonitor=false status --porcelain > "$LOGS/preflight.log" 2>&1
+    git -C "$wt" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c status.showUntrackedFiles=normal status --porcelain > "$LOGS/preflight.log" 2>&1
     [ ! -s "$LOGS/preflight.log" ] || fail "uncommitted changes in the worktree of $BRANCH: $wt" "$LOGS/preflight.log" 2
   fi
 }
@@ -284,11 +292,12 @@ merge() {
   note "$BRANCH into main at $(git_ rev-parse --short HEAD)"
 }
 
-# GET and compare bytes: serve answers HEAD / with 404, and a 200 alone may be an old page.
+# GET and compare bytes: serve answers HEAD / with 404, and a 200 alone may be an old page. The page it wants is main's.
 live() {
   local want code='' got='' deadline=$((SECONDS + LIVE_WAIT))
   STAGE=live
-  want=$(sha1 "$ROOT/web/dist/index.html")
+  git_ cat-file blob refs/heads/main:web/dist/index.html > "$WORK/main.html" 2> "$LOGS/live.log" || fail "main holds no web/dist/index.html" "$LOGS/live.log"
+  want=$(sha1 "$WORK/main.html")
   while :; do
     rm -f "$WORK/live.html"
     code=$(curl -sS --noproxy '*' --max-time 5 -o "$WORK/live.html" -w '%{http_code}' "$LIVE_URL" 2>> "$LOGS/live.log")
@@ -300,11 +309,22 @@ live() {
   note "GET $LIVE_URL is 200, sha1 $got"
 }
 
+shipped() {
+  STAGE=main
+  need git curl shasum
+  run "main does not contain $1" git_ merge-base --is-ancestor --end-of-options "$1" refs/heads/main
+  note "contains $1"
+  live
+}
+
+# loomr runs shipped itself and stands in the main checkout for it: an earlier stage may have left this shell elsewhere.
+verify_shipped() { (cd "$ROOT" && loomr verify --repo "$REPO" --head "$1" --retire -- ./scripts/harness.sh shipped "$1"); }
+
 # The worktree goes before its branch: git refuses to delete a branch that is checked out anywhere.
 retire() {
   local wt
   STAGE=retire
-  run "loomr verify --retire failed" loomr verify --repo "$REPO" --head "${HEAD_SHA:-$(git_ rev-parse HEAD)}" --cmd "scripts/harness.sh ship" --exit 0 --summary "check, install, restart and live sha1 all hold" --retire
+  run "loomr verify --retire failed" verify_shipped "${HEAD_SHA:-$(git_ rev-parse HEAD)}"
   ! grep -Eq '^(kept|partial) ' "$LOG" || fail "loomr kept a finished thread's worktree or terminal" "$LOG"
   if [ -n "$BRANCH" ]; then
     wt=$(worktree_of "$BRANCH")
@@ -349,9 +369,13 @@ ship() {
 
 main() {
   MODE=${1:-} STAGE=arguments SUMMARY='' WORK='' LOG='' LOCK='' GH_ORIG='' MERGE_BASE=''
-  BRANCH='' HEAD_SHA='' RETIRE='' PUSH='' MESSAGE='' ACK='' TIER='' SMOKE_KEY='' SMOKE_PASS=''
+  BRANCH='' HEAD_SHA='' RETIRE='' PUSH='' MESSAGE='' ACK='' TIER='' SMOKE_KEY='' SMOKE_PASS='' SHIPPED=''
   case "$MODE" in
     check | ship) shift ;;
+    shipped)
+      SHIPPED=${2:-}
+      [ $# -eq 2 ] && [ -n "$SHIPPED" ] || { usage >&2; fail "shipped takes one <sha>" "" 2; }
+      shift 2 ;;
     -h | --help) usage; exit 0 ;;
     *) MODE=harness; usage >&2; fail "unknown command: ${1:-(none)}" "" 2 ;;
   esac
@@ -385,7 +409,7 @@ main() {
   # Trapped, a signal waits for the running child, so the account is never given back under a push still in flight.
   trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
-  if [ "$MODE" = check ]; then check; else ship; fi
+  case "$MODE" in check) check ;; ship) ship ;; shipped) shipped "$SHIPPED" ;; esac
   printf 'GREEN %s · %ss · %s\n%slogs     %s\n' "$MODE" "$SECONDS" "$ROOT" "$SUMMARY" "$LOGS"
 }
 main "$@"; exit

@@ -9,6 +9,7 @@ import { setRole } from "../cli/guard.js";
 import { customNames, nameTerminal, markerOf } from "../cli/registry.js";
 import { AGENTS as LAUNCH_AGENTS } from "../cli/launch.js";
 import { AGY_SETTINGS, ORCH_AGENTS, ORCH_ROLE, guardKey, orchPlan } from "../cli/orch.js";
+import { stand } from "./verify-fixture.js";
 
 const HOUR = 3600e3, BASE = Date.parse("2026-12-01T12:00:00Z");
 const tmp = () => mkdtempSync(join(tmpdir(), "orch-idle-"));
@@ -232,7 +233,7 @@ test("lead starts beside a dead marker, this terminal's own, another repo's and 
 
 async function idleFeed() {
   const file = join(tmp(), "loomr.db"), hc = fakeHc();
-  const at = (h) => (args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "o" }, now: BASE - h * HOUR, exec: hc.exec });
+  const at = (h) => (args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "o" }, now: BASE - h * HOUR, ...stand(args, hc.exec) });
   const old = at(25), fresh = at(1);
   await old(["post", "--repo", "alpha", "--title", "Idle", "--thread", "OLD1"]);
   await old(["post", "--repo", "alpha", "--title", "Live", "--thread", "LIVE1"]);
@@ -241,7 +242,7 @@ async function idleFeed() {
   await old(["reply", "BLK1", "--kind", "blocked", "--blocked-kind", "needs_input", "q?"]);
   await old(["post", "--repo", "alpha", "--title", "Done", "--thread", "VER1"]);
   await old(["reply", "VER1", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abcdef1234", "done"]);
-  await old(["verify", "--repo", "alpha", "--head", "abcdef1234", "--cmd", "bun test", "--exit", "0"]);
+  await old(["verify", "--repo", "alpha", "--head", "abcdef1234", "--", "true"]);
   await old(["post", "--repo", "alpha", "--title", "Gone", "--thread", "WD1"]);
   await old(["withdraw", "WD1", "no"]);
   await old(["post", "--repo", "alpha", "--title", "O", "--thread", "O2"]);

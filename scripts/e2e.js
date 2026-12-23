@@ -7,12 +7,12 @@ const dir = mkdtempSync(tmpdir() + "/spec01-e2e-");
 const env = { ...process.env, FEED_FILE: dir + "/feed.db", FEED_AUTHOR: "e2e", FEED_TERMINAL: "e2e-orch" };
 delete env.FEED_LIVE;
 
-async function sh(cmd, extraEnv = {}) {
-  const proc = Bun.spawn(cmd, { env: { ...env, ...extraEnv }, stdout: "pipe", stderr: "pipe" });
+async function sh(cmd, cwd = undefined) {
+  const proc = Bun.spawn(cmd, { cwd, env, stdout: "pipe", stderr: "pipe" });
   const [stdout, stderr, code] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text(), proc.exited]);
   return { code, stdout, stderr };
 }
-const feed = (args) => sh([bin, ...args]);
+const feed = (args, cwd) => sh([bin, ...args], cwd);
 const ls = async () => Object.fromEntries(JSON.parse((await feed(["ls", "--json"])).stdout).map((t) => [t.thread, t]));
 
 let failed = 0;
@@ -24,7 +24,10 @@ function check(step, ok, detail) {
   console.log(`${ok ? "PASS" : "FAIL"} ${step} · ${detail}`);
 }
 
-const head = (await sh(["git", "-C", new URL("..", import.meta.url).pathname, "rev-parse", "HEAD"])).stdout.trim();
+const repo = dir + "/repo";
+await sh(["git", "init", "-q", "-b", "main", repo]);
+await sh(["git", "-C", repo, "-c", "user.name=e2e", "-c", "user.email=e2e@local", "commit", "-q", "--allow-empty", "-m", "init"]);
+const head = (await sh(["git", "-C", repo, "rev-parse", "HEAD"])).stdout.trim();
 const started = await sh(["hc", "run", "--bg", "--json", "--no-parent", "--no-notify", "--name", "spec01-e2e-probe", "cat"]);
 const probe = JSON.parse(started.stdout || "{}").address;
 if (!probe) { console.log("FAIL probe · " + (started.stderr || started.stdout)); process.exit(1); }
@@ -56,8 +59,8 @@ try {
   check("4 panel reply", Boolean(card) && sent?.ok === true && screen.includes(answer) && afterReply === "LIVE:" + probe,
     `pending=${pendingOf(threads).map((t) => t.thread)} · deliver=${JSON.stringify(sent)} · probe screen has "${answer}"=${screen.includes(answer)} · status ${afterReply}`);
 
-  const evidence = await feed(["reply", "E2E-MAIN", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", head, "--summary", "e2e green", "done"]);
-  const verify = await feed(["verify", "--repo", "e2e", "--head", head, "--cmd", "bun test", "--exit", "0"]);
+  const evidence = await feed(["submit", "E2E-MAIN", "--summary", "e2e green", "--cmd", "true"], repo);
+  const verify = await feed(["verify", "--repo", "e2e", "--head", head, "--", "true"], repo);
   const next = (await ls())["E2E-NEXT"];
   check("5 evidence+verify", evidence.code === 0 && verify.code === 0 && next.needs_open.length === 0,
     `${evidence.stdout.trim()} | ${verify.stdout.trim()} · E2E-NEXT needs_open=${JSON.stringify(next.needs_open)}`);
@@ -71,9 +74,6 @@ try {
   check("6 chain", linked && final["E2E-MAIN"].status.startsWith("VERIFIED:") && final["E2E-NEXT"].needs_open.length === 0,
     `E2E-MAIN ${final["E2E-MAIN"].status} · E2E-NEXT needs ${final["E2E-NEXT"].needs.map((n) => n + (final["E2E-NEXT"].needs_open.includes(n) ? "✗" : "✓"))} · ${chain}`);
 
-  const repo = dir + "/repo";
-  await sh(["git", "init", "-q", "-b", "main", repo]);
-  await sh(["git", "-C", repo, "-c", "user.name=e2e", "-c", "user.email=e2e@local", "commit", "-q", "--allow-empty", "-m", "init"]);
   const tree = (await sh(["realpath", repo])).stdout.trim() + "-e2e-launch";
   const worktrees = async () => (await sh(["git", "-C", repo, "worktree", "list", "--porcelain"])).stdout.split("\n").filter((l) => l.startsWith("worktree ")).length;
   const launch = () => feed(["dispatch", "E2E-LAUNCH", "--launch", "--runtime", "hc", "--repo-dir", repo, "--cmd", 'echo "probe $FEED_THREAD $FEED_FILE"; cat']);
@@ -105,9 +105,8 @@ try {
   if (relaunched) workers.push(relaunched);
   if (relaunched) await sh(["hc", "kill", relaunched]);
   await Bun.sleep(300);
-  const launchHead = (await sh(["git", "-C", tree, "rev-parse", "HEAD"])).stdout.trim();
-  const done = await feed(["reply", "E2E-LAUNCH", "--kind", "evidence", "--cmd", "probe", "--exit", "0", "--head", launchHead, "--summary", "probe ran", "done"]);
-  const signed = await feed(["verify", "--repo", "e2e", "--head", launchHead, "--cmd", "probe", "--exit", "0"]);
+  const done = await feed(["submit", "E2E-LAUNCH", "--summary", "probe ran", "--cmd", "true"], tree);
+  const signed = await feed(["verify", "--thread", "E2E-LAUNCH", "--", "true"], tree);
   const closed = (await ls())["E2E-LAUNCH"].status;
   check("9 relaunch + verify", relaunch.code === 0 && relaunched && relaunched !== worker && (await worktrees()) === before && done.code === 0 && signed.code === 0 && closed.startsWith("VERIFIED:"),
     `${relaunch.stdout.trim().replace(/\n/g, " | ")} · worktrees ${await worktrees()} · E2E-LAUNCH ${closed}`);
@@ -123,7 +122,7 @@ try {
   const relaunch2 = await launch();
   const probe2 = JSON.parse((await feed(["show", "E2E-LAUNCH", "--json"])).stdout).events.at(-1).assignee?.terminal;
   if (probe2) workers.push(probe2);
-  const reclaimed = await feed(["verify", "--repo", "e2e", "--head", launchHead, "--cmd", "probe", "--exit", "0", "--retire"]);
+  const reclaimed = await feed(["verify", "--thread", "E2E-LAUNCH", "--retire", "--", "true"], repo);
   const after = await ls();
   check("10 verify --retire", relaunch2.code === 0 && Boolean(probe2) && reclaimed.code === 0 && reclaimed.stdout.includes("retired E2E-LAUNCH · closed " + probe2) && !existsSync(tree) && (await worktrees()) === before - 1 && after["E2E-LAUNCH"].status.startsWith("VERIFIED:"),
     `${reclaimed.stdout.trim()} · worktrees ${await worktrees()} · E2E-LAUNCH ${after["E2E-LAUNCH"].status}`);

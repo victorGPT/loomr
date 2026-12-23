@@ -35,7 +35,7 @@ function checkKeys(o, req, opt, msg) {
   for (const k in o) { if (req.has(k)) n++; else if (!opt?.has(k)) fail(msg); }
   if (n !== req.size) fail(msg);
 }
-const EV_REQ = new Set(["cmd", "exit", "head", "summary"]), EV_OPT = new Set(["url"]);
+const EV_REQ = new Set(["cmd", "exit", "head", "summary"]), EV_OPT = new Set(["url", "tree"]);
 const AS_REQ = new Set(["worker", "terminal"]), AS_OPT = new Set(["runtime", "worktree"]);
 const BR_REQ = new Set(["sha256", "bytes"]), OPT_REQ = new Set(["label", "recommended"]);
 const WS_STEP = new Set(["op", "of", "dir"]), WS_VERDICT = new Set(["verdict", "of"]);
@@ -140,8 +140,9 @@ export function checkEvent(e) {
   checkObserve(e);
   if (e.checkpoint !== undefined && (e.kind !== "attempt_fail" || !isText(e.checkpoint) || utf8Bytes(e.checkpoint) > CHECKPOINT_BYTES)) fail("checkpoint is a non-empty string of at most " + CHECKPOINT_BYTES + " bytes, on attempt_fail events only");
   if (e.evidence !== null) {
-    checkKeys(e.evidence, EV_REQ, EV_OPT, "evidence keys must be exactly cmd, exit, head, summary, and an optional url");
+    checkKeys(e.evidence, EV_REQ, EV_OPT, "evidence keys must be exactly cmd, exit, head, summary, and an optional url or tree");
     if ("url" in e.evidence && !isText(e.evidence.url)) fail("evidence.url is a non-empty string when set");
+    if ("tree" in e.evidence && (e.kind !== "verify" || !isText(e.evidence.tree))) fail("evidence.tree is the commit a verify ran on: a non-empty string, on verify events only");
     if (!isTextOrNull(e.evidence.cmd) || !isIntOrNull(e.evidence.exit) || !isTextOrNull(e.evidence.head) || !isTextOrNull(e.evidence.summary)) fail("evidence field types: cmd string|null, exit int|null, head string|null, summary string|null");
   }
   if (e.kind === "verify" && (!e.evidence || !isText(e.evidence.head) || !isText(e.evidence.cmd) || e.evidence.exit === null)) fail("verify needs evidence with cmd, exit and head");
@@ -250,6 +251,17 @@ function briefRowsSql(db, { repo = null, after = null } = {}) {
 }
 
 const one = (row) => (row ? JSON.parse(row.payload) : null);
+function verifiesOf(db, repos) {
+  if (!repos.length) return [];
+  if (foldCurrent(db)) return db.query("SELECT seq, id, repo, thread, head, exit, ts, cmd FROM verifies WHERE repo IN (" + repos.map(() => "?").join(",") + ") ORDER BY seq").all(...repos);
+  const set = new Set(repos);
+  return eventsOf(db).flatMap((e, i) => (e.kind === "verify" && set.has(e.repo) ? [{ seq: i + 1, id: e.id, repo: e.repo, thread: e.thread ?? null, head: e.evidence.head, exit: e.evidence.exit, ts: e.ts, cmd: e.evidence.cmd }] : []));
+}
+function failedVerifiesOf(db, repo, head) {
+  const same = (h) => h === head || sameHead(h, head);
+  const evidence = db.query("SELECT seq, json_extract(payload, '$.evidence.head') AS head FROM events WHERE kind = 'evidence' AND repo = ? AND json_extract(payload, '$.evidence.head') IS NOT NULL ORDER BY seq DESC").all(repo).find((e) => same(e.head));
+  return verifiesOf(db, [repo]).filter((v) => v.exit !== 0 && v.seq > (evidence?.seq ?? 0) && same(v.head));
+}
 const viewOf = (db) => ({
   db,
   seq: () => db.query("SELECT COALESCE(MAX(seq), 0) AS seq FROM events").get().seq,
@@ -270,17 +282,13 @@ const viewOf = (db) => ({
   lsLiveCandidates: (repo = null) => (foldCurrent(db) ? db.query("SELECT snapshot FROM threads WHERE (?1 IS NULL OR repo = ?1) AND retired = 0 AND blocked_kind IS NULL AND json_extract(snapshot, '$.terminal') IS NOT NULL").all(repo).map((r) => JSON.parse(r.snapshot)) : liveCandidates(threadsOf(db)).filter((t) => !repo || t.repo === repo)),
   ls: (opts) => lsSql(db, opts),
   briefRows: (opts) => briefRowsSql(db, opts),
-  verifiesIn: (repos) => {
-    if (!repos.length) return [];
-    if (foldCurrent(db)) return db.query("SELECT seq, id, repo, thread, head, exit, ts, cmd FROM verifies WHERE repo IN (" + repos.map(() => "?").join(",") + ") ORDER BY seq").all(...repos);
-    const set = new Set(repos);
-    return eventsOf(db).flatMap((e, i) => (e.kind === "verify" && set.has(e.repo) ? [{ seq: i + 1, id: e.id, repo: e.repo, thread: e.thread ?? null, head: e.evidence.head, exit: e.evidence.exit, ts: e.ts, cmd: e.evidence.cmd }] : []));
-  },
+  verifiesIn: (repos) => verifiesOf(db, repos),
+  failedVerifies: (repo, head) => failedVerifiesOf(db, repo, head),
   threadEventsWithSeq: (thread) => db.query("SELECT seq, payload FROM events WHERE thread = ? ORDER BY seq").all(thread).map((r) => ({ seq: r.seq, event: JSON.parse(r.payload) })),
   search: (query, opts) => searchFts(db, query, opts),
 });
 const none = () => null, empty = () => [];
-const VOID = { db: null, seq: () => 0, tail: () => ({ id: null, n: 0 }), seqOf: none, idAt: none, event: none, keyed: none, events: empty, since: empty, timeline: empty, trail: empty, threads: empty, thread: none, repos: empty, repoThreads: empty, repoDeadEndCandidates: empty, lsLiveCandidates: empty, ls: () => ({ rows: [], total: 0, retiredHidden: 0 }), briefRows: empty, verifiesIn: empty, threadEventsWithSeq: empty, search: () => ({ hits: [], total: 0 }) };
+const VOID = { db: null, seq: () => 0, tail: () => ({ id: null, n: 0 }), seqOf: none, idAt: none, event: none, keyed: none, events: empty, since: empty, timeline: empty, trail: empty, threads: empty, thread: none, repos: empty, repoThreads: empty, repoDeadEndCandidates: empty, lsLiveCandidates: empty, ls: () => ({ rows: [], total: 0, retiredHidden: 0 }), briefRows: empty, verifiesIn: empty, failedVerifies: empty, threadEventsWithSeq: empty, search: () => ({ hits: [], total: 0 }) };
 export const look = (path, fn) => readTx(path, (db) => fn(db ? viewOf(db) : VOID));
 export const readEvents = (path) => look(path, (feed) => feed.events());
 export const readThreads = (path) => look(path, (feed) => feed.threads());

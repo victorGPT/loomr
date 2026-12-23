@@ -9,6 +9,7 @@ import { briefView, formatBrief, unlockedBy, BRIEF_BYTES } from "../cli/commands
 import { pidPath, buildDeltaDigest } from "../cli/notify-queue.js";
 import { closeDb } from "../cli/db.js";
 import { change, queued, rows, seed as put } from "./store-fixture.js";
+import { stand } from "./verify-fixture.js";
 import { makeRuntime, runtimeOf, spawnExec } from "../cli/runtime.js";
 import { worktreeGuard } from "../cli/retire.js";
 import { convertBoard } from "../cli/import-sample.js";
@@ -32,7 +33,7 @@ function fakeRuntimes(live = { hc: [], rex: [] }) {
 async function feed(file, args, { live, author = "orch", terminal = "t1", input = "", exec = fakeRuntimes().exec, now } = {}) {
   const env = { FEED_FILE: file, FEED_AUTHOR: author, FEED_TERMINAL: terminal, LOOMR_NO_SANDBOX: "1", ...(live === undefined ? {} : { FEED_LIVE: live }) };
   try {
-    const { code, out } = await run(args, { env, exec, stdin: () => input, ...(now === undefined ? {} : { now }) });
+    const { code, out } = await run(args, { env, ...stand(args, exec), stdin: () => input, ...(now === undefined ? {} : { now }) });
     return { code, out, err: "" };
   } catch (err) {
     return { code: err.exit ?? 2, out: "", err: err.message };
@@ -53,7 +54,7 @@ test("post, dispatch, reply and verify write explicit events that ls, ls --json 
   await seed(file);
   const reply = await feed(file, ["reply", "C", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234def", "--summary", "9 pass", "done"], { author: "w1", terminal: "t9" });
   expect(reply.code).toBe(0);
-  expect((await feed(file, ["verify", "--repo", "nawaban", "--head", "abc1234", "--cmd", "bun run check", "--exit", "0", "--summary", "PASS"])).code).toBe(0);
+  expect((await feed(file, ["verify", "--repo", "nawaban", "--head", "abc1234", "--summary", "PASS", "--", "true"])).code).toBe(0);
 
   const events = (await readEvents(file));
   expect(events.map((e) => e.role + "/" + e.kind)).toEqual(["orchestrator/intent", "orchestrator/intent", "orchestrator/dispatch", "worker/evidence", "system/verify"]);
@@ -280,7 +281,7 @@ test("schema rejects guessed or inconsistent fields, and close no longer exists"
   const file = tempFile();
   await seed(file);
   for (const args of [["close", "C", "--done"], ["reply", "C", "--kind", "blocked", "x"], ["reply", "NOPE", "--kind", "reply", "x"], ["dispatch", "C", "--worker", "w"],
-    ["verify", "--repo", "r", "--head", "h", "--cmd", "c", "--exit", "zero"], ["post", "--repo", "nawaban", "--title", "x", "--needs", "NOPE"],
+    ["verify", "--repo", "r", "--head", "h", "--"], ["post", "--repo", "nawaban", "--title", "x", "--needs", "NOPE"],
     ["post", "--repo", "nawaban", "--title", "again", "--thread", "P", "--idempotency-key", "fresh"], ["ls", "--filter", "done"]]) {
     expect((await feed(file, args, { live: "" })).code).toBe(2);
   }
@@ -462,7 +463,7 @@ test("a content hash signs off non-code work through the same evidence and verif
   expect((await snap()).N.needs_open).toEqual(["R"]);
 
   expect((await feed(file, ["verify", "--repo", "docs", "--head", digest, "--file", doc])).code).toBe(0);
-  expect((await feed(file, ["verify", "--repo", "code", "--head", "abc1234", "--cmd", "bun run check", "--exit", "0"])).code).toBe(0);
+  expect((await feed(file, ["verify", "--repo", "code", "--head", "abc1234", "--", "true"])).code).toBe(0);
   let s = await snap();
   expect([s.R.status, s.K.status]).toEqual(["VERIFIED:" + digest.slice(0, 7), "VERIFIED:abc1234"]);
   expect([s.N.needs_open, s.M.needs_open]).toEqual([[], []]);
@@ -479,7 +480,7 @@ test("a content hash signs off non-code work through the same evidence and verif
   expect([s.R.status, s.R.verify.exit, s.N.needs_open, s.M.needs_open, s.K.status]).toEqual(["STALE", 1, ["R"], ["R"], "VERIFIED:abc1234"]);
   expect((await feed(file, ["ls"], { live: "" })).out).toContain("R STALE docs v:" + digest.slice(0, 7) + "✗");
 
-  for (const args of [["reply", "R", "--kind", "evidence", "--file", doc, "--cmd", "x", "y"], ["verify", "--repo", "docs", "--file", doc], ["verify", "--repo", "docs", "--head", digest, "--file", doc + ".missing"], ["verify", "--repo", "docs", "--head", digest, "--file", doc, "--exit", "0"]]) {
+  for (const args of [["reply", "R", "--kind", "evidence", "--file", doc, "--cmd", "x", "y"], ["verify", "--repo", "docs", "--file", doc], ["verify", "--repo", "docs", "--head", digest, "--file", doc + ".missing"], ["verify", "--repo", "docs", "--head", digest, "--file", doc, "--", "true"]]) {
     expect((await feed(file, args)).code).toBe(2);
   }
 });
@@ -744,18 +745,20 @@ async function repoWithThread(thread = "T1") {
   const file = dir + "/feed.db";
   const fake = fakeHc();
   const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" };
-  const r = (args, exec = fake.exec) => run(args, { env, exec, stdin: () => "" }).catch((err) => ({ code: err.exit ?? 2, out: "", err: err.message }));
+  let worktree = repo;
+  const r = (args, exec = fake.exec) => run(args, { env, exec, stdin: () => "", ...(args[0] === "verify" && { cwd: worktree }) }).catch((err) => ({ code: err.exit ?? 2, out: "", err: err.message }));
   await r(["post", "--repo", "app", "--title", thread, "--thread", thread]);
   const launch = await r(["dispatch", thread, "--launch", "--runtime", "hc", "--repo-dir", repo, "--cmd", "true"]);
   expect(launch.code).toBe(0);
-  const last = JSON.parse((await r(["show", thread, "--json"])).out).events.at(-1);
-  return { file, repo, fake, r, worktree: last.assignee.worktree, terminal: last.assignee.terminal, env };
+  const { assignee } = JSON.parse((await r(["show", thread, "--json"])).out).events.at(-1);
+  worktree = assignee.worktree;
+  return { file, repo, fake, r, worktree, terminal: assignee.terminal, env };
 }
 const headOf = async (dir) => (await git(["-C", dir, "rev-parse", "HEAD"])).stdout.trim();
 const verifyThread = async (ctx, thread = "T1") => {
   const head = await headOf(ctx.worktree);
   expect((await ctx.r(["reply", thread, "--kind", "evidence", "--cmd", "true", "--exit", "0", "--head", head, "ok"])).code).toBe(0);
-  expect((await ctx.r(["verify", "--repo", "app", "--head", head, "--cmd", "true", "--exit", "0"])).code).toBe(0);
+  expect((await ctx.r(["verify", "--repo", "app", "--head", head, "--", "true"])).code).toBe(0);
   return head;
 };
 const eventCount = async (ctx) => JSON.parse((await ctx.r(["show", "T1", "--json"])).out).events.length;
@@ -905,16 +908,15 @@ test("worktreeGuard never plans to remove the main checkout", async () => {
   expect(existsSync(ctx.repo)).toBe(true);
 });
 
-test("verify --retire closes the probe and removes the clean worktree; a failing verify retires nothing", async () => {
+test("verify --retire closes the probe and removes the clean worktree; a failing verify is recorded and retires nothing", async () => {
   const ctx = await repoWithThread();
   const head = await headOf(ctx.worktree);
   await ctx.r(["reply", "T1", "--kind", "evidence", "--cmd", "true", "--exit", "0", "--head", head, "ok"]);
-  const before = await eventCount(ctx);
-  const bad = await ctx.r(["verify", "--repo", "app", "--head", head, "--cmd", "true", "--exit", "1", "--retire"]);
-  expect(bad.code).toBe(2);
-  expect(await eventCount(ctx)).toBe(before);
-  expect(ctx.fake.live.has(ctx.terminal)).toBe(true);
-  const good = await ctx.r(["verify", "--repo", "app", "--head", head, "--cmd", "true", "--exit", "0", "--retire"]);
+  const bad = await ctx.r(["verify", "--repo", "app", "--head", head, "--retire", "--", "false"]);
+  expect(bad.code).toBe(1);
+  expect((await readEvents(ctx.file)).at(-1)).toMatchObject({ kind: "verify", evidence: { cmd: "false", exit: 1, head, tree: head } });
+  expect([bad.out.includes("retired"), ctx.fake.live.has(ctx.terminal), existsSync(ctx.worktree)]).toEqual([false, true, true]);
+  const good = await ctx.r(["verify", "--repo", "app", "--head", head, "--retire", "--", "true"]);
   expect(good.code).toBe(0);
   expect(good.out).toContain("retired T1 · closed " + ctx.terminal);
   expect(ctx.fake.live.has(ctx.terminal)).toBe(false);
@@ -925,7 +927,7 @@ test("verify --thread binds to the thread's evidence head, marks it VERIFIED and
   const ctx = await repoWithThread();
   const head = await headOf(ctx.worktree);
   await ctx.r(["reply", "T1", "--kind", "evidence", "--cmd", "true", "--exit", "0", "--head", head, "ok"]);
-  const done = await ctx.r(["verify", "--thread", "T1", "--cmd", "true", "--exit", "0", "--retire", "--json"]);
+  const done = await ctx.r(["verify", "--thread", "T1", "--retire", "--json", "--", "true"]);
   expect(done.code).toBe(0);
   const out = JSON.parse(done.out);
   expect([out.repo, out.head, out.threads]).toEqual(["app", head, ["T1"]]);
@@ -939,7 +941,7 @@ test("verify --thread binds to the thread's evidence head, marks it VERIFIED and
 
 test("verify --thread exits 2 and records nothing without an evidence head, on an unknown thread, or on a conflicting --head or --repo", async () => {
   const ctx = await repoWithThread();
-  const verify = (...args) => ctx.r(["verify", ...args, "--cmd", "true", "--exit", "0"]);
+  const verify = (...args) => ctx.r(["verify", ...args, "--", "true"]);
   const refused = async (args, message) => {
     const before = await eventCount(ctx), r = await verify(...args);
     expect([r.code, r.err]).toEqual([2, expect.stringContaining(message)]);
@@ -963,14 +965,14 @@ test("verify --thread signs off that thread alone, however many threads share it
   }
   const state = async () => Object.fromEntries(foldThreads(await readEvents(file)).map((t) => [t.thread, t.verified]));
   const tagged = async () => (await feed(file, ["ls"])).out.split("\n").filter((l) => l.includes("v:abc1234")).map((l) => l.split(" ")[0]).sort();
-  const verify = (...args) => feed(file, ["verify", ...args, "--cmd", "ok", "--exit", "0"]);
+  const verify = (...args) => feed(file, ["verify", ...args, "--", "true"]);
   const digested = async () => (await buildDeltaDigest(file, { repo: "r", terminal: "lead" })).items.map((i) => i.thread);
   await digested();
   expect((await verify("--thread", "T1")).code).toBe(0);
   expect(await state()).toEqual({ T1: true, T2: false });
   expect(await tagged()).toEqual(["T1"]);
   expect(await digested()).toEqual(["T1"]);
-  expect((await feed(file, ["verify", "--thread", "T2", "--cmd", "ok", "--exit", "1"])).code).toBe(0);
+  expect((await feed(file, ["verify", "--thread", "T2", "--", "false"])).code).toBe(1);
   expect(await state()).toEqual({ T1: true, T2: false });
   expect((await verify("--repo", "r", "--head", head)).code).toBe(0);
   expect(await state()).toEqual({ T1: true, T2: true });
@@ -1110,7 +1112,7 @@ async function treeSeed(file) {
   await post("L2", "lone ready");
   await post("L3", "lone stale");
   await feed(file, ["reply", "K1", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234def", "done"]);
-  await feed(file, ["verify", "--repo", "r", "--head", "abc1234", "--cmd", "bun test", "--exit", "0"]);
+  await feed(file, ["verify", "--repo", "r", "--head", "abc1234", "--", "true"]);
   for (const [t, term] of [["G1", "t5"], ["L1", "t6"], ["L3", "t7"]]) await feed(file, ["dispatch", t, "--worker", "w", "--terminal", term, "--accept", "go"]);
   await feed(file, ["reply", "B1", "--kind", "blocked", "--blocked-kind", "needs_input", "which way?"]);
   await feed(file, ["withdraw", "O5", "dropped"]);
@@ -1228,7 +1230,7 @@ async function rollupFeed() {
   const post = (thread, extra = []) => feed(file, ["post", "--repo", "r", "--title", thread, "--thread", thread, ...extra]);
   const pass = async (thread, head) => {
     await feed(file, ["reply", thread, "--kind", "evidence", "--cmd", "t", "--exit", "0", "--head", head, "ok"]);
-    await feed(file, ["verify", "--repo", "r", "--head", head, "--cmd", "t", "--exit", "0"]);
+    await feed(file, ["verify", "--repo", "r", "--head", head, "--", "true"]);
   };
   const snap = async () => Object.fromEntries(JSON.parse((await feed(file, ["ls", "--all", "--json"], { live: "" })).out).map((t) => [t.thread, t]));
   const ready = async () => JSON.parse((await feed(file, ["ls", "--ready", "--json"], { live: "" })).out).map((t) => t.thread).sort();
@@ -1297,7 +1299,7 @@ test("brief: BLOCKED/LIVE with cursor, ready/stale top 5 with +N more, --repo an
   await post(["--repo", "r", "--title", "kid done", "--thread", "K1", "--parent", "O1"]);
   await post(["--repo", "r", "--title", "kid running", "--thread", "K2", "--parent", "O1"]);
   await feed(file, ["reply", "K1", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234def", "ok"]);
-  await feed(file, ["verify", "--repo", "r", "--head", "abc1234", "--cmd", "bun test", "--exit", "0"]);
+  await feed(file, ["verify", "--repo", "r", "--head", "abc1234", "--", "true"]);
   await feed(file, ["dispatch", "K2", "--worker", "w", "--terminal", "tlive", "--accept", "go"]);
   const k2cursor = idOf(await feed(file, ["reply", "K2", "--kind", "progress", "half way"]));
   await post(["--repo", "r", "--title", "Needs a call", "--thread", "B1", "--parent", "O1"]);
@@ -1369,7 +1371,7 @@ test("reply --kind evidence --url stores evidence.url sparsely, show prints it, 
   for (const [args, msg] of [
     [["reply", "T", "--kind", "progress", "--url", "http://x", "p"], "--url goes with reply --kind evidence only"],
     [["reply", "T", "--kind", "evidence", "--url", "  ", "p"], "--url needs a non-empty"],
-    [["verify", "--repo", "r", "--head", "abcdef12", "--cmd", "c", "--exit", "0", "--url", "http://x"], "--url goes with reply --kind evidence only"],
+    [["verify", "--repo", "r", "--head", "abcdef12", "--url", "http://x", "--", "true"], "--url goes with reply --kind evidence only"],
   ]) {
     const r = await feed(file, args);
     expect(r.code).toBe(2);
@@ -1433,7 +1435,7 @@ async function pruneSeed(file) {
   for (const [t, term] of [["LIVE1", "t6"], ["C", "t8"], ["NEEDER", "t9"]]) await feed(file, ["dispatch", t, "--worker", "w", "--terminal", term, "--accept", "go"]);
   await feed(file, ["reply", "BLOCKED1", "--kind", "blocked", "--blocked-kind", "needs_input", "which way?"]);
   await feed(file, ["reply", "VER1", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234def", "done"]);
-  await feed(file, ["verify", "--repo", "r", "--head", "abc1234", "--cmd", "bun test", "--exit", "0"]);
+  await feed(file, ["verify", "--repo", "r", "--head", "abc1234", "--", "true"]);
 }
 
 test("prune withdraws OPEN/STALE threads idle past --older-than, whole idle subtrees included; dry-run previews and writes nothing; LIVE, BLOCKED, VERIFIED, fresh and depended-on threads survive", async () => {
@@ -1499,7 +1501,7 @@ test("incremental cache matches a full parse/fold across steady reads, appends h
     ["reply", "K1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "A", "--option", "B", "--recommend", "A", "choose?"],
     ["reply", "K1", "--kind", "reply", "--role", "human", "A"],
     ["reply", "K1", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abcdef1234", "--url", "https://example.com/pr/1", "done"],
-    ["verify", "--repo", "r", "--head", "abcdef1", "--cmd", "bun test", "--exit", "0"],
+    ["verify", "--repo", "r", "--head", "abcdef1", "--", "true"],
     ["reparent", "K1", "--parent", "none", "detach"],
   ]) {
     await feed(file, step, { now: now + 5000 });
@@ -1532,7 +1534,7 @@ test("brief flags IDLE threads: unfinished, nothing running, not a shell, quiet 
   await at(4, ["reply", "E", "--kind", "blocked", "--blocked-kind", "needs_input", "A or B?"]);
   await at(4, ["post", "--repo", "r", "--title", "done", "--thread", "F"]);
   await at(4, ["reply", "F", "--kind", "evidence", "--cmd", "t", "--exit", "0", "--head", "fff1234aa", "ok"]);
-  await at(4, ["verify", "--repo", "r", "--head", "fff1234", "--cmd", "t", "--exit", "0"]);
+  await at(4, ["verify", "--repo", "r", "--head", "fff1234", "--", "true"]);
   await at(4, ["post", "--repo", "r", "--title", "shell", "--thread", "P"]);
   await at(2, ["post", "--repo", "r", "--title", "kid", "--thread", "G", "--parent", "P"]);
   await at(4, ["post", "--repo", "r", "--title", "gone", "--thread", "W"]);
@@ -1560,7 +1562,7 @@ test("closes keep no side ledger: verify, withdraw, supersede and prune create n
   const f = (args) => feed(file, args, { now });
   await f(["post", "--repo", "loomr", "--title", "V", "--thread", "V"]);
   await f(["reply", "V", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "aa9020c1234", "--url", "https://preview.example/v", "done"]);
-  expect((await f(["verify", "--repo", "loomr", "--head", "aa9020c", "--cmd", "bun test", "--exit", "0"])).code).toBe(0);
+  expect((await f(["verify", "--repo", "loomr", "--head", "aa9020c", "--", "true"])).code).toBe(0);
   await f(["post", "--repo", "loomr", "--title", "dropped", "--thread", "W"]);
   await f(["withdraw", "W", "not needed"]);
   await f(["post", "--repo", "loomr", "--title", "old plan", "--thread", "S"]);
@@ -1625,7 +1627,7 @@ test("blocked survives orchestrator/worker progress and worker evidence; decisio
   expect(await status()).toBe("STALE");
   await block();
   expect(await status()).toBe("BLOCKED:needs_input");
-  await feed(file, ["verify", "--repo", "nawaban", "--head", "abc1234", "--cmd", "bun run check", "--exit", "0"]);
+  await feed(file, ["verify", "--repo", "nawaban", "--head", "abc1234", "--", "true"]);
   expect(await status()).toMatch(/^VERIFIED:abc1234/);
 });
 
@@ -1641,7 +1643,7 @@ test("an awaiting_approval question is a human's: worker/lead replies, decisions
     expect((await feed(file, args, { author: "w1", terminal: "t9" })).code).toBe(0);
     expect(await snap()).toMatchObject({ status: "BLOCKED:awaiting_approval", blocked_head: "abc1234def", approval: null, approval_asked: true });
   }
-  expect((await feed(file, ["verify", "--repo", "nawaban", "--head", "abc1234def", "--cmd", "check", "--exit", "0"], { author: "w1", terminal: "t9" })).code).toBe(0);
+  expect((await feed(file, ["verify", "--repo", "nawaban", "--head", "abc1234def", "--", "true"], { author: "w1", terminal: "t9" })).code).toBe(0);
   expect(await snap("")).toMatchObject({ status: "VERIFIED:abc1234", verified: true, blocked_kind: null, approval: null, approval_asked: true });
   for (const no of ["Not now", "no", "Deny", "reject", "cancel", "do NOT merge this yet"]) {
     await ask();
@@ -1931,7 +1933,7 @@ test("verify wakes the Lead with needs_unlocked exactly once per edge: A1+A2 -> 
     if (cmd[0] === "hc" && cmd[1] === "send") sends.push(cmd.slice(2));
     return { code: 0, stdout: "", stderr: "" };
   };
-  const as = (extra) => (args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "x", ...extra }, exec, stdin: () => "" });
+  const as = (extra) => (args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "x", ...extra }, ...stand(args, exec), stdin: () => "" });
   const quiet = as({ LOOM_NO_NOTIFY: "1" }), human = as({});
   mkdirSync(join(dirname(file), "orchestrators"), { recursive: true });
   writeFileSync(join(dirname(file), "orchestrators", "t1"), JSON.stringify({ terminal: "t1", repo: "app", agent: "claude", ts: new Date().toISOString() }) + "\n");
@@ -1942,26 +1944,26 @@ test("verify wakes the Lead with needs_unlocked exactly once per edge: A1+A2 -> 
   await quiet(["post", "--repo", "app", "--title", "C single", "--thread", "C-SINGLE", "--needs", "A1"]);
   await quiet(["post", "--repo", "app", "--title", "B auto", "--thread", "B-AUTO", "--needs", "A1,A2", "--auto", "--owns", "src/"]);
   for (const id of ["A1", "A2"]) await quiet(["reply", id, "--kind", "evidence", "--role", "worker", "--cmd", "t", "--exit", "0", "--head", head[id], "done"]);
-  const verify = (id, cmd = "bun test", extra = []) => human(["verify", "--repo", "app", "--head", head[id], "--cmd", cmd, "--exit", "0", ...extra]);
+  const verify = (id, ...extra) => human(["verify", "--repo", "app", "--head", head[id], ...extra, "--", "true"]);
   const unlocks = () => queued(file).filter((i) => i.kind === "needs_unlocked");
 
   const v1 = await verify("A1");
   expect(v1.out.split("\n").filter((l) => l.startsWith("unlocked"))).toEqual(["unlocked C-SINGLE (needs A1 verified) · queued t1 (working)"]);
   expect(unlocks().map((i) => [i.thread, i.to, i.kind])).toEqual([["C-SINGLE", "t1", "needs_unlocked"]]);
 
-  const v2 = JSON.parse((await verify("A2", "bun test", ["--json"])).out);
+  const v2 = JSON.parse((await verify("A2", "--json")).out);
   expect(v2.unlocked).toEqual(["B"]);
   expect(unlocks().map((i) => i.thread)).toEqual(["C-SINGLE", "B"]);
   expect(unlocks()[1]).toMatchObject({ kind: "needs_unlocked", repo: "app", msg: "<loomr> B needs_unlocked (needs A1,A2 verified: ready to dispatch) · loomr show B" });
 
-  for (const cmd of ["bun test", "bun test again"]) expect((await verify("A2", cmd)).out).not.toContain("unlocked");
+  for (const summary of ["once more", "and again"]) expect((await verify("A2", "--summary", summary)).out).not.toContain("unlocked");
   expect(unlocks().map((i) => i.thread)).toEqual(["C-SINGLE", "B"]);
   terms.t1 = "idle";
   await quiet(["post", "--repo", "app", "--title", "D", "--thread", "D", "--needs", "A1"]);
   await quiet(["post", "--repo", "app", "--title", "A3", "--thread", "A3"]);
   await quiet(["post", "--repo", "app", "--title", "E", "--thread", "E", "--needs", "A3"]);
   await quiet(["reply", "A3", "--kind", "evidence", "--role", "worker", "--cmd", "t", "--exit", "0", "--head", "c3c3c3c3c3", "done"]);
-  expect((await human(["verify", "--repo", "app", "--head", "c3c3c3c3c3", "--cmd", "t", "--exit", "0"])).out).toContain("unlocked E (needs A3 verified) · notified t1");
+  expect((await human(["verify", "--repo", "app", "--head", "c3c3c3c3c3", "--", "true"])).out).toContain("unlocked E (needs A3 verified) · notified t1");
   expect(sends.at(-1)).toEqual(["t1", "<loomr> E needs_unlocked (needs A3 verified: ready to dispatch) · loomr show E"]);
   expect(unlocks().map((i) => i.thread)).toEqual(["C-SINGLE", "B"]);
 });
@@ -1979,7 +1981,7 @@ test("brief sums up verified threads whose rework breaker tripped, newest first,
   const post = (id) => quiet(["post", "--repo", "app", "--title", "goal " + id, "--thread", id]);
   const ev = (id, head) => quiet(["reply", id, "--kind", "evidence", "--role", "worker", "--cmd", "t", "--exit", "0", "--head", head, "done"], opts("w"));
   const redo = (id) => quiet(["reply", id, "--kind", "reply", "--role", "lead", "redo"], opts("lead"));
-  const verify = (head) => quiet(["verify", "--repo", "app", "--head", head, "--cmd", "t", "--exit", "0"]);
+  const verify = (head) => quiet(["verify", "--repo", "app", "--head", head, "--", "true"]);
   await post("R");
   for (let i = 0; i < 3; i++) { await ev("R", "a0a0a0a0a0"); expect((await redo("R")).code).toBe(0); }
   await ev("R", "a0a0a0a0a0");

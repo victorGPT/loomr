@@ -133,15 +133,15 @@ test("loomr verify prints one ratchet line per struck thread it verifies and kee
   await d.deliver("T", head);
   await d.thread("C", "feat: calm");
   await d.deliver("C", head);
-  const passed = await d.loomr(["verify", "--repo", "app", "--head", head, "--cmd", "bun test", "--exit", "0"]);
+  const passed = await d.loomr(["verify", "--repo", "app", "--head", head, "--", "true"], d.repo);
   const lines = passed.out.trim().split("\n");
   expect(passed.code).toBe(0);
   expect(lines.slice(1)).toEqual(["ratchet: 2-strike triggered (1 dead end) — run: loomr ratchet T"]);
-  const json = JSON.parse((await d.loomr(["verify", "--repo", "app", "--head", head, "--cmd", "bun test", "--exit", "0", "--json"])).out);
+  const json = JSON.parse((await d.loomr(["verify", "--repo", "app", "--head", head, "--json", "--", "true"], d.repo)).out);
   expect([json.exit, json.threads, json.ratchet.map((r) => [r.thread, r.trigger, r.reasons])]).toEqual([0, ["T", "C"], [["T", true, ["1 dead end"]]]]);
   expect(json.ratchet[0].brief).toContain("Ratchet T (feat: struggled)");
-  const failed = await d.loomr(["verify", "--repo", "app", "--head", head, "--cmd", "bun test", "--exit", "1"]);
-  expect([failed.code, failed.out]).toEqual([0, expect.not.stringContaining("ratchet")]);
+  const failed = await d.loomr(["verify", "--repo", "app", "--head", head, "--", "false"], d.repo);
+  expect([failed.code, failed.out]).toEqual([1, expect.not.stringContaining("ratchet")]);
 });
 
 test("git paths are read unquoted: a non-ASCII .md path never counts as production, and a non-ASCII code path keeps its real name", async () => {
@@ -166,7 +166,9 @@ test("loomr verify run inside the verified repo reads its fix history for the cr
   const head = d.commit("cli/app.js", "fix(cli): three", 0);
   await d.thread("T", "fix(cli): app");
   await d.deliver("T", head);
-  const args = ["verify", "--repo", "app", "--head", head, "--cmd", "bun test", "--exit", "0"];
+  const args = ["verify", "--repo", "app", "--head", head, "--", "true"];
   expect((await d.out(args, d.repo)).trim().split("\n").at(-1)).toBe("ratchet: 2-strike triggered (cli/app.js fixed 3 times in 14d) — run: loomr ratchet T");
-  expect(await d.out(args, tmpdir())).not.toContain("ratchet");
+  const elsewhere = join(dirname(d.repo), "elsewhere");
+  expect((await spawnExec(["git", "clone", "-q", d.repo, elsewhere])).code).toBe(0);
+  expect(await d.out(args, elsewhere)).not.toContain("ratchet");
 });

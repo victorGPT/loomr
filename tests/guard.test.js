@@ -9,6 +9,7 @@ import { installPi, piExtension, hook, verdict, bashTargets, bareHcSend, install
 import { isOrchestrator, customNames, guardedTerminals, markerOf, nameTerminal } from "../cli/registry.js";
 import { checkWaitingForHuman, WAITING_QUESTION } from "../cli/decide.js";
 import { kvKeys } from "../cli/store.js";
+import { stand } from "./verify-fixture.js";
 
 const box = () => {
   const home = mkdtempSync(join(tmpdir(), "guard-home-"));
@@ -20,7 +21,7 @@ const box = () => {
 
 async function cli(b, args, input = "", extra = {}) {
   const env = { HOME: b.home, FEED_FILE: b.feed, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", ...extra };
-  try { return { ...(await run(args, { env, stdin: () => input })), err: "" }; } catch (err) { return { code: err.exit ?? 2, out: "", err: err.message }; }
+  try { return { ...(await run(args, { env, ...stand(args), stdin: () => input })), err: "" }; } catch (err) { return { code: err.exit ?? 2, out: "", err: err.message }; }
 }
 
 const call = (b, tool, tool_input, extra = {}) => JSON.stringify({ session_id: "S1", cwd: b.repo, hook_event_name: "PreToolUse", tool_name: tool, tool_input, ...extra });
@@ -30,11 +31,12 @@ const edits = (b) => [
   ["MultiEdit", { file_path: join(b.repo, "app.py"), edits: [] }],
   ["NotebookEdit", { notebook_path: join(b.repo, "n.ipynb"), new_source: "" }],
 ];
-const writes = ["echo x > cli/a.js", "cat >> src/b.ts <<'EOF'\nconst a = 1;\nEOF", "sed -i '' 's/a b/c/' cli/a.js", "printf x | tee -a cli/a.js", "perl -pi -e s/a/b/ app.py", "FOO=1 sed -i.bak s/a/b/ cli/a.js", 'echo x >"cli/a.js"', "echo x &> cli/a.js"];
+const writes = ["echo x > cli/a.js", "cat >> src/b.ts <<'EOF'\nconst a = 1;\nEOF", "sed -i '' 's/a b/c/' cli/a.js", "printf x | tee -a cli/a.js", "perl -pi -e s/a/b/ app.py", "FOO=1 sed -i.bak s/a/b/ cli/a.js", 'echo x >"cli/a.js"', "echo x &> cli/a.js", "nohup tee cli/a.js", "loomr verify --thread T -- sed -i '' s/a/b/ cli/a.js", "cd . && loomr verify --thread T --retire -- env A=1 tee cli/a.js"];
 const duties = [
   "loomr post --repo r --title t --launch --model opus --repo-dir . --body - <<'EOF'\n\u628a a > b.js \u6539\u6389\uff0csed -i \u4e5f\u522b\u7528\nEOF",
   'loomr reply T --kind decision "x > y.js"', "hc ls --json", "git status", "git log --oneline -5", "git diff main", "git merge --no-ff wt/x", "gh pr view 3",
   "bun test 2>&1 | tail -20", "bun test > /tmp/out.log 2>&1", "rex block ls --json", "cat cli/a.js", "rg foo cli", "node -e 'x=>x'", "echo notes > README.md",
+  "cd ../app-t && loomr verify --thread T --retire -- ./scripts/harness.sh check", "loomr verify --thread T -- sh -c 'bun test 2>&1 | tail -5'", "loomr verify --thread T -- sed -n 1,5p cli/a.js",
 ];
 
 test("non-lead and worker sessions pass every Edit/Write/Bash call", () => {
@@ -111,9 +113,9 @@ test("bashTargets ignores heredoc bodies and quoted prose, keeps real targets", 
   expect(verdict({ tool_name: "Bash", cwd: "/", tool_input: { command: "echo > ~/proj/a.js" } }, "/nohome")).toBeNull();
 });
 
-const bareSends = ['hc send t1 hello', 'hc send t1 "please rebase"', "hc send t1 'ok go'", 'cd x && hc send --if idle t1 "hi" 2>&1 | tail -1', 'FOO=1 /opt/bin/hc send t1 "hi $X"'];
+const bareSends = ['hc send t1 hello', 'hc send t1 "please rebase"', "hc send t1 'ok go'", 'cd x && hc send --if idle t1 "hi" 2>&1 | tail -1', 'FOO=1 /opt/bin/hc send t1 "hi $X"', "loomr verify --thread T -- hc send t1 hello", '"$HOME/bin/hc" send t1 hello', '"${HOME}/.local/bin/loomr" verify --thread T -- hc send t1 hello'];
 const envelopedSends = ['hc send t1 "<hc> please rebase"', "hc send t1 '<loomr> T1 decision: B'", 'hc send t1 "<hc from=t2> x"', 'hc send --from t2 t1 "plain"', 'hc send --from=t2 t1 plain', "hc send --help", "hc send -h",
-  "hc send t1 -", "echo hi | hc send t1 -", 'hc send t1 "$MSG"', 'git commit -m "hc send t1 hi"', "echo 'hc send t1 hi'", "cat <<'EOF'\nhc send t1 hi\nEOF", "# hc send t1 hi\ngit status", "hc ls --json", "loomr send t1 hi"];
+  "hc send t1 -", "echo hi | hc send t1 -", 'hc send t1 "$MSG"', 'git commit -m "hc send t1 hi"', "echo 'hc send t1 hi'", "cat <<'EOF'\nhc send t1 hi\nEOF", "# hc send t1 hi\ngit status", "hc ls --json", "loomr send t1 hi", "loomr verify --thread T -- hc ls --json"];
 
 test("bareHcSend: inline unwrapped hc send trips; envelopes, --from, --help, stdin, expansions and quoted prose pass", () => {
   for (const c of bareSends) expect([c, bareHcSend(c)]).toEqual([c, true]);
@@ -226,7 +228,7 @@ async function pipeline() {
   await cli(b, ["guard", "on", "--session", "S1"]);
   const goal = (id, ...more) => cli(b, ["post", "--repo", "proj", "--title", id, "--thread", id, "--tier", "L0", "--owns", "src/", ...more]);
   await goal("A"); await goal("B", "--needs", "A"); await cli(b, ["post", "--repo", "proj", "--title", "C", "--thread", "C", "--tier", "L2", "--needs", "B"]);
-  const verify = async (id, head) => { await cli(b, ["reply", id, "--kind", "evidence", "--cmd", "t", "--exit", "0", "--head", head, "done"]); expect((await cli(b, ["verify", "--repo", "proj", "--head", head, "--cmd", "t", "--exit", "0"])).code).toBe(0); };
+  const verify = async (id, head) => { await cli(b, ["reply", id, "--kind", "evidence", "--cmd", "t", "--exit", "0", "--head", head, "done"]); expect((await cli(b, ["verify", "--repo", "proj", "--head", head, "--", "true"])).code).toBe(0); };
   const said = async (msg, now = Date.now()) => (await stopVerdict(stop(b, msg), b.feed, {}, now))?.reason ?? null;
   return { b, goal, verify, said, cli: (...a) => cli(b, a) };
 }
@@ -320,7 +322,7 @@ async function momentum() {
     return v && [v.layer, v.allow];
   };
   const evidence = (head, t = "T1") => cli(b, ["reply", t, "--kind", "evidence", "--role", "worker", "--cmd", "t", "--exit", "0", "--head", head, "done"]);
-  const verify = (head, extra = {}) => cli(b, ["verify", "--repo", "proj", "--head", head, "--cmd", "t", "--exit", "0"], "", extra);
+  const verify = (head, extra = {}) => cli(b, ["verify", "--repo", "proj", "--head", head, "--", "true"], "", extra);
   return { b, env, gate, evidence, verify, cli: (...a) => cli(b, a) };
 }
 
@@ -426,7 +428,7 @@ test("G2: the Stop gate's owed evidence agrees with foldThreads' verified: a ver
   expect((await same.gate("Done.", m))[0]).not.toBe("L1_STRUCTURE");
   const red = await momentum();
   await red.evidence("a".repeat(40));
-  await red.cli("verify", "--repo", "proj", "--head", "a".repeat(40), "--cmd", "t", "--exit", "1");
+  await red.cli("verify", "--repo", "proj", "--head", "a".repeat(40), "--", "false");
   expect(foldThreads(await readEvents(red.b.feed)).find((x) => x.thread === "T1").verified).toBe(false);
   expect(await red.gate("Done.", m)).toEqual(["L1_STRUCTURE", false]);
   await red.cli("reply", "T1", "--kind", "reply", "--role", "lead", "fix the failing test");
@@ -439,7 +441,7 @@ test("G2 property: over random ledgers, owed ⇔ not verified (as the fold reads
   const rnd = (n) => ((seed = (seed * 1103515245 + 12345) % 2147483648), seed % n);
   const ops = [
     (p) => p.evidence(heads[rnd(2)]),
-    (p) => p.cli("verify", "--repo", "proj", "--head", heads[rnd(3)], "--cmd", "t", "--exit", String(rnd(2))),
+    (p) => p.cli("verify", "--repo", "proj", "--head", heads[rnd(3)], "--", rnd(2) ? "false" : "true"),
     (p) => p.cli("reply", "T1", "--kind", "reply", "--role", "lead", "rework"),
     (p) => p.cli("reply", "T1", "--kind", "progress", "--role", "lead", "note"),
   ];
@@ -504,7 +506,7 @@ test("momentum S3: talk with no recent state change by this lead passes at 0 ms 
   const other = box();
   await cli(other, ["guard", "on", "--session", "S1"]);
   await cli(other, ["post", "--repo", "proj", "--title", "T", "--thread", "T1"], "", { FEED_TERMINAL: "t2" });
-  await cli(other, ["verify", "--repo", "proj", "--head", "a".repeat(40), "--cmd", "t", "--exit", "0"], "", { FEED_TERMINAL: "t2" });
+  await cli(other, ["verify", "--repo", "proj", "--head", "a".repeat(40), "--", "true"], "", { FEED_TERMINAL: "t2" });
   await cli(other, ["reply", "T1", "--kind", "progress", "--role", "lead", "note"]);
   expect((await stopGate(stop(other, SOFT_WAIT), other.feed, {}, Date.now(), null, { fetch: m.fetch })).layer).toBe("PURE_CHAT");
   expect(m.calls.length).toBe(0);
@@ -660,7 +662,7 @@ const agyEdits = (b) => [["edit_file", { Path: join(b.repo, "cli/a.js"), Target:
 const codexEdits = [
   ["apply_patch", patch("*** Update File: src/a.js", "@@", "-a", "+b")], ["apply_patch", patch("*** Add File: src/b.js", "+x")], ["apply_patch", patch("*** Delete File: src/a.js")],
   ["apply_patch", patch("*** Update File: notes.md", "*** Move to: src/c.js", "@@", "-a", "+b")], ["apply_patch", patch("*** Update File: notes.md", "@@", "-a", "+b", "*** Update File: src/a.js", "@@", "-a", "+b")],
-  ["Bash", "apply_patch <<'EOF'\n" + patch("*** Add File: src/b.js", "+x") + "\nEOF"], ...writes.map((c) => ["Bash", c]),
+  ["Bash", "apply_patch <<'EOF'\n" + patch("*** Add File: src/b.js", "+x") + "\nEOF"], ["Bash", "\"$HOME/.local/bin/loomr\" verify --thread T -- apply_patch '" + patch("*** Add File: src/b.js", "+x") + "'"], ...writes.map((c) => ["Bash", c]),
 ];
 const CHECKS = [["guard", "check"], ["guard", "check", "--agent"], ["guard", "--agent"]];
 
@@ -1123,9 +1125,9 @@ test("preToolUse refuses a bulk copy into brain/ to every agent, armed or not", 
 
 const observeOks = ["loomr observe ok T1 --head abc1234", "loom observe ok T1 --head abc1234", "feed observe ok T1 --head abc1234", "~/.local/bin/loomr observe ok T1 --head abc1234", '"$HOME/.local/bin/loomr" observe ok T1', "${HOME}/.local/bin/loomr observe ok T1",
   "cd x && loomr observe ok T1 --head abc1234", "git status; loomr observe ok T1", "echo hi | loomr observe ok T1 2>&1 | tail -1", "FOO=1 loomr observe ok T1", "env FOO=1 /opt/bin/loomr observe ok T1", "loomr observe --head abc1234 ok T1", "loomr observe --head=abc1234 --json ok T1",
-  "loomr observe 'ok' T1 --summary \"drift is gone\"", "loomr observe ok \"$T\" --head \"$H\"", "loomr observe ok T1 --role human", "loomr observe \\\n  ok T1", "loomr observe drift T1; loomr observe ok T2"];
+  "loomr observe 'ok' T1 --summary \"drift is gone\"", "loomr observe ok \"$T\" --head \"$H\"", "loomr observe ok T1 --role human", "loomr observe \\\n  ok T1", "loomr observe drift T1; loomr observe ok T2", "loomr verify --thread T1 -- loomr observe ok T1 --head abc1234", "cd x && ~/.local/bin/loomr verify --thread T1 --retire -- env A=1 loomr observe ok T1"];
 const observeOthers = ["loomr observe drift T1 --head abc1234", "loomr observe drift T1 --summary ok", "loomr observe --summary ok drift T1", "loomr observe --help", "loomr observe ok --help", "loomr observe ok -h", "loomr observe", "loomr show T1", "loomr search observe ok",
-  'git commit -m "loomr observe ok T1"', "echo 'loomr observe ok T1'", "echo loomr observe ok T1", "loomr reply T1 --kind reply \"run loomr observe ok T1\"", "cat <<'EOF'\nloomr observe ok T1\nEOF", "# loomr observe ok T1\ngit status", "notloomr observe ok T1"];
+  'git commit -m "loomr observe ok T1"', "echo 'loomr observe ok T1'", "echo loomr observe ok T1", "loomr reply T1 --kind reply \"run loomr observe ok T1\"", "cat <<'EOF'\nloomr observe ok T1\nEOF", "# loomr observe ok T1\ngit status", "notloomr observe ok T1", "loomr verify --thread T1 -- loomr observe drift T1", "loomr verify --thread T1 --summary 'observe ok' -- bun test", "loomr verify --thread T1 -- echo observe ok"];
 
 test("leadObserveOk: observe ok trips under every name, path, prefix and chain; drift, --help, prose and heredocs pass", () => {
   for (const c of observeOks) expect([c, leadObserveOk(c)]).toEqual([c, true]);

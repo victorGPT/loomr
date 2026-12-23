@@ -842,7 +842,7 @@ test("a verify the deliver command writes itself does not stand in for the probe
   const r = shop({ probe: "exit 1" });
   await r.goal("A"); await r.goal("B", "--needs", "A"); await r.tick();
   const head = await r.deliver("A", 1); await r.tick(); await r.tick();
-  await r.cli(["verify", "--repo", "shop", "--head", head, "--cmd", "deliver", "--exit", "0"]);
+  await r.cli(["verify", "--repo", "shop", "--head", head, "--", "true"]);
   expect([(await r.thread("A")).verified, await r.energy("A")]).toEqual([true, 1]);
   expect(await r.tick()).toMatchObject({ action: "probe", ok: false });
   expect(await r.tick()).toEqual({ action: "noop" });
@@ -854,7 +854,7 @@ test("a deliver command that reclaims the worktree still owes its probe; a goal 
   const r = shop();
   const shipFn = async (job) => {
     expect(await spawnExec(shipCommand(job))).toMatchObject({ code: 0 });
-    await r.cli(["verify", "--repo", "shop", "--head", job.head, "--cmd", "deliver", "--exit", "0", "--retire"]);
+    await r.cli(["verify", "--repo", "shop", "--head", job.head, "--retire", "--", "true"]);
     return { ok: true };
   };
   await r.goal("A"); await r.goal("B", "--needs", "A"); await r.tick(); await r.deliver("A", 1); await r.tick();
@@ -917,7 +917,7 @@ test("a deliver that retires verified threads meets the winner's seat, not the l
   expect(await r.thread("R")).toMatchObject({ terminal: "w1", worker: a1.worker, worktree: a1.worktree });
   const shipFn = async (job) => {
     expect(await spawnExec(shipCommand(job))).toMatchObject({ code: 0 });
-    expect(await r.cli(["verify", "--repo", "app", "--head", head, "--cmd", "deliver", "--exit", "0", "--retire"])).not.toContain("kept");
+    expect(await r.cli(["verify", "--repo", "app", "--head", head, "--retire", "--", "true"])).not.toContain("kept");
     return { ok: true };
   };
   expect(await r.tick({ shipFn })).toMatchObject({ action: "ship", ok: true });
@@ -1008,7 +1008,7 @@ test("a crash after a deliver that verifies the thread itself, before auto_ship_
   await r.goal("A"); await r.goal("B", "--needs", "A"); await r.tick();
   const head = await r.deliver("A", 1); await r.tick();
   let accept;
-  const shipFn = async (job) => { await r.exec(shipCommand(job)); await r.cli(["verify", "--repo", "app", "--head", head, "--cmd", "deliver", "--exit", "0"]); accept = refuse(r.file); return { ok: true }; };
+  const shipFn = async (job) => { await r.exec(shipCommand(job)); await r.cli(["verify", "--repo", "app", "--head", head, "--", "true"]); accept = refuse(r.file); return { ok: true }; };
   await expect(r.tick({ shipFn })).rejects.toThrow("the store refused");
   accept();
   expect([(await r.thread("A")).verified, (await r.auto("A")).attempts.map((a) => a.status), (await r.kinds("A")).includes("auto_ship_ok")]).toEqual([true, ["proven"], false]);

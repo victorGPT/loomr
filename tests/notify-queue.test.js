@@ -8,6 +8,7 @@ import { serve } from "../cli/serve.js";
 import { commitLeadCursor, enqueueNotification, flushNotifyQueue, holds, formatMergedNotification, pidPath, readLeadCursor, serveAlive, feedThreads } from "../cli/notify-queue.js";
 import { closeDb } from "../cli/db.js";
 import { change, claimAs, claimedBy, queued, rows } from "./store-fixture.js";
+import { stand } from "./verify-fixture.js";
 
 function fakeHc(status = {}) {
   const calls = [];
@@ -24,7 +25,7 @@ const DEAD_PID = 2 ** 22 - 3;
 
 async function setup(threads = ["T"], status = { t1: "working", w1: "working" }) {
   const file = tempFile(), hc = fakeHc(status);
-  const orch = (args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" }, exec: hc.exec, stdin: () => "" });
+  const orch = (args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" }, ...stand(args, hc.exec), stdin: () => "" });
   for (const t of threads) {
     await orch(["post", "--repo", "app", "--title", t, "--thread", t]);
     await orch(["dispatch", t, "--worker", "w", "--terminal", "w1", "--runtime", "hc", "--accept", "go"]);
@@ -152,8 +153,8 @@ async function settledSetup(threads) {
   markServe(file);
   const ev = (t, head) => run(["reply", t, "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", head, "--summary", t + " green", "done"],
     { env: { FEED_FILE: file, FEED_AUTHOR: "w", FEED_TERMINAL: "w1" }, exec: hc.exec, stdin: () => "" });
-  for (const [i, t] of threads.entries()) expect((await ev(t, "head" + i + "aaaaaa")).out).toContain("queued t1 (working)");
-  const verify = (i) => orch(["verify", "--repo", "app", "--head", "head" + i + "aaaaaa", "--cmd", "bun test", "--exit", "0"]);
+  for (const [i, t] of threads.entries()) expect((await ev(t, "bead" + i + "aaaaaa")).out).toContain("queued t1 (working)");
+  const verify = (i) => orch(["verify", "--repo", "app", "--head", "bead" + i + "aaaaaa", "--", "true"]);
   hc.calls.length = 0; hc.status.t1 = "idle";
   return { file, hc, orch, verify };
 }
@@ -376,7 +377,7 @@ test("flush: an answered blocked is dropped, an open one survives its thread's v
   await as(ctx, "")(answer("A", "yes"));
   ctx.hc.status.w1 = "working";
   await ctx.evidence("B", "green");
-  await ctx.orch(["verify", "--repo", "app", "--head", "abc1234", "--cmd", "bun test", "--exit", "0"]);
+  await ctx.orch(["verify", "--repo", "app", "--head", "abc1234", "--", "true"]);
   await worker(block("B", "merge?"));
   ctx.hc.calls.length = 0; ctx.hc.status.t1 = "idle";
   expect(await flushNotifyQueue({ file: ctx.file, exec: ctx.hc.exec })).toEqual({ sent: 2, dropped: 2, pending: 0 });

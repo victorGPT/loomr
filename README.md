@@ -158,7 +158,7 @@ Read strictly from `main` by [`cli/contract.js`](cli/contract.js) (`.loomr/contr
 | `loomr apply [<file>\|-] [--dry-run]` | Atomically post an approved multi-step JSON DAG |
 | `loomr reply <T> --kind evidence\|blocked\|decision\|progress\|reply` | File proof, raise an Inbox card, or pin `--dead-end` (via outbox when confined) |
 | `loomr submit [<T>] -m "<msg>" --summary "<outcome>"` | Worker one-step close-out: commit, check, and file `HEAD` evidence |
-| `loomr verify --thread <T> --cmd "..." --exit 0 [--setpoint "..."] --retire` | Attest evidence `head` (checking `observe_paths` on real diff), run Auto-Ratchet, and reclaim |
+| `loomr verify --thread <T> [--setpoint "..."] [--retire] -- <command>` | Run the acceptance command in a clean checkout that holds the evidence `head` and record the exit it saw (checking `observe_paths` on real diff), run Auto-Ratchet, and reclaim |
 | `loomr observe ok\|drift <T> --head <sha>` | Rule on an `OBSERVING` setpoint (`ok` verifies with `--summary` + `--witness` or `--url`; `drift` triggers rework) |
 | `loomr auto status\|tick` · `auto hold\|resume <T>` · `auto pause\|unpause` | Inspect/advance lock-free reconciler, hold a goal, or pause a repo |
 | `loomr outline [read]` · `outline add <text> [--queue]` | Read or queue items in `outlines/<repo>.md` |

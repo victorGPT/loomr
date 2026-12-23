@@ -53,7 +53,7 @@ export function bashTargets(command) {
   const out = [...s.matchAll(/(?:^|[^<>])(?:&|\d)?>>?\|?\s*([^\s;|&<>()]+)/g)].map((m) => m[1]);
   for (const seg of s.split(/[;|&\n]+/)) {
     const words = seg.trim().split(/\s+/);
-    const at = words.findIndex((w) => !/^(sudo|env|command|\w+=\S*)$/.test(w));
+    const at = programAt(words);
     const cmd = words[at] ?? "", args = words.slice(at + 1);
     if (cmd === "tee" || (/^(sed|gsed|perl|ruby)$/.test(cmd) && args.some((a) => /^-[a-zA-Z]*i/.test(a)))) out.push(...args.filter((a) => !a.startsWith("-")));
   }
@@ -63,8 +63,9 @@ export function bashTargets(command) {
 export const ENVELOPE = /^\s*<(hc|loomr)(\s|>)/i;
 export const ENVELOPE_REASON = 'blocked: hc send between agents must start with <hc> or <loomr> (or pass --from). Retry with "<hc> ..."';
 
+const tilde = (command) => command.replace(/\$(\{HOME\}|HOME\b)/g, "~");
 export function shellCommands(command) {
-  const s = command.replace(HEREDOC, "").replace(/\\\n/g, " "), cmds = [];
+  const s = tilde(command).replace(HEREDOC, "").replace(/\\\n/g, " "), cmds = [];
   let words = [], w = null, dyn = false, skip = false;
   const add = (t, expands = false) => { if ((w ?? "") === "" && expands) dyn = true; w = (w ?? "") + t; };
   const end = () => { if (w !== null && !skip) words.push(dyn ? null : w); if (w !== null) skip = false; w = null; dyn = false; };
@@ -97,7 +98,12 @@ export function shellCommands(command) {
   return cmds;
 }
 
-const programAt = (words) => words.findIndex((x) => x === null || !/^(sudo|env|command|exec|nohup|time|\w+=.*)$/.test(x));
+const LOOMR = /(^|\/)(loomr|loom|feed)$/;
+function programAt(words, from = 0) {
+  const at = words.findIndex((x, i) => i >= from && (x === null || !/^(sudo|env|command|exec|nohup|time|\w+=.*)$/.test(x)));
+  const cut = LOOMR.test(words[at] ?? "") && words[at + 1] === "verify" ? words.indexOf("--", at) : -1;
+  return cut < 0 ? at : programAt(words, cut + 1);
+}
 
 export function bareHcSend(command) {
   for (const words of shellCommands(command)) {
@@ -125,9 +131,9 @@ export const LEAD_OBSERVE_OK_REASON = "A lead does not self-certify observe ok. 
 const OBSERVE_VALUED = /^--(head|summary|dead-end|witness|url|role|idempotency-key)$/;
 
 export function leadObserveOk(command) {
-  return shellCommands(command.replace(/\$(\{HOME\}|HOME\b)/g, "~")).some((words) => {
+  return shellCommands(command).some((words) => {
     const at = programAt(words);
-    if (at < 0 || !/(^|\/)(loomr|loom|feed)$/.test(words[at] ?? "")) return false;
+    if (at < 0 || !LOOMR.test(words[at] ?? "")) return false;
     const args = words.slice(at + 1), pos = [];
     for (let i = 0; i < args.length; i++) {
       const a = args[i];
@@ -147,7 +153,7 @@ VALUED.mv = VALUED.ln = VALUED.cp;
 
 export function brainBulkCopy(command, { cwd, home }) {
   const brain = resolve(home, ".gemini/antigravity-cli/brain");
-  const literal = command.replace(/\$(\{HOME\}|HOME\b)/g, "~").replace(/(?<!\\)\$/g, "\\$");
+  const literal = tilde(command).replace(/(?<!\\)\$/g, "\\$");
   let dir = cwd || "/";
   const abs = (p) => resolve(dir, p.replace(/^~(?=\/|$)/, () => home));
   for (const words of shellCommands(literal)) {
@@ -182,7 +188,7 @@ function shellCall(input) {
 }
 
 const patchTargets = (patch) => [...patch.matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$/gm)].map((m) => m[1]);
-const shellTargets = (command) => [...bashTargets(command), ...(command.includes("*** Begin Patch") && shellCommands(command).some((w) => w[0] === "apply_patch") ? patchTargets(command) : [])];
+const shellTargets = (command) => [...bashTargets(command), ...(command.includes("*** Begin Patch") && shellCommands(command).some((w) => w[programAt(w)] === "apply_patch") ? patchTargets(command) : [])];
 
 function targets(tool, ti) {
   const str = (x) => (typeof x === "string" && x ? [x] : []);
@@ -330,7 +336,7 @@ function stopping(text, feedFile, env, agent) {
 }
 
 export const EVIDENCE_WINDOW_MS = 86_400_000;
-export const evidenceReason = (threads) => "Worker evidence on " + threads.join(", ") + " is still unaddressed. Before you stop, verify it (loomr verify --repo <r> --head <sha> --cmd <c> --exit <n>), reply with the rework it needs, or put the decision in the Inbox: loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\".";
+export const evidenceReason = (threads) => "Worker evidence on " + threads.join(", ") + " is still unaddressed. Before you stop, verify it (in a checkout that holds the commit: loomr verify --thread <T> -- <acceptance command>), reply with the rework it needs, or put the decision in the Inbox: loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\".";
 export const WAITING_REASON = "You are holding the work for a human, but nothing is in the Inbox. Make reversible decisions yourself and keep going. If the human must decide, run loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\" on the thread it concerns (none fits: loomr post a thread for it first), then stop.";
 const TRANSITIONS = new Set(["intent", "dispatch", "verify", "decision", "reply", "withdraw", "supersede", "reparent", "auto_hold", "auto_resume", "auto_pause", "auto_unpause"]);
 const ANSWERS = new Set(["reply", "decision", "dispatch"]);

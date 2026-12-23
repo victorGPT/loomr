@@ -79,7 +79,15 @@ export const writeTx = (db, fn) => db.transaction(() => settled(fn())).immediate
 
 const metaOf = (db) => (db.query("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'meta'").get() ? Object.fromEntries(db.query("SELECT key, value FROM meta").values()) : null);
 const setMeta = (db, key, value) => db.query("INSERT INTO meta(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(key, value);
-export const foldCurrent = (db) => db.query("SELECT value FROM meta WHERE key = 'fold_version'").get()?.value === FOLD_VERSION;
+const foldNumber = (v) => (/^\d+$/.test(v ?? "") ? Number(v) : 0);
+const refuseNewerFold = (fold, store = "this store") => {
+  if (foldNumber(fold) > foldNumber(FOLD_VERSION)) throw new Exit(1, store + " is at fold " + fold + ", written by a newer loomr than this one (fold " + FOLD_VERSION + "): nothing was written. Run it again with the newer loomr");
+};
+export function foldCurrent(db) {
+  const fold = db.query("SELECT value FROM meta WHERE key = 'fold_version'").get()?.value;
+  refuseNewerFold(fold);
+  return fold === FOLD_VERSION;
+}
 
 function enterWal(db) {
   for (let tries = 1; ; tries++) {
@@ -109,13 +117,14 @@ function laidDown(db, file) {
     return false;
   }
   if (meta.schema_version !== SCHEMA_VERSION) fail(file + " has schema " + meta.schema_version + ", this loomr reads schema " + SCHEMA_VERSION);
+  refuseNewerFold(meta.fold_version, file);
   return true;
 }
 function attach(file, query) {
   const db = new Database("file:" + encodeURI(file).replaceAll("?", "%3F").replaceAll("#", "%23") + "?" + query, READ_ONLY);
   try {
     db.run("PRAGMA busy_timeout = 5000");
-    if (laidDown(db, file)) return { db, frozen: query === "immutable=1" };
+    if (laidDown(db, file)) return { db, frozen: query === "immutable=1", current: foldCurrent(db) };
   } catch (e) { db.close(); throw e; }
   db.close();
   return null;
@@ -186,7 +195,7 @@ function readDb(file) {
   if (slot.frozen && !slot.reader?.inTransaction) dropReader(slot);
   if (slot.reader) return slot.reader;
   let got = connectReader(file);
-  if (got && !got.frozen && !foldCurrent(got.db)) {
+  if (got && !got.frozen && !got.current) {
     got.db.close();
     try { openDb(file); } catch (e) { if (!(e instanceof Exit)) throw e; }
     got = connectReader(file);

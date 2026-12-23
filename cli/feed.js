@@ -3,15 +3,16 @@ import { dirname } from "node:path";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 import { armWatchdog, serveAlive } from "./notify-queue.js";
 import { isOrchestrator } from "./registry.js";
+import { quoted } from "../core/herd.js";
 import { clip, oneLine, isLive, viewedThreads } from "../core/view.js";
 import { formatRatchet, ratchetNotice, REWORK_LIMIT, RETHINK_MIN } from "../core/ratchet.js";
-import { fail, usage, setpointProblem, observeWindowProblem, KINDS, LEAD_ROLE, shownRole, AUTO_TIERS, DEFAULT_FILE, Exit, newEventId, look, readFeed, readThread, readThreads, sha256, preview, fullBody, parseDuration, pruneCandidates, sortThreads, FILTERS, selectThreads, relTime, fmtElapsed } from "./ledger.js";
+import { fail, usage, setpointProblem, observeWindowProblem, KINDS, LEAD_ROLE, shownRole, AUTO_TIERS, DEFAULT_FILE, Exit, newEventId, look, readFeed, readThread, readThreads, sha256, preview, fullBody, bodyOrPreview, parseDuration, pruneCandidates, sortThreads, FILTERS, selectThreads, relTime, fmtElapsed } from "./ledger.js";
 import { withLock } from "./db.js";
 import { RETIRE_KINDS, shortHead, sameHead, expansions, threadStatus, withStatus } from "../core/ledger.js";
 import { BREAKER, confirmed } from "../core/reconciler.js";
 import { CONTRACT_PATH, matchesCritical, setpointTrigger } from "../core/contract.js";
 import { decisionOf } from "./config.js";
-import { callerOf, appendAs, liveTerminals, liveThreads, executeBrief, executeReply, headOf, pickRole, reworkGate, announceUnlocked, executeObserve } from "./commands.js";
+import { callerOf, appendAs, liveTerminals, liveThreads, executeBrief, executeReply, headOf, pickRole, reworkGate, announceUnlocked, executeObserve, executeVerify, VERIFY_FAILS, VERIFY_LIMIT_MS } from "./commands.js";
 
 export const SHOW_TAIL = 3, LS_DEFAULT_LIMIT = 30;
 const writtenLine = (event, duplicate) => `${duplicate ? "dup " : "ok "}${event.id} ${event.thread ?? event.repo}\n`;
@@ -107,7 +108,7 @@ export const USAGE = [
   "loomr dispatch <t> (--worker <w> --terminal <id> --accept <t>|- | --launch [--worker <profile>] [--agent claude|agy|codex|pi] [--model <m>] [--effort <e>] [--repo-dir <d>] [--cmd <c>] [--sandbox|--no-sandbox]) [--runtime auto|hc|rex] [--force] [--rethink <reason>]   without --launch --worker names the worker; with it a profile from the config file's workers (loomr config lists them). --launch confines the worker to its worktree with sandbox-exec when macOS has it (its own branch only, no host secrets, replies through an outbox that serve posts within 2s); --no-sandbox or LOOMR_NO_SANDBOX=1 runs it unconfined, --sandbox refuses to launch without it. --rethink: see reply",
   "loomr reply <t> --kind progress|evidence|decision|blocked|reply [--role worker|lead|human] [--blocked-kind needs_input|awaiting_approval [--head <sha>]] [--option <a> ... [--recommend <a>]] [--for-event <id>] [--for-head <sha>] [--cmd <c> --exit <n> --head <h> | --file <p>] [--summary <s>] [--url <u>] [--dead-end <tried X; failed because Y> ...] [--rethink <reason>] [--to-bot] <text>|-   A lead's or a human's reply or decision reaches the thread's live worker as one notice naming the event (read it with loomr body <id>); a human's answer to a card the Lead filed, or one that no live worker takes, goes to the repo's Lead. --to-bot (a lead's --kind reply only) addresses the repo's external bots instead: serve's webhook pushes it to them, and no worker hears of it nor counts it as rework. Without --role, the thread's dispatcher or a guarded Lead of its repo writes as lead, and --kind defaults to reply. --dead-end records a failed path (not with --kind reply): show lists them all, --launch hands the worker the last 5. A blocked's --head pins the commit it asks about (awaiting_approval: the evidence head by default); a human reply approves that one question and head, and --for-event / --for-head refuse it (exit 2) once the thread asks something else. Rework breaker: after " + REWORK_LIMIT + " rounds of worker evidence answered by lead rework with no human ruling or passing verify, a lead's reply, decision, dispatch or send on the thread exits 2 and writes nothing; file a blocked card, retire the thread, or pass --rethink \"<root cause and new approach, >=" + RETHINK_MIN + " chars>\" (recorded on the event) to reset it",
   "loomr submit [<thread>] -m|--message <commit-msg> --summary <outcome> [--pre <fast-cmd>] [--cmd <check-cmd>] [--url <u>] [--body <notes>|-] [--json]   a worker's close-out in one step: --pre, git add -A and commit, the check (default: scripts/harness.sh check, else the contract's check), then the evidence reply naming HEAD. A red check undoes that commit (changes stay staged), writes nothing and exits with its code. <thread> defaults to FEED_THREAD; -m may be left out on a clean worktree",
-  "loomr verify --repo <r> --head <h> (--cmd <c> --exit <n> | --file <p>) [--summary <s>] [--retire] [--json] [--thread <t>] [--setpoint <1..500 chars>] [--repo-dir <d>]   --thread <t> may replace --repo and --head: both come from the thread's evidence head, and the verify binds to that thread alone; without it, every thread of the repo at that head is verified (exit 2 if it has none, or if a --repo or --head also given disagrees). When the repo's contract sets observe_paths, a passing --cmd verify reads the files the head really touches from git (the whole branch when it is ahead of main; checkout: --repo-dir, here, else the one loomr finds for the repo): if one matches and a thread it names has no setpoint, or git cannot tell, it exits 2 and writes nothing. --setpoint gives those threads one, so they go to OBSERVING. a passing verify also runs the ratchet on the threads it verifies and prints one line for each that struck (--json: ratchet[])",
+  "loomr verify (--thread <t> | --repo <r> --head <h>) [--retire] [--setpoint <1..500 chars>] [--summary <s>] [--json] [--repo-dir <d>] (-- <argv> | --file <p>)   runs <argv> here and records the exit it saw, the only proof of a commit there is. <argv> is the acceptance command as separate words, no shell (a shell line: -- sh -c '<line>'); it gets no FEED_*, HC_* or LOOMR_OUTBOX, and its whole process group is killed after " + VERIFY_LIMIT_MS / 1000 + "s (exit 124). The head is a commit sha, never a name such as HEAD. Stand in a clean checkout whose HEAD contains it: anywhere else it exits 2, runs nothing and writes nothing. Exit 0: the threads at that head are VERIFIED, or OBSERVING with a setpoint. Any other exit: recorded with the end of the output, not verified, and loomr exits 1. HEAD moved while it ran: exit 1, nothing written. After " + VERIFY_FAILS + " failures on a head it exits 2 until the worker posts evidence again. --thread takes the repo and the head from the thread's evidence and binds to that thread alone; without it, every thread of the repo at that head is verified (exit 2 if the thread has no evidence head, or if a --repo or --head also given disagrees). --file <p> checks a file's sha256 instead: --head is the expected digest. When the repo's contract sets observe_paths, it first reads the files the head really touches from git (the whole branch when it is ahead of main; checkout: --repo-dir, here, else the one loomr finds for the repo): if one matches and a thread it names has no setpoint, or git cannot tell, it exits 2 before anything runs. --setpoint gives those threads one, so they go to OBSERVING. A passing verify also runs the ratchet on the threads it verifies and prints one line for each that struck (--json: ratchet[]); --retire then removes their worktrees and terminals",
   "loomr observe ok|drift <t> --head <sha> [--summary <1..500 chars>] [--dead-end <text>] [--witness <json object, 2KB at most>] [--url <u>] [--role lead|human] [--json]   rule on the setpoint of a verified thread at the head it runs; any other head exits 2 and writes nothing. ok: the thread is VERIFIED and unlocks its dependents; it needs --summary and proof, a non-empty --witness or a --url, else it exits 2 and writes nothing. drift: needs neither; that head never counts as verified again, --dead-end (else the summary) is pinned as a dead end, and the repo's Lead is told to rework it; drift on a second head blocks the thread (observe_breaker) for a ruling. The same ruling on the same head counts once. --witness holds aggregates such as {\"p95_ms\": 180}: arrays are refused, so no raw rows reach the ledger",
   "loomr ratchet <t> [--files <a,b>] [--repo-dir <d>] [--json]   2-strike detector: the rework breaker ever tripped on the thread, a dead end, or 2+ lead rejections; or, on a fix thread only, one of its changed files (--files, else its evidence head's diff in --repo-dir) fixed 3+ times in 14 days (git log of --repo-dir, and fix threads); prints the verdict and, when it strikes, a worker brief to lock the pitfall into a red-before-green test",
   "loomr withdraw|supersede|reparent <t> [--by <t>|--parent <t>|none] [<reason>|-] | retire [<t>|--all] [--dry-run] [--force] | prune [--repo <r>] [--older-than 48h] [--dry-run]",
@@ -245,7 +246,8 @@ export async function run(argv, deps = {}) {
   if (command === "--version" || command === "-v") { const { cachedUpdate, versionText } = await import("./update.js"); return { code: 0, out: versionText(cachedUpdate({ file: env.FEED_FILE || DEFAULT_FILE, env })) }; }
   if (command === "guard") return runGuard(rest, { env, stdin, now, exec });
   if (command === "decide") return runDecide(rest, { env, stdin, fetch: fetchFn });
-  const { values: v, positionals } = parseArgv(rest, command === "submit" ? { "-m": "--message" } : {});
+  const cut = command === "verify" ? rest.indexOf("--") : -1, checkArgv = cut < 0 ? null : rest.slice(cut + 1);
+  const { values: v, positionals } = parseArgv(cut < 0 ? rest : rest.slice(0, cut), command === "submit" ? { "-m": "--message" } : {});
   if (v.help) return { code: 0, out: USAGE + "\n" };
   if (command === "update") {
     if (positionals.length) usage("update takes no positional arguments");
@@ -585,6 +587,13 @@ export async function run(argv, deps = {}) {
     return emit({ ok: true, ...done }, ["GREEN " + r.thread + " @" + r.head.slice(0, 7), r.committed ? "committed" : "HEAD as is", "evidence " + r.event, ...notes].join(" · ") + "\n");
   }
   if (command === "verify") {
+    if (v.cmd !== undefined || v.exit !== undefined) {
+      const line = v.cmd?.trim() ?? "", words = line.split(/\s+/).every((w) => w && quoted(w) === w) ? line : line && "sh -c " + quoted(line);
+      const target = v.thread !== undefined ? "--thread " + v.thread : "--repo " + (v.repo ?? "<r>") + " --head " + (v.head ?? "<h>");
+      usage("verify runs the command itself and records the exit it saw: drop --cmd and --exit, stand where the commit is checked out and run loomr verify " + target + " -- " + (words || "<argv>"));
+    }
+    if (positionals.length) usage("verify takes the thread as --thread and the command after --, not " + positionals.join(" "));
+    if (v.url !== undefined) usage("--url goes with reply --kind evidence only");
     if (v.thread !== undefined) {
       const t = readThread(file, v.thread) ?? usage("unknown thread: " + v.thread);
       if (!t.evidence_head) usage("thread " + t.thread + " has no evidence head to verify");
@@ -592,32 +601,43 @@ export async function run(argv, deps = {}) {
       if (v.head !== undefined && !sameHead(t.evidence_head, v.head)) usage("--head " + v.head + " conflicts with thread " + t.thread + " evidence head " + t.evidence_head);
       v.repo = t.repo; v.head = t.evidence_head;
     }
-    if (!v.repo || !v.head || (v.file === undefined && (!v.cmd || v.exit === undefined))) usage("verify needs --thread or --repo with --head, and --cmd with --exit or --file");
+    if (!v.repo || !v.head || (v.file !== undefined && checkArgv)) usage("verify needs --thread or --repo with --head, and either the command to run after -- or --file");
     if (v.file === undefined) {
       const heads = readThreads(file).filter((t) => t.repo === v.repo).map((t) => t.evidence_head), full = expansions(v.head, heads);
       if (full.length > 1) usage("--head " + v.head + " is ambiguous in " + v.repo + ": it abbreviates " + full.join(", ") + "; give the full sha");
       if (full.length === 1) v.head = full[0];
     }
-    const setpoint = v.setpoint?.trim() ?? null;
+    const setpoint = v.setpoint?.trim() ?? null, bound = v.thread ?? null;
     if (setpoint !== null && setpointProblem(setpoint)) usage("--" + setpointProblem(setpoint));
-    const evidence = await evidenceFrom(v);
-    if (v.retire && evidence.exit !== 0) usage("--retire needs a passing verify");
-    const observed = evidence.exit === 0 && v.file === undefined ? await observedFiles(v.repo, evidence.head) : [];
-    const proof = write((feed) => {
-      const bare = observed.length && setpoint === null ? feed.threads().filter((t) => t.setpoint === null && (v.thread === undefined ? t.repo === v.repo && sameHead(t.evidence_head, evidence.head) : t.thread === v.thread)) : [];
-      if (bare.length) usage("verify refused: " + shortHead(evidence.head) + " touches observe_paths and " + bare.map((t) => t.thread).join(", ") + " has no setpoint: " + observed.join(", ") + ". Revert the touch if it was unintended, or run this verify again with --setpoint \"<what must hold live>\"");
-      return { kind: "verify", role: "system", thread: v.thread ?? null, repo: v.repo, evidence, setpoint, body: null };
-    });
-    const { events, threads: snapshots } = evidence.exit === 0 ? readFeed(file) : { events: [], threads: [] };
-    const named = snapshots.filter((t) => t.verified && t.verify?.id === proof.event.id);
-    const done = signed(evidence, proof), struck = await ratchetsOf(named, snapshots, events);
+    const admit = async () => {
+      const observed = await observedFiles(v.repo, v.head);
+      return (feed, so) => {
+        const bare = observed.length && setpoint === null ? feed.threads().filter((t) => t.setpoint === null && (bound === null ? t.repo === v.repo && sameHead(t.evidence_head, v.head) : t.thread === bound)) : [];
+        if (bare.length) usage("verify refused, " + so + ": " + shortHead(v.head) + " touches observe_paths and " + bare.map((t) => t.thread).join(", ") + " has no setpoint: " + observed.join(", ") + ". Revert the touch if it was unintended, or run this verify again with --setpoint \"<what must hold live>\"");
+      };
+    };
+    let proof;
+    if (v.file === undefined) proof = await executeVerify({ file, caller, key, thread: bound, repo: v.repo, head: v.head, argv: checkArgv ?? [], summary: v.summary ?? null, setpoint, admit, cwd: deps.cwd ?? process.cwd(), env, exec, limitMs: deps.limitMs, now: deps.now });
+    else {
+      const evidence = await evidenceFrom(v);
+      if (v.retire && evidence.exit !== 0) usage("--retire needs a passing verify");
+      proof = signed(evidence, write(() => ({ kind: "verify", role: "system", thread: bound, repo: v.repo, evidence, setpoint, body: null })));
+    }
+    const { event, duplicate } = proof, { exit, head, tree = null } = event.evidence, log = proof.log ?? null;
+    const { events, threads: snapshots } = exit === 0 ? readFeed(file) : { events: [], threads: [] };
+    const named = snapshots.filter((t) => t.verified && t.verify?.id === event.id), struck = await ratchetsOf(named, snapshots, events);
     const { unlocked, lines: unlockLines } = await announceUnlocked({ file, env, exec, sender: terminal, changes: proof.changes });
     for (const t of named) if (t.observing) unlockLines.push(`observing ${t.thread} @${shortHead(t.evidence_head)}: loomr observe ok|drift ${t.thread} --head ${shortHead(t.evidence_head)}`);
     let retired = "";
     if (v.retire) { const { retirable } = await import("./retire.js"); retired = (await reclaim(named.filter(retirable))).text; }
-    const notices = struck.map((r) => r.notice + "\n").join("");
-    if (v.json) return { code: 0, out: JSON.stringify({ id: proof.event.id, duplicate: proof.duplicate, repo: v.repo, head: evidence.head, exit: evidence.exit, threads: named.map((t) => t.thread), ratchet: struck.map(({ notice, ...r }) => r), unlocked: unlocked.map((t) => t.thread), retired: retired || null }) + "\n" };
-    return { code: 0, out: done.out + notices + unlockLines.map((l) => l + "\n").join("") + (retired ? retired + "\n" : "") };
+    const code = exit === 0 ? 0 : 1;
+    if (v.json) return { code, out: JSON.stringify({ id: event.id, duplicate, repo: v.repo, head, tree, exit, threads: named.map((t) => t.thread), ratchet: struck.map(({ notice, ...r }) => r), unlocked: unlocked.map((t) => t.thread), retired: retired || null, log }) + "\n" };
+    if (exit !== 0) {
+      const failed = look(file, (feed) => feed.failedVerifies(v.repo, v.head)).length, said = bodyOrPreview(file, event);
+      return { code, out: [`RED ${bound ?? v.repo} @${shortHead(head)} · exit ${exit} · not verified, recorded ${event.id}${duplicate ? " before" : ""}`, event.evidence.summary, said, log && "log: " + log,
+        "next: hand it back with loomr reply" + (failed < VERIFY_FAILS ? ", or run it again if the code is not at fault (failure " + failed + " of " + VERIFY_FAILS + " on this head)" : ": " + failed + " failures on this head, so nothing verifies it until its worker posts evidence again")].filter(Boolean).join("\n") + "\n" };
+    }
+    return { code, out: writtenLine(event, duplicate) + struck.map((r) => r.notice + "\n").join("") + unlockLines.map((l) => l + "\n").join("") + (retired ? retired + "\n" : "") };
   }
   if (command === "ratchet") {
     if (!positionals[0] || positionals.length > 1) usage("ratchet needs one <thread>");

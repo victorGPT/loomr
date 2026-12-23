@@ -1,10 +1,14 @@
-import { resolve } from "node:path";
+import { closeSync, existsSync, fstatSync, mkdtempSync, openSync, readSync, rmSync } from "node:fs";
+import { constants as osConstants, tmpdir } from "node:os";
+import { dirname, join, resolve } from "node:path";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
+import { SAFE_GIT, realPath } from "./confine.js";
 import { loadContract } from "./contract.js";
 import { kvClaim, kvDrop, kvKeys } from "./store.js";
 import { armWatchdog, classifyInterrupt, deliverToLead, enqueueNotification, holds, liveSnapshot, serveAlive, workerNotice } from "./notify-queue.js";
 import { terminalMarkers } from "./registry.js";
-import { clip } from "../core/view.js";
+import { quoted } from "../core/herd.js";
+import { clip, firstLine } from "../core/view.js";
 import { evaluateRatchet, reworkRoundsOf, breakerRefusal, WINDOW_DAYS } from "../core/ratchet.js";
 import { fail, usage, WITNESS_BYTES, OBSERVE_SUMMARY_CHARS, witnessProblem, appendEvents, LEAD_ROLE, storedRole, shownRole, IDLE_MS, Exit, look, makeEvent, readThread, readThreads, externalize, appendEvent, liveCandidates, selectThreads, sortThreads, relTime, repoOfCwd, staleApproval } from "./ledger.js";
 import { askedHead, awaitsObservation, withStatus, refusesApproval, sameHead, shortHead } from "../core/ledger.js";
@@ -162,6 +166,91 @@ export async function headOf(exec, dir) {
   if (!dir) return null;
   const r = await exec(["git", "-C", dir, "rev-parse", "HEAD"]).catch(() => null);
   return r?.code === 0 ? String(r.stdout ?? "").trim() || null : null;
+}
+
+export const VERIFY_LIMIT_MS = 900e3, VERIFY_FAILS = 2, VERIFY_TAIL_BYTES = 1200;
+const COMMIT = /^[0-9a-f]{7,64}$/, LOOMR_ENV = /^(?:FEED_|HC_|LOOMR_OUTBOX$)/, STOPS = ["SIGHUP", "SIGINT", "SIGTERM"];
+function lastBytes(fd, bytes) {
+  const size = fstatSync(fd).size, buf = Buffer.alloc(Math.min(size, bytes));
+  readSync(fd, buf, 0, buf.length, size - buf.length);
+  return Bun.stripANSI(buf.toString("utf8")).replaceAll("\uFFFD", "").trim();
+}
+export async function runCheck(argv, { cwd, env = process.env, limitMs = VERIFY_LIMIT_MS }) {
+  const cmd = argv.map(quoted).join(" "), log = join(mkdtempSync(join(tmpdir(), "loomr-verify-")), "output.log"), fd = openSync(log, "w+");
+  let child = null, timer = null, expired = false, exit = null;
+  const killGroup = () => { if (child) try { process.kill(-child.pid, "SIGKILL"); } catch {} };
+  const stop = (signal) => { killGroup(); for (const s of STOPS) process.off(s, stop); process.kill(process.pid, signal); };
+  for (const s of STOPS) process.on(s, stop);
+  try {
+    try { child = Bun.spawn(argv, { cwd, env: Object.fromEntries(Object.entries(env).filter(([k]) => !LOOMR_ENV.test(k))), stdio: ["ignore", fd, fd], detached: true }); }
+    catch (e) { fail("verify could not start " + cmd + ", nothing ran: " + firstLine(e.message) + ". -- takes the command as separate words; a shell line goes as -- sh -c '<line>'"); }
+    timer = setTimeout(() => { expired = true; killGroup(); }, limitMs);
+    await child.exited;
+    exit = expired ? 124 : child.exitCode ?? 128 + (osConstants.signals[child.signalCode] ?? 0);
+    return { cmd, exit, expired, tail: lastBytes(fd, VERIFY_TAIL_BYTES), log: exit === 0 ? null : log };
+  } finally {
+    clearTimeout(timer);
+    for (const s of STOPS) process.off(s, stop);
+    killGroup();
+    closeSync(fd);
+    if (!exit) rmSync(dirname(log), { recursive: true, force: true });
+  }
+}
+function elsewhere(cwd, worktrees) {
+  const here = realPath(cwd), away = [...new Set(worktrees)].filter((dir) => dir && existsSync(dir) && !(here + "/").startsWith(realPath(dir) + "/"));
+  return away.length ? ". Go where that commit is checked out: " + away.map((dir) => "cd " + quoted(dir)).join(" or ") : "";
+}
+async function standingTree({ exec, cwd, head, no, named }) {
+  const git = async (...args) => {
+    const r = await Promise.resolve().then(() => exec(["git", ...SAFE_GIT, "-C", cwd, ...args])).catch((e) => ({ code: 127, stderr: e.message }));
+    return { code: r.code, out: String(r.stdout ?? "").trim(), said: firstLine(r.stderr) };
+  };
+  const at = await git("rev-parse", "--verify", "HEAD"), tree = at.out;
+  if (at.code !== 0 || !tree) no(cwd + " is not a git checkout with a commit");
+  const meant = await git("rev-parse", "--verify", head + "^{commit}");
+  if (meant.code === 0 && !meant.out.startsWith(head)) named();
+  const holds = await git("merge-base", "--is-ancestor", "--end-of-options", head, tree);
+  if (holds.code !== 0) no("HEAD " + shortHead(tree) + " of " + cwd + " does not contain " + shortHead(head) + (holds.code === 1 ? "" : " (" + (holds.said || "git exited " + holds.code) + ")"));
+  const status = await git("status", "--porcelain", "--untracked-files=normal"), dirty = status.out.split("\n").filter(Boolean);
+  if (status.code !== 0) no("git status failed in " + cwd + ": " + (status.said || "exited " + status.code));
+  if (dirty.length) no(dirty.length + " uncommitted path(s) in " + cwd + ", so no commit is what would run: " + clip(dirty.map((l) => l.trim()).join(", "), 160));
+  return tree;
+}
+export async function executeVerify({ file, caller, key = null, thread = null, repo, head, argv, summary = null, setpoint = null, admit = async () => () => {}, cwd, env, exec, limitMs = VERIFY_LIMIT_MS, now = undefined }) {
+  const { prior, worktrees } = look(file, (feed) => ({
+    prior: key === null ? null : feed.keyed(key),
+    worktrees: (thread === null ? feed.repoThreads(repo).filter((t) => sameHead(t.evidence_head, head)) : [feed.thread(thread)]).map((t) => t.worktree),
+  }));
+  const no = (why) => fail("verify refused, nothing ran: " + why + elsewhere(cwd, worktrees)), spent = (e) => "--idempotency-key " + key + " already names " + e.id;
+  if (!argv.length) no("there is no command after --, and a verdict is the exit of a command loomr runs itself");
+  const named = () => fail("verify refused, nothing ran: " + (thread === null ? "--head is " + head : "the evidence of " + thread + " names " + head) + ", no commit sha, and a name can move. " + (thread === null ? "Give the sha git rev-parse prints for it" : "Hand it back with loomr reply: its worker posts evidence again with the sha"));
+  if (!COMMIT.test(head)) named();
+  if (prior) {
+    if (prior.kind !== "verify" || prior.thread !== thread || prior.repo !== repo || !sameHead(prior.evidence.head, head)) fail("verify refused, nothing ran: " + spent(prior) + ", which is no verify of " + shortHead(head));
+    return { event: prior, duplicate: true, changes: [], log: null };
+  }
+  const tree = await standingTree({ exec, cwd, head, no, named }), gate = await admit();
+  const allowed = (feed, so) => {
+    const failed = feed.failedVerifies(repo, head);
+    if (failed.length >= VERIFY_FAILS) fail("verify refused, " + so + ": " + failed.length + " verifies of " + shortHead(head) + " failed since its last evidence (" + failed.map((f) => f.id + " exit " + f.exit).join(", ") + "). Hand it back with loomr reply: once its worker posts evidence again, verify again");
+    gate(feed, so);
+  };
+  appendEvents(file, (feed) => { allowed(feed, "nothing ran"); return []; });
+  const ran = await runCheck(argv, { cwd, env, limitMs });
+  try {
+    const after = await headOf(exec, cwd);
+    if (after !== tree) throw new Exit(1, "verify wrote nothing: HEAD of " + cwd + " moved from " + shortHead(tree) + " to " + (after ? shortHead(after) : "nothing") + " while the command ran (exit " + ran.exit + "), so no one commit was measured. Run it again");
+    const said = [ran.expired && "killed after " + limitMs / 1000 + "s", summary].filter(Boolean).join(" · ") || null;
+    const { event, duplicate, changes } = appendAs({ file, caller, key, now: now ?? Date.now() }, (feed) => {
+      allowed(feed, "nothing was written");
+      return { kind: "verify", role: "system", thread, repo, evidence: { cmd: ran.cmd, exit: ran.exit, head, tree, summary: said }, setpoint, body: ran.exit === 0 ? null : ran.tail || null };
+    });
+    if (duplicate) fail("verify refused, nothing was written: " + spent(event) + ", written while this command ran (exit " + ran.exit + ")");
+    return { event, duplicate, changes, log: ran.log };
+  } catch (e) {
+    if (e instanceof Exit && ran.log) e.message += "\nlog: " + ran.log;
+    throw e;
+  }
 }
 
 const ROLE_CHOICES = { post: ["lead", "human"], observe: ["lead", "human"], reply: ["worker", "lead", "human"], withdraw: ["lead", "human"], supersede: ["lead", "human"], reparent: ["lead", "human"] };

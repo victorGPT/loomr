@@ -31,7 +31,7 @@ import { deflateSync } from "node:zlib";
 import { tmpdir, homedir } from "node:os";
 import { join } from "node:path";
 import { chromium, webkit } from "playwright-core";
-import { appendEvents, readEvents } from "../cli/ledger.js";
+import { appendEvents, makeEvent, readEvents } from "../cli/ledger.js";
 import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 import { chatHub, spawnAgent } from "../cli/chat.js";
@@ -195,6 +195,8 @@ const feed = async (args, input = "", as = {}, runExec = exec, now = Date.now())
 };
 const worker = (t) => ({ FEED_AUTHOR: "worker:" + t, FEED_TERMINAL: t });
 const copyLog = (from, to) => appendEvents(to, () => readEvents(from));
+// The receipt a passing loomr verify leaves. The seeded heads are made up, so no checkout holds them for it to run in.
+const receipt = (to, head) => appendEvents(to, () => [makeEvent({ kind: "verify", role: "system", repo: "alpha", author: env.FEED_AUTHOR, terminal: env.FEED_TERMINAL, evidence: { cmd: "bun test", exit: 0, head, tree: head, summary: null } })]);
 
 await feed(["post", "--repo", "alpha", "--thread", "O-WEB", "--title", "把 Loomr Web 工作台做到产品级质感（信息架构瘦身、零溢出与暗亮色一致精致）", "--body", "React 19 + Vite + Tailwind v4 + shadcn/ReUI"]);
 // Five deliverables a worker handed in five days ago: they wait behind Unverified's "+N older" row.
@@ -225,7 +227,7 @@ await feed(["reply", "WEB-GPU", "--kind", "blocked", "--blocked-kind", "awaiting
   "影响面：冷轮的 21% 受益，整体冷轮 P50 只再降约 95ms、P95 约 113ms；现在整轮 P50 1.9s、P95 2.9s。每月 $500–850 换这点收益，现阶段不划算；内测后自由文本查询明显增多再上，迁移不用重算向量。");
 await feed(["post", "--repo", "alpha", "--parent", "O-WEB", "--thread", "WEB-API", "--title", "HTTP API 契约回归"]);
 await feed(["reply", "WEB-API", "--kind", "evidence", "--cmd", "bun test tests/serve.test.js", "--exit", "0", "--head", "abc1234def5678", "--summary", "12 pass", "ok"], "", worker("t3"));
-await feed(["verify", "--repo", "alpha", "--head", "abc1234def5678", "--cmd", "bun test", "--exit", "0"]);
+receipt(file, "abc1234def5678");
 await feed(["post", "--repo", "beta", "--thread", "BETA-DOCS", "--title", "整理 README 的安装段落", "--body", "-"], "x".repeat(1500) + "\n结尾");
 // Multi-event task to verify one-card-per-task, batched history (10 + Older) and full-history search.
 await feed(["post", "--repo", "alpha", "--thread", "WEB-HIST", "--title", "前十明星候选页与动态历史批加载回归", "--body", "初始任务目标"]);
@@ -2308,7 +2310,7 @@ scenes.lanes = async () => {
     await feed(["reply", "OLD-" + i, "--kind", "progress", "-"], i === 1 ? "The forgotten needle is here" : "step of " + i, { ...lEnv, ...worker("t3") }, execL);
     await feed(["reply", "OLD-" + i, "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "fee1dead0000", "-"], "done " + i, { ...lEnv, ...worker("t3") }, execL);
   }
-  await feed(["verify", "--repo", "alpha", "--head", "fee1dead0000", "--cmd", "bun test", "--exit", "0"], "", lEnv, execL);
+  receipt(fileL, "fee1dead0000");
   const srv = serve({ port: 0, env: { ...serveEnv, FEED_FILE: fileL }, exec: execL, chat });
   const got = [], bodies = (path) => got.filter((u) => { const p = u.split("?")[0]; return path.endsWith("/") ? p.startsWith(path) : p === path; }).length;
   const page = await open({ url: "http://127.0.0.1:" + srv.port, viewport: { width: 1440, height: 900 }, colorScheme: "light",

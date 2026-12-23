@@ -11,13 +11,14 @@ import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 import { history, rng } from "./histories.js";
 import { change, memoryStore, rows, seed } from "./store-fixture.js";
+import { stand } from "./verify-fixture.js";
 
 const CLI = join(import.meta.dir, "../cli"), servers = [];
 afterAll(() => { for (const s of servers) s.stop(true); });
 const temp = (name) => realpathSync(mkdtempSync(join(tmpdir(), name)));
 function home() {
   const dir = temp("db-"), file = join(dir, "loomr.db"), env = { HOME: temp("db-home-"), FEED_FILE: file, FEED_AUTHOR: "lead", FEED_TERMINAL: "t1", FEED_LIVE: "", LOOM_NO_NOTIFY: "1" };
-  return { dir, file, env, loomr: (args, stdin = "") => run(args, { env, stdin: () => stdin, cwd: dir }) };
+  return { dir, file, env, loomr: (args, stdin = "") => run(args, { env, stdin: () => stdin, cwd: dir, ...stand(args) }) };
 }
 const goal = (thread) => makeEvent({ kind: "intent", repo: "app", author: "lead", role: "orchestrator", thread, title: "Goal " + thread });
 const refusal = (act) => { try { act(); return null; } catch (e) { return [e.exit, e.message]; } };
@@ -243,6 +244,38 @@ test("a store an older fold wrote is rebuilt when it opens; another schema, and 
   for (const act of [() => openDb(torn), () => readEvents(torn)]) expect(refusal(act)).toEqual([1, "cannot open " + torn + ": file is not a database"]);
 });
 
+test("I5: the fold only moves forward: a store a newer loomr wrote is refused with exit 1, read or write, held open or opened anew, and nothing in it changes", async () => {
+  const { file, loomr } = home(), newer = String(Number(FOLD_VERSION) + 7), why = " is at fold " + newer + ", written by a newer loomr than this one (fold " + FOLD_VERSION + "): nothing was written. Run it again with the newer loomr";
+  await loomr(["post", "--repo", "app", "--title", "Goal", "--thread", "T"]);
+  await loomr(["reply", "T", "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", "1234567abcdef", "done"]);
+  readThreads(file);
+  const theirs = new Database(file), all = () => ["meta", "events", "threads", "threads_raw", "verifies", "seats", "blobs"].map((t) => theirs.query("SELECT * FROM " + t).values());
+  theirs.run("PRAGMA busy_timeout = 5000"); theirs.run("UPDATE meta SET value = '" + newer + "' WHERE key = 'fold_version'");
+  const before = all(), acts = [() => readThreads(file), () => readEvents(file), () => look(file, (feed) => feed.thread("T")), () => seed(file, goal("U"))];
+  for (const act of acts) expect(refusal(act)).toEqual([1, "this store" + why]);
+  closeDb(file);
+  for (const act of [...acts, () => openDb(file)]) expect(refusal(act)).toEqual([1, file + why]);
+  for (const args of [["ls"], ["show", "T"], ["brief"], ["post", "--repo", "app", "--title", "U"], ["reply", "T", "--kind", "progress", "x"], ["verify", "--thread", "T", "--", "true"]]) await expect(loomr(args)).rejects.toMatchObject({ exit: 1, message: file + why });
+  expect(all()).toEqual(before);
+  theirs.run("UPDATE meta SET value = '" + FOLD_VERSION + "' WHERE key = 'fold_version'"); theirs.close();
+  expect(readThreads(file).map((t) => t.thread)).toEqual(["T"]);
+});
+
+test("I5: a server that finds its store moved on answers 500 with the reason, writes nothing, and serves again once the store is its own", async () => {
+  const { file, loomr } = home();
+  await loomr(["post", "--repo", "app", "--title", "Goal", "--thread", "T"]);
+  const { base } = serving(file), theirs = new Database(file), at = (fold) => theirs.run("UPDATE meta SET value = '" + fold + "' WHERE key = 'fold_version'");
+  const ask = async (path, body) => { const r = await fetch(base + path, body && { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); return [r.status, (await r.json()).error]; };
+  theirs.run("PRAGMA busy_timeout = 5000");
+  expect((await ask("/api/state"))[0]).toBe(200);
+  at(Number(FOLD_VERSION) + 1);
+  for (const call of [["/api/state"], ["/api/reply", { thread: "T", text: "note" }]]) expect(await ask(...call)).toEqual([500, expect.stringContaining("written by a newer loomr than this one")]);
+  await Bun.sleep(200);
+  expect([theirs.query("SELECT COUNT(*) FROM events").values(), theirs.query("SELECT value FROM meta WHERE key = 'fold_version'").values()]).toEqual([[[1]], [[String(Number(FOLD_VERSION) + 1)]]]);
+  at(FOLD_VERSION); theirs.close();
+  expect([await ask("/api/state"), await ask("/api/reply", { thread: "T", text: "note" })].map(([status]) => status)).toEqual([200, 200]);
+});
+
 const stamps = (dir) => readdirSync(dir).sort().map((name) => { const st = statSync(join(dir, name), { bigint: true }); return [name, st.ino, st.size, st.mtimeNs, st.ctimeNs].join(" "); });
 test("a read changes no file of the store, whether a server holds it or not; a write does", async () => {
   const { dir, file, env, loomr } = home(), cli = async (...args) => expect(await Bun.spawn(["bun", join(CLI, "main.js"), ...args], { env: { ...process.env, ...env }, stdout: "ignore", stderr: "inherit" }).exited).toBe(0);
@@ -362,7 +395,7 @@ test("I1_NO_FULL_SCAN_CLI: ls, brief, show and search never run a full events ta
   await loomr(["post", "--repo", "app", "--title", "Alpha rate-limit 切库", "--thread", "T1", "--owns", "cli/db.js"]);
   await loomr(["reply", "T1", "--kind", "progress", "step one"]);
   await loomr(["reply", "T1", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "1234567abcdef", "--summary", "green", "done"]);
-  await loomr(["verify", "--repo", "app", "--head", "1234567", "--cmd", "bun test", "--exit", "0"]);
+  await loomr(["verify", "--repo", "app", "--head", "1234567", "--", "true"]);
   await loomr(["post", "--repo", "other", "--title", "Beta task", "--thread", "T2"]);
 
   const seen = [];

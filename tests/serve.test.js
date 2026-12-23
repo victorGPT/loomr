@@ -19,6 +19,7 @@ import { API_FORMATS } from "../cli/decide.js";
 import { VERSION } from "../cli/update.js";
 import { closeDb } from "../cli/db.js";
 import { refuse, seed } from "./store-fixture.js";
+import { stand } from "./verify-fixture.js";
 
 function fakeHc() {
   const calls = [];
@@ -980,9 +981,9 @@ test("POST /api/reply: the row carries a pinned head, and an answer naming it ap
 test("GET /api/state: a card raised after the verify is counted, and served with the open rows rather than the verified window", async () => {
   const { base, file, hc } = await setup();
   const w = { FEED_FILE: file, HERDR_CORE_TERMINAL_ID: "t9", PWD: "/w/alpha" };
-  const loomr = async (...args) => expect((await run(args, { env: w, exec: hc.exec, stdin: () => "" })).code).toBe(0);
+  const loomr = async (...args) => expect((await run(args, { env: w, ...stand(args, hc.exec), stdin: () => "" })).code).toBe(0);
   await loomr("reply", "B1", "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", "1234567abc", "delivered");
-  await loomr("verify", "--thread", "B1", "--cmd", "check", "--exit", "0");
+  await loomr("verify", "--thread", "B1", "--", "true");
   await Bun.sleep(5);
   await loomr("reply", "B1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "Ship", "--option", "Hold", "--recommend", "Ship", "merge it?");  const s = await (await fetch(base + "/api/state")).json();
   expect(s.repos.find((x) => x.repo === "alpha").blocked).toBe(1);
@@ -1027,7 +1028,8 @@ test("GET /api/state: a verify after an earlier awaiting_approval unblocks the t
   const { base, file, hc, post } = await setup();
   const w = { FEED_FILE: file, FEED_AUTHOR: "w1", FEED_TERMINAL: "t9", LOOM_NO_NOTIFY: "1" };
   await run(["reply", "B1", "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", "abc1234def5678", "done"], { env: w, exec: hc.exec, stdin: () => "" });
-  await run(["verify", "--thread", "B1", "--cmd", "check", "--exit", "0"], { env: w, exec: hc.exec, stdin: () => "" });
+  const verify = ["verify", "--thread", "B1", "--", "true"];
+  await run(verify, { env: w, ...stand(verify, hc.exec), stdin: () => "" });
   const b1 = foldThreads(await readEvents(file)).find((t) => t.thread === "B1");
   expect(b1).toMatchObject({ status: "VERIFIED:abc1234", verified: true, blocked_kind: null, approval: null, approval_asked: true });
   const s = await (await fetch(base + "/api/state")).json();
@@ -1185,10 +1187,10 @@ test("GET /api/health returns 200 JSON with ok, version, head, build, observing,
 
   const env = { FEED_FILE: file, FEED_AUTHOR: "lead", FEED_TERMINAL: "t1", LOOM_NO_NOTIFY: "1" };
   const head = "a1".repeat(20);
-  const feed = (args) => run(args, { env, exec: hc.exec, stdin: () => "" });
+  const feed = (args) => run(args, { env, ...stand(args, hc.exec), stdin: () => "" });
   expect((await feed(["post", "--repo", "gamma", "--title", "Observed task", "--thread", "OBS1", "--setpoint", "p95 under 200ms"])).code).toBe(0);
   expect((await feed(["reply", "OBS1", "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", head, "done"])).code).toBe(0);
-  expect((await feed(["verify", "--thread", "OBS1", "--cmd", "check", "--exit", "0"])).code).toBe(0);
+  expect((await feed(["verify", "--thread", "OBS1", "--", "true"])).code).toBe(0);
   const r1 = await fetch(base + "/api/health");
   expect(r1.status).toBe(200);
   expect(r1.headers.get("content-type")).toBe("application/json; charset=utf-8");

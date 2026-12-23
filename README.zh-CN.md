@@ -158,7 +158,7 @@ Loomr 将 Lauren Tan（`@poteto` / 土豆姐）的 `pstack` 工程原则编译�
 | `loomr apply [<file>\|-] [--dry-run]` | 原子提交已批准的多步 JSON DAG |
 | `loomr reply <T> --kind evidence\|blocked\|decision\|progress\|reply` | 交证明、发 Inbox 审批卡或钉 `--dead-end`（沙箱内经 outbox 回写） |
 | `loomr submit [<T>] -m "<msg>" --summary "<outcome>"` | worker 一步收尾：commit、check 并提交 `HEAD` 证明 |
-| `loomr verify --thread <T> --cmd "..." --exit 0 [--setpoint "..."] --retire` | 签发 evidence `head` 验收（按真实 diff 复核 `observe_paths`）、跑自动棘轮并回收 |
+| `loomr verify --thread <T> [--setpoint "..."] [--retire] -- <command>` | 在含 evidence `head` 的干净检出里亲自运行验收命令并记录真实退出码（按真实 diff 复核 `observe_paths`）、跑自动棘轮并回收 |
 | `loomr observe ok\|drift <T> --head <sha>` | 裁决 `OBSERVING` 设定点（`ok` 须带 `--summary` 加 `--witness` 或 `--url`；`drift` 退回返工） |
 | `loomr auto status\|tick` · `auto hold\|resume <T>` · `auto pause\|unpause` | 查看/推进无锁调谐器、挂起目标或暂停整仓 |
 | `loomr outline [read]` · `outline add <text> [--queue]` | 读或排队写入 `outlines/<repo>.md` |

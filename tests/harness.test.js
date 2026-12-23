@@ -2,6 +2,8 @@ import { test as bunTest, expect, afterAll } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { run as loomr } from "../cli/feed.js";
+import { readEvents, readThread } from "../cli/ledger.js";
 
 const test = bunTest.concurrent;
 const GIT = Bun.spawnSync(["git", "--exec-path"]).stdout.toString().trim();
@@ -165,6 +167,7 @@ function expectRed(b, r, stage, breach, code = 1) {
   expectClean(b);
 }
 const ran = (b, what) => b.calls().some((c) => c.startsWith(what));
+const measured = (sha) => "loomr verify --repo loomr --head " + sha + " --retire -- ./scripts/harness.sh shipped " + sha;
 
 test("check: all green in <= 1 KB, installs missing deps, writes nothing tracked, hides the session's feed from the suites", async () => {
   const b = sandbox(), before = b.state();
@@ -235,7 +238,7 @@ test("ship --merge --retire --push: every stage in order, worktree then branch g
   const first = await b.run(args);
   expectGreen(first, "ship"); expectClean(b);
   const at = (s) => b.calls().findIndex((c) => c.startsWith(s));
-  const order = ["bun install", "bun run build", "bun test", "bun web/smoke.js", "install.sh", "launchctl kickstart -k gui/", "loomr verify --repo loomr --head " + tip, "gh auth switch -h github.com -u publisher", "gh auth switch -h github.com -u owner"].map(at);
+  const order = ["bun install", "bun run build", "bun test", "bun web/smoke.js", "install.sh", "launchctl kickstart -k gui/", measured(tip), "gh auth switch -h github.com -u publisher", "gh auth switch -h github.com -u owner"].map(at);
   expect(order).not.toContain(-1);
   expect(order).toEqual([...order].sort((x, y) => x - y));
   const after = b.state();
@@ -332,6 +335,7 @@ test("fault 4: a missing dependency, a missing path or a bad argument exits 2 be
   for (const [args, breach] of [
     [[], /unknown command: \(none\)/], [["deploy"], /unknown command: deploy/], [["check", "--push"], /unknown argument for check: --push/], [["check", "--ack-critical"], /unknown argument for check: --ack-critical/],
     [["ship", "--merge"], /--merge needs a value/], [["ship", "--merge", "--push"], /--merge needs a value/], [["ship", "--head", "abc1234"], /--head goes with --retire/],
+    [["shipped"], /shipped takes one <sha>/], [["shipped", ""], /shipped takes one <sha>/], [["shipped", "abc1234", "def5678"], /shipped takes one <sha>/],
   ]) expectRed(b, await b.run(args), "arguments", breach, 2);
   expectRed(b, await b.run(["check"], { LOOMR_ROOT: "/nowhere" }), "arguments", /no such directory: LOOMR_ROOT=\/nowhere/, 2);
   expectRed(b, await b.run(["ship", "--merge", "typo"]), "preflight", /unknown branch: typo/, 2);
@@ -346,8 +350,10 @@ test("fault 4: a missing dependency, a missing path or a bad argument exits 2 be
   expect(b.calls()).toEqual([]);
 }, 60000);
 
-test("ship refuses a linked worktree, a dirty main and a dirty worker worktree", async () => {
+test("ship refuses an unknown --head, a linked worktree, a dirty main and a dirty worker worktree, whatever status.showUntrackedFiles says", async () => {
   const b = sandbox(), wt = b.branch("feat", "two");
+  b.git(b.repo, "config", "status.showUntrackedFiles", "no");
+  expectRed(b, await b.run(["ship", "--retire", "--head", "nosuch"]), "preflight", /unknown --head: nosuch$/m, 2);
   expectRed(b, await b.run(["ship"], { LOOMR_ROOT: wt }), "preflight", /not the worktree/, 2);
   write(join(wt, "left.txt"), "unsaved\n");
   expectRed(b, await b.run(["ship", "--merge", "feat"]), "preflight", /uncommitted changes in the worktree of feat[^]*left\.txt/, 2);
@@ -377,6 +383,37 @@ test("a finished thread loomr could not retire is red, and its worktree and bran
   const b = sandbox(), wt = b.branch("feat", "two");
   expectRed(b, await b.run(["ship", "--merge", "feat", "--retire"], { FAULT: "kept" }), "retire", /kept T1/);
   expect(existsSync(wt)).toBe(true);
+}, 60000);
+
+test("shipped: green only if main holds the commit and the live page is main's own, from any checkout; it only ever GETs and writes nothing", async () => {
+  const b = sandbox(), wt = b.branch("feat", "two"), tip = b.git(wt, "rev-parse", "HEAD"), main = b.git(b.repo, "rev-parse", "HEAD");
+  expectRed(b, await b.run(["shipped", main]), "live", /want HTTP 200 sha1 [0-9a-f]{40}, got HTTP 200 sha1 [0-9a-f]{40}/);
+  write(join(b.root, "served.html"), "page two\n");
+  expectRed(b, await b.run(["shipped", main], { LOOMR_ROOT: wt }), "live", /want HTTP 200 sha1/);
+  write(join(b.root, "served.html"), "page one\n");
+  const before = b.state();
+  for (const [at, sha] of [[b.repo, main], [wt, main], [b.repo, b.git(b.repo, "rev-parse", "HEAD~1")]]) {
+    const r = await b.run(["shipped", sha], { LOOMR_ROOT: at });
+    expectGreen(r, "shipped"); expectClean(b);
+    expect(r.out).toMatch(new RegExp("^main +contains " + sha + "$", "m"));
+  }
+  for (const sha of [tip, "f".repeat(40), "--all"]) expectRed(b, await b.run(["shipped", sha]), "main", new RegExp("breach: main does not contain " + sha + " \\(exit \\d+\\)"));
+  expect([b.state(), b.calls(), new Set(b.methods())]).toEqual([before, [], new Set(["GET"])]);
+}, 60000);
+
+test("ship --retire: the receipt is the exit loomr saw shipped end with, so a page that went stale since live leaves the thread unverified and the branch in place", async () => {
+  const b = sandbox(), file = join(b.root, "loomr.db"), feed = (...args) => loomr(args, { env: { FEED_FILE: file, FEED_AUTHOR: "lead", FEED_LIVE: "", LOOM_NO_NOTIFY: "1" }, stdin: () => "", cwd: b.repo });
+  write(join(b.root, "shims/loomr"), '#!/bin/sh\n[ "$FAULT" != stale ] || echo stale > "$BOX/served.html"\nexec "$REAL_BUN" "$MAIN" "$@"\n', 0o755);
+  write(join(b.repo, "scripts/harness.sh"), readFileSync(HARNESS, "utf8"), 0o755); b.git(b.repo, "add", "."); b.git(b.repo, "commit", "-qm", "harness");
+  const wt = b.branch("feat", "two"), tip = b.git(wt, "rev-parse", "HEAD"), ship = (extra) => b.run(["ship", "--merge", "feat", "--retire"], { FEED_FILE: file, FEED_AUTHOR: "lead", FEED_LIVE: "", TMPDIR: b.root, MAIN: join(REPO, "cli/main.js"), ...extra });
+  await feed("post", "--repo", "loomr", "--title", "Goal", "--thread", "T");
+  await feed("reply", "T", "--kind", "evidence", "--role", "worker", "--cmd", "check", "--exit", "0", "--head", tip, "done");
+  expectRed(b, await ship({ FAULT: "stale" }), "retire", /loomr verify --retire failed \(exit 1\)[^]*RED loomr @[0-9a-f]{7} · exit 1 · not verified/);
+  expect([readThread(file, "T").verified, existsSync(wt), b.state().branches]).toEqual([false, true, "refs/heads/feat\nrefs/heads/main"]);
+  expectGreen(await ship(), "ship"); expectClean(b);
+  expect([readThread(file, "T").verified, existsSync(wt), b.state().branches]).toEqual([true, false, "refs/heads/main"]);
+  const cmd = "./scripts/harness.sh shipped " + tip, head = tip, tree = b.state().head;
+  expect(readEvents(file).filter((e) => e.kind === "verify").map((e) => e.evidence)).toEqual([1, 0].map((exit) => expect.objectContaining({ cmd, exit, head, tree })));
 }, 60000);
 
 test("fault 5: --push that fails at the switch, at the remote or by a signal always gives the gh account back", async () => {
@@ -420,13 +457,13 @@ test("a second ship is refused while one runs; a lock left by a dead one is take
 const FULL = ["bun install --frozen-lockfile", "bun run build", "bun web/smoke.js"];
 const bunCalls = (b) => b.calls().filter((c) => c.startsWith("bun ")).map((c) => c.split(" --outDir")[0].replace(/^bun \S*\/cli\/policy\.js/, "bun policy").replace(/^bun \S*\/cli\/cache\.js (\w+).*/s, "bun cache $1"));
 
-test("policy docs: a docs-only branch ships through the fast gate, with no build, full suite or smoke, and still retires", async () => {
+test("policy docs: a docs-only branch ships through the fast gate, with no build, full suite or smoke, and still retires the --head named before the merge", async () => {
   const b = sandbox(), wt = b.branchWith("notes", { "README.md": "# hello\n", "docs/guide.md": "how\n", "preview.png": "png\n" });
-  const tip = b.git(wt, "rev-parse", "HEAD"), r = await b.run(["ship", "--merge", "notes", "--retire"]);
+  const tip = b.git(wt, "rev-parse", "HEAD"), r = await b.run(["ship", "--merge", "notes", "--retire", "--head", "notes"]);
   expectGreen(r, "ship"); expectClean(b);
   expect(r.out).toMatch(/^policy +docs: every path is docs$/m);
   expect(bunCalls(b)).toEqual(["bun policy --base HEAD --head refs/heads/notes", "bun test --timeout 30000 tests/public-surface.test.js"]);
-  for (const later of ["install.sh", "launchctl kickstart", "loomr verify --repo loomr --head " + tip]) expect(ran(b, later)).toBe(true);
+  for (const later of ["install.sh", "launchctl kickstart", measured(tip)]) expect(ran(b, later)).toBe(true);
   expect(b.state()).toMatchObject({ head: tip, status: "", branches: "refs/heads/main", page: "page one\n" });
 }, 60000);
 
@@ -542,11 +579,17 @@ test("no rot: every path the script requires exists, and the repo still honours 
   expect(real("web/smoke.js")).toContain('" checks passed"');
   expect(script).toContain("http://127.0.0.1:4200/");
   expect(real("cli/main.js")).toContain("v.port === undefined ? 4200");
-  expect(real("cli/feed.js")).toMatch(/loomr verify --repo <r> --head <h> \(--cmd <c> --exit <n> .*--summary <s>\] \[--retire\]/);
+  expect(real("cli/feed.js")).toMatch(/loomr verify \(--thread <t> \| --repo <r> --head <h>\) \[--retire\] .*\(-- <argv> \| --file <p>\)/);
+  expect(script).toContain('loomr verify --repo "$REPO" --head "$1" --retire -- ./scripts/harness.sh shipped "$1"');
   expect(real("cli/retire.js")).toContain('kept: "kept", partial: "partial"');
   expect(script).toContain('bun "$ROOT/cli/policy.js"');
   expect(script).toContain('bun "$ROOT/cli/cache.js"');
   for (const p of ["cli/policy.js", "cli/cache.js"]) expect([p, existsSync(join(REPO, p))]).toEqual([p, true]);
+});
+
+test("I6: no script hands loomr an exit of its own", () => {
+  const given = Bun.spawnSync(["git", "-C", REPO, "grep", "--untracked", "-n", "-e", "--" + "exit", "--", "scripts"]);
+  expect([given.exitCode, given.stdout.toString()]).toEqual([1, ""]);
 });
 
 test("no rot: the lint gate runs the pinned biome on only the defect groups, and no source silences it inline", () => {

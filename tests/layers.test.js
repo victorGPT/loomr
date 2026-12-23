@@ -130,6 +130,25 @@ test("no product module but cli/main.js imports cli/feed.js, and cli/commands.js
   expect(importsOf("cli/commands.js", read("cli/commands.js")).map(([, , to]) => to).filter((to) => ["cli/feed.js", "cli/serve.js", "cli/main.js"].includes(to))).toEqual([]);
 });
 
+const verifyExits = (files, readFile) => files.flatMap((f) => [...readFile(f).matchAll(/\bkind: "verify",[^\n]*?\bevidence\b(?:: \{[^}\n]*?\bexit: ([^,}\n]+))?/g)].map((m) => f + ": " + (m[1]?.trim() ?? "evidence")));
+test("I2: a verify event takes its exit from the command loomr ran; until C3 the reconciler's confirm is the one place that writes a zero of its own", () => {
+  expect(files.reduce((n, f) => n + read(f).split('kind: "verify"').length - 1, 0)).toBe(verifyExits(files, read).length);
+  expect(verifyExits(files, read).sort()).toEqual(["cli/commands.js: ran.exit", "cli/commands.js: v.exit", "cli/feed.js: evidence", "cli/import-sample.js: r.code", "cli/reconciler.js: 0"]);
+  const commands = read("cli/commands.js"), feed = read("cli/feed.js");
+  expect(commands).toMatch(/const ran = await runCheck\(argv, /);
+  expect(commands).toContain('evidence: { cmd: ran.cmd, exit: ran.exit, head, tree, ');
+  expect(feed.slice(feed.indexOf('if (command === "verify") {')).split("\n")[1]).toContain("if (v.cmd !== undefined || v.exit !== undefined) {");
+  const fake = { "cli/a.js": 'write(() => ({ kind: "verify", repo, evidence: { cmd, exit: 0, head } }));\nwrite({ kind: "verify", evidence });', "cli/b.js": 'if (e.kind === "verify") at.set(e.id, i);' };
+  expect(verifyExits(Object.keys(fake), (f) => fake[f])).toEqual(["cli/a.js: 0", "cli/a.js: evidence"]);
+});
+
+const listensForExit = (files, readFile) => files.filter((f) => /^(?:cli|core)\//.test(f) && /\.on(?:ce)?\(\s*["'](?:exit|close)["']|\bonce\(\s*\w+\s*,\s*["'](?:exit|close)["']/.test(readFile(f)));
+test("a child's end is awaited as Bun.spawn(...).exited, which cannot be missed: Bun may send node's exit event before anyone listens, and then the wait never ends. Only submit, and the extension guard writes for Pi, still listen", () => {
+  expect(listensForExit(files, read)).toEqual(["cli/guard.js", "cli/submit.js"]);
+  const fake = { "cli/a.js": 'child.on("exit", done);', "cli/b.js": "await Bun.spawn(argv).exited;", "core/c.js": "p.once( 'close', done)", "cli/e.js": 'await once(child, "exit");', "web/src/d.js": 'socket.on("close", retry);' };
+  expect(listensForExit(Object.keys(fake), (f) => fake[f])).toEqual(["cli/a.js", "core/c.js", "cli/e.js"]);
+});
+
 const REPLACED = { "Atomics.wait": /\bAtomics\.wait/, "bun:ffi": /\bbun:ffi\b/, dlopen: /\bdlopen\b/, flock: /\bflock\b/i, "prev.concat": /\bprev\.concat\b/, DELTA_PARENT: /\bDELTA_PARENT\b/, FOLD_CACHE: /\bFOLD_CACHE\b/, FEED_CACHE: /\bFEED_CACHE\b/, ".flushing": /\.flushing\b/ };
 const replaced = (files, readFile) => files.flatMap((f) => Object.entries(REPLACED).filter(([, re]) => re.test(readFile(f))).map(([name]) => f + ": " + name));
 test("cli/ and core/ hold none of the locks, caches and claim files the database replaced, and only the store, the migration and the sample import open SQLite", () => {

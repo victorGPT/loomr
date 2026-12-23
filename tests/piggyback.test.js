@@ -10,6 +10,7 @@ import { foldAutoState } from "../core/reconciler.js";
 import { serve } from "../cli/serve.js";
 import { buildDeltaDigest, classifyInterrupt, commitLeadCursor, flushNotifyQueue, formatDigest, leadKey, pidPath, readLeadCursor } from "../cli/notify-queue.js";
 import { rows } from "./store-fixture.js";
+import { stand } from "./verify-fixture.js";
 
 const servers = [];
 afterEach(() => { for (const s of servers.splice(0)) s.stop(true); });
@@ -45,7 +46,7 @@ function rig() {
   };
   mkdirSync(dirname(file), { recursive: true });
   markLead(file, "lead1", "app");
-  const cli = async (args, more = {}) => (await run(args, { env: { ...env, ...more }, exec, stdin: () => "", cwd: dir })).out;
+  const cli = async (args, more = {}) => (await run(args, { env: { ...env, ...more }, stdin: () => "", cwd: dir, ...stand(args, exec) })).out;
   const tick = () => runReconcileTick({ file, repoDir: dir, env, exec });
   const auto = async (t) => foldAutoState(await readEvents(file)).threads.get(t);
   const deliver = async (t) => {
@@ -108,7 +109,7 @@ test("a failed send leaves the lead's cursor row untouched; the retry delivers t
   const key = leadKey("app", "lead1"), committed = cursorRow(r.file, key);
   await r.cli(["post", "--repo", "app", "--title", "manual", "--thread", "M1"]);
   await r.cli(["reply", "M1", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abcdef1234", "--summary", "green", "done"], { FEED_AUTHOR: "w", FEED_TERMINAL: "w9", LOOM_NO_NOTIFY: "1" });
-  await r.cli(["verify", "--repo", "app", "--head", "abcdef1234", "--cmd", "bun test", "--exit", "0"], { FEED_TERMINAL: "ci" });
+  await r.cli(["verify", "--repo", "app", "--head", "abcdef1234", "--", "true"], { FEED_TERMINAL: "ci" });
   r.hc.sent.length = 0; r.hc.fail = true;
   const failed = await send("are we done?");
   expect(failed.status).toBe(502);
@@ -117,7 +118,7 @@ test("a failed send leaves the lead's cursor row untouched; the retry delivers t
   expect(cursorRow(r.file, key)).toEqual(committed);
   r.hc.fail = false;
   const ok = await send("are we done?");
-  expect(ok.body.synced).toEqual([{ thread: "M1", kind: "verified", summary: "bun test", sha: "abcdef1" }]);
+  expect(ok.body.synced).toEqual([{ thread: "M1", kind: "verified", summary: "true", sha: "abcdef1" }]);
   expect(r.toLead()).toEqual([["lead1", "[since last turn: M1 verified abcdef1]\nare we done?"]]);
   expect(cursorRow(r.file, key).version).toBeGreaterThan(committed.version);
   expect(readLeadCursor(r.file, leadKey("app", "lead1")).n).toBe((await readEvents(r.file)).length);
@@ -132,7 +133,7 @@ test("a failed interrupt keeps the cursor too: the queued notice and its digest 
   r.hc.live.get("lead1").status = "working";
   await r.cli(["post", "--repo", "app", "--title", "done one", "--thread", "D1"]);
   await r.cli(["reply", "D1", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "d1d1d1d1d1", "--summary", "green", "done"], { FEED_AUTHOR: "w", FEED_TERMINAL: "w8", LOOM_NO_NOTIFY: "1" });
-  await r.cli(["verify", "--repo", "app", "--head", "d1d1d1d1d1", "--cmd", "bun test", "--exit", "0"], { FEED_TERMINAL: "ci" });
+  await r.cli(["verify", "--repo", "app", "--head", "d1d1d1d1d1", "--", "true"], { FEED_TERMINAL: "ci" });
   await r.cli(["post", "--repo", "app", "--title", "ask", "--thread", "Q1"]);
   expect(await r.cli(["reply", "Q1", "--kind", "blocked", "--blocked-kind", "needs_input", "A or B?"], { FEED_AUTHOR: "w", FEED_TERMINAL: "w7" })).toContain("queued lead1");
   const before = cursorRow(r.file, leadKey("app", "lead1"));
@@ -150,7 +151,7 @@ test("high-entropy blocked interrupts an idle Lead at once and piggybacks the co
   await send("start");
   await r.cli(["post", "--repo", "app", "--title", "done", "--thread", "V1"]);
   await r.cli(["reply", "V1", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "1234567abc", "--summary", "green", "done"], { FEED_AUTHOR: "w", FEED_TERMINAL: "w8", LOOM_NO_NOTIFY: "1" });
-  await r.cli(["verify", "--repo", "app", "--head", "1234567abc", "--cmd", "bun test", "--exit", "0"], { FEED_TERMINAL: "ci" });
+  await r.cli(["verify", "--repo", "app", "--head", "1234567abc", "--", "true"], { FEED_TERMINAL: "ci" });
   await r.cli(["post", "--repo", "app", "--title", "risky", "--thread", "H1"]);
   r.hc.sent.length = 0;
   expect(await r.cli(["reply", "H1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "drop the table?"], { FEED_AUTHOR: "w", FEED_TERMINAL: "w7" })).toContain("notified lead1");
@@ -172,7 +173,7 @@ test("multi-AC evidence on one thread collapses to one notice: the latest, with 
   await r.cli(["post", "--repo", "app", "--title", "other", "--thread", "U"]);
   for (const ac of ["ac1", "ac2", "ac3"]) expect(await r.cli(["reply", "T", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "7777777aaa", "--summary", ac, "done"], { FEED_AUTHOR: "w", FEED_TERMINAL: "w5" })).toContain("queued lead1");
   await r.cli(["reply", "U", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "8888888bbb", "--summary", "u", "done"], { FEED_AUTHOR: "w", FEED_TERMINAL: "w6", LOOM_NO_NOTIFY: "1" });
-  await r.cli(["verify", "--repo", "app", "--head", "8888888bbb", "--cmd", "bun test", "--exit", "0"], { FEED_TERMINAL: "ci" });
+  await r.cli(["verify", "--repo", "app", "--head", "8888888bbb", "--", "true"], { FEED_TERMINAL: "ci" });
   expect(r.hc.sent.filter(([to]) => to === "lead1").length).toBe(1);
   r.hc.sent.length = 0; r.hc.live.get("lead1").status = "idle";
   expect(await flushNotifyQueue({ file: r.file, exec: r.exec })).toEqual({ sent: 1, dropped: 2, pending: 0 });
@@ -200,7 +201,8 @@ test("formatDigest: empty is \"\"; past maxBytes the first three stay and the re
 test("lead cursors: one row per (repo, terminal), monotonic, its version the event count, first digest starts at the tail", async () => {
   const dir = mkdtempSync(join(tmpdir(), "cursor-")), file = join(dir, "loomr.db");
   await run(["post", "--repo", "app", "--title", "x", "--thread", "X"], { env: { FEED_FILE: file, FEED_AUTHOR: "l" }, stdin: () => "" });
-  await run(["verify", "--repo", "app", "--head", "9999999aaa", "--cmd", "c", "--exit", "0"], { env: { FEED_FILE: file, FEED_AUTHOR: "l" }, stdin: () => "" });
+  const verify = ["verify", "--repo", "app", "--head", "9999999aaa", "--", "true"];
+  await run(verify, { env: { FEED_FILE: file, FEED_AUTHOR: "l" }, ...stand(verify), stdin: () => "" });
   expect(readLeadCursor(file, leadKey("app", "hc:t1"))).toBeNull();
   const first = await buildDeltaDigest(file, { repo: "app", terminal: "hc:t1" });
   expect(first).toEqual({ text: "", items: [], nextCursor: { id: (await readEvents(file)).at(-1).id, n: 2 } });

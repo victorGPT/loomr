@@ -6,6 +6,7 @@ import { makeEvent, readEvents, LEAD_ROLE } from "../cli/ledger.js";
 import { run } from "../cli/feed.js";
 import { reworkRoundsOf, REWORK_LIMIT, RETHINK_MIN } from "../core/ratchet.js";
 import { spawnExec } from "../cli/runtime.js";
+import { stand } from "./verify-fixture.js";
 
 const T = "T", HEAD = "abc1234def5678";
 const RETHINK = "root cause: the parser owns no grammar; replace the regex patches with a real tokenizer";
@@ -23,7 +24,7 @@ function fakeHc(live = ["t9"]) {
 
 function setup() {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "breaker-"))), file = join(dir, "loomr.db"), hc = fakeHc();
-  const as = (author, terminal, extra = {}) => (args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: author, FEED_TERMINAL: terminal, ...extra }, exec: hc.exec, stdin: () => "" })
+  const as = (author, terminal, extra = {}) => (args) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: author, FEED_TERMINAL: terminal, ...extra }, ...stand(args, hc.exec), stdin: () => "" })
     .catch((err) => ({ code: err.exit ?? 2, out: "", err: err.message }));
   const lead = as("orch", "t1"), worker = as("w1", "t9", { FEED_THREAD: T }), human = as("victor", "t0");
   const lines = () => readEvents(file).length;
@@ -186,10 +187,10 @@ test("a passing verify of the thread's evidence head resets the breaker; a faili
   const c = await seeded();
   await threeRounds(c);
   await c.evidence(1);
-  expect((await c.lead(["verify", "--repo", "app", "--head", "fff9999aaa", "--cmd", "check", "--exit", "0"])).code).toBe(0);
-  expect((await c.lead(["verify", "--thread", T, "--cmd", "check", "--exit", "1"])).code).toBe(0);
+  expect((await c.lead(["verify", "--repo", "app", "--head", "fff9999aaa", "--", "true"])).code).toBe(0);
+  expect((await c.lead(["verify", "--thread", T, "--", "false"])).code).toBe(1);
   expect((await c.rounds()).tripped).toBe(true);
-  expect((await c.lead(["verify", "--thread", T, "--cmd", "check", "--exit", "0"])).code).toBe(0);
+  expect((await c.lead(["verify", "--thread", T, "--", "true"])).code).toBe(0);
   expect(await c.rounds()).toEqual({ rounds: 0, state: "IDLE", tripped: false });
   expect((await c.lead(reworks[0])).code).toBe(0);
 });

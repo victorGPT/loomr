@@ -8,6 +8,7 @@ import { checkoutOf } from "../cli/reconciler.js";
 import { spawnExec } from "../cli/runtime.js";
 import { kvKeys } from "../cli/store.js";
 import { seed } from "./store-fixture.js";
+import { stand } from "./verify-fixture.js";
 import { CONTRACT_PATH } from "../core/contract.js";
 import { ROLE } from "../cli/chat.js";
 import { ORCH_ROLE } from "../cli/orch.js";
@@ -205,10 +206,10 @@ const rig = ({ terms = {}, now } = {}) => {
     return { code: 0, stdout: "{}", stderr: "" };
   };
   const env = { FEED_FILE: file, FEED_AUTHOR: "lead", HOME: dirname(file), FEED_TERMINAL: "mon" };
-  const cli = async (...args) => (await run(args, { env, exec, stdin: () => "", ...(now ? { now } : {}) })).out;
+  const cli = async (...args) => (await run(args, { env, ...stand(args, exec), stdin: () => "", ...(now ? { now } : {}) })).out;
   const no = async (...args) => { try { await cli(...args); } catch (e) { return [e.exit, e.message]; } return "accepted"; };
   const mark = (terminal) => { mkdirSync(join(dirname(file), "orchestrators"), { recursive: true }); writeFileSync(join(dirname(file), "orchestrators", terminal), JSON.stringify({ terminal, repo: "app", agent: "claude", ts: new Date().toISOString() }) + "\n"); };
-  const deliver = async (head, id = "T") => { await cli("reply", id, "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", head, "done"); return cli("verify", "--thread", id, "--cmd", "check", "--exit", "0"); };
+  const deliver = async (head, id = "T") => { await cli("reply", id, "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", head, "done"); return cli("verify", "--thread", id, "--", "true"); };
   return { file, env, exec, sent, cli, no, mark, deliver, post: (id = "T", ...more) => cli("post", "--repo", "app", "--title", id, "--thread", id, ...more), thread: async (id = "T") => foldThreads(await readEvents(file)).find((t) => t.thread === id), events: () => readEvents(file) };
 };
 
@@ -257,7 +258,7 @@ describe("the command line", () => {
     await r.post("T", "--setpoint", "x"); await r.post("L");
     await r.cli("reply", "T", "--kind", "evidence", "--cmd", "c", "--exit", "0", "--head", H1, "done");
     expect((await r.no("observe", "ok", "T", "--head", H1, ...SEEN))[1]).toContain("not verified at " + s7(H1));
-    await r.cli("verify", "--thread", "T", "--cmd", "c", "--exit", "0"); await r.deliver(H1, "L");
+    await r.cli("verify", "--thread", "T", "--", "true"); await r.deliver(H1, "L");
     const n = (await r.events()).length;
     for (const [args, why] of [
       [["ok", "T", "--head", H2, ...SEEN], "stale observation"], [["drift", "T", "--head", H2], "stale observation"], [["ok", "L", "--head", H1, ...SEEN], "no setpoint"], [["ok", "Z", "--head", H1, ...SEEN], "unknown thread"],
@@ -345,7 +346,7 @@ describe("R5: the window", () => {
     await r.cli("reply", "T", "--kind", "reply", "--role", "human", "keep watching");
     expect((await r.thread()).status).toBe("OBSERVING:" + s7(H1));
     expect(await tickObserveTimeouts({ file: r.file, now: late + 60_000 })).toEqual([]);
-    await r.cli("verify", "--thread", "T", "--cmd", "check", "--exit", "0", "--summary", "again");
+    await r.cli("verify", "--thread", "T", "--summary", "again", "--", "true");
     const seen = await readEvents(r.file), realMap = seen.map;
     let scans = 0;
     seen.map = function (...args) { scans++; return realMap.apply(this, args); };
@@ -396,7 +397,7 @@ describe("lead discovery", () => {
     await r.deliver(H1, "T");
     await r.cli("post", "--repo", "other", "--title", "O", "--thread", "O", "--setpoint", "zero 5xx");
     await r.cli("reply", "O", "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", H2, "done");
-    await r.cli("verify", "--thread", "O", "--cmd", "check", "--exit", "0");
+    await r.cli("verify", "--thread", "O", "--", "true");
 
     const text = await r.cli("brief");
     const lines = text.trimEnd().split("\n");
@@ -582,7 +583,7 @@ describe("the contract's observer", () => {
     await r.deliver(targetHead, "T");
     await r.cli("post", "--repo", "roubao", "--title", "R", "--thread", "R", "--setpoint", "healthy");
     await r.cli("reply", "R", "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", roubao.head, "done");
-    await r.cli("verify", "--thread", "R", "--cmd", "check", "--exit", "0");
+    await r.cli("verify", "--thread", "R", "--", "true");
 
     const launched = await r.tick({
       repos: async (repo) => (repo === "app" ? r.app.dir : repo === "roubao" ? roubao.dir : null),
@@ -642,7 +643,7 @@ describe("selective triggers", () => {
       expect(await r.events()).toHaveLength(n);
       return message;
     };
-    const pass = ["--cmd", "check", "--exit", "0"];
+    const pass = ["--", "true"];
     return { ...r, dir, git, commit, evidence, refused, pass, here: ["--repo-dir", dir] };
   };
   const PATHS = { observe_paths: ["db/"] };
@@ -687,7 +688,18 @@ describe("selective triggers", () => {
     const moved = r.commit({});
     await r.evidence(moved);
     await r.refused("db/old.sql", "verify", "--thread", "T", ...r.pass);
-    await r.cli("verify", "--thread", "T", "--cmd", "check", "--exit", "1");
+    await r.refused("nothing ran", "verify", "--thread", "T", "--", "touch", join(r.env.HOME, "ran"));
+    expect(existsSync(join(r.env.HOME, "ran"))).toBe(false);
+  });
+
+  test("a thread that delivers the head while its verify runs is held to the same rule: nothing is written", async () => {
+    const r = gated(PATHS);
+    await r.post("T", "--setpoint", "no 5xx"); await r.post("U");
+    r.git("checkout", "-q", "-b", "wt/t");
+    const head = r.commit({ "db/x.sql": "1" }), late = ["env", "FEED_FILE=" + r.file, "FEED_LIVE=", "LOOM_NO_NOTIFY=1", process.execPath, join(import.meta.dir, "../cli/main.js"), "reply", "U", "--kind", "evidence", "--role", "worker", "--cmd", "check", "--exit", "0", "--head", head, "done"];
+    await r.evidence(head);
+    expect(await r.no("verify", "--repo", "app", "--head", head, "--", ...late)).toEqual([2, expect.stringMatching(/^verify refused, nothing was written: [0-9a-f]{7} touches observe_paths and U has no setpoint: db\/x\.sql/)]);
+    expect((await r.events()).map((e) => [e.kind, e.thread])).toEqual([["intent", "T"], ["intent", "U"], ["evidence", "T"], ["evidence", "U"]]);
   });
 
   test("a clean head passes, and so does a branch that only merged a main whose own commits hit observe_paths", async () => {
@@ -707,7 +719,7 @@ describe("selective triggers", () => {
     const r = gated(PATHS), plan = join(r.env.HOME, "report.txt");
     await r.post(); await r.evidence(H1);
     await r.refused("cannot be read in " + r.dir, "verify", "--thread", "T", ...r.pass);
-    await r.refused("--repo-dir is not a checkout of app", "verify", "--thread", "T", ...r.pass, "--repo-dir", join(r.env.HOME, "gone"));
+    await r.refused("--repo-dir is not a checkout of app", "verify", "--thread", "T", "--repo-dir", join(r.env.HOME, "gone"), ...r.pass);
     writeFileSync(plan, "x");
     await r.post("F"); await r.cli("reply", "F", "--kind", "evidence", "--file", plan, "done");
     await r.cli("verify", "--thread", "F", "--file", plan);
@@ -722,8 +734,8 @@ describe("selective triggers", () => {
     r.git("checkout", "-q", "-b", "wt/t");
     const one = r.commit({ "db/x.sql": "1" });
     await r.evidence(one);
-    for (const s of [" ", "x".repeat(501)]) await r.refused("--setpoint", "verify", "--thread", "T", ...r.pass, "--setpoint", s);
-    expect(await r.cli("verify", "--thread", "T", ...r.pass, "--setpoint", " no 5xx ")).toContain("observing T @" + s7(one));
+    for (const s of [" ", "x".repeat(501)]) await r.refused("--setpoint", "verify", "--thread", "T", "--setpoint", s, ...r.pass);
+    expect(await r.cli("verify", "--thread", "T", "--setpoint", " no 5xx ", ...r.pass)).toContain("observing T @" + s7(one));
     expect((await r.events()).at(-1)).toMatchObject({ kind: "verify", setpoint: "no 5xx" });
     expect(await r.thread()).toMatchObject({ status: "OBSERVING:" + s7(one), setpoint: "no 5xx" });
     expect((await r.thread("D")).needs_open).toEqual(["T"]);
