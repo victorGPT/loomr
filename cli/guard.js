@@ -1,15 +1,16 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, writeFileSync, rmSync, readFileSync, renameSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
-import { kvGet, kvPut } from "./store.js";
+import { kvGet, kvPut, kvUpdate } from "./store.js";
 import { bare, isOrchestrator, markerOf, nameTerminal, readMarker, validSession, writeMarker } from "./registry.js";
 import { readFeed, repoOfCwd } from "./ledger.js";
 import { decisionOf } from "./config.js";
+import { frontmatter } from "./skills.js";
 
 export const HOOK_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash|Read|Grep|Glob";
 export const BRIEF_MATCHER = "compact|clear";
 export const AGENT_HOOKS = {
-  agy: { key: "loomr-guard", matcher: "edit_file|write_file|run_command|ask_question|read_file", stop: true },
-  codex: { key: "hooks", matcher: "apply_patch|Bash" },
+  agy: { key: "loomr-guard", matcher: "edit_file|write_file|run_command|ask_question|read_file", events: [["Stop", "stop", 5], ["PreInvocation", "pre-invocation", 10]] },
+  codex: { key: "hooks", matcher: "apply_patch|Bash", events: [] },
 };
 export const STOP_WINDOW_MS = 600_000;
 export const STOP_REASON = "You asked the human in chat, but nothing is in the Inbox. Make reversible decisions yourself and keep going. If the human must decide, run loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\" first, then stop.";
@@ -32,11 +33,11 @@ function repoRoot(from, home) {
 export const isRepoCode = (path, home) => CODE.has(extname(path).slice(1).toLowerCase()) && repoRoot(dirname(path), home) !== null;
 const isManifest = (path, home) => MANIFESTS.has(basename(path)) || path.startsWith(repoRoot(dirname(path), home) + "/.loomr/");
 
-const HEREDOC = /<<-?\s*(['"]?)(\w+)\1[^\n]*\n[\s\S]*?\n\s*\2(?=\n|$)/g;
+const HEREDOC = /<<-?\s*(['"]?)(\w+)\1([^\n]*)\n(?:[\s\S]*?\n)?\s*\2(?=\n|$)/g;
 
 export function bashTargets(command) {
   const s = command
-    .replace(HEREDOC, "")
+    .replace(HEREDOC, "$3")
     .replace(/(["'])(.*?)\1/g, (_, q, body) => (/[\s<>|;&]/.test(body) ? q + q : body));
   const out = [...s.matchAll(/(?:^|[^<>])(?:&|\d)?>>?\|?\s*([^\s;|&<>()]+)/g)].map((m) => m[1]);
   for (const seg of s.split(/[;|&\n]+/)) {
@@ -52,9 +53,10 @@ export const ENVELOPE = /^\s*<(hc|loomr)(\s|>)/i;
 export const ENVELOPE_REASON = 'blocked: hc send between agents must start with <hc> or <loomr> (or pass --from). Retry with "<hc> ..."';
 
 const tilde = (command) => command.replace(/\$(\{HOME\}|HOME\b)/g, "~");
-export function shellCommands(command) {
-  const s = tilde(command).replace(HEREDOC, "").replace(/\\\n/g, " "), cmds = [];
-  let words = [], w = null, dyn = false, skip = false;
+export const shellCommands = (command) => shellScan(command).cmds;
+function shellScan(command) {
+  const s = tilde(command).replace(HEREDOC, "$3").replace(/\\\n/g, " "), cmds = [];
+  let words = [], w = null, dyn = false, skip = false, async = false;
   const add = (t, expands = false) => { if ((w ?? "") === "" && expands) dyn = true; w = (w ?? "") + t; };
   const end = () => { if (w !== null && !skip) words.push(dyn ? null : w); if (w !== null) skip = false; w = null; dyn = false; };
   const split = () => { end(); skip = false; if (words.length) cmds.push(words); words = []; };
@@ -79,16 +81,21 @@ export function shellCommands(command) {
       while (/[<>&|]/.test(s[i + 1] ?? "")) i++;
       skip = true;
     }
-    else if (";|&()".includes(c)) split();
+    else if (";|&()".includes(c)) {
+      if ((c === "&" || c === "|") && s[i + 1] === "&") i++;
+      else if (c === "&") async = true;
+      split();
+    }
     else add(c, c === "$" || c === "`");
   }
   split();
-  return cmds;
+  return { cmds, async };
 }
 
 const LOOMR = /(^|\/)(loomr|loom|feed)$/;
+const outerAt = (words, from = 0) => words.findIndex((x, i) => i >= from && (x === null || !/^(sudo|env|command|exec|nohup|time|\w+=.*)$/.test(x)));
 function programAt(words, from = 0) {
-  const at = words.findIndex((x, i) => i >= from && (x === null || !/^(sudo|env|command|exec|nohup|time|\w+=.*)$/.test(x)));
+  const at = outerAt(words, from);
   const cut = LOOMR.test(words[at] ?? "") && words[at + 1] === "verify" ? words.indexOf("--", at) : -1;
   return cut < 0 ? at : programAt(words, cut + 1);
 }
@@ -133,6 +140,88 @@ export function leadObserveOk(command) {
   });
 }
 
+const DISPATCH_IT = " A lead dispatches the work and keeps its own turn free: loomr post --launch for coding, loomr post --launch --cmd \"<command>\" for a long non-coding job. Acceptance runs in the foreground: loomr verify --thread <T> -- <command>.";
+export const LEAD_BG_REASONS = {
+  lead_bg_daemon: "lead_bg_daemon: a lead does not start a daemon." + DISPATCH_IT,
+  lead_bg_flag: "lead_bg_flag: a lead runs only loomr, git, hc and scripts/harness.sh in the background." + DISPATCH_IT,
+  lead_bg_detach: "lead_bg_detach: a lead does not detach a process with nohup, setsid or a trailing &." + DISPATCH_IT,
+  lead_direct_exec: "lead_direct_exec: a lead does not run repo code, tests, evals or servers itself." + DISPATCH_IT,
+};
+const RUNNER = /^(node|bun|tsx|python3?(\.\d+)?|pytest|npm|pnpm|uv)$/;
+const RUNS = new Set(["run", "test", "eval"]);
+const SERVES = /\bhttp\.server\b|\bBun\.serve\b|\bcreateServer\b/;
+const INLINE = /^(-[a-zA-Z]*[ecp]|--eval|--print)(=|$)/;
+const LEAD_TOOLS = new Set(["loomr", "git", "hc"]);
+
+function leadCommands(command) {
+  const { cmds, async } = shellScan(command), out = [];
+  let detached = async;
+  for (const words of cmds) {
+    let at = outerAt(words);
+    if (/(^|\/)g?timeout$/.test(words[at] ?? "")) {
+      const limit = words.findIndex((x, i) => i > at && !x?.startsWith("-"));
+      at = limit < 0 ? -1 : outerAt(words, limit + 1);
+    }
+    if (at < 0) { out.push({ name: "", path: "", args: [] }); continue; }
+    const path = words[at] ?? "", name = path.split("/").pop(), args = words.slice(at + 1);
+    detached ||= name === "setsid" || name === "nohup" || words.slice(0, at).includes("nohup");
+    const flag = /^(ba|z|da)?sh$/.test(name) ? args.findIndex((a) => /^-[a-z]*c$/.test(a ?? "")) : -1, script = flag < 0 ? null : args[flag + 1];
+    if (typeof script !== "string") { out.push({ name, path, args }); continue; }
+    const inner = leadCommands(script);
+    detached ||= inner.detached;
+    out.push(...inner.cmds);
+  }
+  return { cmds: out, detached };
+}
+
+const isFile = (path) => { try { return statSync(path).isFile(); } catch { return false; } };
+
+export function leadExec(command, { cwd, home, background = false, daemon = false }) {
+  if (daemon) return "lead_bg_daemon";
+  const { cmds, detached } = leadCommands(command);
+  if (background && !(cmds.length && cmds.every(({ name, path }) => LEAD_TOOLS.has(name) || /^(\.\/)?scripts\/harness\.sh$/.test(path)))) return "lead_bg_flag";
+  if (detached) return "lead_bg_detach";
+  const stdin = (command.match(HEREDOC) ?? []).join("\n");
+  let dir = cwd || "/";
+  const abs = (p) => resolve(dir, p.replace(/^~(?=\/|$)/, () => home));
+  const inRepo = (p) => p !== "" && (CODE.has(extname(p).slice(1).toLowerCase()) || isFile(abs(p))) && repoRoot(dirname(abs(p)), home) !== null;
+  for (const { name, args: raw } of cmds) {
+    const args = raw.filter((a) => a !== null);
+    if (name === "cd") { dir = abs(args.find((a) => !a.startsWith("-")) ?? "~"); continue; }
+    if (!RUNNER.test(name)) continue;
+    if (SERVES.test(args.join(" ") + "\n" + stdin)) return "lead_direct_exec";
+    const plain = args.filter((a) => !a.startsWith("-")), code = args.findIndex((a) => INLINE.test(a));
+    if (/^(node|bun|tsx|python)/.test(name) && code >= 0 && args.slice(0, code).every((a) => a.startsWith("-"))) continue;
+    if (name === "pytest" ? !args.some((a) => /^(--version|--help|-h|-V)$/.test(a)) : args.includes("--test") || plain.slice(0, 2).some((a) => RUNS.has(a) || a === "pytest")) return "lead_direct_exec";
+    if (args.some((a) => inRepo(a.startsWith("-") ? a.slice(a.indexOf("=") + 1 || a.length) : a))) return "lead_direct_exec";
+  }
+  return null;
+}
+
+const SKILL_ROOTS = [".agents/skills", ".gemini/config/skills", ".claude/skills"];
+const SLASH = /(?<![\w./~}-])\/([a-z0-9]+(?:[-_:][a-z0-9]+)*)(?![\w/]|\.\w)/gi;
+export function unloadedSkills(text, home) {
+  const named = new Set([...text.matchAll(SLASH)].map((m) => m[1].toLowerCase())), found = new Map();
+  if (!named.size) return [];
+  for (const root of SKILL_ROOTS) {
+    let dirs;
+    try { dirs = readdirSync(join(home, root)).sort(); } catch { continue; }
+    for (const dir of dirs) {
+      const path = join(home, root, dir, "SKILL.md");
+      let source;
+      try { source = readFileSync(path, "utf8"); } catch { continue; }
+      const head = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---/.exec(source)?.[1] ?? "";
+      if (!/^disable-model-invocation:\s*(["']?)true\1\s*(#.*)?$/m.test(head)) continue;
+      for (const name of new Set([dir, frontmatter(source).name || dir])) if (named.has(name.toLowerCase())) found.set(name, [...(found.get(name) ?? []), path, realpathSync(path)]);
+    }
+  }
+  return [...found].filter(([, paths]) => !paths.some((p) => text.includes(p))).map(([name, paths]) => ({ name, path: paths[0] }));
+}
+export function skillPathProblem(text, home) {
+  const missing = unloadedSkills(text, home);
+  return missing.length ? "refused: " + missing.map((s) => "/" + s.name).join(", ") + " sets disable-model-invocation: true, so a worker cannot load it by name. Tell the worker in the body to read the file, by its exact path: " + missing.map((s) => s.path).join(" ") : null;
+}
+
 export const BRAIN_WATCH_REASON = "agy watches ~/.gemini/antigravity-cli/brain/<id> recursively with kqueue; recursive copy or node_modules into brain/ opens 90k+ FDs and crashes the session with EMFILE. Copy only specific files, put bulk trees in /tmp, or use rsync --exclude=node_modules --exclude=.git.";
 const BULK = /(^|\/)(node_modules|\.git)(\/|$)/;
 const RECURSIVE = { cp: /^-[a-zA-Z]*[rRaL]|^--(recursive|archive)$/, rsync: /^-[a-zA-Z]*[ar]|^--(recursive|archive)$/ };
@@ -172,7 +261,7 @@ export function brainBulkCopy(command, { cwd, home }) {
 function shellCall(input) {
   const call = input?.toolCall, tool = call?.name ?? input?.tool_name, ti = call?.args ?? input?.tool_input;
   const command = tool === "run_command" ? ti?.CommandLine : tool === "Bash" || tool === "bash" ? ti?.command : null;
-  return typeof command === "string" ? { command, cwd: ti.Cwd || input.cwd } : null;
+  return typeof command === "string" ? { command, cwd: ti.Cwd || input.cwd, daemon: tool === "run_command" && ti.IsDaemon === true, background: tool !== "run_command" && ti.run_in_background === true } : null;
 }
 
 const patchTargets = (patch) => [...patch.matchAll(/^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+?)\s*$/gm)].map((m) => m[1]);
@@ -216,6 +305,8 @@ export function verdict(input, home, { observer = false } = {}) {
   if (readsRepo(tool, input.tool_input ?? {}, { abs, cwd, home })) return LEAD_READ_REASON;
   const shell = shellCall(input);
   if (!observer && shell && leadObserveOk(shell.command)) return LEAD_OBSERVE_OK_REASON;
+  const exec = !observer && shell && leadExec(shell.command, { ...shell, home });
+  if (exec) return LEAD_BG_REASONS[exec];
   const hits = targets(tool, input.tool_input ?? {});
   const path = hits.map(abs).find((p) => isRepoCode(p, home));
   return path ? "A lead session does not edit repo code (" + tool + " → " + path + "). Dispatch a worker: loomr post --repo <r> --title <t> --launch --model <m> --repo-dir <dir> --body -. To edit it yourself, run loomr guard off first." : null;
@@ -387,10 +478,54 @@ function inherit(text, feedFile, env) {
   return null;
 }
 
+const reloaded = async (build, cwd) => "loomr L0 brief (reloaded after compact/clear; drill down: L1 show --since, L2 body)\n" + (await build(cwd));
 export async function briefHook(text, feedFile, env, build) {
   const input = armed(text, feedFile, env) ?? inherit(text, feedFile, env);
   if (!input) return null;
-  return JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: "loomr L0 brief (reloaded after compact/clear; drill down: L1 show --since, L2 body)\n" + (await build(input.cwd)) } });
+  return JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: await reloaded(build, input.cwd) } });
+}
+
+export const NO_INJECTION = "{}";
+const AGY_CKPT = "agy_ckpt";
+export const checkpointAt = (feedFile, conversation) => kvGet(feedFile, AGY_CKPT, conversation);
+
+function scanCheckpoints(path, from) {
+  let fd;
+  try {
+    fd = openSync(path, "r");
+    const size = fstatSync(fd).size, start = from <= size ? from : 0, buf = Buffer.alloc(size - start);
+    const end = buf.subarray(0, readSync(fd, buf, 0, buf.length, start)).lastIndexOf(10) + 1;
+    let step = -1;
+    for (const line of buf.toString("utf8", 0, end).split("\n")) {
+      if (!line.includes('"CHECKPOINT"')) continue;
+      let e;
+      try { e = JSON.parse(line); } catch { continue; }
+      if (e?.source === "SYSTEM" && e.type === "CHECKPOINT" && e.status === "DONE" && Number.isInteger(e.step_index)) step = Math.max(step, e.step_index);
+    }
+    return { offset: start + end, step };
+  } catch { return null; } finally { if (fd !== undefined) closeSync(fd); }
+}
+
+function compacted(feedFile, conversation, path) {
+  const was = checkpointAt(feedFile, conversation), seen = scanCheckpoints(path, was?.offset ?? 0);
+  if (!seen || (seen.offset === was?.offset && seen.step < 0)) return false;
+  let fresh = false;
+  kvUpdate(feedFile, AGY_CKPT, conversation, (cur) => {
+    const last = cur?.step ?? -1;
+    fresh = seen.step > last;
+    return { offset: seen.offset, step: Math.max(last, seen.step) };
+  });
+  return fresh;
+}
+
+export async function preInvocation(text, feedFile, env, build) {
+  let input;
+  try { input = JSON.parse(text); } catch { return NO_INJECTION; }
+  if (!isObject(input) || input.invocationNum !== 0 || input.agent_id) return NO_INJECTION;
+  const { conversationId: id, rootConversationId: root, transcriptPath: path } = input;
+  if (!validSession(id) || (root && root !== id) || ![id, env.HC_TERMINAL_ID, env.REX_BLOCK].some((k) => isOrchestrator(feedFile, k))) return NO_INJECTION;
+  if (typeof path !== "string" || !path || !compacted(feedFile, id, resolve(input.cwd || "/", path))) return NO_INJECTION;
+  return JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: await reloaded(build, input.cwd) } }] });
 }
 
 export function setRole(feedFile, session, on, meta = {}) {
@@ -427,7 +562,7 @@ function replaceFile(path, text, next, dryRun) {
 }
 const writeHooks = (path, { text, json }, dryRun = false) => replaceFile(path, text, JSON.stringify(json, null, 2) + (text === null || text.endsWith("\n") ? "\n" : ""), dryRun);
 
-const OURS = /\bloomr guard( stop| brief| --agent (agy|codex)| stop --agent agy)?$/;
+const OURS = /\bloomr guard( stop| brief| --agent (agy|codex)| (stop|pre-invocation) --agent agy)?$/;
 const isOurs = (h) => OURS.test(String(h?.command ?? "").trim());
 export function uninstall(settingsPath, { dryRun = false, key = "hooks", drop = false } = {}) {
   const doc = readHooks(settingsPath), hooks = doc.json[key], removed = [];
@@ -470,7 +605,7 @@ export function install(settingsPath, bin, { dryRun = false } = {}) {
 }
 
 export function installAgent(path, bin, agent, { dryRun = false } = {}) {
-  const doc = readHooks(path), { key, matcher, stop } = AGENT_HOOKS[agent];
+  const doc = readHooks(path), { key, matcher, events } = AGENT_HOOKS[agent];
   const hooks = (doc.json[key] ??= {}), list = isObject(hooks) ? (hooks.PreToolUse ??= []) : null;
   if (!Array.isArray(list)) throw new Error("unexpected " + key);
   const handler = { type: "command", command: `${bin} guard --agent ${agent}`, timeout: 5 };
@@ -480,10 +615,10 @@ export function installAgent(path, bin, agent, { dryRun = false } = {}) {
     if (mine.hooks.every(isOurs)) mine.matcher = matcher;
     mine.hooks = mine.hooks.map((h) => (isOurs(h) ? handler : h));
   }
-  if (stop) {
-    const stops = (hooks.Stop ??= []), at = Array.isArray(stops) ? stops.findIndex(isOurs) : -1;
-    if (!Array.isArray(stops)) throw new Error("unexpected " + key + ".Stop");
-    stops[at < 0 ? stops.length : at] = { type: "command", command: `${bin} guard stop --agent ${agent}`, timeout: 5 };
+  for (const [event, sub, timeout] of events) {
+    const flat = (hooks[event] ??= []), at = Array.isArray(flat) ? flat.findIndex(isOurs) : -1;
+    if (!Array.isArray(flat)) throw new Error("unexpected " + key + "." + event);
+    flat[at < 0 ? flat.length : at] = { type: "command", command: `${bin} guard ${sub} --agent ${agent}`, timeout };
   }
   return writeHooks(path, doc, dryRun);
 }

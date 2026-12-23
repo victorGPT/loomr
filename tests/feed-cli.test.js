@@ -2157,3 +2157,24 @@ test("I4_BUDGET_NEVER_SILENT: clipped ls, collapsed show, and brief --after prin
   expect(b3.ready.count).toBe(1);
   expect(b3.ready.top[0].thread).toBe("T02");
 });
+
+test("post: a lead's thread that names a disable-model-invocation skill is refused, and nothing written, until the text holds its SKILL.md path", async () => {
+  const file = tempFile(), home = dirname(file), path = join(home, ".agents/skills/renuke/SKILL.md");
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, "---\nname: renuke\ndisable-model-invocation: true\n---\n");
+  const post = async (thread, args, { env = { HC_TERMINAL_ID: "t1" }, input = "" } = {}) => {
+    try { return { ...(await run(["post", "--repo", "r", "--thread", thread, ...args], { env: { HOME: home, FEED_FILE: file, FEED_AUTHOR: "a", ...env }, stdin: () => input })), err: "" }; } catch (e) { return { code: e.exit, err: e.message }; }
+  };
+  expect((await post("W", ["--title", "/renuke it"])).code).toBe(0);
+  for (const id of ["t1", "S1", "A1"]) await run(["guard", "on", "--session", id], { env: { HOME: home, FEED_FILE: file }, stdin: () => "" });
+  const held = lines(file).length;
+  for (const [args, opts] of [[["--title", "/renuke it"]], [["--title", "t", "--body", "-"], { input: "run /renuke on it" }], [["--title", "t", "--body", "x", "--accept", "/renuke done"]], [["--title", "/renuke it"], { env: { CLAUDE_CODE_SESSION_ID: "S1" } }], [["--title", "/renuke it"], { env: { ANTIGRAVITY_CONVERSATION_ID: "A1" } }]]) {
+    const r = await post("L", args, opts);
+    expect([args, r.code]).toEqual([args, 2]);
+    expect(r.err).toContain(path);
+  }
+  expect(lines(file).length).toBe(held);
+  expect((await post("L", ["--title", "/renuke it", "--body", "Read " + path])).code).toBe(0);
+  expect((await post("M", ["--title", "plain work in src/renuke"])).code).toBe(0);
+  expect((await post("O", ["--title", "/renuke it"], { env: { HC_TERMINAL_ID: "t2" } })).code).toBe(0);
+});

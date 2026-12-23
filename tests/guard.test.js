@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { readEvents } from "../cli/ledger.js";
 import { foldThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
-import { installPi, piExtension, hook, verdict, bashTargets, bareHcSend, install, asksHuman, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, STOP_REASON, preToolUse, stopGate, evidenceReason, WAITING_REASON, EVIDENCE_WINDOW_MS, breakerAt, owedEvidence, ASK_QUESTION_REASON, brainBulkCopy, BRAIN_WATCH_REASON, installAgent, uninstall, homeBin, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER, LEAD_READ_REASON, LEAD_READ_SLICE_MAX, LEAD_OBSERVE_OK_REASON, leadObserveOk } from "../cli/guard.js";
+import { installPi, piExtension, hook, verdict, bashTargets, bareHcSend, install, asksHuman, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, STOP_REASON, preToolUse, stopGate, evidenceReason, WAITING_REASON, EVIDENCE_WINDOW_MS, breakerAt, owedEvidence, ASK_QUESTION_REASON, brainBulkCopy, BRAIN_WATCH_REASON, installAgent, uninstall, homeBin, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER, LEAD_READ_REASON, LEAD_READ_SLICE_MAX, LEAD_OBSERVE_OK_REASON, leadObserveOk, LEAD_BG_REASONS, leadExec, checkpointAt, skillPathProblem } from "../cli/guard.js";
 import { isOrchestrator, customNames, guardedTerminals, markerOf, nameTerminal } from "../cli/registry.js";
 import { checkWaitingForHuman, WAITING_QUESTION } from "../cli/decide.js";
 import { kvKeys } from "../cli/store.js";
@@ -36,7 +36,7 @@ const writes = ["echo x > cli/a.js", "cat >> src/b.ts <<'EOF'\nconst a = 1;\nEOF
 const duties = [
   "loomr post --repo r --title t --launch --model opus --repo-dir . --body - <<'EOF'\n\u628a a > b.js \u6539\u6389\uff0csed -i \u4e5f\u522b\u7528\nEOF",
   'loomr reply T --kind decision "x > y.js"', "hc ls --json", "git status", "git log --oneline -5", "git diff main", "git merge --no-ff wt/x", "gh pr view 3",
-  "bun test 2>&1 | tail -20", "bun test > /tmp/out.log 2>&1", "rex block ls --json", "cat cli/a.js", "rg foo cli", "node -e 'x=>x'", "echo notes > README.md",
+  "git log 2>&1 | tail -20", "git diff > /tmp/out.log 2>&1", "rex block ls --json", "cat cli/a.js", "rg foo cli", "node -e 'x=>x'", "echo notes > README.md",
   "cd ../app-t && loomr verify --thread T --retire -- ./scripts/harness.sh check", "loomr verify --thread T -- sh -c 'bun test 2>&1 | tail -5'", "loomr verify --thread T -- sed -n 1,5p cli/a.js",
 ];
 
@@ -814,12 +814,12 @@ test("guard install/uninstall: AGY's and Codex's hooks come and go, the user's o
   writeFileSync(real, cxUser, { mode: 0o600 });
   symlinkSync(real, cx);
   const first = await cli(b, ["guard", "install"]);
-  expect(first.out).toContain("installed PreToolUse+Stop loomr guard in " + ag + "\n");
+  expect(first.out).toContain("installed PreToolUse+Stop+PreInvocation loomr guard in " + ag + "\n");
   expect(first.out).toContain("installed PreToolUse loomr guard in " + cx + "\n");
   expect(first.out).toContain("only after you trust it");
   const entry = (a) => ({ matcher: AGENT_HOOKS[a].matcher, hooks: [{ type: "command", command: bin + " guard --agent " + a, timeout: 5 }] });
-  const agyStopHook = { type: "command", command: bin + " guard stop --agent agy", timeout: 5 };
-  expect(JSON.parse(readFileSync(ag, "utf8"))).toEqual({ ...JSON.parse(agUser), "loomr-guard": { PreToolUse: [entry("agy")], Stop: [agyStopHook] } });
+  const agyStopHook = { type: "command", command: bin + " guard stop --agent agy", timeout: 5 }, agyPreHook = { type: "command", command: bin + " guard pre-invocation --agent agy", timeout: 10 };
+  expect(JSON.parse(readFileSync(ag, "utf8"))).toEqual({ ...JSON.parse(agUser), "loomr-guard": { PreToolUse: [entry("agy")], Stop: [agyStopHook], PreInvocation: [agyPreHook] } });
   expect(JSON.parse(readFileSync(cx, "utf8")).hooks).toEqual({ PreToolUse: [{ matcher: "Bash", ...mine("user-codex") }, entry("codex")], Stop: [mine("user-stop")] });
   expect([lstatSync(cx).isSymbolicLink(), statSync(real).mode & 0o777]).toEqual([true, 0o600]);
   const texts = () => [ag, cx].map((p) => readFileSync(p, "utf8")), installed = texts();
@@ -830,15 +830,16 @@ test("guard install/uninstall: AGY's and Codex's hooks come and go, the user's o
   writeFileSync(old, j({ hooks: { PreToolUse: [{ matcher: "Bash", ...mine("/old/loomr guard --agent codex") }, after] } }));
   expect(installAgent(old, bin, "codex")).toBe(true);
   expect(JSON.parse(readFileSync(old, "utf8")).hooks.PreToolUse).toEqual([entry("codex"), after]);
-  const oldAgy = join(b.home, "old-agy.json"), userStop = { type: "command", command: "user-stop-in-ours" };
-  writeFileSync(oldAgy, j({ "loomr-guard": { PreToolUse: [entry("agy")], Stop: [{ type: "command", command: "/old/loomr guard stop --agent agy" }, userStop] } }));
+  const oldAgy = join(b.home, "old-agy.json"), userStop = { type: "command", command: "user-stop-in-ours" }, userPre = { type: "command", command: "user-pre-in-ours" };
+  writeFileSync(oldAgy, j({ "loomr-guard": { PreToolUse: [entry("agy")], Stop: [{ type: "command", command: "/old/loomr guard stop --agent agy" }, userStop], PreInvocation: [userPre, { type: "command", command: "/old/loomr guard pre-invocation --agent agy" }] } }));
   expect(installAgent(oldAgy, bin, "agy")).toBe(true);
-  expect(JSON.parse(readFileSync(oldAgy, "utf8"))["loomr-guard"].Stop).toEqual([agyStopHook, userStop]);
-  expect(uninstall(oldAgy, { key: "loomr-guard", drop: true })).toEqual(["PreToolUse: " + bin + " guard --agent agy", "Stop: " + bin + " guard stop --agent agy"]);
-  expect(JSON.parse(readFileSync(oldAgy, "utf8"))).toEqual({ "loomr-guard": { Stop: [userStop] } });
+  expect(JSON.parse(readFileSync(oldAgy, "utf8"))["loomr-guard"]).toEqual({ PreToolUse: [entry("agy")], Stop: [agyStopHook, userStop], PreInvocation: [userPre, agyPreHook] });
+  expect(uninstall(oldAgy, { key: "loomr-guard", drop: true })).toEqual(["PreToolUse: " + bin + " guard --agent agy", "Stop: " + bin + " guard stop --agent agy", "PreInvocation: " + bin + " guard pre-invocation --agent agy"]);
+  expect(JSON.parse(readFileSync(oldAgy, "utf8"))).toEqual({ "loomr-guard": { Stop: [userStop], PreInvocation: [userPre] } });
   const dry = await cli(b, ["guard", "uninstall", "--dry-run"]);
   for (const a of ["agy", "codex"]) expect(dry.out).toContain("would  unhook PreToolUse: " + bin + " guard --agent " + a);
   expect(dry.out).toContain("would  unhook Stop: " + bin + " guard stop --agent agy in " + ag);
+  expect(dry.out).toContain("would  unhook PreInvocation: " + bin + " guard pre-invocation --agent agy in " + ag);
   expect(dry.out).not.toContain("user-agy-stop");
   expect(texts()).toEqual(installed);
   expect((await cli(b, ["guard", "uninstall"])).code).toBe(0);
@@ -1106,4 +1107,137 @@ test("Codex and Pi: an armed lead cannot run observe ok; observe drift and every
     expect([agent, await check("loomr observe drift T1 --head abc1234")]).toEqual([agent, pass]);
     expect([agent, await check(observeOks[0], { HC_TERMINAL_ID: "t43" })]).toEqual([agent, pass]);
   }
+});
+
+const NONE = { code: 0, out: "{}\n", err: "" };
+const step = (step_index, extra = {}) => JSON.stringify({ step_index, source: "MODEL", type: "PLANNER_RESPONSE", status: "DONE", content: "\u8fdb\u5c55", ...extra }) + "\n";
+const ckpt = (step_index, extra = {}) => step(step_index, { source: "SYSTEM", type: "CHECKPOINT", content: "# Resuming from a compaction", ...extra });
+function agyTurn(b) {
+  const path = join(b.home, "transcript_full.jsonl"), at = { HC_TERMINAL_ID: "t42" };
+  writeFileSync(path, "");
+  const turn = (extra = {}, env = at) => cli(b, ["guard", "pre-invocation", "--agent", "agy"], JSON.stringify({ hookEventName: "PreInvocation", conversationId: "A1", rootConversationId: "A1", cwd: b.repo, workspacePaths: [b.repo], initialNumSteps: 1, invocationNum: 0, transcriptPath: path, ...extra }), env);
+  return { at, path, turn, append: (text) => writeFileSync(path, text, { flag: "a" }) };
+}
+
+test("AGY PreInvocation: each compaction gives an armed lead the brief once, the same text Claude Code gets; every other turn gets {}", async () => {
+  const b = box(), { at, path, turn, append } = agyTurn(b);
+  await cli(b, ["guard", "on"], "", at);
+  await cli(b, ["guard", "on", "--session", "S1"]);
+  append(step(0) + step(1));
+  expect(await turn()).toEqual(NONE);
+  expect(checkpointAt(b.feed, "A1")).toEqual({ offset: statSync(path).size, step: -1 });
+  append(ckpt(2) + step(3));
+  const r = await turn(), claude = await cli(b, ["guard", "brief"], JSON.stringify({ session_id: "S1", cwd: b.repo, source: "compact" }));
+  const said = JSON.parse(r.out).injectSteps[0].systemMessage.systemMessage;
+  expect(JSON.parse(r.out)).toEqual({ injectSteps: [{ systemMessage: { systemMessage: said } }] });
+  expect(said).toStartWith("loomr L0 brief (reloaded after compact/clear");
+  expect(said).toBe(JSON.parse(claude.out).hookSpecificOutput.additionalContext);
+  expect(checkpointAt(b.feed, "A1")).toEqual({ offset: statSync(path).size, step: 2 });
+  expect(await turn()).toEqual(NONE);
+  append(step(4));
+  expect(await turn()).toEqual(NONE);
+  append(ckpt(5) + step(6) + ckpt(7));
+  expect((await turn()).out).toContain("injectSteps");
+  expect(await turn()).toEqual(NONE);
+  expect(checkpointAt(b.feed, "A1").step).toBe(7);
+});
+
+test("AGY PreInvocation: a worker, a subagent, a later invocation and junk get {} and leave no state behind", async () => {
+  const b = box(), { at, turn, append } = agyTurn(b);
+  append(ckpt(2));
+  expect(await turn()).toEqual(NONE);
+  await cli(b, ["guard", "on"], "", at);
+  for (const extra of [{ invocationNum: 1 }, { invocationNum: undefined }, { conversationId: "A2" }, { agent_id: "sub" }, { conversationId: "../x", rootConversationId: "../x" }, { conversationId: undefined }, { transcriptPath: undefined }, { transcriptPath: join(b.home, "missing.jsonl") }]) expect([extra, await turn(extra)]).toEqual([extra, NONE]);
+  expect(await turn({}, { HC_TERMINAL_ID: "t43" })).toEqual(NONE);
+  for (const junk of ["", "{", "null", "[]", "{}"]) expect(await cli(b, ["guard", "pre-invocation", "--agent", "agy"], junk, at)).toEqual(NONE);
+  expect(kvKeys(b.feed, "agy_ckpt")).toEqual([]);
+  expect((await turn()).out).toContain("injectSteps");
+});
+
+test("AGY PreInvocation: it reads on from the stored offset, waits for a whole line, starts over on a shorter file, and counts only a finished SYSTEM checkpoint", async () => {
+  const b = box(), { at, path, turn, append } = agyTurn(b);
+  await cli(b, ["guard", "on"], "", at);
+  append(step(0) + ckpt(1, { status: "RUNNING" }) + ckpt(2, { source: "MODEL" }) + step(3, { content: '"type":"CHECKPOINT"' }) + "not json \"CHECKPOINT\"\n");
+  expect(await turn()).toEqual(NONE);
+  const read = statSync(path).size, whole = ckpt(4);
+  writeFileSync(path, ckpt(9).padEnd(read - 1).slice(0, read - 1) + "\n");
+  expect(await turn()).toEqual(NONE);
+  append(whole.slice(0, 30));
+  expect(await turn()).toEqual(NONE);
+  expect(checkpointAt(b.feed, "A1")).toEqual({ offset: read, step: -1 });
+  append(whole.slice(30));
+  expect((await turn()).out).toContain("injectSteps");
+  writeFileSync(path, ckpt(4));
+  expect(await turn()).toEqual(NONE);
+  append(ckpt(5));
+  expect((await turn()).out).toContain("injectSteps");
+});
+
+const skillFile = (b, root, name, front) => {
+  const path = join(b.home, root, name, "SKILL.md");
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, "---\nname: " + name + "\n" + front + "---\nbody\ndisable-model-invocation: true\n");
+  return path;
+};
+
+test("skill path gate: a named disable-model-invocation skill needs its SKILL.md path in the text", () => {
+  const b = box(), renuke = skillFile(b, ".agents/skills", "renuke", "disable-model-invocation: true\n"), kill = skillFile(b, ".gemini/config/skills", "kill-texture", 'disable-model-invocation: "true"\n'), how = skillFile(b, ".claude/skills", "how", "disable-model-invocation: true\n");
+  skillFile(b, ".agents/skills", "tdd", "disable-model-invocation: false\n");
+  skillFile(b, ".agents/skills", "open", "");
+  mkdirSync(join(b.home, ".claude/skills"), { recursive: true });
+  symlinkSync(dirname(renuke), join(b.home, ".claude/skills/renuke"));
+  const problem = (text) => skillPathProblem(text, b.home);
+  for (const text of ["/renuke the ranker", "\u7528/renuke\u76f2\u62c6", "run `/renuke`.", "(/Renuke)"]) expect([text, problem(text)]).toEqual([text, expect.stringContaining(renuke)]);
+  const both = problem("/renuke then /kill-texture, " + renuke);
+  expect([both.includes(kill), both.includes(renuke)]).toEqual([true, false]);
+  expect(problem("why and /how")).toContain(how);
+  for (const text of ["/renuke, read " + renuke, "/renuke, read " + join(b.home, ".claude/skills/renuke/SKILL.md"), "/tdd /open /unknown", "renuke", "src/how/x.js", "see /how/to", "docs/how", "~/how", "/how.md", "/how-to", "/renuked", ""]) expect([text, problem(text)]).toEqual([text, null]);
+  expect(skillPathProblem("/renuke", join(b.home, "nobody"))).toBeNull();
+});
+
+const leadRows = [
+  ["lead_bg_detach", ["nohup sleep 9", "nohup git fetch", "setsid sleep 9", "loomr serve &", "sleep 9 & git status", "(sleep 9 &)", "git fetch >/tmp/x 2>&1 &", "sh -c 'sleep 9 &'", "env A=1 nohup sleep 9", "loomr post --body - <<'EOF' &\nx\nEOF"]],
+  ["lead_direct_exec", ["node evals/drama-rag/matrix.ts", "cd sub && node ../evals/x.ts", "FOO=1 bun ./x.ts --fast", "/opt/bin/node --import=./hook.mjs", "python3 app.py", "tsx evals/x.ts", "timeout 60 node evals/x.ts", "bash -lc 'node evals/x.ts'", "node evals/x.ts -e prod", "node bin-without-ext",
+    "bun test", "bun test 2>&1 | tail -20", "npm test", "npm --prefix web run build", "pnpm run dev", "uv run job", "uv -p 3.12 run job", "bun run build", "bun eval 1", "pytest", "python3 -m pytest", "node --test",
+    "python3 -m http.server", "python3 -m http.server 8000 -d /tmp", "bun -e 'Bun.serve({})'", "node -e 'require(\"http\").createServer().listen(1)'", "bun - <<'EOF'\nBun.serve({})\nEOF",
+    "loomr verify -- true; node evals/x.ts", "loomr verify --thread T -- bun test && bun test", "loomr reply T - <<'EOF' && node evals/x.ts\nhi\nEOF"]],
+];
+const leadFine = ["git status && git log", "git log 2>&1 | tail -5", "git log 2>&1", "git diff &> /tmp/x", "git log |& tail -5", "echo 'a & b'", 'loomr reply T "a & b"', "echo a \\& b", "curl 'http://x/?a=1&b=2'", "loomr reply T - <<'EOF'\nnohup node x.ts &\nEOF", "rg nohup cli", "echo setsid", "# bun test &\ngit status",
+  "node -e 'x=>x'", "node --input-type=module -e 'console.log(1)'", "python3 -c 'print(1)'", "python3 -Ic 'print(1)'", "bun --version", "node /tmp/probe.mjs", "bun install", "npm view react", "pytest --version", "rg createServer cli",
+  "loomr verify -- bun test", "loomr verify --thread T -- node evals/x.ts", "~/.local/bin/loomr verify --thread T -- sh -c 'bun test 2>&1 | tail -5'", "./scripts/harness.sh check", "scripts/harness.sh check", "cd web && loomr verify --thread T -- bun test"];
+
+test("C-LEAD-BG: every way to detach or to run repo code is refused by name; quoted text, redirects, probes and loomr verify pass", () => {
+  const b = box(), at = { cwd: b.repo, home: b.home };
+  writeFileSync(join(b.repo, "bin-without-ext"), "");
+  for (const [rule, commands] of leadRows) for (const c of commands) expect([c, leadExec(c, at)]).toEqual([c, rule]);
+  for (const c of leadFine) expect([c, leadExec(c, at)]).toEqual([c, null]);
+  for (const c of ["git status", "git fetch && loomr brief", "hc ls --json", "./scripts/harness.sh check", "scripts/harness.sh check", "loomr verify --thread T -- bun test"]) expect([c, leadExec(c, { ...at, background: true })]).toEqual([c, null]);
+  for (const c of ["sleep 9", "", "loomr verify -- true; sleep 9", "/tmp/scripts/harness.sh check", "git log | tail"]) expect([c, leadExec(c, { ...at, background: true })]).toEqual([c, "lead_bg_flag"]);
+  expect(leadExec("git status", { ...at, daemon: true })).toBe("lead_bg_daemon");
+  for (const [rule, reason] of Object.entries(LEAD_BG_REASONS)) for (const part of [rule + ":", "loomr post --launch for coding", "--launch --cmd", "loomr verify"]) expect(reason).toContain(part);
+});
+
+test("C-LEAD-BG: Claude, Pi, Codex and AGY leads are held to it; workers and subagents are not", async () => {
+  const pass = { code: 0, out: "", err: "" }, exec = "node evals/x.ts";
+  for (const [args, input] of [[[], (b, ti) => call(b, "Bash", ti)], [["check", "--agent", "pi"], (b, ti) => call(b, "bash", ti)], [["check", "--agent", "codex"], (b, ti) => codex(b, "Bash", ti.command)]]) {
+    const b = box(), at = { HC_TERMINAL_ID: "t42" }, check = (ti, env = at) => cli(b, ["guard", ...args], input(b, ti), env);
+    expect(await check({ command: exec })).toEqual(pass);
+    await cli(b, ["guard", "on"], "", at);
+    expect(await check({ command: exec })).toEqual({ code: 2, out: "", err: LEAD_BG_REASONS.lead_direct_exec });
+    expect(await check({ command: "sleep 9 &" })).toEqual({ code: 2, out: "", err: LEAD_BG_REASONS.lead_bg_detach });
+    if (!args.includes("codex")) expect(await check({ command: "sleep 9", run_in_background: true })).toEqual({ code: 2, out: "", err: LEAD_BG_REASONS.lead_bg_flag });
+    expect(await check({ command: "sleep 9", run_in_background: false })).toEqual(pass);
+    expect(await check({ command: exec }, { HC_TERMINAL_ID: "t43" })).toEqual(pass);
+  }
+  const b = box(), at = { HC_TERMINAL_ID: "t42" }, check = (args, extra = {}, env = at) => cli(b, ["guard", "check", "--agent", "agy"], agy(b, "run_command", args, extra), env);
+  const denied = (rule) => ({ code: 0, out: JSON.stringify({ decision: "deny", reason: LEAD_BG_REASONS[rule] }) + "\n", err: "" });
+  expect(await check({ CommandLine: "git status", IsDaemon: true })).toEqual(pass);
+  await cli(b, ["guard", "on"], "", at);
+  expect(await check({ CommandLine: "git status", IsDaemon: true })).toEqual(denied("lead_bg_daemon"));
+  expect(await check({ CommandLine: "git status", IsDaemon: false })).toEqual(pass);
+  expect(await check({ CommandLine: exec })).toEqual(denied("lead_direct_exec"));
+  expect(await check({ CommandLine: "node x.ts", Cwd: "/tmp" })).toEqual(pass);
+  expect(await check({ CommandLine: exec }, { conversationId: "A2" })).toEqual(pass);
+  await cli(b, ["guard", "on", "--session", "S1"]);
+  expect(await cli(b, ["guard"], call(b, "Bash", { command: exec }, { agent_id: "a1" }))).toEqual(pass);
 });
