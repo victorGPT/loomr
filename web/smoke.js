@@ -212,7 +212,8 @@ for (let i = 1; i <= 5; i++) {
   await feed(["reply", "DELIV-" + i, "--kind", "evidence", "--cmd", "bun run build", "--exit", "0", "--head", "d" + i + "0000000000", "--summary", "样本成果 " + i, "--url", "https://example.com/loomr/deliv-" + i, "-"], "样本 " + i, worker("t3"), exec, then + 1000);
 }
 await feed(["post", "--repo", "alpha", "--parent", "O-WEB", "--thread", "WEB-UI", "--title", "React + Vite 重做工作台：统一顶栏与三栏节奏、消除重复项目选择器", "--body", "-"], "用 **React 19 + Vite** 重做工作台：\n\n- 对话、待决、动态三格\n- 单文件产物内联进 `loomr serve`");
-await feed(["dispatch", "WEB-UI", "--worker", "claude-web-ui", "--terminal", "t9", "--accept", "照完成标准贴证据"]);
+// As dispatch --launch records it: the engine rides on the assignee. The other dispatches name none, like every older event.
+appendEvents(file, () => [makeEvent({ kind: "dispatch", role: "orchestrator", repo: "alpha", thread: "WEB-UI", author: env.FEED_AUTHOR, terminal: env.FEED_TERMINAL, body: "照完成标准贴证据", assignee: { worker: "claude-web-ui", terminal: "t9", runtime: "hc", model: "opus", effort: "max" } })]);
 await feed(["reply", "WEB-UI", "--kind", "progress", "-"], "对话、待决、动态三格已接上 **/api/state**，正在调暗色边框。", worker("t9"));
 await feed(["reply", "WEB-UI", "--kind", "decision", "--role", "orchestrator", "-"], "暗色边框统一用 `border` token，不再手写 zinc 色值。");
 await feed(["reply", "WEB-UI", "--kind", "evidence", "--cmd", "bun run build", "--exit", "0", "--head", "e29d7630c0ffee", "--summary", "桌面暗色截图与长标题验收阶段成果预览页", "--url", "https://example.com/loomr/desktop-dark.png", "-"], "产物 720KB 单文件", worker("t9"));
@@ -251,7 +252,7 @@ writeFileSync(join(dir, "chat", "alpha.jsonl"), [
 const chat = chatHub({ dir: join(dir, "chat"), env: { ...process.env, FAKE_LOG: join(dir, "stdin.log") }, cwdOf: () => dir, brief: async () => "",
   spawn: (argv, opts) => spawnAgent(["bun", join(import.meta.dir, "../tests/fake-agent.js"), ...argv.slice(1)], opts) });
 // t1 is the guarded orchestrator: it leads the capsules although t2 is the one working.
-setRole(file, "S-guard", true, { terminal: "t1", agent: "antigravity", repo: "alpha" });
+setRole(file, "S-guard", true, { terminal: "t1", agent: "antigravity", repo: "alpha", model: "gemini-pro-orchestrator-neon", effort: "high" });
 const server = serve({ port: 0, env: serveEnv, exec, chat });
 const base = "http://127.0.0.1:" + server.port;
 const serverLocal = serve({ port: 0, env: serveEnv, exec: execLocal, chat });
@@ -379,6 +380,11 @@ const foundAre = async (p, ids) => {
   const end = Date.now() + 4000;
   while ((await now()) !== ids && Date.now() < end) await p.waitForTimeout(50);
   if ((await now()) !== ids) throw new Error("the search shows " + (await now()) + ", want " + ids);
+};
+const assertEngine = async (at, text) => {
+  await at.waitFor();
+  const got = await at.evaluate((el) => { const s = getComputedStyle(el); return [el.innerText.trim(), el.title, s.fontSize, s.borderTopWidth, s.backgroundColor, s.color === getComputedStyle(document.documentElement).color]; });
+  same(got, [text, text, "11px", "0px", "rgba(0, 0, 0, 0)", false], "the engine label");
 };
 const step = async (name, fn) => { try { await fn(); check(name, true); } catch (err) { check(name + " · " + err.message.split("\n").filter((l) => l.trim()).slice(0, 3).join(" | "), false); } };
 
@@ -1208,6 +1214,10 @@ scenes.worker = async () => {
     if (await page.getByRole("dialog").count()) throw new Error("terminal drawer open by default");
     await assertNoOverflow(page);
   });
+  await step("model · effort sits quietly on the worker's goal line and its dispatch, whole in the tooltip", async () => {
+    const w = page.locator('section[data-worker="t9"]');
+    for (const at of ["[data-goal]", '[data-kind="dispatch"]']) await assertEngine(w.locator(at + " [data-engine]"), "opus · max");
+  });
   await step("the worker composer replies into the thread: delivered to t9 and shown as a human bubble", async () => {
     const w = page.locator('section[data-worker="t9"]');
     await w.getByLabel("Message claude-web-ui").fill("边框改完先截一张暗色图");
@@ -1228,6 +1238,19 @@ scenes.worker = async () => {
     await page.locator("[data-orchestrator]").click();
     await page.getByLabel("Ask Lead").waitFor();
     await page.getByText("收到：截图前最后确认一下？").waitFor();
+  });
+  await step("the Chat bar names the Lead's model · effort quietly, whole in the tooltip; a session that names none shows nothing", async () => {
+    const bar = page.locator('section[aria-label="Lead chat"] [data-chat-bar]');
+    await assertEngine(bar.locator("[data-engine]"), "gemini-pro-orchestrator-neon · high");
+    if (await bar.locator("[data-engine]").evaluate((el) => el.scrollWidth > el.clientWidth)) throw new Error("the label is cut at 1440px beside free room");
+    await page.screenshot({ path: join(out, "desktop-engine-chat.png") });
+    await bar.locator('[data-orch-pick="t2"]').click();
+    await bar.locator('[data-orch-pick="t2"][aria-checked="true"]').waitFor();
+    if (await bar.locator("[data-engine]").count()) throw new Error("t2 names no model, yet the bar shows " + (await bar.locator("[data-engine]").innerText()));
+    await bar.locator('[data-orch-pick="t1"]').click();
+    await bar.locator("[data-engine]").waitFor();
+    await page.getByText("收到：截图前最后确认一下？").waitFor();
+    await assertNoOverflow(page);
   });
   await step("desktop terminal badge focuses the BLOCKED worker: an open question answered in two steps (pick, Confirm), no drawer", async () => {
     await page.getByTitle("Peek terminal").first().click();
@@ -1990,10 +2013,13 @@ scenes.threads = async () => {
     const liveIds = await live.locator("[data-stream-card]").evaluateAll((els) => els.map((e) => e.getAttribute("data-stream-card")));
     if (JSON.stringify(liveIds) !== JSON.stringify(["WEB-UI"])) throw new Error("Live should hold only the working WEB-UI: " + liveIds);
     if ((await live.locator('[data-stream-card="WEB-UI"] [data-task-status]').innerText()).trim() !== "Live") throw new Error("a working terminal should read Live");
+    await assertEngine(live.locator('[data-stream-card="WEB-UI"] [data-card-foot] [data-engine]'), "opus · max");
+    await page.screenshot({ path: join(out, "desktop-engine-card.png") });
     // A worker whose terminal hc reports blocked is not working: it sits in Unverified and its card badges a loud Blocked.
     await unverified.locator('[data-compact-row="WEB-PERM"]').click();
     const perm = unverified.locator('[data-stream-card="WEB-PERM"] [data-terminal-blocked="t6"]');
     if ((await perm.innerText()).trim() !== "Blocked") throw new Error("terminal-blocked badge reads " + (await perm.innerText()));
+    if (await page.locator('[data-stream-card="WEB-PERM"] [data-engine]').count()) throw new Error("a dispatch that names no model shows one");
     const permDot = await perm.evaluate((el) => { const d = el.parentElement.querySelector(".dot"); return d ? getComputedStyle(d).backgroundColor : ""; });
     const [pr, pg, pb] = (permDot.match(/[\d.]+/g) ?? []).map(Number);
     if (!(pr > 150 && pr > pg * 1.5 && pr > pb * 1.2)) throw new Error("terminal-blocked status dot is not red: " + permDot);

@@ -433,14 +433,16 @@ export function compactEvent(e) {
 }
 export const isSettled = (t) => isVerified(t) && !isPending(t);
 export const askEventOf = (t, list) => list.findLast((e) => (t.blocked_event_id ? e.id === t.blocked_event_id : e.kind === "blocked" && e.role !== "system")) ?? null;
+export const engineLabel = (x) => [x?.model, x?.effort].filter(Boolean).join(" \u00b7 ");
 export function compactThread(t, list = [], hit = null) {
+  const by = list.findLast((e) => e.kind === "dispatch")?.assignee;
   const latest = compactEvent(latestEventOf(list)), shown = latest?.evidence && evidenceUrl(latest.evidence);
   const ask = isPending(t) ? askEventOf(t, list) : null;
   return present({
     thread: t.thread, title: t.title, repo: t.repo, status: t.status, terminal: t.terminal, updated: t.updated, event_count: list.length || t.events || 0,
     needs: t.needs, needs_open: t.needs_open, verified: isVerified(t) || null, observing: t.observing || null, verify: isVerified(t) && t.verify ? { ts: t.verify.ts, exit: t.verify.exit } : null,
     blocked_kind: t.blocked_kind, blocked_at: t.blocked_at, blocked_options: t.blocked_options, blocked_event_id: t.blocked_event_id, blocked_head: t.blocked_head, ask: ask && present({ id: ask.id, body: ask.body ?? eventBodyText(ask), body_ref: refOf(ask) }),
-    artifacts: artifactsOf(t, list).filter((a) => a.url !== shown).slice(0, 2).map((a) => present({ url: a.url, label: a.label || null })), past_worker: t.terminal ? null : pastWorker(t, null, list), latest, hit: compactEvent(hit),
+    artifacts: artifactsOf(t, list).filter((a) => a.url !== shown).slice(0, 2).map((a) => present({ url: a.url, label: a.label || null })), past_worker: t.terminal ? null : pastWorker(t, null, list), model: by?.model, effort: by?.effort, latest, hit: compactEvent(hit),
   });
 }
 export const withLive = (threads, live) => threads.map((t) => (!t.terminal || !Object.hasOwn(live, t.terminal) ? t

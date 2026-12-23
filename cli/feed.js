@@ -360,7 +360,7 @@ export async function run(argv, deps = {}) {
       mode: "worktree", commonDir: common.stdout.trim(), branch: tree.branch, sandbox }).argv;
   };
   const launchThread = async (threadId, acceptText, picked, k = key) => {
-    const { agent, model, effort = null } = picked, sandbox = await launchSandbox();
+    const { agent, model, effort = null, profile = null } = picked, sandbox = await launchSandbox();
     const [{ AGENTS, DEFAULT_ACCEPT, slugOf, nameOf, firstPrompt, relatedThreads, recallDeadEnds, gitRoot, ensureWorktree, dropWorktree }, { resolve }] = await Promise.all([import("./launch.js"), import("node:path")]);
     const runtime = (v.runtime ?? "auto") === "auto" ? (Bun.which("hc") ? "hc" : "rex") : pickRuntime("", v.runtime);
     const repo = await gitRoot(v["repo-dir"] ?? process.cwd()) ?? usage("--repo-dir is not inside a git repo: " + (v["repo-dir"] ?? process.cwd()));
@@ -378,7 +378,7 @@ export async function run(argv, deps = {}) {
         const argv = sandbox ? await confineLaunch({ sandbox, inner, tree, thread: t.thread, slug, worker, agent, repo: t.repo }).catch((e) => { throw new Exit(1, "cannot confine " + t.thread + ": " + e.message); }) : inner;
         seat = await rt.launch({ cwd: tree.worktree, argv, label: t.thread, name: nameOf(t.thread), parent: env.HC_TERMINAL_ID || null });
         if (!seat.ok) throw new Exit(1, `launch on ${runtime} failed: ${seat.note}`);
-        const dispatched = commit({ assignee: { worker, terminal: seat.id, runtime, worktree: tree.worktree }, body });
+        const dispatched = commit({ assignee: { worker, terminal: seat.id, runtime, worktree: tree.worktree, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(profile ? { profile } : {}) }, body });
         if (!dispatched.duplicate) started = { id: seat.id, worktree: tree.worktree };
         return dispatched;
       } finally {

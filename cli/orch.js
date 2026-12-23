@@ -30,7 +30,7 @@ export function codexInstructions(env) {
 export function orchPlan({ agent = "agy", model = null, effort = null, repo, cwd, brief, guard = null, name = null, instructions = "", resume = null }) {
   const role = ORCH_ROLE(repo), prompt = resume ? role : role + "\n\n" + brief.trim();
   const [cmd, ...args] = ORCH_AGENTS[agent]({ model, effort, prompt, role: (instructions ? instructions + "\n\n" : "") + role, session: guard?.own ? guard.session : null, resume });
-  return { agent, cwd, repo, cmd, args, briefChars: resume ? 0 : brief.length, guard: guard && { session: guard.session, terminal: guard.terminal, ...(guard.resumed ? { resumed: guard.resumed } : {}) }, ...(resume ? { resume } : {}), ...(name ? { name } : {}) };
+  return { agent, cwd, repo, cmd, args, briefChars: resume ? 0 : brief.length, guard: guard && { session: guard.session, terminal: guard.terminal, ...(guard.resumed ? { resumed: guard.resumed } : {}) }, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(resume ? { resume } : {}), ...(name ? { name } : {}) };
 }
 
 export function otherOrchs(file, { repo, env }) {
@@ -60,7 +60,7 @@ export async function startOrch(plan, { file, env, now = Date.now(), spawn = sta
   const g = plan.guard, made = [];
   for (const key of g ? new Set([g.session, g.resumed ?? g.session]) : []) {
     const fresh = !isOrchestrator(file, key);
-    if (setRole(file, key, true, { ts: new Date(now).toISOString(), terminal: g.terminal, cwd: plan.cwd, agent: plan.agent, repo: plan.repo, ...(fresh ? { pid: process.pid } : {}), ...(plan.name ? { name: plan.name } : {}) }) && fresh) made.push(key);
+    if (setRole(file, key, true, { ts: new Date(now).toISOString(), terminal: g.terminal, cwd: plan.cwd, agent: plan.agent, repo: plan.repo, ...(plan.model ? { model: plan.model } : {}), ...(plan.effort ? { effort: plan.effort } : {}), ...(fresh ? { pid: process.pid } : {}), ...(plan.name ? { name: plan.name } : {}) }) && fresh) made.push(key);
   }
   process.on("SIGINT", ignore);
   try { return await spawn([plan.cmd, ...plan.args], { cwd: plan.cwd, env }); }

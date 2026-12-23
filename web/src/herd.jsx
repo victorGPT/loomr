@@ -9,7 +9,7 @@ import { closeWorkspace, openWorkspace, relistOrchs, renameOrch, stampOf } from 
 import { chatMode, orchAgent, roleName } from "./orch.js";
 import { agentOf, closedWorkspaces, countNeeds, foldKey, isShell, needKey, needsOf, rowLabel } from "./rail.js";
 import { LOCAL } from "./tree.js";
-import { Evidence, VerifiedMark } from "./work.jsx";
+import { Engine, Evidence, VerifiedMark } from "./work.jsx";
 import { UpdateNotice } from "./update.jsx";
 
 export const REPO_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -416,6 +416,7 @@ function Step(props) {
           <Top e={e()} act={props.act} action="Dispatched" />
           <div class="tl-txt">
             <span class="font-mono text-[12px] text-ink">→ {e().assignee?.worker ?? "?"}{e().assignee?.terminal ? " @" + e().assignee.terminal : ""}</span>
+            <Engine of={e().assignee} class="ml-1.5 whitespace-normal [overflow-wrap:anywhere]" />
             <Show when={e().body}><span class="text-ink-3" title={plain(e().body)}> · accept {clip(plain(e().body), 120)}</span></Show>
           </div>
         </Match>
@@ -514,6 +515,7 @@ export function WorkerView(props) {
               <div class="flex min-w-0 flex-wrap items-center gap-x-1.5 text-[12px] text-ink-3">
                 <span class="font-mono text-ink-2">{th().thread}</span><span class="text-ink-4">·</span><span>#{th().repo}</span>
                 <Show when={term().agent}><span class="text-ink-4">·</span><span>{agentOf(term().agent)}</span></Show>
+                <Engine of={th()} />
                 <span class="text-ink-4">·</span><span>updated {age(th().updated, props.act.now)}</span>
               </div>
               <Show when={intent()?.body}><div class="mt-1.5 min-w-0 text-ink-2"><Body e={intent()} shown={intent().body} act={props.act} mdClass="md-sm" /></div></Show>

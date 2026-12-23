@@ -58,27 +58,33 @@ export async function checkoutOf({ file, repo, env, exec }) {
   return common.endsWith("/.git") ? dirname(common) : dir;
 }
 
+function newestMarks(file) {
+  const marks = new Map();
+  for (const m of file ? terminalMarkers(file) : []) {
+    const id = bare(m.terminal), o = marks.get(id);
+    if (!o || String(m.ts ?? "") >= String(o.ts ?? "")) marks.set(id, m);
+  }
+  return marks;
+}
+const markOf = (marks, t) => marks.get(bare(t.address)) ?? (t.name != null ? marks.get(bare(t.name)) : null);
+const word = (v) => (typeof v === "string" && v ? v : null);
+
 export function terminalRepos({ file = null, threads = [], terminals = [] } = {}) {
-  const known = new Set(threads.map((t) => t.repo).filter(Boolean)), owner = new Map(), marks = new Map(), byId = new Map(), memo = new Map();
+  const known = new Set(threads.map((t) => t.repo).filter(Boolean)), owner = new Map(), marks = newestMarks(file), byId = new Map(), memo = new Map();
   for (const t of threads) {
     if (t.retired || !t.terminal) continue;
     const id = bare(t.terminal), o = owner.get(id);
     if (!o || String(t.updated) >= String(o.updated)) owner.set(id, t);
   }
-  for (const m of file ? terminalMarkers(file) : []) {
-    const id = bare(m.terminal), o = marks.get(id);
-    if (!o || String(m.ts ?? "") >= String(o.ts ?? "")) marks.set(id, m);
-  }
   for (const t of terminals) if (t?.address) byId.set(bare(t.address), t);
   const dir = (cwd) => (typeof cwd === "string" && cwd ? fit(repoOfCwd(cwd, known)) ?? fit(gitRepoName(cwd)) : null);
   const named = (cwd) => (typeof cwd === "string" && cwd ? fit(basename(cwd)) : null);
-  const markOf = (t) => marks.get(bare(t.address)) ?? (t.name != null ? marks.get(bare(t.name)) : null);
   const repoOf = (t, seen) => {
     const id = bare(t.address);
     if (memo.has(id)) return memo.get(id);
     if (seen.has(id)) return null;
     seen.add(id);
-    const m = markOf(t), up = t.parent != null ? byId.get(bare(t.parent)) : null;
+    const m = markOf(marks, t), up = t.parent != null ? byId.get(bare(t.parent)) : null;
     const r = owner.get(id)?.repo || fit(m?.repo) || dir(m?.cwd) || named(m?.cwd) || dir(t.cwd) || (up ? repoOf(up, seen) : null) || named(t.cwd) || slug(workspaceOf(t));
     memo.set(id, r);
     return r;
@@ -100,7 +106,7 @@ export async function listLiveOrchestrators({ file = DEFAULT_FILE, env = process
   try {
     const list = terminals ?? (await hcTerminals(exec));
     const guarded = new Set([...(file ? guardedTerminals(file) : [])].map(bare));
-    const names = file ? customNames(file) : new Map();
+    const names = file ? customNames(file) : new Map(), marks = newestMarks(file);
     let threads = [];
     if (file) { try { threads = readThreads(file); } catch {} }
     const workers = new Set(threads.filter((t) => !t.retired && t.terminal).map((t) => bare(t.terminal))), identity = terminalRepos({ file, threads, terminals: list });
@@ -111,8 +117,8 @@ export async function listLiveOrchestrators({ file = DEFAULT_FILE, env = process
       if (!g && (!agent || SHELLS.has(agent.toLowerCase()) || workers.has(id))) continue;
       const { repo: r, workspace } = identity(t);
       if (repo && r !== repo) continue;
-      const custom = customName(t, names);
-      out.push({ terminal: id, repo: r, workspace, cwd: t.cwd ?? null, agent, name: t.name ?? null, status: t.status ?? null, guarded: g, turn: Number.isFinite(t.turn) ? t.turn : null, ...(custom ? { custom_name: custom } : {}) });
+      const custom = customName(t, names), mark = markOf(marks, t), model = word(mark?.model), effort = word(mark?.effort);
+      out.push({ terminal: id, repo: r, workspace, cwd: t.cwd ?? null, agent, name: t.name ?? null, status: t.status ?? null, guarded: g, turn: Number.isFinite(t.turn) ? t.turn : null, ...(custom ? { custom_name: custom } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
     }
     const busy = (o) => (o.status === "working" ? 1 : 0);
     return out.sort((a, b) => Number(b.guarded) - Number(a.guarded) || busy(b) - busy(a) || (b.turn ?? 0) - (a.turn ?? 0) || a.terminal.localeCompare(b.terminal));

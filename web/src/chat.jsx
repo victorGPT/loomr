@@ -3,7 +3,7 @@ import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, CircleAlert, Imag
 import { Button, Dialog, Modal, ScrollArea, Select, cn } from "./ui.jsx";
 import { Markdown } from "./bits.jsx";
 import { CopyButton } from "./copy.jsx";
-import { ChatPending } from "./work.jsx";
+import { ChatPending, Engine } from "./work.jsx";
 import { LED_COLOR, leadState } from "../../core/view.js";
 import { mergeQuoteTextKeepTail } from "../../core/herd.js";
 import { ATTACH_MAX, PICS_SHOWN, attachError, bareName, chatMode, composing, imageCount, imagesLabel, orchAgent, orchKind, orchNames, orchNote, orchStale, picsOf, quietDetail, quietText, sharedKind, splitDeltaDigest, withPending, withoutPaths } from "./orch.js";
@@ -653,6 +653,7 @@ export function Chat(props) {
                 </div>
               </Match>
             </Switch>
+            <Show when={herdr()}><Engine of={orch.live} class="max-w-[40%] max-sm:hidden" /></Show>
             <span data-chat-status class={cn("shrink-0 items-center gap-1.5 whitespace-nowrap text-[12px] font-[560] text-ink-2 sm:inline-flex", lost() ? "inline-flex" : "hidden")}
               title={stale() ? "Herdr " + orch.terminal + " · retrying · " + orch.error : herdr() ? "Herdr " + orch.terminal + " · " + (orch.status ?? "live") : chat.link}>
               <span class={cn("dot", link()[0])} /><span>{link()[1]}</span>

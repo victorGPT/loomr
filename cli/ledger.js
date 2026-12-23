@@ -30,7 +30,7 @@ function checkKeys(o, req, opt, msg) {
   if (n !== req.size) fail(msg);
 }
 const EV_REQ = new Set(["cmd", "exit", "head", "summary"]), EV_OPT = new Set(["url", "tree"]);
-const AS_REQ = new Set(["worker", "terminal"]), AS_OPT = new Set(["runtime", "worktree"]);
+const AS_REQ = new Set(["worker", "terminal"]), AS_TEXT = ["worktree", "model", "effort", "profile"], AS_OPT = new Set(["runtime", ...AS_TEXT]);
 const BR_REQ = new Set(["sha256", "bytes"]), OPT_REQ = new Set(["label", "recommended"]);
 
 const OBSERVE_KINDS = new Set(["observe_ok", "observe_drift"]), OBSERVE_FIELDS = ["head", "summary", "dead_end", "witness", "url"], OBSERVED_HEAD = /^[0-9a-z]{7,64}$/i;
@@ -104,9 +104,9 @@ export function checkEvent(e) {
   if (e.kind === "verify" && (!e.evidence || !isText(e.evidence.head) || !isText(e.evidence.cmd) || e.evidence.exit === null)) fail("verify needs evidence with cmd, exit and head");
   if ((e.kind === "dispatch") !== (e.assignee !== null)) fail("assignee is set on dispatch events and only there");
   if (e.assignee !== null) {
-    const a = e.assignee, msg = "assignee must be {worker, terminal|null, runtime?: hc|rex, worktree?: path}";
+    const a = e.assignee, msg = "assignee must be {worker, terminal|null, runtime?: hc|rex, worktree?: path, model?, effort?, profile?: text}";
     checkKeys(a, AS_REQ, AS_OPT, msg);
-    if (!isText(a.worker) || !isTextOrNull(a.terminal) || (a.runtime !== undefined && a.runtime !== "hc" && a.runtime !== "rex") || (a.worktree !== undefined && !isText(a.worktree))) fail(msg);
+    if (!isText(a.worker) || !isTextOrNull(a.terminal) || (a.runtime !== undefined && a.runtime !== "hc" && a.runtime !== "rex") || AS_TEXT.some((k) => a[k] !== undefined && !isText(a[k]))) fail(msg);
   }
   return e;
 }

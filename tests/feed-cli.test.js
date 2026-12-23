@@ -272,6 +272,7 @@ test("schema rejects guessed or inconsistent fields, and close no longer exists"
   expect(() => makeEvent({ ...ok, kind: "verify", thread: null })).toThrow(/verify needs evidence/);
   expect(() => makeEvent({ ...ok, needs: ["A"] })).toThrow(/intent events only/);
   expect(() => makeEvent({ ...ok, kind: "dispatch", assignee: { worker: "w", terminal: "t", runtime: "tmux" } })).toThrow(/assignee/);
+  for (const k of ["model", "effort", "profile"]) for (const v of ["", 7]) expect(() => makeEvent({ ...ok, kind: "dispatch", assignee: { worker: "w", terminal: "t", [k]: v } })).toThrow(/assignee/);
   const file = tempFile();
   await seed(file);
   for (const args of [["close", "C", "--done"], ["reply", "C", "--kind", "blocked", "x"], ["reply", "NOPE", "--kind", "reply", "x"], ["dispatch", "C", "--worker", "w"],
@@ -523,7 +524,7 @@ test("dispatch --launch builds a wt/<slug> worktree beside the repo, starts the 
   expect(argv[7]).not.toMatch(/red line/i);
   expect(argv[7]).toContain("tests green");
   const dispatch = (await readEvents(file)).at(-1);
-  expect(dispatch.assignee).toEqual({ worker: "claude-ship-it", terminal: "tl1", runtime: "hc", worktree: tree });
+  expect(dispatch.assignee).toEqual({ worker: "claude-ship-it", terminal: "tl1", runtime: "hc", worktree: tree, model: "opus" });
   expect(dispatch.body).toBe("tests green");
 });
 
@@ -549,16 +550,22 @@ test("post|dispatch --launch --worker <profile> takes the named profile's agent,
   expect(posted.code).toBe(0);
   expect(posted.out).toContain("worker profile docs: claude · sonnet · high\n");
   expect(agentArgv()).toEqual(["claude", "--model", "sonnet", "--effort", "high"]);
-  expect((await readEvents(file)).at(-1).assignee.worker).toBe("claude-docs");
+  const engine = async () => { const { worker, model, effort, profile } = (await readEvents(file)).at(-1).assignee; return [worker, model, effort, profile]; };
+  expect(await engine()).toEqual(["claude-docs", "sonnet", "high", "docs"]);
+  const { compactThread, engineLabel } = await import("../core/view.js"), events = await readEvents(file);
+  expect(engineLabel(compactThread({ thread: "DOCS", status: "OPEN" }, events))).toBe("sonnet · high");
+  expect(compactThread({ thread: "DOCS", status: "OPEN" }, events.filter((e) => e.kind !== "dispatch"))).not.toHaveProperty("model");
   await loomr(["post", "--repo", "app", "--title", "Deep", "--thread", "DEEP"]);
   expect((await loomr(["dispatch", "DEEP", "--launch", "--worker", "deep", "--runtime", "hc", "--repo-dir", rig.repo])).code).toBe(0);
   expect(agentArgv()).toEqual(["codex", "-m", "gpt-5", "-c", "model_reasoning_effort=xhigh"]);
   await loomr(["post", "--repo", "app", "--title", "Tuned", "--thread", "TUNED"]);
   expect((await loomr(["dispatch", "TUNED", "--launch", "--worker", "Deep", "--model", "gpt-5.5", "--effort", "low", "--runtime", "hc", "--repo-dir", rig.repo])).code).toBe(0);
   expect(agentArgv()).toEqual(["codex", "-m", "gpt-5.5", "-c", "model_reasoning_effort=low"]);
+  expect(await engine()).toEqual(["codex-tuned", "gpt-5.5", "low", "Deep"]);
   await loomr(["post", "--repo", "app", "--title", "Other", "--thread", "OTHER"]);
   expect((await loomr(["dispatch", "OTHER", "--launch", "--worker", "docs", "--agent", "agy", "--runtime", "hc", "--repo-dir", rig.repo])).code).toBe(0);
   expect(agentArgv().slice(0, 2)).toEqual(["agy", "--settings"]);
+  expect(await engine()).toEqual(["agy-other", undefined, undefined, "docs"]);
   const before = (await readEvents(file)).length, launched = rig.runs.length;
   for (const [args, err] of [
     [["post", "--repo", "app", "--title", "Nope", "--thread", "NOPE", "--launch", "--worker", "nope", "--runtime", "hc", "--repo-dir", rig.repo], 'unknown worker profile "nope": config ' + config + " has docs, Deep"],

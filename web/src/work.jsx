@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Inbox, Link2, ListTree, Pencil, Quote, RotateCcw, RotateCw, SquareTerminal, X } from "./icons.jsx";
-import { LED_COLOR, terminalAlert, pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, isCompactGroup, compactRow, freshCount, rowTerminal, pastWorker, eventBodyText, eventSummary, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, isSettled, threadState, plain, ACTION, blockedTag, choicesOf, age, clip, hrefOf } from "../../core/view.js";
+import { LED_COLOR, engineLabel, terminalAlert, pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, isCompactGroup, compactRow, freshCount, rowTerminal, pastWorker, eventBodyText, eventSummary, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, isSettled, threadState, plain, ACTION, blockedTag, choicesOf, age, clip, hrefOf } from "../../core/view.js";
 import { Button, buttonVariants, ScrollArea, Sheet, Skeleton, cn } from "./ui.jsx";
 import { CopyButton } from "./copy.jsx";
 import { Body, ConfirmPick, DecisionOptions, Empty, ExpandToggle, Markdown, Mono, ReplyBox, TermBadge, createPick } from "./bits.jsx";
@@ -35,6 +35,7 @@ function QuoteButton(props) {
   );
 }
 export const VerifiedMark = (props) => <span data-verified-mark data-task-status={props.status} title={props.title} class="w-1.5 shrink-0 text-center text-[11.5px] leading-none text-ink-3">{props.mark}</span>;
+export const Engine = (props) => <Show when={engineLabel(props.of)}>{(s) => <span data-engine title={s()} class={cn("min-w-0 truncate font-mono text-[11px] text-ink-4", props.class)}>{s()}</span>}</Show>;
 const Kick = (props) => (
   <div class={cn("kick", props.class)}>
     <Show when={props.mark} fallback={<span class={cn("dot", props.dot)} />}><VerifiedMark mark={props.mark} title={props.label} /></Show>
@@ -444,6 +445,7 @@ function FullCard(props) {
               class="min-w-0 cursor-pointer truncate rounded font-mono text-[12px] text-ink-3 transition-colors hover:text-ink">{past()}</button>
           </Show>
         </Show>
+        <Engine of={t()} />
         <div class="ml-auto flex shrink-0 items-center gap-0.5">
           <Show when={props.c.count > 0}>
             <button type="button" class="ghost" data-history-toggle={t().thread} aria-expanded={open() ? "true" : "false"} onClick={toggleHistory}>
