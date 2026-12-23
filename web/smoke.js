@@ -4356,8 +4356,8 @@ scenes.settings = async () => {
       await sheet.locator("[data-settings-catalog-status]").getByText(/^\d+ live models from the agent CLIs/).waitFor();
       await rawIs({ lead: { agent: "agy" }, worker: { agent: "claude", model: "opus" }, workers: [], auto: { wip: 2, l0: ["claude:opus"], l1: ["claude:opus", "agy"] }, decision: { provider: "off" } });
       if (phone) {
-        // The phone's top bar gives the theme toggle's place to Settings; the sheet carries it, and it still switches.
-        if (await page.locator('[data-shell] [aria-label$=" mode"]').count()) throw new Error("a theme toggle in the phone's top bar");
+        // The phone's top bar gives the theme toggle's place to Settings; the sheet (and radial hub) carry it, and it still switches.
+        if (await page.locator('[data-topbar] [aria-label$=" mode"]').count()) throw new Error("a theme toggle in the phone's top bar");
         const dark = () => page.evaluate(() => document.documentElement.classList.contains("dark"));
         await press(sheet.getByLabel("Dark mode", { exact: true }));
         if (!(await dark())) throw new Error("no .dark after the sheet's toggle");
@@ -4529,18 +4529,31 @@ scenes.update = async () => {
     });
   } finally { serverU.stop(true); }
 };
-// The phone's Liquid Glass workspace switcher: none on a desk or over a lone workspace; on a phone with two or more, a droplet
-// half-docked on the right edge at 65% height, clear of the composer (a 6px red dot while another workspace holds a blocked card).
-// A tap fans the workspaces out and a capsule tap switches; a press on the droplet slid toward a capsule lights it up (1.08x) and
-// switches on release. A tap on the page, Escape, the drawer or a switch folds it. Only transform and opacity move.
+// The phone's two-zone Liquid Glass radial hub: none on a desk; on a phone (even with one workspace), a droplet
+// half-docked on the right edge at 65% height, clear of the composer (a 6px red dot while another workspace holds a blocked card,
+// and an inner dot on .rs-glyph while Focus is on). A tap fans Zone 1 (upper workspace arc, when 2+ workspaces) and Zone 2
+// (lower [data-radial-actions]: Focus + Theme) with zero overflow and clear of composer/dock. Press-and-slide picks a workspace.
 scenes.radial = async () => {
-  const DOCK = "[data-radial-dock]", cap = (p, r) => p.locator('[data-radial-cap="' + r + '"]');
+  const DOCK = "[data-radial-dock]", ACTIONS = "[data-radial-actions]", cap = (p, r) => p.locator('[data-radial-cap="' + r + '"]');
   const PHONE = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true };
   const on = (tab, repo) => (p) => p.addInitScript(([t, r]) => { localStorage.setItem("loomr.tab", t); if (r) localStorage.setItem("loomr.repo", r); }, [tab, repo]);
   const fanned = (p) => p.locator("[data-radial]").evaluate((el) => el.hasAttribute("data-open"));
   const fannedIs = async (p, want, what) => { await p.waitForFunction((w) => document.querySelector("[data-radial]")?.hasAttribute("data-open") === w, want, { timeout: 3000 }).catch(() => {}); same(await fanned(p), want, what); };
   const scopeIs = async (p, repo) => { await p.waitForFunction((r) => localStorage.getItem("loomr.repo") === r, repo, { timeout: 3000 }).catch(() => {}); same(await p.evaluate(() => localStorage.getItem("loomr.repo")), repo, "the scoped workspace"); };
   const scaleOf = (loc) => loc.evaluate((el) => { const m = getComputedStyle(el).transform.match(/matrix\(([^,]+),\s*([^,]+)/); return m ? Math.round(Math.hypot(+m[1], +m[2]) * 100) / 100 : 1; });
+  const actionsClear = (p) => p.evaluate(() => {
+    const a = document.querySelector("[data-radial-actions]").getBoundingClientRect();
+    const comp = document.querySelector("[data-cbox]")?.getBoundingClientRect();
+    const nav = document.querySelector("[data-dock]")?.getBoundingClientRect();
+    const caps = [...document.querySelectorAll("[data-radial-cap]")].map((el) => el.getBoundingClientRect());
+    return {
+      vis: getComputedStyle(document.querySelector("[data-radial-actions]")).visibility === "visible",
+      inside: a.left >= 0 && a.right <= innerWidth && a.top >= 0 && a.bottom <= innerHeight,
+      belowCaps: caps.every((c) => c.bottom <= a.top - 10),
+      clearComposer: !comp || a.bottom <= comp.top + 1,
+      clearDock: !nav || a.bottom <= nav.top + 1,
+    };
+  });
   const serverLone = serve({ port: 0, env: serveEnv, exec: hcExec({ terminals: HC.terminals.filter((t) => !t.cwd.includes("/beta")) }), chat, autoTickMs: 0 });
   try {
     await step("desktop 1440px: no radial switcher", async () => {
@@ -4549,14 +4562,34 @@ scenes.radial = async () => {
       same(await page.locator("[data-radial]").count(), 0, "radial switchers on a desk");
       await page.context().close();
     });
-    await step("phone 390px: one open workspace shows no radial switcher", async () => {
+    await step("phone 390px: single workspace shows radial dock for actions with 0 workspace capsules and visible Focus + Theme controls", async () => {
       const page = await open({ url: "http://127.0.0.1:" + serverLone.port, ...PHONE, colorScheme: "light", before: on("chat") });
       await page.locator("[data-here]").filter({ hasText: "Software factory" }).waitFor();
-      await page.waitForTimeout(800);
-      same(await page.locator("[data-radial]").count(), 0, "radial switchers over one workspace");
+      await page.locator(DOCK).waitFor();
+      same(await page.locator("[data-radial-cap]").count(), 0, "0 workspace pills for single repo");
+      same(await page.locator("[data-cbox] [data-chat-focus-toggle], [data-composer] [data-chat-focus-toggle]").count(), 0, "no Focus toggle inside composer");
+      await page.locator(DOCK).click();
+      await fannedIs(page, true, "single-repo radial opens");
+      await page.waitForTimeout(450);
+      same(await actionsClear(page), { vis: true, inside: true, belowCaps: true, clearComposer: true, clearDock: true }, "single-repo radial actions geometry");
+      same(await page.locator(ACTIONS + " [data-chat-focus-toggle]").innerText(), "Focus", "Focus label in single-repo actions");
+      same(await page.locator(ACTIONS + " [data-radial-theme]").innerText(), "Dark", "Theme label in single-repo actions");
+      await assertInkOnly(page, "390 single radial open");
+      await page.screenshot({ path: join(out, "phone-radial-single-light.png") });
+      await page.locator(ACTIONS + " [data-radial-theme]").click();
+      same(await page.evaluate(() => document.documentElement.classList.contains("dark")), true, "radial Theme switches to dark");
+      same(await page.locator(ACTIONS + " [data-radial-theme]").innerText(), "Light", "Theme label flips to Light");
+      await page.locator(ACTIONS + " [data-radial-theme]").click();
+      same(await page.evaluate(() => document.documentElement.classList.contains("dark")), false, "radial Theme switches back to light");
+      for (const w of [375, 360, 320]) {
+        await page.setViewportSize({ width: w, height: 700 });
+        await page.waitForTimeout(250);
+        await assertNoOverflow(page);
+        same(await actionsClear(page), { vis: true, inside: true, belowCaps: true, clearComposer: true, clearDock: true }, w + "px single-repo radial actions clear");
+      }
       await page.context().close();
     });
-    await step("phone 390px: two workspaces rest as a half-docked glass droplet at 65% height clear of the composer, red-dotted for alpha's blocked cards; a tap fans them out and a capsule tap switches", async () => {
+    await step("phone 390px: two workspaces rest as half-docked glass droplet at 65% height clear of composer; tap fans upper workspace arc + lower action group", async () => {
       const page = await open({ ...PHONE, colorScheme: "light", before: on("chat", "beta") });
       await page.locator(DOCK).waitFor();
       same(await page.locator("[data-radial-cap]").evaluateAll((els) => els.map((e) => e.dataset.radialCap)), ["alpha", "beta"], "capsules");
@@ -4568,6 +4601,7 @@ scenes.radial = async () => {
       });
       same([rest.left, Math.abs(rest.cy - Math.round(rest.vh * 0.65)) <= 1, rest.bottom < rest.composer, rest.blur, rest.alert], [390 - 28, true, true, true, [6, true]], "the resting droplet");
       same(await page.locator("[data-radial-cap]").evaluateAll((els) => els.map((e) => getComputedStyle(e).visibility)), ["hidden", "hidden"], "capsules at rest");
+      same(await page.locator(ACTIONS).evaluate((el) => getComputedStyle(el).visibility), "hidden", "actions hidden at rest");
       await assertNoOverflow(page);
       await assertInkOnly(page, "390 radial rest");
       await settle(page);
@@ -4577,12 +4611,22 @@ scenes.radial = async () => {
       await page.waitForTimeout(500);
       const fan = await page.evaluate(() => {
         const d = document.querySelector("[data-radial-dock]").getBoundingClientRect(), px = d.left + d.width / 2, py = d.top + d.height / 2;
-        return { pivot: Math.round(px), caps: [...document.querySelectorAll("[data-radial-cap]")].map((el) => { const r = el.getBoundingClientRect(); return { cur: el.getAttribute("aria-current"), vis: getComputedStyle(el).visibility, inside: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight, left: r.right < px - 40, side: Math.sign(r.top + r.height / 2 - py) }; }) };
+        return { pivot: Math.round(px), caps: [...document.querySelectorAll("[data-radial-cap]")].map((el) => { const r = el.getBoundingClientRect(); return { cur: el.getAttribute("aria-current"), vis: getComputedStyle(el).visibility, inside: r.left >= 0 && r.right <= innerWidth && r.top >= 0 && r.bottom <= innerHeight, left: r.right < px - 20, side: Math.abs(r.top + r.height / 2 - py) <= 2 ? 0 : Math.sign(r.top + r.height / 2 - py) }; }) };
       });
-      same(fan, { pivot: 366, caps: [{ cur: null, vis: "visible", inside: true, left: true, side: -1 }, { cur: "true", vis: "visible", inside: true, left: true, side: 1 }] }, "the open fan");
+      same(fan, { pivot: 366, caps: [{ cur: null, vis: "visible", inside: true, left: true, side: -1 }, { cur: "true", vis: "visible", inside: true, left: true, side: 0 }] }, "the open upper-arc fan");
+      same(await actionsClear(page), { vis: true, inside: true, belowCaps: true, clearComposer: true, clearDock: true }, "lower actions separated below arc and clear of composer/dock");
+      same(await page.locator(ACTIONS + " [data-radial-theme]").innerText(), "Dark", "Theme action label visible");
       await assertNoOverflow(page);
       await assertInkOnly(page, "390 radial open");
       await page.screenshot({ path: join(out, "phone-radial-open-light.png") });
+      for (const w of [375, 360, 320]) {
+        await page.setViewportSize({ width: w, height: 700 });
+        await page.waitForTimeout(250);
+        await assertNoOverflow(page);
+        same(await actionsClear(page), { vis: true, inside: true, belowCaps: true, clearComposer: true, clearDock: true }, w + "px two-zone radial clear");
+      }
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.waitForTimeout(250);
       await cap(page, "alpha").click();
       await scopeIs(page, "alpha");
       await fannedIs(page, false, "fanned after a switch");
@@ -4610,34 +4654,36 @@ scenes.radial = async () => {
       const d = await page.locator(DOCK).boundingBox(), x = d.x + d.width / 2, y = d.y + d.height / 2;
       await page.mouse.move(x, y);
       await page.mouse.down();
-      await page.mouse.move(x - 40, y + 12, { steps: 4 });
-      await page.mouse.move(x - 130, y + 50, { steps: 8 });
+      await page.mouse.move(x - 40, y, { steps: 4 });
+      await page.mouse.move(x - 130, y, { steps: 8 });
       await page.waitForTimeout(400);
       same([await fanned(page), await cap(page, "beta").getAttribute("data-target"), await cap(page, "alpha").getAttribute("data-target")], [true, "", null], "the drag target");
       same([await scaleOf(cap(page, "beta")), await scaleOf(cap(page, "alpha"))], [1.08, 0.94], "target and receded scales");
       await assertInkOnly(page, "390 radial drag");
       await page.screenshot({ path: join(out, "phone-radial-drag-light.png") });
-      await page.mouse.move(x - 120, y - 40, { steps: 6 });
+      await page.mouse.move(x - 120, y - 90, { steps: 6 });
       await page.waitForTimeout(250);
       same([await cap(page, "alpha").getAttribute("data-target"), await cap(page, "beta").getAttribute("data-target")], ["", null], "the target follows the thumb");
-      await page.mouse.move(x - 130, y + 50, { steps: 6 });
+      await page.mouse.move(x - 130, y, { steps: 6 });
       await page.mouse.up();
       await scopeIs(page, "beta");
       await fannedIs(page, false, "fanned after the release");
       await page.locator("[data-here]").filter({ hasText: "beta" }).waitFor();
       await page.mouse.move(x, y);
       await page.mouse.down();
-      await page.mouse.move(x + 6, y - 30, { steps: 6 });
+      await page.mouse.move(x - 100, y + 90, { steps: 6 });
       await page.mouse.up();
-      await fannedIs(page, false, "a slide toward no capsule folds back");
+      await fannedIs(page, false, "a slide down toward actions picks no workspace and folds back");
       await scopeIs(page, "beta");
       await page.context().close();
     });
-    await step("phone 390px dark: the fan wears the dark glass, ink only; reduced motion drops every transition", async () => {
+    await step("phone 390px dark: the two-zone fan wears the dark glass, ink only; reduced motion drops every transition", async () => {
       const page = await open({ ...PHONE, colorScheme: "dark", theme: "dark", reducedMotion: "reduce", before: on("chat", "beta") });
       await page.locator(DOCK).click();
       await fannedIs(page, true, "fanned in dark");
-      same(await page.locator("[data-radial-cap]").first().evaluate((el) => [getComputedStyle(el).transitionDuration, getComputedStyle(el, "::before").transitionDuration].every((t) => t.split(",").every((s) => parseFloat(s) === 0))), true, "transitions under reduced motion");
+      same(await page.locator("[data-radial-cap]").first().evaluate((el) => [getComputedStyle(el).transitionDuration, getComputedStyle(el, "::before").transitionDuration].every((t) => t.split(",").every((s) => parseFloat(s) === 0))), true, "capsule transitions under reduced motion");
+      same(await page.locator(ACTIONS).evaluate((el) => [getComputedStyle(el).transitionDuration, getComputedStyle(el, "::before").transitionDuration].every((t) => t.split(",").every((s) => parseFloat(s) === 0))), true, "actions transitions under reduced motion");
+      same(await page.locator(ACTIONS + " [data-radial-theme]").innerText(), "Light", "dark mode Theme label");
       await assertNoOverflow(page);
       await assertInkOnly(page, "390 radial dark");
       await settle(page);
@@ -4648,6 +4694,7 @@ scenes.radial = async () => {
 };
 scenes.dock = async () => {
   const PHONE = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true };
+  const DOCK = "[data-radial-dock]", ACTIONS = "[data-radial-actions]";
   const onChat = (p) => p.addInitScript(() => localStorage.setItem("loomr.tab", "chat"));
   const selected = (p) => p.locator('[data-dock] [role="tab"][aria-selected="true"]').getAttribute("data-tab");
   const pillOver = (p) => p.evaluate(() => {
@@ -4659,6 +4706,12 @@ scenes.dock = async () => {
     await panel.waitFor();
     await p.waitForTimeout(450);
     same(await pillOver(p), true, "the lit pill under " + name);
+  };
+  const setRadialOpen = async (p, want) => {
+    const cur = await p.locator("[data-radial]").evaluate((el) => el.hasAttribute("data-open"));
+    if (cur !== want) await p.locator(DOCK).click();
+    await p.waitForFunction((w) => document.querySelector("[data-radial]")?.hasAttribute("data-open") === w, want, { timeout: 3000 });
+    await p.waitForTimeout(want ? 400 : 250);
   };
   await step("phone 390px: a narrow glass dock at the bottom (Chat | Inbox | Threads, 42-46px tall) with a round Outline key of the same glass on its right, in the lower half, under the composer and the last message, clear of the radial droplet", async () => {
     const page = await open({ ...PHONE, colorScheme: "light", before: onChat });
@@ -4756,26 +4809,33 @@ scenes.dock = async () => {
       await page.screenshot({ path: join(out, "phone-dock-inbox-dark.png") });
     } finally { await page.context().close(); }
   });
-  await step("phone 390px: visible Focus ring button in composer toggles Focus (ring + hidden count, hides bg rows, keeps human/pending cards, persists across tab switch but not reload, PhoneDock stays pure nav, zero overflow at 320/375/390)", async () => {
+  await step("phone 390px: Focus lives in RadialSwitcher [data-radial-actions] (never Composer), shows hidden count & resting dock cue, persists across tab switch, resets on reload, zero overflow at 320/360/375/390", async () => {
     const page = await open({ ...PHONE, colorScheme: "light", before: onChat });
     try {
       const chatTab = page.locator('[data-dock] [data-tab="chat"]');
-      const focusBtn = page.locator("[data-chat-focus-toggle]");
+      const focusBtn = page.locator(ACTIONS + " [data-chat-focus-toggle]");
+      const themeBtn = page.locator(ACTIONS + " [data-radial-theme]");
       const pane = page.locator('section[aria-label="Lead chat"]');
       await pane.locator('[data-quiet="quiet-tl1"]').waitFor();
       await pane.getByText("Worked 50s").waitFor();
       await pane.locator("[data-chat-card]").first().waitFor();
-      same(await focusBtn.isVisible(), true, "Focus ring button visible by default");
+      same(await page.locator("[data-cbox] [data-chat-focus-toggle], [data-composer] [data-chat-focus-toggle]").count(), 0, "Focus toggle removed from Composer");
+      same(await page.locator(DOCK).getAttribute("data-focus-on"), null, "resting dock has no focus cue initially");
+
+      await chatTab.click();
+      same(await pane.locator('[data-quiet="quiet-tl1"]').isVisible(), true, "tapping active Chat tab does not toggle Focus");
+      same(await chatTab.innerText(), "Chat", "Chat tab label stays Chat");
+
+      await setRadialOpen(page, true);
+      same(await focusBtn.isVisible(), true, "Focus button visible inside [data-radial-actions]");
+      same(await themeBtn.isVisible(), true, "Theme button visible inside [data-radial-actions]");
+      same(await focusBtn.innerText(), "Focus", "Focus explicit label");
+      same(await themeBtn.innerText(), "Dark", "Theme explicit label");
       same(await focusBtn.getAttribute("aria-pressed"), "false", "aria-pressed false initially");
       same(await focusBtn.getAttribute("aria-label"), "Focus: hide background updates", "default aria-label");
       same(await focusBtn.getAttribute("title"), "Focus: hide background updates", "default title");
       same(await focusBtn.locator("circle").count(), 1, "hollow ring icon initially");
       same(await focusBtn.locator("[data-focus-hidden]").count(), 0, "no hidden count initially");
-
-      await chatTab.click();
-      same(await focusBtn.getAttribute("aria-pressed"), "false", "tapping active Chat tab does not toggle Focus");
-      same(await chatTab.innerText(), "Chat", "Chat tab label stays Chat");
-      same(await pane.locator('[data-quiet="quiet-tl1"]').isVisible(), true, "bg row stays visible after Chat tab re-tap");
 
       await focusBtn.click();
       await pane.locator('[data-quiet="quiet-tl1"]').waitFor({ state: "detached" });
@@ -4785,6 +4845,7 @@ scenes.dock = async () => {
       same(await focusBtn.locator("circle").count(), 2, "double ring + dot icon when Focus active");
       const hidden = Number(await focusBtn.locator("[data-focus-hidden]").innerText());
       same(hidden >= 3, true, "hidden count badge reflects hidden bg rows: " + hidden);
+      same(await page.locator(DOCK).getAttribute("data-focus-on"), "true", "radial dock carries data-focus-on=true");
       same(await chatTab.innerText(), "Chat", "PhoneDock Chat tab stays pure nav");
       same(await pane.getByText("O-WEB 现在进展怎么样？").isVisible(), true, "human row visible in Focus");
       same(await pane.getByText("是的，右侧差 1px").isVisible(), true, "human-turn assistant reply visible in Focus");
@@ -4792,37 +4853,49 @@ scenes.dock = async () => {
       same(await pane.getByText("Worked 50s").count(), 0, "background footer hidden in Focus");
       same((await pane.locator("[data-chat-card]").count()) > 0, true, "bottom pending cards stay visible in Focus");
       await assertNoOverflow(page);
-      await assertInkOnly(page, "390 composer focus");
-      await assertAllWhite(page, "390 composer focus");
+      await assertInkOnly(page, "390 radial focus open");
+      await assertAllWhite(page, "390 radial focus open");
       await settle(page);
+      await page.waitForTimeout(220);
       await page.screenshot({ path: join(out, "phone-dock-focus-light.png") });
       for (const w of [375, 360, 320]) {
         await page.setViewportSize({ width: w, height: 700 });
+        await page.waitForTimeout(200);
         await assertNoOverflow(page);
-        same(await focusBtn.isVisible(), true, w + "px: Focus ring button visible");
+        same(await focusBtn.isVisible(), true, w + "px: Focus action visible");
+        same(await themeBtn.isVisible(), true, w + "px: Theme action visible");
         same(await page.locator("[data-dock]").evaluate((el) => [...el.querySelectorAll(".pd-lbl")].every((l) => l.scrollWidth <= l.clientWidth) && el.getBoundingClientRect().right <= innerWidth), true, w + "px: dock labels whole");
       }
       await page.screenshot({ path: join(out, "phone-320-dock-focus.png") });
       await page.setViewportSize({ width: 390, height: 844 });
 
+      await setRadialOpen(page, false);
+      same(await page.locator(DOCK).getAttribute("data-focus-on"), "true", "resting radial dock keeps data-focus-on=true");
+      same(await page.locator(DOCK + " .rs-glyph").evaluate((el) => parseFloat(getComputedStyle(el, "::before").opacity)), 1, "resting .rs-glyph inner dot lit");
+
       await page.locator("[data-dock]").getByRole("tab", { name: /Inbox/ }).click();
       await page.locator('[data-panel="pending"]').waitFor();
       await chatTab.click();
       await pane.locator("[data-composer]").waitFor();
-      same(await focusBtn.getAttribute("aria-pressed"), "true", "returning to Chat keeps Focus on");
+      same(await page.locator(DOCK).getAttribute("data-focus-on"), "true", "returning to Chat keeps Focus resting cue");
       same(await pane.locator('[data-quiet="quiet-tl1"]').count(), 0, "bg rows stay hidden on return to Chat");
 
+      await setRadialOpen(page, true);
+      same(await focusBtn.getAttribute("aria-pressed"), "true", "returning to Chat keeps Focus on");
       await focusBtn.click();
       await pane.locator('[data-quiet="quiet-tl1"]').waitFor();
       same(await focusBtn.getAttribute("aria-pressed"), "false", "second Focus button click turns Focus off");
       same(await focusBtn.locator("[data-focus-hidden]").count(), 0, "hidden count cleared");
+      same(await page.locator(DOCK).getAttribute("data-focus-on"), null, "resting focus cue cleared");
       same(await pane.getByText("Worked 50s").isVisible(), true, "background footer restored");
 
       await focusBtn.click();
       await pane.locator('[data-quiet="quiet-tl1"]').waitFor({ state: "detached" });
       await page.reload();
       await pane.locator('[data-quiet="quiet-tl1"]').waitFor();
-      same(await page.locator("[data-chat-focus-toggle]").getAttribute("aria-pressed"), "false", "Focus is not persisted across reload");
+      same(await page.locator(DOCK).getAttribute("data-focus-on"), null, "Focus is not persisted across reload");
+      await setRadialOpen(page, true);
+      same(await focusBtn.getAttribute("aria-pressed"), "false", "Focus toggle is off after reload");
     } finally { await page.context().close(); }
   });
   await step("phone 390px: the Inbox dot goes once no card waits", async () => {
@@ -4839,19 +4912,24 @@ scenes.dock = async () => {
       same(await page.locator('[data-dock] [data-tab="pending"]').getAttribute("aria-label"), "Inbox", "the Inbox tab with nothing waiting");
     } finally { await page.context().close(); }
   });
-  await step("phone 390px dark: Focus ring button and count badge stay ink-only with zero overflow", async () => {
+  await step("phone 390px dark: radial Focus + Theme actions and resting cue stay ink-only with zero overflow", async () => {
     const page = await open({ ...PHONE, colorScheme: "dark", theme: "dark", before: onChat });
     try {
-      const focusBtn = page.locator("[data-chat-focus-toggle]");
+      const focusBtn = page.locator(ACTIONS + " [data-chat-focus-toggle]");
+      const themeBtn = page.locator(ACTIONS + " [data-radial-theme]");
       const pane = page.locator('section[aria-label="Lead chat"]');
       await pane.locator('[data-quiet="quiet-tl1"]').waitFor();
+      await setRadialOpen(page, true);
+      same(await themeBtn.innerText(), "Light", "dark mode Theme label");
       await focusBtn.click();
       await pane.locator('[data-quiet="quiet-tl1"]').waitFor({ state: "detached" });
       same(await focusBtn.getAttribute("aria-pressed"), "true", "dark Focus active");
       same(Number(await focusBtn.locator("[data-focus-hidden]").innerText()) >= 3, true, "dark hidden count visible");
+      same(await page.locator(DOCK).getAttribute("data-focus-on"), "true", "dark dock focus cue");
       await assertNoOverflow(page);
-      await assertInkOnly(page, "390 composer focus dark");
+      await assertInkOnly(page, "390 radial focus dark");
       await settle(page);
+      await page.waitForTimeout(220);
       await page.screenshot({ path: join(out, "phone-dock-focus-dark.png") });
     } finally { await page.context().close(); }
   });
@@ -4878,13 +4956,15 @@ scenes.dock = async () => {
       { id: "ba1", k: "assistant", text: "X-1 logged.", ts: 2 },
       { id: "bf1", k: "footer", text: "12:00 · bg only" },
     ], async (page) => {
-      const focusBtn = page.locator("[data-chat-focus-toggle]");
+      const focusBtn = page.locator(ACTIONS + " [data-chat-focus-toggle]");
       const pane = page.locator('section[aria-label="Lead chat"]');
       await pane.getByText("X-1 logged.").waitFor();
+      await setRadialOpen(page, true);
       await focusBtn.click();
       const empty = pane.locator("[data-focus-empty]");
       await empty.waitFor();
       same(await focusBtn.locator("[data-focus-hidden]").innerText(), "3", "hidden count equals all 3 folded bg rows");
+      await setRadialOpen(page, false);
       same((await empty.innerText()).replace(/\s+/g, " ").trim(), "Only background updates here Show all", "empty hint text");
       const oneLine = (el) => el.scrollWidth <= el.clientWidth + 1 && el.querySelector("span").getBoundingClientRect().height <= 24 && el.querySelector("button").getBoundingClientRect().height <= 36;
       same(await empty.evaluate(oneLine), true, "390px: empty hint on one line");
@@ -4894,10 +4974,12 @@ scenes.dock = async () => {
       await page.setViewportSize({ width: 390, height: 844 });
       await pane.locator("[data-focus-show-all]").click();
       await pane.getByText("X-1 logged.").waitFor();
-      same(await focusBtn.getAttribute("aria-pressed"), "false", "Show all turns Focus off");
+      same(await page.locator(DOCK).getAttribute("data-focus-on"), null, "Show all turns Focus off");
 
+      await setRadialOpen(page, true);
       await focusBtn.click();
       await empty.waitFor();
+      await setRadialOpen(page, false);
       await pane.locator("[data-composer]").fill("Hello from Focus");
       await pane.locator("[data-composer]").press("Enter");
       await pane.getByText("Hello from Focus").waitFor();
@@ -4910,39 +4992,45 @@ scenes.dock = async () => {
       { id: "dn1", k: "user", text: "<loomr> Z-1 BLOCKED:needs_input (A or B?)", ts: 3 },
       { id: "dna1", k: "assistant", text: "Z-1 needs your decision.", ts: 4 },
     ], async (page) => {
-      const focusBtn = page.locator("[data-chat-focus-toggle]");
+      const focusBtn = page.locator(ACTIONS + " [data-chat-focus-toggle]");
       const pane = page.locator('section[aria-label="Lead chat"]');
       await pane.getByText("Y-1 background only.").waitFor();
+      await setRadialOpen(page, true);
       await focusBtn.click();
       await pane.getByText("Y-1 background only.").waitFor({ state: "detached" });
       same(await focusBtn.locator("[data-focus-hidden]").innerText(), "2", "hidden count equals 2 bg rows while BLOCKED stays visible");
       same(await pane.getByText("Z-1 needs your decision.").isVisible(), true, "BLOCKED decision turn stays visible in Focus");
     });
   });
-  await step("desktop 1440px and 1080px: no dock and no centred top bar; the rail keeps Inbox | Threads | Outline, composer keeps 18px, and shared Focus ring button works", async () => {
+  await step("desktop 1440px and 1080px: no radial or phone dock; Focus pill sits cleanly in Chat header outside Composer", async () => {
     const page = await open({ viewport: { width: 1440, height: 900 }, colorScheme: "light" });
     try {
-      const focusBtn = page.locator("[data-chat-focus-toggle]");
       const pane = page.locator('section[aria-label="Lead chat"]');
+      const focusBtn = pane.locator("[data-chat-bar] [data-chat-focus-toggle]");
       await pane.locator('[data-quiet="quiet-tl1"]').waitFor();
       for (const w of [1440, 1080]) {
         await page.setViewportSize({ width: w, height: 900 });
         await page.locator("[data-composer]").waitFor();
-        same(await page.locator("[data-dock], [data-topbar]").count(), 0, w + "px: phone chrome on a desk");
+        same(await page.locator("[data-dock], [data-topbar], [data-radial]").count(), 0, w + "px: phone chrome and radial absent on desktop");
+        same(await page.locator("[data-cbox] [data-chat-focus-toggle], [data-composer] [data-chat-focus-toggle]").count(), 0, w + "px: no Focus toggle inside Composer");
         same(await page.locator('[role="tablist"]').last().locator('[role="tab"]').evaluateAll((els) => els.map((e) => e.dataset.tab).join(" ")), "pending deliverables outline", w + "px: the rail's tabs");
         same(await page.locator("[data-composer]").evaluate((el) => getComputedStyle(el.closest("[data-composer-foot]")).paddingBottom), "18px", w + "px: the composer's foot");
-        same(await focusBtn.isVisible(), true, w + "px: Focus ring button visible on desktop");
+        same(await focusBtn.isVisible(), true, w + "px: Focus pill visible in Chat header");
+        same(await focusBtn.innerText(), "Focus", w + "px: Focus pill label");
         await assertNoOverflow(page);
       }
       await page.setViewportSize({ width: 1440, height: 900 });
       await focusBtn.click();
       await pane.locator('[data-quiet="quiet-tl1"]').waitFor({ state: "detached" });
       same(await focusBtn.getAttribute("aria-pressed"), "true", "desktop Focus active");
+      same(await focusBtn.locator("circle").count(), 2, "desktop active Focus icon has 2 circles");
       same(Number(await focusBtn.locator("[data-focus-hidden]").innerText()) >= 3, true, "desktop hidden count shown");
       same(await pane.getByText("O-WEB 现在进展怎么样？").isVisible(), true, "desktop human row visible");
-      await assertInkOnly(page, "1440 composer focus");
+      await assertInkOnly(page, "1440 header focus");
+      await assertAllWhite(page, "1440 header focus");
       await assertNoOverflow(page);
       await settle(page);
+      await page.waitForTimeout(220);
       await page.screenshot({ path: join(out, "desktop-focus-light.png") });
       await focusBtn.click();
       await pane.locator('[data-quiet="quiet-tl1"]').waitFor();

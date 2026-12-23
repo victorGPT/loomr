@@ -98,7 +98,7 @@ function fitHeight(el, max) {
   el.style.height = to + "px";
 }
 
-const FocusRingIcon = (props) => (
+export const FocusRingIcon = (props) => (
   <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" class={cn("icon", props.class)}>
     <circle cx="12" cy="12" r="7" />
     <Show when={props.active}><circle cx="12" cy="12" r="3" fill="currentColor" stroke="none" /></Show>
@@ -217,7 +217,7 @@ export function Composer(props) {
       <div data-cbox class="min-w-0 rounded-2xl bg-fill transition-[background-color,box-shadow] duration-150 focus-within:bg-[var(--focus)] focus-within:shadow-[var(--shadow-focus)]">
         <Attachments items={atts()} onRemove={remove} />
         <Show when={props.anchor}>{(q) => <QuoteChip quote={q()} onClear={() => { props.onAnchor?.(null); ta?.focus(); }} />}</Show>
-        <div class={cn("flex min-w-0 items-end gap-1 py-2 pr-2", props.attach || props.onPrompts || props.onToggleFocus ? "pl-1.5" : "pl-3")}>
+        <div class={cn("flex min-w-0 items-end gap-1 py-2 pr-2", props.attach || props.onPrompts ? "pl-1.5" : "pl-3")}>
           <Show when={props.attach}>
             <input ref={(el) => (pick = el)} type="file" accept="image/*" multiple hidden data-attach-input onChange={(e) => { addFiles(e.currentTarget.files); e.currentTarget.value = ""; }} />
             <button type="button" disabled={props.disabled} aria-label="Attach images" title="Attach images · or paste / drop them"
@@ -225,21 +225,6 @@ export function Composer(props) {
           </Show>
           <Show when={props.onPrompts}>
             <button type="button" data-prompts-open aria-label="Prompts" title="Prompts" aria-haspopup="dialog" onClick={() => props.onPrompts()} class={cn("icon-btn size-8 rounded-full", props.attach && "-ml-1")}><PromptsIcon class="size-4" /></button>
-          </Show>
-          <Show when={props.onToggleFocus}>
-            <button type="button" data-chat-focus-toggle aria-pressed={props.focus ? "true" : "false"}
-              aria-label={props.focus ? "Focus on \u00b7 show all" : "Focus: hide background updates"}
-              title={props.focus ? "Focus on \u00b7 show all" : "Focus: hide background updates"}
-              onClick={() => props.onToggleFocus()}
-              class={cn(
-                "inline-flex h-8 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none transition-[background-color,color,opacity] focus-visible:ring-2 focus-visible:ring-ring/40",
-                props.focus ? cn("bg-ink text-sheet hover:opacity-88", props.hiddenCount > 0 ? "gap-1 px-2" : "w-8") : "icon-btn size-8"
-              )}>
-              <FocusRingIcon active={props.focus} class="size-4 shrink-0" />
-              <Show when={props.focus && props.hiddenCount > 0}>
-                <span data-focus-hidden class="font-mono text-[11.5px] leading-none font-[600] tabular-nums">{props.hiddenCount}</span>
-              </Show>
-            </button>
           </Show>
           <textarea ref={(el) => (ta = el)} rows={1} value={text()} name="text" enterkeyhint="send" aria-label={label()} placeholder={placeholder()} disabled={props.disabled}
             data-composer title="Enter to send · Shift+Enter for newline"
@@ -672,6 +657,22 @@ export function Chat(props) {
               title={stale() ? "Herdr " + orch.terminal + " · retrying · " + orch.error : herdr() ? "Herdr " + orch.terminal + " · " + (orch.status ?? "live") : chat.link}>
               <span class={cn("dot", link()[0])} /><span>{link()[1]}</span>
             </span>
+            <Show when={!props.phone && herdr() && props.onToggleFocus}>
+              <button type="button" data-chat-focus-toggle aria-pressed={props.focus ? "true" : "false"}
+                aria-label={props.focus ? "Focus on \u00b7 show all" : "Focus: hide background updates"}
+                title={props.focus ? "Focus on \u00b7 show all" : "Focus: hide background updates"}
+                onClick={() => props.onToggleFocus()}
+                class={cn(
+                  "hidden h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-[12px] font-[560] whitespace-nowrap outline-none transition-[background-color,color,opacity] focus-visible:ring-2 focus-visible:ring-ring/40 lg:inline-flex",
+                  props.focus ? "bg-ink text-sheet hover:opacity-88" : "bg-soft text-ink-2 hover:bg-soft-2 hover:text-ink"
+                )}>
+                <FocusRingIcon active={props.focus} class="size-3.5 shrink-0" />
+                <span>Focus</span>
+                <Show when={props.focus && hiddenCount() > 0}>
+                  <span data-focus-hidden class="font-mono text-[11px] leading-none font-[600] tabular-nums">{hiddenCount()}</span>
+                </Show>
+              </button>
+            </Show>
             <Show when={mode() === "local"}>
               <Button variant="ghost" size="xs" disabled={!chat.repo} class="h-7.5 shrink-0 rounded-lg px-2.5 whitespace-nowrap max-lg:h-9"
                 onClick={() => setAsk({ title: "New session?", description: "Clears the " + chat.repo + " chat and starts a new session.", run: () => chat.reset() })}>
@@ -739,7 +740,6 @@ export function Chat(props) {
       <div data-composer-foot class={cn("shrink-0 px-3 pt-1.5 lg:px-8 lg:pb-[18px]", props.phone ? "pb-2" : "pb-[max(0.75rem,env(safe-area-inset-bottom))]")}>
         <PinnedPrompts prompts={prompts.list} disabled={off()} onPick={usePrompt} />
         <Composer bind={(h) => (composer = h)} slashRepo={chat.repo} prompts={prompts.list} onPrompts={() => setLibrary(true)} attach={canAttach()} disabled={off()} onSend={send}
-          focus={props.focus} hiddenCount={hiddenCount()} onToggleFocus={herdr() ? props.onToggleFocus : undefined}
           working={herdr() && leadState({ mode: mode(), status: orch.status }).tone === "working"} onStop={() => orch.interrupt()}
           onSent={() => scroller.toBottom()} quote={props.quote} onQuoted={props.onQuoted} anchor={anchor()} onAnchor={setAnchor}
           label={plain() ? "Message " + title() : undefined} placeholder={!chat.repo ? "Pick a project first" : mode() === "loading" ? "Connecting to Lead…" : herdr() ? "Message " + title() + "…" : "Ask Lead…"} />

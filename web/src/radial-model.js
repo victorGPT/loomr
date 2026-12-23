@@ -1,11 +1,11 @@
 import { terminalState } from "../../core/view.js";
 import { isLive } from "./rail.js";
 
-export const FAN = Object.freeze({ radius: 170, step: 37.5, span: 150, cap: 112, capH: 38, gap: 6, lift: 24, rest: 15, at: 0.65, dead: 22, edge: 12, slop: 8 });
+export const FAN = Object.freeze({ radius: 170, step: 37.5, span: 105, cap: 112, capH: 38, gap: 6, lift: 24, rest: 15, at: 0.65, dead: 22, edge: 12, slop: 8, actionsH: 42, actionsGap: 18, bottomClear: 136 });
 
 const rad = (d) => (d * Math.PI) / 180;
 
-export const radialShown = ({ phone, repos, editing = false }) => Boolean(phone) && !editing && repos.length >= 2;
+export const radialShown = ({ phone, editing = false }) => Boolean(phone) && !editing;
 
 export const awayAlert = (repos, current, blocked) => repos.some((r) => r !== current && (blocked.get(r) ?? 0) > 0);
 
@@ -17,12 +17,15 @@ export function repoTone(blocked, space, threads = new Map()) {
   return isLive(space) ? "idle" : "offline";
 }
 
-export const fanArc = (n) => (n > 1 ? Math.min(FAN.span, FAN.step * (n - 1)) : 0);
+const fanEnd = (n) => (n <= 3 ? 180 : Math.min(210, 180 + (n - 3) * 15));
+
+export const fanArc = (n) => (n > 1 ? Math.min(fanEnd(n) - 105, FAN.step * (n - 1)) : 0);
 
 export function fanLayout(n, { radius = FAN.radius, maxRadius = Infinity, w = FAN.cap, h = FAN.capH, gap = FAN.gap } = {}) {
-  const arc = fanArc(n), step = n > 1 ? arc / (n - 1) : 0;
+  if (n <= 0) return { radius: 0, step: 0, points: [] };
+  const end = fanEnd(n), arc = fanArc(n), start = end - arc, step = n > 1 ? arc / (n - 1) : 0;
   const at = (r) => Array.from({ length: n }, (_, i) => {
-    const deg = 180 - arc / 2 + i * step;
+    const deg = start + i * step;
     return { deg, x: r * Math.cos(rad(deg)), y: -r * Math.sin(rad(deg)) };
   });
   const clear = (pts) => pts.every((p, i) => i === 0 || Math.abs(p.x - pts[i - 1].x) >= w + gap || Math.abs(p.y - pts[i - 1].y) >= h + gap);
@@ -32,13 +35,25 @@ export function fanLayout(n, { radius = FAN.radius, maxRadius = Infinity, w = FA
   return { radius: r, step, points: at(r) };
 }
 
-export function fanGeometry({ width, height }, n) {
-  const half = Math.sin(rad(fanArc(n) / 2));
-  const room = half > 0 ? (height / 2 - FAN.capH / 2 - FAN.edge) / half : Infinity;
-  const fan = fanLayout(n, { maxRadius: Math.max(FAN.dead * 2, Math.min(width - FAN.lift - FAN.cap / 2 - FAN.edge, room)) });
-  const reach = fan.radius * half + FAN.capH / 2 + FAN.edge;
-  const y = reach * 2 > height ? height / 2 : Math.min(Math.max(height * FAN.at, reach), height - reach);
-  return { ...fan, pivot: { x: width - FAN.lift, y } };
+export function fanGeometry({ width, height }, n, { bottomClear = FAN.bottomClear } = {}) {
+  const pivotX = width - FAN.lift;
+  const bottomLimit = Math.max(FAN.edge + FAN.actionsH, height - bottomClear);
+  if (n <= 0) {
+    const y = Math.min(Math.max(height * FAN.at, FAN.edge + 22), bottomLimit - Math.max(22, FAN.actionsH / 2));
+    return { radius: 0, step: 0, points: [], pivot: { x: pivotX, y }, actions: { top: Math.round(y - FAN.actionsH / 2), right: FAN.lift + 30 } };
+  }
+  const end = fanEnd(n), arc = fanArc(n), start = end - arc;
+  const upSin = Math.sin(rad(start)), downSin = end > 180 ? -Math.sin(rad(end)) : 0;
+  const maxHoriz = width - FAN.lift - FAN.cap / 2 - FAN.edge;
+  const availH = bottomLimit - FAN.edge - FAN.capH - FAN.actionsGap - FAN.actionsH;
+  const maxVert = upSin + downSin > 0 ? Math.max(FAN.dead * 2, availH / (upSin + downSin)) : Infinity;
+  const fan = fanLayout(n, { maxRadius: Math.max(FAN.dead * 2, Math.min(maxHoriz, maxVert)) });
+  const up = Math.max(22, ...fan.points.map((p) => -p.y + FAN.capH / 2));
+  const arcDown = Math.max(22, ...fan.points.map((p) => p.y + FAN.capH / 2));
+  const down = arcDown + FAN.actionsGap + FAN.actionsH;
+  const minY = FAN.edge + up, maxY = bottomLimit - down;
+  const y = minY > maxY ? Math.max(FAN.edge + 22, bottomLimit - down) : Math.min(Math.max(height * FAN.at, minY), maxY);
+  return { ...fan, pivot: { x: pivotX, y }, actions: { top: Math.round(y + arcDown + FAN.actionsGap), right: FAN.lift } };
 }
 
 export function hitCapsule(points, dx, dy, step = FAN.step) {
