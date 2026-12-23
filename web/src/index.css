@@ -111,6 +111,52 @@
     .code-box:hover > .copy-btn, [data-cmd]:hover > .copy-btn, [data-row="perm"]:hover > .copy-btn { opacity: 1; }
   }
   @media (hover: none) { .copy-btn { margin-block: -4px; } .code-box > .copy-btn { margin: 0; } }
+  /* Mermaid diagrams (obsidianmd/pele): map --pele-* onto Loomr's paper-and-ink tokens so Light and Dark switch live. */
+  .mermaid-box { border-radius: 12px; background: var(--fill); max-width: 100%; overflow: hidden; }
+  .mermaid-bar { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; padding: 5px 6px 0 12px; }
+  .mermaid-lang { font-family: var(--font-mono); font-size: 11px; line-height: 1; color: var(--ink-3); user-select: none; }
+  .mermaid-acts { display: inline-flex; flex: none; align-items: center; gap: 2px; }
+  .mermaid-toggle { position: relative; display: inline-flex; flex: none; align-items: center; justify-content: center; height: 26px; padding: 0 8px; border-radius: 7px; font-size: 11.5px; font-weight: 500; color: var(--ink-3); cursor: pointer; transition: color .14s, background .14s; outline: none; }
+  .mermaid-toggle::after { content: ""; position: absolute; inset: -6px -4px; }
+  .mermaid-toggle:hover { background: var(--soft-2); color: var(--ink); }
+  .mermaid-toggle:focus-visible { box-shadow: 0 0 0 2px var(--hair-2); color: var(--ink); }
+  .mermaid-box .copy-btn { opacity: .7; background: transparent; margin: 0; }
+  .mermaid-box .copy-btn:hover, .mermaid-box .copy-btn[data-copied], .mermaid-box .copy-btn:focus-visible { opacity: 1; }
+  @media (hover: hover) {
+    .mermaid-box .copy-btn:not([data-copied], :focus-visible) { opacity: .7; }
+    .mermaid-box:hover .copy-btn:not([data-copied], :focus-visible) { opacity: 1; }
+  }
+  .mermaid-box pre { padding: 8px 12px 12px; border-radius: 0; background: transparent; }
+  .mermaid-box pre[hidden], [data-mermaid-diagram][hidden] { display: none; }
+  [data-mermaid-diagram] {
+    --pele-bg: var(--fill);
+    --pele-fg: var(--ink);
+    --pele-muted: var(--ink-3);
+    --pele-line: var(--ink-2);
+    --pele-surface: var(--sheet);
+    --pele-surface-alt: var(--fill-2);
+    --pele-border: var(--ink-4);
+    --pele-accent: var(--ink);
+    --pele-fg-on-light: #1a1a1a;
+    --pele-fg-on-dark: #ececec;
+    --pele-critical: var(--red);
+    --pele-error: var(--red);
+    --pele-font: var(--font-sans);
+    --pele-font-mono: var(--font-mono);
+    --pele-radius: 8px;
+    --pele-series-1: var(--ink);
+    --pele-series-2: var(--ink-2);
+    --pele-series-3: var(--ink-3);
+    --pele-series-4: var(--ink-4);
+    --pele-series-5: var(--off);
+    --pele-series-6: var(--fill-2);
+    --pele-series-7: var(--ink-2);
+    --pele-series-8: var(--ink-3);
+    max-width: 100%;
+    overflow-x: auto;
+    padding: 12px 14px 16px;
+  }
+  [data-mermaid-diagram] svg { max-width: 100%; height: auto; display: block; margin-inline: auto; }
   .md hr { @apply my-3.5 border-border; }
   .md table { @apply block w-full overflow-x-auto text-xs border-collapse; }
   .md th, .md td { @apply border px-2 py-1 text-left; } .md th { @apply bg-fill font-medium; }

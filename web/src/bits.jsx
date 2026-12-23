@@ -1,6 +1,7 @@
 import { For, Show, createRenderEffect, createSignal, omit, untrack } from "solid-js";
 import { compile, parse, postprocess, preprocess } from "micromark";
 import { gfm, gfmHtml } from "micromark-extension-gfm";
+import { render as renderPele } from "pele";
 import { ChevronDown, ChevronUp, CornerDownLeft, SquareTerminal } from "./icons.jsx";
 import { LED_COLOR, lru } from "../../core/view.js";
 import { cn } from "./ui.jsx";
@@ -41,9 +42,93 @@ export const renderMarkdown = (text) => {
   }
   return html;
 };
+const MERMAID_LANG_RE = /^language-mermaid$/i;
+const MERMAID_CACHE = lru({ entries: 64, bytes: 512 * 1024, weigh: (src, svg) => 2 * (src.length + svg.length) });
+const MERMAID_SHAPES = "path, rect, circle, ellipse, polygon, polyline, line, text, use, image";
+let mermaidSeq = 0;
+
+function renderMermaidSvg(src) {
+  const trimmed = src.trim();
+  if (!trimmed) return null;
+  let template = MERMAID_CACHE.get(trimmed);
+  if (template === undefined) {
+    try {
+      const res = renderPele(trimmed, { idPrefix: "__pele__", fontSize: 14, linkRel: "noopener noreferrer" });
+      template = typeof res?.svg === "string" && res.width > 0 && res.height > 0 && res.svg.trim().startsWith("<svg") ? res.svg : "";
+    } catch {
+      template = "";
+    }
+    MERMAID_CACHE.set(trimmed, template);
+  }
+  if (!template) return null;
+  try {
+    const svgText = template.replaceAll("__pele__", "pele-" + ++mermaidSeq);
+    const doc = new DOMParser().parseFromString(svgText, "image/svg+xml");
+    if (doc.querySelector("parsererror")) return null;
+    const svg = doc.documentElement;
+    if (!svg || svg.tagName.toLowerCase() !== "svg" || !svg.querySelector(MERMAID_SHAPES)) return null;
+    return document.importNode(svg, true);
+  } catch {
+    return null;
+  }
+}
+
+function enhanceMermaid(root) {
+  for (const box of root.querySelectorAll(".code-box")) {
+    const pre = box.querySelector(":scope > pre");
+    const code = pre?.querySelector(":scope > code");
+    if (!code || ![...code.classList].some((c) => MERMAID_LANG_RE.test(c))) continue;
+    const svg = renderMermaidSvg((code.textContent ?? "").replace(/\n$/, ""));
+    if (!svg) continue;
+
+    box.classList.add("mermaid-box");
+    box.dataset.mermaidBox = "diagram";
+
+    const bar = document.createElement("div");
+    bar.className = "mermaid-bar";
+    const lang = document.createElement("span");
+    lang.className = "mermaid-lang";
+    lang.textContent = "mermaid";
+    const acts = document.createElement("div");
+    acts.className = "mermaid-acts";
+
+    const toggle = document.createElement("button");
+    toggle.type = "button";
+    toggle.className = "mermaid-toggle";
+    toggle.dataset.mermaidToggle = "";
+    toggle.setAttribute("aria-pressed", "false");
+    toggle.title = "Show Mermaid source";
+    toggle.textContent = "Code";
+
+    acts.append(toggle);
+    const copyBtn = box.querySelector(":scope > .copy-btn");
+    if (copyBtn) acts.append(copyBtn);
+    bar.append(lang, acts);
+
+    const diagram = document.createElement("div");
+    diagram.className = "mermaid-diagram";
+    diagram.dataset.mermaidDiagram = "";
+    diagram.append(svg);
+
+    pre.hidden = true;
+    box.insertBefore(bar, pre);
+    box.insertBefore(diagram, pre);
+
+    toggle.addEventListener("click", () => {
+      const showCode = !diagram.hidden;
+      diagram.hidden = showCode;
+      pre.hidden = !showCode;
+      box.dataset.mermaidBox = showCode ? "code" : "diagram";
+      toggle.textContent = showCode ? "Diagram" : "Code";
+      toggle.setAttribute("aria-pressed", showCode ? "true" : "false");
+      toggle.title = showCode ? "Show rendered diagram" : "Show Mermaid source";
+    });
+  }
+}
+
 export function Markdown(props) {
   const el = <div class={cn("md", props.class)} />;
-  createRenderEffect(() => renderMarkdown(props.text), (html) => { el.innerHTML = html; addCopyButtons(el); });
+  createRenderEffect(() => renderMarkdown(props.text), (html) => { el.innerHTML = html; addCopyButtons(el); enhanceMermaid(el); });
   return el;
 }
 export const Mono = (props) => {

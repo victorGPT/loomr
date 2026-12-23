@@ -44,7 +44,7 @@ const out = process.argv[2] ?? join(tmpdir(), "loomr-web-deliv-shots");
 mkdirSync(out, { recursive: true });
 
 // Every scene runs at once, in a process with a feed, servers and a browser of its own. LOOMR_SMOKE_SCENE=<name> runs one alone.
-const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "deckDismiss", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts", "workspaces", "settings", "keys", "update", "radial", "dock"];
+const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "deckDismiss", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts", "workspaces", "settings", "keys", "update", "radial", "dock", "mermaid"];
 const only = process.env.LOOMR_SMOKE_SCENE;
 const report = (checks) => {
   const failed = checks.filter(([, ok]) => !ok).length;
@@ -5037,6 +5037,146 @@ scenes.dock = async () => {
       same(await focusBtn.getAttribute("aria-pressed"), "false", "desktop Focus toggled back off");
     } finally { await page.context().close(); }
   });
+};
+scenes.mermaid = async () => {
+  const FLOW = "flowchart LR\n  A[Intent] --> B{Verify}\n  B -->|Pass| C[Ship]\n  B -->|Fail| D[Fix]";
+  const WIDE = "flowchart LR\n  S1[Ingest Events] --> S2[Validate Schema] --> S3[Render Diagram] --> S4[Theme Tokens] --> S5[Smoke Check] --> S6[Merge Main]";
+  const BROKEN = "flowchart LR\n  A -->";
+  const PARTIAL = "flowchart LR";
+  const CHAT_MD = [
+    "Architecture overview:",
+    "",
+    "```mermaid",
+    FLOW,
+    "```",
+    "",
+    "Wide pipeline (case-insensitive fence):",
+    "",
+    "```MERMAID",
+    WIDE,
+    "```",
+    "",
+    "Malformed diagram fallback:",
+    "",
+    "```mermaid",
+    BROKEN,
+    "```",
+    "",
+    "Partial header fallback:",
+    "",
+    "```mermaid",
+    PARTIAL,
+    "```",
+  ].join("\n");
+  ORCH_ROWS.t1.push({ id: "a-mermaid", k: "assistant", text: CHAT_MD, ts: A1_TS + 10_000 });
+  await feed(["reply", "WEB-UI", "--kind", "progress", "-"], "Thread diagram:\n\n```mermaid\n" + FLOW + "\n```\n\n" + "Extra context. ".repeat(70), worker("t9"));
+  const clip = (p) => p.addInitScript(() => Object.defineProperty(navigator, "clipboard", { value: { writeText: async (t) => { window.__copied = t; } } }));
+
+  for (const [name, opts] of [["desktop", { viewport: { width: 1440, height: 900 }, colorScheme: "light" }], ["phone", { viewport: { width: 390, height: 844 }, colorScheme: "light", isMobile: true, hasTouch: true }]]) {
+    const phone = name === "phone";
+    const page = await open({ ...opts, before: clip });
+    try {
+      if (phone) await page.locator('[role="tab"][data-tab="chat"]').click();
+      const chatPane = page.locator('section[aria-label="Lead chat"]');
+      await step(name + " Mermaid: valid Chat flowcharts render inline SVGs in Light & Dark without overflow, toggle Code/Diagram, copy raw source, and fall back cleanly on malformed/partial blocks", async () => {
+        const diagrams = chatPane.locator("[data-mermaid-diagram]");
+        await diagrams.first().locator("svg").waitFor();
+        same(await diagrams.count(), 2, "two valid mermaid diagrams rendered (including uppercase MERMAID)");
+
+        const svg0 = diagrams.first().locator("svg");
+        const box0 = await svg0.boundingBox();
+        if (!box0 || box0.width < 80 || box0.height < 30) throw new Error("unexpected diagram bbox " + JSON.stringify(box0));
+        same(await svg0.locator("rect, path, text").count() > 0, true, "SVG contains rendered shapes and labels");
+
+        // Malformed and partial mermaid blocks stay plain <pre><code> with no [data-mermaid-diagram] / [data-mermaid-toggle].
+        const fallbackPres = chatPane.locator('.code-box:not([data-mermaid-box]) pre code.language-mermaid');
+        same(await fallbackPres.count(), 2, "malformed and partial blocks fall back to plain <pre><code>");
+        same(await fallbackPres.nth(0).isVisible(), true, "malformed block visible as code");
+        same(await fallbackPres.nth(1).isVisible(), true, "partial header block visible as code");
+
+        await assertInkOnly(page, name + " mermaid light");
+        await assertAllWhite(page, name + " mermaid light");
+        await assertNoOverflow(page);
+
+        // Live theme switch Light -> Dark updates SVG colors instantaneously without replacing the SVG node.
+        const lightColors = await svg0.evaluate((el) => {
+          window.__mermaidSvg = el;
+          const rect = el.querySelector("rect");
+          return { fg: getComputedStyle(el).color, fill: rect ? getComputedStyle(rect).fill : "" };
+        });
+        await page.locator('[data-mermaid-diagram]').first().scrollIntoViewIfNeeded();
+        await settle(page);
+        if (!phone) await page.screenshot({ path: join(out, "desktop-mermaid-light.png") });
+        else await page.screenshot({ path: join(out, "phone-mermaid-light.png") });
+
+        // Switch theme to dark via the real theme toggle (desktop header or phone Settings sheet).
+        if (phone) {
+          await page.locator("[data-settings-open]").click();
+          await page.locator('[role="dialog"]').getByLabel("Dark mode").click();
+          await page.keyboard.press("Escape");
+        } else {
+          await page.getByLabel("Dark mode").click();
+        }
+        const darkState = await svg0.evaluate((el) => {
+          const rect = el.querySelector("rect");
+          return { sameNode: window.__mermaidSvg === el, dark: document.documentElement.classList.contains("dark"), fg: getComputedStyle(el).color, fill: rect ? getComputedStyle(rect).fill : "" };
+        });
+        same(darkState.dark, true, "dark class active");
+        same(darkState.sameNode, true, "SVG re-themed live without re-rendering");
+        if (darkState.fg === lightColors.fg || darkState.fill === lightColors.fill) throw new Error("SVG colors did not update on dark theme: " + JSON.stringify({ lightColors, darkState }));
+        await assertInkOnly(page, name + " mermaid dark");
+        await assertNoOverflow(page);
+        if (!phone) await page.screenshot({ path: join(out, "desktop-mermaid-dark.png") });
+
+        // Toggle Diagram <-> Code and verify raw source copy in both modes.
+        const mbox = chatPane.locator("[data-mermaid-box]").first();
+        const toggle = mbox.locator("[data-mermaid-toggle]");
+        const pre = mbox.locator("pre");
+        const copyBtn = mbox.getByRole("button", { name: "Copy code" });
+        same(await toggle.textContent(), "Code", "toggle starts as Code");
+        same(await diagrams.first().isVisible(), true, "diagram visible initially");
+        same(await pre.isVisible(), false, "source hidden initially");
+
+        await page.evaluate(() => { window.__copied = null; });
+        await copyBtn.click();
+        same(await page.evaluate(() => window.__copied), FLOW, "copy in Diagram mode copies raw Mermaid source");
+
+        await toggle.click();
+        same(await toggle.textContent(), "Diagram", "toggle switches to Diagram");
+        same(await diagrams.first().isVisible(), false, "diagram hidden in Code mode");
+        same(await pre.isVisible(), true, "raw <pre><code> visible in Code mode");
+        same((await pre.textContent()).trim(), FLOW, "raw <pre><code> holds exact Mermaid source");
+
+        await page.evaluate(() => { window.__copied = null; });
+        await copyBtn.click();
+        same(await page.evaluate(() => window.__copied), FLOW, "copy in Code mode copies raw Mermaid source");
+
+        await toggle.click();
+        same(await toggle.textContent(), "Code", "toggle switches back to Code");
+        same(await diagrams.first().isVisible(), true, "diagram visible again");
+        same(await pre.isVisible(), false, "source hidden again");
+      });
+
+      await step(name + " Mermaid: Thread view renders inline SVG diagram with toggle and zero overflow", async () => {
+        await page.locator('[role="tab"][data-tab="deliverables"]').first().click();
+        const card = page.locator('[data-stream-card="WEB-UI"]');
+        await card.getByRole("button", { name: /^Show more/ }).first().click();
+        const diag = card.locator("[data-mermaid-diagram]").first();
+        await diag.locator("svg").waitFor();
+        const tgl = card.locator("[data-mermaid-toggle]").first();
+        await tgl.scrollIntoViewIfNeeded();
+        same(await diag.isVisible(), true, "thread mermaid diagram visible");
+        await tgl.click();
+        same(await diag.isVisible(), false, "thread mermaid toggled to code");
+        same(await card.locator("[data-mermaid-box] pre").first().isVisible(), true, "thread mermaid code visible");
+        await tgl.click();
+        same(await diag.isVisible(), true, "thread mermaid toggled back to diagram");
+        await assertNoOverflow(page);
+      });
+    } finally {
+      await page.context().close();
+    }
+  }
 };
 try {
   if (Object.keys(scenes).join() !== SCENES.join()) throw new Error("SCENES lists " + SCENES + ", the scenes are " + Object.keys(scenes));
