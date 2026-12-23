@@ -1,13 +1,10 @@
 import { feedSeq, look, readEvents, readThreads, relTime } from "./ledger.js";
 import { withStatus } from "../core/ledger.js";
-import { liveTerminals, noticeOutboxPosts, tickObserveLaunch, tickObserveTimeouts } from "./commands.js";
-import { readBots } from "./config.js";
-import { webhookTick, WEBHOOK_TICK_MS } from "./bot.js";
+import { drainOutboxes, liveTerminals, noticeOutboxPosts, tickObserveLaunch, tickObserveTimeouts } from "./commands.js";
 import { makeRuntime, spawnExec } from "./runtime.js";
 import { flushNotifyQueue, tickWorkerWatchdog } from "./notify-queue.js";
 import { guardedTerminals } from "./registry.js";
-import { bare, hcTerminals, mapTerminals, terminalRepos } from "./terminals.js";
-import { checkoutOf, runReconcileTick, drainOutboxes } from "./reconciler.js";
+import { bare, checkoutOf, hcTerminals, mapTerminals, terminalRepos } from "./terminals.js";
 import { flushOutlineQueue, OUTLINE_FLUSH_MS } from "./outline.js";
 import { checkUpdate } from "./update.js";
 import { updateNotice } from "../core/version.js";
@@ -63,7 +60,7 @@ export async function nudgeIdle({ file, env = process.env, exec = spawnExec, cha
   } catch { return 0; }
 }
 
-export const NOTIFY_FLUSH_MS = 2000, AUTO_TICK_MS = 10_000, UPDATE_REFRESH_MS = 3600_000;
+export const NOTIFY_FLUSH_MS = 2000, OBSERVE_TICK_MS = 10_000, UPDATE_REFRESH_MS = 3600_000;
 export async function postOutboxes({ file, env, exec, state }) {
   state.seen ??= feedSeq(file);
   await drainOutboxes(file);
@@ -72,7 +69,7 @@ export async function postOutboxes({ file, env, exec, state }) {
   return noticeOutboxPosts({ file, env, exec, posted: fresh.filter((e) => e.role === "worker" && String(e.idempotency_key ?? "").startsWith("outbox:")) });
 }
 
-export function startLoops({ file, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue, watchdog = tickWorkerWatchdog, outbox = postOutboxes, outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, autoTickMs = AUTO_TICK_MS, autoTick = runReconcileTick, observeMs = AUTO_TICK_MS, observeTick = tickObserveTimeouts, observeLaunch = tickObserveLaunch, liveHead = null, webhookMs = WEBHOOK_TICK_MS, webhook = webhookTick, updateMs = UPDATE_REFRESH_MS, updateCheck = checkUpdate }) {
+export function startLoops({ file, env = process.env, exec, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, flush = flushNotifyQueue, watchdog = tickWorkerWatchdog, outbox = postOutboxes, outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, observeMs = OBSERVE_TICK_MS, observeTick = tickObserveTimeouts, observeLaunch = tickObserveLaunch, liveHead = null, updateMs = UPDATE_REFRESH_MS, updateCheck = checkUpdate }) {
   const watch = () => { let events; try { events = readEvents(file); } catch { return; } chat.watch(events); }, nudgedMap = new Map();
   watch();
   const timers = [setInterval(watch, 3000)];
@@ -92,23 +89,10 @@ export function startLoops({ file, env = process.env, exec, chat, nudgeEveryMs =
     await flush({ file, env, exec, now: Date.now() });
   });
   if (outlineFlushMs > 0) every(outlineFlushMs, () => outlineFlush({ file, env, exec, now: Date.now() }));
-  let autoError = null;
-  if (autoTickMs > 0) every(autoTickMs, async () => {
-    try { await autoTick({ file, env, exec }); autoError = null; }
-    catch (e) { const why = String(e?.message ?? e); if (why !== autoError) console.error("loomr auto: " + why); autoError = why; }
-  });
   if (observeMs > 0) {
     every(observeMs, () => observeTick({ file, now: Date.now() }));
     every(observeMs, () => observeLaunch({ file, repos: (repo) => checkoutOf({ file, repo, env, exec }), env, exec, liveHead, now: Date.now() }));
   }
-  const webhookMemo = {}, webhookErrors = new Map();
-  if (webhookMs > 0) every(webhookMs, async () => {
-    const r = await webhook({ file, bots: () => readBots(env), env, now: Date.now(), memo: webhookMemo });
-    for (const x of r.results) {
-      if (x.error && webhookErrors.get(x.id) !== x.error) console.error("loomr webhook " + x.id + ": " + x.error);
-      if (x.error) webhookErrors.set(x.id, x.error); else if (x.status) webhookErrors.delete(x.id);
-    }
-  });
   let update = null;
   const refreshUpdate = async () => { const r = await updateCheck({ file, env, now: Date.now() }); update = r ? updateNotice(r) : null; };
   if (updateMs > 0) { every(updateMs, refreshUpdate); refreshUpdate().catch(() => {}); }

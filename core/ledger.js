@@ -15,8 +15,7 @@ export const OBSERVE_BREAKER = 2, SETPOINT_CHARS = 500, OBSERVE_WINDOW = [60, 86
 export const isSetpoint = (v) => typeof v === "string" && v.trim().length > 0 && v.length <= SETPOINT_CHARS;
 export const isObserveWindow = (v) => Number.isInteger(v) && v >= OBSERVE_WINDOW[0] && v <= OBSERVE_WINDOW[1];
 export const awaitsObservation = (t) => Boolean(t?.observing || (t?.verified && t.setpoint && !sameHead(t.observed_ok_head, t.evidence_head)));
-export const drifted = (t) => Boolean(t?.evidence_head && t.observe_drift_heads?.includes(shortHead(t.evidence_head)));
-export const observeBlocked = (t) => t.blocked_kind === "observe_breaker" || t.blocked_kind === "observe_timeout";
+const drifted = (t) => Boolean(t?.evidence_head && t.observe_drift_heads?.includes(shortHead(t.evidence_head)));
 export function expansions(short, known) {
   const longer = [...new Set(known)].filter((h) => h && h.length > short.length && h.startsWith(short)).sort((a, b) => b.length - a.length);
   return longer.filter((h, i) => !longer.slice(0, i).some((x) => x.startsWith(h)));
@@ -76,15 +75,13 @@ export function foldEvent(store, e, seq) {
   if (!e.thread) return;
   const t = store.raw(e.thread) ?? blankThread(e.thread, e), k = e.kind;
   t.events++; t.last_seq = seq; if (e.ts > t.updated) t.updated = e.ts;
-  if (k === "intent") { t.title = e.title; t.repo = e.repo; t.parent_thread = e.parent_thread; t.needs = e.needs; t.tier = e.tier ?? null; t.owns = e.owns ?? null; t.setpoint = isSetpoint(e.setpoint) ? e.setpoint : null; t.observe_window_s = isObserveWindow(e.observe_window_s) ? e.observe_window_s : null; t.author = e.author; t.created = e.ts; }
+  if (k === "intent") { t.title = e.title; t.repo = e.repo; t.parent_thread = e.parent_thread; t.needs = e.needs; t.owns = e.owns ?? null; t.setpoint = isSetpoint(e.setpoint) ? e.setpoint : null; t.observe_window_s = isObserveWindow(e.observe_window_s) ? e.observe_window_s : null; t.author = e.author; t.created = e.ts; }
   else if (k === "dispatch") {
     const a = e.assignee;
     t.worker = a.worker; t.terminal = a.terminal; t.dispatched_at = e.ts; t.runtime = a.terminal ? a.runtime ?? terminalRuntime(a.terminal) : null;
     if (a.worktree !== undefined) t.worktree = a.worktree;
     if (e.terminal != null) t.dispatcher_terminal = e.terminal;
-    if (e.attempt) store.putSeat(e.thread, e.attempt, { worker: t.worker, terminal: t.terminal, runtime: t.runtime, worktree: a.worktree ?? null });
-  } else if (k === "proof") { Object.assign(t, store.seat(e.thread, e.attempt)); if (Array.isArray(e.proof.changedFiles)) t.changed_files = [...new Set([...t.changed_files, ...e.proof.changedFiles])]; }
-  else if (k === "observe_ok" || k === "observe_drift") foldObserve(t, e, seq);
+  } else if (k === "observe_ok" || k === "observe_drift") foldObserve(t, e, seq);
   else if (k === "reparent") t.parent_thread = e.parent_thread;
   else if (RETIRE_SET.has(k)) t.retired = { event: e.id, ts: e.ts, successor: e.successor };
   if (e.role !== "system") {
@@ -182,16 +179,14 @@ export function advance(store, entries) {
 }
 
 export function memoryStore() {
-  const raws = new Map(), seats = new Map(), snapshots = new Map(), checks = [], lanes = new Map(), latest = new Map();
+  const raws = new Map(), snapshots = new Map(), checks = [], lanes = new Map(), latest = new Map();
   const none = [], lane = (repo, short) => repo + "\0" + short;
   let kids = null;
   const all = (pick) => [...raws.values()].filter(pick);
   return {
-    raws, seats, checks, snapshots,
+    raws, checks, snapshots,
     raw: (id) => raws.get(id),
     put(t) { raws.set(t.thread, t); kids = null; },
-    seat: (thread, attempt) => seats.get(thread)?.get(attempt),
-    putSeat(thread, attempt, seat) { if (!seats.has(thread)) seats.set(thread, new Map()); seats.get(thread).set(attempt, seat); },
     addVerify(repo, entry) {
       const key = lane(repo, shortHead(entry.verify.head));
       checks.push({ repo, ...entry }); latest.set(repo, entry);

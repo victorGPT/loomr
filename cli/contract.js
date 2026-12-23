@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { spawnExec } from "./runtime.js";
-import { CONTRACT_PATH, contractCommand, parseContract } from "../core/contract.js";
+import { CONTRACT_PATH, parseContract } from "../core/contract.js";
 
 export async function loadContract(repoDir, { ref = "main", exec = spawnExec } = {}) {
   const no = (error, missing = false) => ({ ok: false, missing, error }), absent = () => no("missing " + CONTRACT_PATH + " \u2014 run loomr init", true);
@@ -21,13 +21,6 @@ export async function loadContract(repoDir, { ref = "main", exec = spawnExec } =
     const path = join(repoDir, CONTRACT_PATH);
     return existsSync(path) ? parseContract(readFileSync(path, "utf8")) : absent();
   } catch (e) { return no("cannot read " + CONTRACT_PATH + ": " + String(e?.message ?? e)); }
-}
-
-export async function runContract(dir, command, vars, exec = spawnExec) {
-  const r = await Promise.resolve().then(() => exec(contractCommand(dir, command, vars))).catch((e) => ({ code: 127, stdout: "", stderr: String(e?.message ?? e) }));
-  if (r.code === 0) return { ok: true, note: null };
-  const said = (String(r.stderr ?? "").trim() || String(r.stdout ?? "").trim()).replace(/\s+/g, " ");
-  return { ok: false, note: said.length > 400 ? said.slice(0, 200) + " \u2026 " + said.slice(-200) : said || "exited " + r.code };
 }
 
 const MERGE = `git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }; [ "$(git symbolic-ref --short HEAD)" = main ] || { echo 'main is not checked out' >&2; exit 1; }; git merge --no-edit "$LOOMR_HEAD" || { git merge --abort; exit 1; }`;

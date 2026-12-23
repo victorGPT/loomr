@@ -1,6 +1,6 @@
 import { readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { RUNTIMES, makeRuntime, runtimeOf } from "./runtime.js";
+import { RUNTIMES, makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 import { look, readThreads } from "./ledger.js";
 import { claimGone, dropClaim, newClaim, openDb, readTx, writeTx } from "./db.js";
 import { sameHead } from "../core/ledger.js";
@@ -52,12 +52,13 @@ export function feedThreads(file) {
 const bare = (t) => String(t ?? "").replace(/^hc:/, "");
 const mtimeOf = (p) => { try { return statSync(p).mtimeMs; } catch { return Number.NaN; } };
 
-export function liveSnapshot({ file, env = process.env, exec } = {}) {
-  const lives = new Map(), leads = new Map();
+export function liveSnapshot({ file, env = process.env, exec = spawnExec } = {}) {
+  const lives = new Map(), leads = new Map(), silent = new Set();
   let terminals = null, starts = null;
-  const hcList = async () => (terminals ??= await hcTerminals(exec));
+  const asking = (runtime) => async (cmd) => { const r = await exec(cmd).catch((e) => ({ code: 127, stdout: "", stderr: String(e?.message ?? e) })); if (r.code !== 0) silent.add(runtime); return r; };
+  const hcList = async () => (terminals ??= await hcTerminals(asking("hc")));
   const live = async (runtime) => {
-    if (!lives.has(runtime)) lives.set(runtime, runtime === "hc" ? new Map(RUNTIMES.hc.live({ terminals: await hcList() })) : await makeRuntime(runtime, { env, exec }).liveStatus());
+    if (!lives.has(runtime)) lives.set(runtime, runtime === "hc" ? new Map(RUNTIMES.hc.live({ terminals: await hcList() })) : await makeRuntime(runtime, { env, exec: asking(runtime) }).liveStatus());
     return lives.get(runtime);
   };
   const leadsOf = async (repo) => {
@@ -93,7 +94,7 @@ export function liveSnapshot({ file, env = process.env, exec } = {}) {
     return newest ? { to: newest.terminal, runtime: "hc", status: newest.status ?? null } : null;
   }
   const terminal = async (id) => (await hcList()).find((t) => t.state === "live" && (bare(t.address) === bare(id) || t.name === id)) ?? null;
-  return { live, lead, terminal };
+  return { live, lead, terminal, silent };
 }
 
 export const leadKey = (repo, terminal) => repo + "@" + bare(terminal);
@@ -102,15 +103,6 @@ const stamped = (cursor) => ({ id: cursor.id, n: cursor.n, ts: new Date().toISOS
 const resetCursor = (file, key, cursor) => kvPin(file, "lead_cursor", key, stamped(cursor), cursor.n);
 export const readLeadCursor = (file, key) => { const c = kvGet(file, "lead_cursor", key); return validCursor(c) ? { id: c.id, n: c.n } : null; };
 export const commitLeadCursor = (file, key, cursor) => validCursor(cursor) && kvAdvance(file, "lead_cursor", key, stamped(cursor), cursor.n);
-
-const INTERRUPT_KINDS = new Set(["blocked", "hold", "reply", "critical", "needs_unlocked", "attempt_failed"]);
-const PIGGYBACK_KINDS = new Set(["shipped", "verified", "retired"]);
-export function classifyInterrupt(item) {
-  const kind = item?.kind ?? "evidence";
-  if (INTERRUPT_KINDS.has(kind)) return "interrupt";
-  if (PIGGYBACK_KINDS.has(kind)) return "piggyback";
-  return kind === "evidence" && item?.auto ? "piggyback" : "interrupt";
-}
 
 const oneLineOf = (s, n = 120) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "\u2026" : t; };
 const byteLen = (s) => Buffer.byteLength(s, "utf8");
@@ -144,8 +136,7 @@ export function buildDeltaDigest(file, { repo, terminal, maxBytes = 400 } = {}) 
   if (!fresh.length) return none(tail);
   const sha7 = (h) => (typeof h === "string" && h.length >= 7 ? h.slice(0, 7) : null);
   for (const e of fresh) {
-    if (e.kind === "auto_ship_ok" && e.thread) latest.set(e.thread, { thread: e.thread, kind: "shipped", summary: oneLineOf(e.body), sha: sha7(snaps.get(e.thread)?.evidence_head) });
-    else if (e.kind === "verify" && e.evidence?.exit === 0 && e.evidence.head) {
+    if (e.kind === "verify" && e.evidence?.exit === 0 && e.evidence.head) {
       for (const t of snaps.values()) if (t.repo === repo && (!e.thread || t.thread === e.thread) && !t.retired && t.verified && sameHead(t.evidence_head, e.evidence.head))
         latest.set(t.thread, { thread: t.thread, kind: "verified", summary: oneLineOf(e.evidence.summary ?? e.evidence.cmd), sha: sha7(e.evidence.head) });
     } else if ((e.kind === "withdraw" || e.kind === "supersede") && e.thread) latest.set(e.thread, { thread: e.thread, kind: "retired", summary: oneLineOf(e.body ?? e.kind), sha: null });
@@ -205,17 +196,17 @@ async function deliverBatch(rows, { file, env, exec, now, maxWaitMs }) {
   const threads = feedThreads(file), lastEvidence = new Map();
   for (const { id, item: i } of rows) if ((i.kind ?? "evidence") === "evidence") lastEvidence.set(i.thread, id);
   for (const row of rows) {
-    const { id, item: i } = row;
+    const { id, item: i } = row, toLead = (i.role ?? "lead") === "lead";
     const t = threads.get(i.thread);
-    if (moot(t, i.kind) || classifyInterrupt(i) === "piggyback" || ((i.kind ?? "evidence") === "evidence" && lastEvidence.get(i.thread) !== id)) { dropped++; continue; }
+    if (moot(t, i.kind) || ((i.kind ?? "evidence") === "evidence" && lastEvidence.get(i.thread) !== id)) { dropped++; continue; }
     let dest;
     try {
       snap ??= liveSnapshot({ file, env, exec });
-      dest = (i.role ?? "lead") === "lead"
+      dest = toLead
         ? await snap.lead({ repo: i.repo ?? t?.repo ?? null, preferred: i.to, runtime: i.runtime, since: t?.dispatched_at ?? null })
         : (await snap.live(i.runtime)).has(i.to) ? { to: i.to, runtime: i.runtime, status: (await snap.live(i.runtime)).get(i.to) ?? null } : null;
     } catch { keep.push(row); continue; }
-    if (!dest) { dropped++; continue; }
+    if (!dest) { if (snap.silent.has(i.runtime) || (toLead && snap.silent.has("hc"))) keep.push(row); else dropped++; continue; }
     const k = dest.runtime + "\0" + dest.to;
     if (!groups.has(k)) groups.set(k, { dest, held: [] });
     groups.get(k).held.push({ id, item: { ...i, to: dest.to, runtime: dest.runtime, repo: i.repo ?? t?.repo ?? null } });

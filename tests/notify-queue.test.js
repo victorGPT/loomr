@@ -176,6 +176,28 @@ for (const [name, settle] of [
   });
 }
 
+test("flushNotifyQueue: an hc that does not answer drops nothing; the batch waits and goes out once hc is back", async () => {
+  const { file, hc, evidence } = await setup(["A"]);
+  markServe(file);
+  expect((await evidence("A", "a1")).out).toContain("queued t1 (working)");
+  hc.status.t1 = "idle"; hc.calls.length = 0;
+  for (const down of [async () => ({ code: 1, stdout: "", stderr: "herdr-core is not running" }), async () => { throw new Error("spawn hc ENOENT"); }])
+    expect(await flushNotifyQueue({ file, exec: down })).toEqual({ sent: 0, dropped: 0, pending: 1 });
+  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
+  expect(hc.sends()).toEqual([["send", "t1", "<loomr> A evidence ready (a1) \u00b7 loomr show A"]]);
+});
+
+test("flushNotifyQueue: a runtime that does not answer holds only the notices that may live there; a terminal gone from one that answers is dropped", async () => {
+  const mute = { code: 1, stdout: "", stderr: "not running" }, none = { code: 0, stdout: JSON.stringify({ terminals: [], blocks: [] }), stderr: "" };
+  for (const [down, left] of [["rex", ["rex worker", "rex lead"]], ["hc", ["hc worker", "rex lead", "hc lead"]]]) {
+    const file = tempFile(), exec = async (cmd) => ((cmd[1] === "block" ? "rex" : "hc") === down ? mute : none);
+    for (const [runtime, role] of [["rex", "worker"], ["hc", "worker"], ["rex", "lead"], ["hc", "lead"]])
+      enqueueNotification(file, { to: runtime === "rex" ? "block:gone" : "gone", runtime, thread: runtime + " " + role, repo: "app", role, summary: "s", msg: "m" });
+    expect([down, await flushNotifyQueue({ file, exec })]).toEqual([down, { sent: 0, dropped: 4 - left.length, pending: left.length }]);
+    expect([down, queued(file).map((i) => i.thread)]).toEqual([down, left]);
+  }
+});
+
 test("flushNotifyQueue: an all-settled batch sends nothing and never queries the runtime", async () => {
   const s = await settledSetup(["A"]);
   await s.verify(0);

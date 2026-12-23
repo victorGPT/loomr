@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
-import { ACTION_CLOSURES, DEFAULT_CLOSURES, areClosuresDisjoint, cacheCommand, closureKey, readActionCache, touchedClosures, writeActionCache } from "../cli/cache.js";
+import { ACTION_CLOSURES, cacheCommand, closureKey, inside, readActionCache, writeActionCache } from "../cli/cache.js";
 
 const kernel = (path) => path.replace(/^mods\/[^/]+\/core\/([^/]+\.js)$/, "core/$1");
 
@@ -15,22 +15,23 @@ function repo(files) {
   commit(files);
   return { dir, git, commit };
 }
-const FILES = { "web/src/app.js": "let a = 1;\n", "web/index.html": "<p>\n", "webby.js": "1\n", "cli/feed.js": "f\n", "cli/kernel.js": "k\n", "package.json": "{}\n", "docs/a.md": "a\n" };
+const FILES = { "web/src/app.js": "let a = 1;\n", "web/index.html": "<p>\n", "webby.js": "1\n", "cli/feed.js": "f\n", "cli/serve.js": "s\n", "package.json": "{}\n", "docs/a.md": "a\n" };
+const WEB = ["web/", "cli/", "package.json"];
 
 test("closureKey: one tree has one key, in any commit, checkout or working tree", async () => {
-  const r = repo(FILES), key = (o = {}) => closureKey({ repoDir: r.dir, patterns: DEFAULT_CLOSURES.web, extra: ["1.3.0"], ...o }), first = await key();
+  const r = repo(FILES), key = (o = {}) => closureKey({ repoDir: r.dir, patterns: WEB, extra: ["1.3.0"], ...o }), first = await key();
   expect(first).toMatch(/^[0-9a-f]{64}$/);
   expect(await key()).toBe(first);
   r.commit({});
   expect(await key()).toBe(first);
-  expect(await closureKey({ repoDir: repo(FILES).dir, patterns: DEFAULT_CLOSURES.web, extra: ["1.3.0"] })).toBe(first);
+  expect(await closureKey({ repoDir: repo(FILES).dir, patterns: WEB, extra: ["1.3.0"] })).toBe(first);
   expect(await key({ repoDir: join(r.dir, "web") })).toBe(first);
   writeFileSync(join(r.dir, "web/index.html"), "<b>\n");
   expect(await key()).toBe(first);
 });
 
 test("closureKey: one byte, a new, gone, renamed or executable file inside the closure changes it; a change outside does not", async () => {
-  const r = repo(FILES), base = r.git("rev-parse", "HEAD"), key = (ref = "HEAD") => closureKey({ repoDir: r.dir, ref, patterns: DEFAULT_CLOSURES.web }), seen = new Set([await key()]);
+  const r = repo(FILES), base = r.git("rev-parse", "HEAD"), key = (ref = "HEAD") => closureKey({ repoDir: r.dir, ref, patterns: WEB }), seen = new Set([await key()]);
   for (const edits of [{ "web/src/app.js": "let a = 2;\n" }, { "cli/feed.js": "g\n" }, { "package.json": "{} \n" }, { "web/new \u00e9.js": "" }, { "web/index.html": null }, { "web/src/app.js": null, "web/src/main.js": "let a = 2;\n" }]) {
     r.commit(edits);
     const now = await key();
@@ -60,7 +61,7 @@ test("closureKey: no key for a ref git cannot list, or for a closure that covers
 });
 
 test("the cache hits on the same tree and misses after one byte inside the closure", async () => {
-  const r = repo(FILES), at = join(temp(), "deep/cache"), key = () => closureKey({ repoDir: r.dir, patterns: DEFAULT_CLOSURES.web }), k = await key();
+  const r = repo(FILES), at = join(temp(), "deep/cache"), key = () => closureKey({ repoDir: r.dir, patterns: WEB }), k = await key();
   expect(readActionCache(at, "web", k)).toBeNull();
   const receipt = writeActionCache(at, "web", k, { ok: true, ts: "2026-01-01T00:00:00.000Z", summary: "57/57 checks passed" });
   expect(receipt).toEqual({ ok: true, key: k, action: "web", ts: "2026-01-01T00:00:00.000Z", summary: "57/57 checks passed" });
@@ -96,53 +97,23 @@ test("an action or a key that is no plain file name never leaves the cache folde
   expect(readdirSync(at)).toEqual(["web-k.json"]);
 });
 
-test("touchedClosures: every closure that reads a file, in declared order", () => {
-  for (const [files, names] of [
-    [["web/index.html"], ["web"]], [["web/src/app.js"], ["web", "cli"]], [["mods/loomr/main.js"], ["mods", "cli"]], [["core/herd.js"], ["web", "mods", "cli"]], [["mods/loomr/core/herd.js"], ["mods", "cli"]],
-    [["scripts/bench.js"], ["cli"]], [["tests/loomr/a.test.mjs"], ["mods", "cli"]], [["web/dist/index.html"], ["web", "mods", "cli"]], [["skills/loomr/SKILL.md"], ["web", "mods", "cli"]],
-    [["cli/kernel.js"], ["web", "mods", "cli"]], [["cli/serve.js"], ["web", "mods", "cli"]], [["core/view.js"], ["web", "mods", "cli"]], [["cli/feed.js"], ["web", "mods", "cli"]], [["cli/ledger.js"], ["web", "mods", "cli"]], [["package.json"], ["web", "mods", "cli"]], [[".loomr/contract.json"], ["web", "mods", "cli"]],
-    [["web/a.js", "scripts/bench.js"], ["web", "cli"]], [["README.md", "webby.js", "web.js"], []], [[], []],
-  ]) expect([files, touchedClosures(files)]).toEqual([files, names]);
+test("inside: a closure takes paths, folders with or without a slash, and globs", () => {
+  const of = (pattern, ...files) => files.map((f) => inside([pattern], f));
+  expect(of("src", "src/a.js", "src", "srcs/a.js")).toEqual([true, true, false]);
+  expect(of("./src/", "src/a.js", "lib/src/a.js")).toEqual([true, false]);
+  expect(of("*", "a", "a/.b/c")).toEqual([true, true]);
+  expect(of("src/*.js", "src/a.js", "src/.a.js", "src/b/a.js")).toEqual([true, true, false]);
+  expect(of("src/**/*.js", "src/a.js", "src/b/c/a.js", "src/a.ts")).toEqual([true, true, false]);
+  expect(of("apps/*/", "apps/x/y/z.js", "apps/x")).toEqual([true, false]);
+  expect(of("app/[id]/*", "app/[id]/page.js", "app/i/page.js")).toEqual([true, false]);
+  expect([inside(["a.js", "b/"], "b/c.js"), inside([], "a.js")]).toEqual([true, false]);
 });
 
-test("touchedClosures: a custom closure takes paths, folders with or without a slash, and globs", () => {
-  const of = (pattern, ...files) => files.map((f) => touchedClosures([f], { x: [pattern] }).length);
-  expect(of("src", "src/a.js", "src", "srcs/a.js")).toEqual([1, 1, 0]);
-  expect(of("./src/", "src/a.js", "lib/src/a.js")).toEqual([1, 0]);
-  expect(of("*", "a", "a/.b/c")).toEqual([1, 1]);
-  expect(of("src/*.js", "src/a.js", "src/.a.js", "src/b/a.js")).toEqual([1, 1, 0]);
-  expect(of("src/**/*.js", "src/a.js", "src/b/c/a.js", "src/a.ts")).toEqual([1, 1, 0]);
-  expect(of("apps/*/", "apps/x/y/z.js", "apps/x")).toEqual([1, 0]);
-  expect(of("app/[id]/*", "app/[id]/page.js", "app/i/page.js")).toEqual([1, 0]);
-});
-
-test("areClosuresDisjoint: strictly orthogonal edits commute, in either order", () => {
-  const both = (a, b, closures) => { const r = areClosuresDisjoint(a, b, closures); expect([a, b, areClosuresDisjoint(b, a, closures)]).toEqual([a, b, r]); return r; };
-  expect(both(["web/index.html"], ["mods/loomr/main.js"])).toBe(true);
-  expect(both(["web/index.html", "web/smoke.js"], ["scripts/bench.js", "tests/kernel.test.js"])).toBe(true);
-  expect(both(["web/package.json"], ["mods/loomr/main.js", "tests/loomr/a.test.mjs"])).toBe(true);
-  for (const [a, b] of [
-    [["web/src/app.js"], ["core/herd.js"]], [["web/src/app.js"], ["tests/kernel.test.js"]], [["core/herd.js"], ["cli/kernel.js"]], [["web/index.html"], ["cli/kernel.js"]],
-    [["web/a.js"], ["web/a.js"]], [["web/a.js"], ["web/b.js"]],
-    [["core/view.js"], ["web/a.js"]], [["core/view.js"], ["core/herd.js"]], [["core/view.js"], ["cli/kernel.js"]],
-    [["cli/feed.js"], ["web/a.js"]], [["cli/feed.js"], ["core/herd.js"]], [["cli/feed.js"], ["cli/kernel.js"]],
-    [["cli/serve.js"], ["web/a.js"]], [["tests/loomr/a.test.mjs"], ["cli/kernel.js"]], [["package.json"], ["web/a.js"]], [["web/a.js", "cli/feed.js"], ["core/herd.js"]],
-  ]) expect([a, b, both(a, b)]).toEqual([a, b, false]);
-  const own = { api: ["api/", "shared/"], ui: ["ui/", "shared/"] };
-  expect([both(["api/a.go"], ["ui/b.ts"], own), both(["shared/s.ts"], ["ui/b.ts"], own), both(["web/a.js"], ["cli/kernel.js"], own)]).toEqual([true, false, false]);
-});
-
-test("areClosuresDisjoint: a file no closure reads, or a change with no known files, is never disjoint", () => {
-  for (const unknown of [["install.sh"], ["web/a.js", "install.sh"], [], undefined, null]) for (const pair of [[unknown, ["cli/kernel.js"]], [["cli/kernel.js"], unknown], [unknown, unknown]]) expect([pair, areClosuresDisjoint(...pair)]).toEqual([pair, false]);
-});
-
-test("closures compile each glob once, however many files and pairs they judge", () => {
+test("a closure compiles each glob once, however many files it judges", () => {
   const Glob = Bun.Glob, made = [];
   Bun.Glob = class extends Glob { constructor(p) { super(p); made.push(p); } };
-  try {
-    const own = { once: ["once/*/x.js"], other: ["other/**/y.js"] };
-    for (let i = 0; i < 20; i++) expect([areClosuresDisjoint(["once/" + i + "/x.js"], ["other/" + i + "/y.js"], own), areClosuresDisjoint(["once/a/x.js"], ["once/b/x.js"], own)]).toEqual([true, false]);
-  } finally { Bun.Glob = Glob; }
+  try { for (let i = 0; i < 20; i++) expect([inside(["once/*/x.js", "other/**/y.js"], "other/" + i + "/y.js"), inside(["once/*/x.js"], "other/" + i + "/y.js")]).toEqual([true, false]); }
+  finally { Bun.Glob = Glob; }
   expect(made.sort()).toEqual(["once/*/x.js", "other/**/y.js"]);
 });
 
@@ -150,8 +121,8 @@ test("every declared closure is closed under import: what a file in it loads, st
   const ROOT = join(import.meta.dir, ".."), js = new Bun.Transpiler({ loader: "jsx" });
   const tracked = Bun.spawnSync(["git", "-C", ROOT, "ls-files", "-z"]).stdout.toString().split("\0").filter(Boolean), code = (f) => /\.(m?js|jsx)$/.test(f);
   const leaks = {};
-  for (const [name, patterns] of Object.entries(DEFAULT_CLOSURES)) {
-    const covered = (f) => touchedClosures([f], { [name]: patterns }).length > 0, seen = new Set();
+  for (const [name, patterns] of Object.entries(ACTION_CLOSURES)) {
+    const covered = (f) => inside(patterns, f), seen = new Set();
     const walk = (path, from) => {
       if (seen.has(path)) return;
       seen.add(path);
@@ -161,9 +132,6 @@ test("every declared closure is closed under import: what a file in it loads, st
     for (const f of tracked.filter((f) => code(f) && covered(f))) walk(f, "declared");
   }
   expect(leaks).toEqual({});
-  expect(areClosuresDisjoint(["core/herd.js"], ["web/src/chat.jsx"])).toBe(false);
-  expect(areClosuresDisjoint(["core/herd.js"], ["mods/loomr/loomr.js"])).toBe(false);
-  expect(touchedClosures(["core/herd.js"])).toEqual(["web", "mods", "cli"]);
   expect(kernel("mods/loomr/core/herd.js")).toBe("core/herd.js");
 });
 
@@ -176,25 +144,24 @@ test("web-smoke covers every file the browser smoke loads, so no change to one c
   };
   for (const entry of ["web/smoke.js", "web/src/main.jsx", "tests/fake-agent.js"]) walk(join(ROOT, entry));
   expect(readFileSync(join(ROOT, "web/smoke.js"), "utf8").match(/\.\.\/[\w./-]+\.js/g).filter((p) => !seen.has(join(ROOT, "web", p)))).toEqual([]);
-  const files = [...seen].map((p) => relative(ROOT, p)), smoke = { smoke: ACTION_CLOSURES["web-smoke"] };
+  const files = [...seen].map((p) => relative(ROOT, p)), smoke = ACTION_CLOSURES["web-smoke"];
   for (const f of ["cli/runtime.js", "cli/guard.js", "core/herd.js"]) expect(files).toContain(f);
-  expect(files.filter((f) => !touchedClosures([f], smoke).length)).toEqual([]);
-  expect(DEFAULT_CLOSURES.web.filter((p) => !touchedClosures([p.endsWith("/") ? p + "x" : p], smoke).length)).toEqual([]);
+  expect(files.filter((f) => !inside(smoke, f))).toEqual([]);
+  expect(["README.md", "docs/a.md", "tests/cache.test.js", "webby.js"].filter((f) => inside(smoke, f))).toEqual([]);
 });
 
 test("CLI: key, get and put round trip; a miss is 1, an error is 2, and neither prints to stdout", async () => {
   const r = repo(FILES), at = join(temp(), "cache");
   const cli = (...args) => { const p = Bun.spawnSync([process.execPath, join(import.meta.dir, "../cli/cache.js"), ...args]); return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() }; };
-  const made = cli("key", "web", "--repo-dir", r.dir, "--extra", "1.3.0", "--extra", "");
-  expect(made).toEqual({ code: 0, out: (await closureKey({ repoDir: r.dir, patterns: DEFAULT_CLOSURES.web, extra: ["1.3.0", ""] })) + "\n", err: "" });
+  const made = cli("key", "web-smoke", "--repo-dir", r.dir, "--extra", "1.3.0", "--extra", "");
+  expect(made).toEqual({ code: 0, out: (await closureKey({ repoDir: r.dir, patterns: ACTION_CLOSURES["web-smoke"], extra: ["1.3.0", ""] })) + "\n", err: "" });
   const key = made.out.trim();
   expect(cli("get", at, "web", key)).toEqual({ code: 1, out: "", err: "" });
   expect(cli("put", at, "web", key, "57/57 checks passed")).toEqual({ code: 0, out: "", err: "" });
   expect(cli("get", at, "web", key)).toEqual({ code: 0, out: "57/57 checks passed\n", err: "" });
-  expect((await cacheCommand(["key", "web-smoke", "--repo-dir", r.dir])).out).toMatch(/^[0-9a-f]{64}\n$/);
   for (const [args, why] of [
     [[], "unknown command: (none)"], [["drop", at], "unknown command: drop"], [["get", at, "web"], "unknown command: get"], [["put", at, "web", key], "unknown command: put"],
-    [["key"], "unknown action: (none)"], [["key", "toString", "--repo-dir", r.dir], "unknown action: toString"], [["key", "web"], "--repo-dir"], [["key", "web", "--repo-dir"], "--repo-dir needs a value"],
-    [["key", "web", "--ref", "x"], "unknown argument: --ref"], [["key", "web", "--repo-dir", temp()], "cannot list HEAD"], [["get", at, "../web", key], "not a cache file name"],
+    [["key"], "unknown action: (none)"], [["key", "toString", "--repo-dir", r.dir], "unknown action: toString"], [["key", "web"], "unknown action: web"], [["key", "web-smoke"], "--repo-dir"], [["key", "web-smoke", "--repo-dir"], "--repo-dir needs a value"],
+    [["key", "web-smoke", "--ref", "x"], "unknown argument: --ref"], [["key", "web-smoke", "--repo-dir", temp()], "cannot list HEAD"], [["get", at, "../web", key], "not a cache file name"],
   ]) expect([args, await cacheCommand(args)]).toEqual([args, { code: 2, out: "", err: expect.stringContaining(why) }]);
 });

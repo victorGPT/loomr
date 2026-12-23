@@ -1,5 +1,8 @@
+import { join } from "node:path";
 import { firstLine } from "../core/view.js";
 import { terminalRuntime } from "../core/ledger.js";
+
+export const selfArgv = () => [process.execPath, ...(Bun.main.startsWith("/$bunfs/") ? [] : [join(import.meta.dir, "main.js")])];
 
 export const REX_APP = "/Applications/Rex.app/Contents/Helpers/Rex Server.rex/Contents/MacOS/rex";
 

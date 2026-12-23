@@ -1,14 +1,14 @@
 import { test, expect, afterAll } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readEvents } from "../cli/ledger.js";
+import { makeEvent, readEvents } from "../cli/ledger.js";
 import { run } from "../cli/main.js";
 import { serve } from "../cli/serve.js";
 import { setRole } from "../cli/guard.js";
-import { spawnExec } from "../cli/runtime.js";
-import { PAUSE_REASON } from "../cli/workspace.js";
+import { selfArgv, spawnExec } from "../cli/runtime.js";
 import { closedWorkspaces, sideRepos } from "../web/src/rail.js";
+import { seed } from "./store-fixture.js";
 
 const servers = [];
 afterAll(() => { for (const s of servers) s.stop(true); });
@@ -43,13 +43,13 @@ async function setup() {
     { address: "t7", agent: "claude", parent: "t1", cwd: alpha + "-x", state: "live", status: "idle" },
   ]);
   const feed = async (args) => { const r = await run(args, { env, exec: hc.exec, stdin: () => "" }); if (r.code !== 0) throw new Error(args.join(" ") + ": " + (r.err || r.out)); };
-  await feed(["post", "--repo", "alpha", "--title", "Goal", "--thread", "A1", "--tier", "L0", "--owns", "src"]);
+  await feed(["post", "--repo", "alpha", "--title", "Goal", "--thread", "A1", "--owns", "src"]);
   await feed(["post", "--repo", "alpha", "--title", "Worker task", "--thread", "W1"]);
   await feed(["dispatch", "W1", "--worker", "w1", "--terminal", "t9", "--accept", "go"]);
   await feed(["post", "--repo", "beta", "--title", "Beta task", "--thread", "B1"]);
   await feed(["post", "--repo", "gamma", "--title", "No checkout", "--thread", "G1"]);
   setRole(file, "S-alpha", true, { terminal: "t1", agent: "claude", repo: "alpha", cwd: alpha });
-  const server = serve({ port: 0, env, exec: hc.exec, chat: { watch() {}, close: async () => {} }, nudgeEveryMs: 0, notifyFlushMs: 0, outlineFlushMs: 0, autoTickMs: 0, webhookMs: 0 });
+  const server = serve({ port: 0, env, exec: hc.exec, chat: { watch() {}, close: async () => {} }, nudgeEveryMs: 0, notifyFlushMs: 0, outlineFlushMs: 0 });
   servers.push(server);
   const base = "http://127.0.0.1:" + server.port;
   const post = async (path, body, headers = {}) => { const r = await fetch(base + path, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }); return { status: r.status, body: await r.json() }; };
@@ -64,6 +64,13 @@ test("GET /api/orch/list lists the local workspaces: the live one with its Lead 
     { repo: "alpha", dir: alpha, active: true, leads: ["t1"], workers: 2 },
     { repo: "beta", dir: beta, active: false, leads: [], workers: 0 },
   ]);
+});
+
+test("GET /api/orch/list lists a repo the ledger knows from a verify alone, with no thread of its own", async () => {
+  const { list, home, file } = await setup(), solo = join(home, "solo");
+  mkdirSync(solo); await spawnExec(["git", "init", "--quiet", "--", solo]);
+  seed(file, makeEvent({ kind: "verify", role: "orchestrator", author: "orch", repo: "solo", evidence: { cmd: "true", exit: 0, head: "abc1234def", summary: null } }));
+  expect((await list()).find((w) => w.repo === "solo")).toEqual({ repo: "solo", dir: solo, active: false, leads: [], workers: 0 });
 });
 
 test("POST /api/workspace/open reopens a closed workspace by repo: hc runs loomr lead --dir --repo in its checkout, and --resume when asked", async () => {
@@ -138,34 +145,27 @@ test("POST /api/workspace/open refuses a bad slug or a path escape and touches n
   expect(hc.of("run")).toEqual([]);
 });
 
-test("POST /api/workspace/close {stopWorkers: false} closes the Lead only: hc kills t1, live workers keep running, and the open auto goal is paused", async () => {
-  const { post, hc, file, list } = await setup();
+test("POST /api/workspace/close closes the Lead only: hc kills t1, live workers keep running, and the ledger gains no event", async () => {
+  const { post, hc, file, list } = await setup(), before = (await readEvents(file)).length;
   const r = await post("/api/workspace/close", { repo: "alpha" });
-  expect(r).toEqual({ status: 200, body: { ok: true, repo: "alpha", stoppedLeads: ["t1"], stoppedWorkers: [], keptWorkers: ["t7", "t9"], autoPaused: true } });
+  expect(r).toEqual({ status: 200, body: { ok: true, repo: "alpha", stoppedLeads: ["t1"], stoppedWorkers: [], keptWorkers: ["t7", "t9"] } });
   expect(hc.of("kill")).toEqual([["hc", "kill", "t1"]]);
-  const paused = (await readEvents(file)).filter((e) => e.kind === "auto_pause");
-  expect(paused).toMatchObject([{ repo: "alpha", role: "human", thread: null, body: PAUSE_REASON }]);
+  expect((await readEvents(file)).length).toBe(before);
   expect(await list()).toContainEqual({ repo: "alpha", dir: expect.any(String), active: false, leads: [], workers: 0 });
   expect((await post("/api/workspace/close", { repo: "alpha" })).status).toBe(409);
 });
 
-test("POST /api/workspace/close {stopWorkers: true} stops the Lead and every live worker; a paused repo or pauseAuto: false writes no pause", async () => {
-  const { post, hc, file } = await setup();
-  await run(["auto", "pause", "--repo", "alpha"], { env: { FEED_FILE: file, FEED_AUTHOR: "orch" }, exec: hc.exec, stdin: () => "" });
+test("POST /api/workspace/close {stopWorkers: true} stops the Lead and every live worker, and no plain shell", async () => {
+  const { post, hc } = await setup();
   const r = await post("/api/workspace/close", { repo: "alpha", stopWorkers: true });
-  expect(r.body).toEqual({ ok: true, repo: "alpha", stoppedLeads: ["t1"], stoppedWorkers: ["t7", "t9"], keptWorkers: [], autoPaused: false });
+  expect(r.body).toEqual({ ok: true, repo: "alpha", stoppedLeads: ["t1"], stoppedWorkers: ["t7", "t9"], keptWorkers: [] });
   expect(hc.of("kill").map((c) => c[2])).toEqual(["t1", "t7", "t9"]);
-  expect(hc.of("kill").map((c) => c[2])).not.toContain("t8");
-  expect((await readEvents(file)).filter((e) => e.kind === "auto_pause").length).toBe(1);
 });
 
-test("POST /api/workspace/close {pauseAuto: false} leaves the auto goals running", async () => {
-  const { post, file } = await setup();
-  const r = await post("/api/workspace/close", { repo: "alpha", pauseAuto: false });
-  expect(r.body).toMatchObject({ ok: true, stoppedLeads: ["t1"], autoPaused: false });
-  expect((await readEvents(file)).some((e) => e.kind === "auto_pause")).toBe(false);
-  expect((await post("/api/workspace/close", { repo: "alpha", stopWorkers: "all" })).status).toBe(400);
-  expect((await post("/api/workspace/close", { repo: "../alpha" })).status).toBe(400);
+test("POST /api/workspace/close refuses a stopWorkers that is no boolean and a repo that is no name, and stops nothing", async () => {
+  const { post, hc } = await setup();
+  for (const body of [{ repo: "alpha", stopWorkers: "all" }, { repo: "../alpha" }, {}]) expect([body, (await post("/api/workspace/close", body)).status]).toEqual([body, 400]);
+  expect(hc.of("kill")).toEqual([]);
 });
 
 test("the workspace writes refuse a foreign Origin (403), a non-JSON body (415) and GET (405), and change nothing", async () => {
@@ -209,3 +209,12 @@ test("the web sidebar has no Dormant section or Sleep wording; + opens Recent, F
   expect(calls).toEqual(["asking"]);
   expect(herd).toContain("onClick={() => setAsking(known().get(p.r))}");
 });
+
+test("a Lead is started with this very loomr: bun with cli/main.js from source, the binary alone once compiled", () => {
+  expect(selfArgv()).toEqual([process.execPath, join(import.meta.dir, "../cli/main.js")]);
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "self-"))), entry = join(dir, "entry.js"), bin = join(dir, "loomr");
+  writeFileSync(entry, "import { selfArgv } from " + JSON.stringify(join(import.meta.dir, "../cli/runtime.js")) + ";\nconsole.log(JSON.stringify(selfArgv()));\n");
+  const built = Bun.spawnSync([process.execPath, "build", "--compile", "--minify", "--bytecode", entry, "--outfile", bin], { cwd: dir });
+  expect([built.exitCode, built.stderr.toString()]).toEqual([0, expect.any(String)]);
+  expect(JSON.parse(Bun.spawnSync([bin]).stdout.toString())).toEqual([bin]);
+}, 30000);

@@ -92,7 +92,7 @@ function foldRework(events, threadId) {
     repo ??= e.repo;
     if (e.rethink || (e.role === "human" && (e.kind === "reply" || e.kind === "decision"))) reset();
     else if (e.kind === "evidence" && e.role === "worker") { state = "SUBMITTED"; head = e.evidence?.head || head; }
-    else if (state === "SUBMITTED" && e.role === LEAD_ROLE && REWORK_KINDS.has(e.kind) && !(e.kind === "dispatch" && e.attempt) && !e.to_bot) { rounds++; state = "IDLE"; if (rounds > peak) peak = rounds; }
+    else if (state === "SUBMITTED" && e.role === LEAD_ROLE && REWORK_KINDS.has(e.kind)) { rounds++; state = "IDLE"; if (rounds > peak) peak = rounds; }
   }
   return { rounds, state, peak };
 }

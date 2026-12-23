@@ -29,7 +29,6 @@ const SCHEMA = [
   "CREATE INDEX IF NOT EXISTS idx_threads_repo_status ON threads(repo, retired, status, updated)",
   "CREATE TABLE IF NOT EXISTS verifies(seq INTEGER PRIMARY KEY, id TEXT NOT NULL UNIQUE, repo TEXT NOT NULL, thread TEXT, head TEXT NOT NULL, short_head TEXT NOT NULL, exit INTEGER NOT NULL, ts TEXT NOT NULL, cmd TEXT NOT NULL)",
   "CREATE INDEX IF NOT EXISTS idx_verifies_repo_short ON verifies(repo, thread, short_head, seq)",
-  "CREATE TABLE IF NOT EXISTS seats(thread TEXT NOT NULL, attempt TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(thread, attempt))",
   "CREATE TABLE IF NOT EXISTS kv(ns TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, PRIMARY KEY(ns, key))",
   "CREATE TABLE IF NOT EXISTS notify_queue(id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL, state TEXT NOT NULL CHECK(state IN ('pending','claimed')) DEFAULT 'pending', claim_owner_pid INTEGER, claim_token TEXT, claimed_at INTEGER, enqueued_at TEXT NOT NULL)",
   "CREATE INDEX IF NOT EXISTS idx_notify_state ON notify_queue(state, id)",
@@ -229,8 +228,6 @@ function sqlStore(db) {
   return {
     raw(id) { const r = db.query("SELECT data FROM threads_raw WHERE thread = ?").get(id); return r ? JSON.parse(r.data) : undefined; },
     put(t) { db.query("INSERT INTO threads_raw(thread, repo, data) VALUES (?, ?, ?) ON CONFLICT(thread) DO UPDATE SET repo = excluded.repo, data = excluded.data").run(t.thread, t.repo, JSON.stringify(t)); },
-    seat(thread, attempt) { const r = attempt && db.query("SELECT data FROM seats WHERE thread = ? AND attempt = ?").get(thread, attempt); return r ? JSON.parse(r.data) : undefined; },
-    putSeat(thread, attempt, seat) { db.query("INSERT INTO seats(thread, attempt, data) VALUES (?, ?, ?) ON CONFLICT(thread, attempt) DO UPDATE SET data = excluded.data").run(thread, attempt, JSON.stringify(seat)); },
     addVerify(repo, { seq, verify: v }) { db.query("INSERT INTO verifies(seq, id, repo, thread, head, short_head, exit, ts, cmd) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)").run(seq, v.id, repo, v.thread, v.head, shortHead(v.head), v.exit, v.ts, v.cmd); },
     lastVerify(repo) { const r = db.query(VERIFY + " ORDER BY seq DESC LIMIT 1").get(repo); return r ? checked(r) : undefined; },
     verifies: (repo, thread, short) => db.query(VERIFY + " AND thread = ?2 AND short_head = ?3 UNION ALL " + VERIFY + " AND thread IS NULL AND short_head = ?3 ORDER BY seq DESC").all(repo, thread, short).map(checked),
@@ -270,12 +267,11 @@ function indexEventFts(db, seq, e) {
 export function rebuild(db) {
   db.run("DROP TABLE IF EXISTS events_fts");
   db.run(EVENTS_FTS_SQL);
-  for (const table of ["threads_raw", "threads", "verifies", "seats"]) db.run("DELETE FROM " + table);
+  for (const table of ["threads_raw", "threads", "verifies"]) db.run("DELETE FROM " + table);
   const entries = db.query("SELECT seq, payload FROM events ORDER BY seq").all().map((r) => ({ seq: r.seq, event: JSON.parse(r.payload) }));
   const memory = foldLedger(entries), store = sqlStore(db);
   for (const raw of memory.raws.values()) { store.put(raw); store.putSnapshot(memory.snapshots.get(raw.thread), raw.last_seq); }
   for (const { repo, ...entry } of memory.checks) store.addVerify(repo, entry);
-  for (const [thread, seats] of memory.seats) for (const [attempt, seat] of seats) store.putSeat(thread, attempt, seat);
   for (const { seq, event } of entries) indexEventFts(db, seq, event);
   setMeta(db, "fold_version", FOLD_VERSION);
 }

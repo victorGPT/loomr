@@ -10,8 +10,7 @@ import { readArms, readLeadCursor } from "../cli/notify-queue.js";
 import { readPrompts } from "../cli/prompts.js";
 import { cachedUpdate } from "../cli/update.js";
 import { breakerAt } from "../cli/guard.js";
-import { webhookStore } from "../cli/bot.js";
-import { workspaceList } from "../cli/workspace.js";
+import { workspaceList } from "../cli/leads.js";
 import { foldThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
 import { rows, seed } from "./store-fixture.js";
@@ -24,7 +23,7 @@ const HOOK = { delivered: [], seen: ["ask|B|e7|" + HEAD], due: null, backoff_ms:
 const RELEASE = { latest: "1.2.3", url: "https://github.com/victorGPT/loomr/releases/tag/v1.2.3", checked_at: OLD }, OBSERVED = { "C:bbbbbbb:e1": ts, "C:ccccccc:e2": ts };
 const KEPT = [
   ["guard-stop-breaker/app%40t1.json", "breaker", "app@t1", { cursor: "c5", ts }], ["lead-cursors/app%40t1.json", "lead_cursor", "app@t1", { id: "e1", n: 5, ts }, 5],
-  ["prompts.json", "meta", "prompts", PROMPTS], ["update-check.json", "meta", "update-check", RELEASE], ["worker-watchdog/t9.json", "watchdog", "t9", ARM], ["bot-webhook-state/alma.json", "webhook_state", "alma", HOOK],
+  ["prompts.json", "meta", "prompts", PROMPTS], ["update-check.json", "meta", "update-check", RELEASE], ["worker-watchdog/t9.json", "watchdog", "t9", ARM],
   ["workspace-dirs/app.json", "workspace_dir", "app", { repo: "app", dir: import.meta.dir, ts }], ["workspace-dirs/" + CUT + ".json", "workspace_dir", LONG, { repo: LONG, dir: "/tmp/long", ts }],
 ];
 const temp = (name) => realpathSync(mkdtempSync(join(tmpdir(), name)));
@@ -55,7 +54,7 @@ function legacy(dir = temp("mig-")) {
   put("feed-v2.jsonl", events.map((e) => JSON.stringify(e) + "\n").join(""));
   put("blobs/" + sha256(BIG), BIG); put("blobs/.tmp-left-behind", "half");
   for (const [name, , , value] of KEPT) put(name, JSON.stringify(value, null, name === "prompts.json" ? 2 : 0) + "\n");
-  put("observe-launched.json", JSON.stringify(OBSERVED) + "\n");
+  put("observe-launched.json", JSON.stringify(OBSERVED) + "\n"); put("bot-webhook-state/alma.json", JSON.stringify(HOOK) + "\n");
   put("notify-queue.jsonl", notice(3) + "\n" + notice(4) + "\n"); put("notify-queue.jsonl." + DEAD + ".flushing", notice(2) + "\n", OLD - 1000); put("notify-queue.jsonl." + DEAD + ".x1.flushing", notice(1) + "\n", OLD - 2000);
   for (const lock of ["reconcile.lock", "workspace.lock", "outlines/.lock"]) put(lock, "");
   put("outlines/app.md", "# app"); put("orchestrators/s1.json", "{}"); put("outbox/A-launch/1.json", "{}"); put("chat/A.json", "[]"); put("serve.pid", String(DEAD));
@@ -82,10 +81,10 @@ test("loomr migrate moves every event, body, setting and queued notice into loom
   const moved = Object.entries(before).filter(([name]) => !/^(?:chat|orchestrators|outbox|serve\.pid|outlines$|outlines\/app\.md)/.test(name));
   const { "MANIFEST.json": _, outlines, ...kept } = tree(backup);
   expect([kept, outlines]).toEqual([Object.fromEntries(moved), "dir"]);
-  const counts = { events: 8, threads: 3, blobs: 1, kv: 10, notices: 4 };
+  const counts = { events: 8, threads: 3, blobs: 1, kv: 9, notices: 4 };
   expect(manifest).toMatchObject({ version: 1, status: "committed", from: dir, feed: "feed-v2.jsonl", to: file, counts, skipped: [], repeats: [], missing_blobs: [] });
   expect(manifest.items.map((i) => i.name).sort()).toEqual([...new Set(moved.map(([name]) => (name.startsWith("outlines") ? name : name.split("/")[0])))].sort());
-  expect([code, out.split("\n").slice(0, 2)]).toEqual([0, ["migrated 8 events, 3 threads, 1 blob, 10 settings, 4 queued notices into " + file, "the old store is in " + backup + " (loomr migrate --rollback " + backup + " puts it back)"]]);
+  expect([code, out.split("\n").slice(0, 2)]).toEqual([0, ["migrated 8 events, 3 threads, 1 blob, 9 settings, 4 queued notices into " + file, "the old store is in " + backup + " (loomr migrate --rollback " + backup + " puts it back)"]]);
   expect((await loomr(["show", "B"])).out).toContain("ship it?");
   await loomr(["reply", "A", "--kind", "progress", "after the move"]);
   expect(readEvents(file).length).toBe(9);
@@ -94,8 +93,8 @@ test("loomr migrate moves every event, body, setting and queued notice into loom
 test("every setting keeps the shape the JSONL release wrote, and the code that uses it reads it back", async () => {
   const { feed, file, env } = legacy();
   migrate({ feed });
-  expect([readPrompts(file), readLeadCursor(file, "app@t1"), readArms(file), breakerAt(file, "app@t1"), webhookStore(file).read("alma"), cachedUpdate({ file, env: {}, current: "1.0.0" })])
-    .toEqual([PROMPTS, { id: "e1", n: 5 }, [ARM], "c5", HOOK, { current: "1.0.0", ...RELEASE }]);
+  expect([readPrompts(file), readLeadCursor(file, "app@t1"), readArms(file), breakerAt(file, "app@t1"), cachedUpdate({ file, env: {}, current: "1.0.0" })])
+    .toEqual([PROMPTS, { id: "e1", n: 5 }, [ARM], "c5", { current: "1.0.0", ...RELEASE }]);
   expect((await workspaceList({ file, env, exec: async () => ({ code: 1, stdout: "", stderr: "" }), terminals: [], leads: [] })).map((w) => [w.repo, w.dir])).toEqual([["app", import.meta.dir]]);
 });
 
@@ -132,7 +131,7 @@ for (const [when, [spoil, why]] of Object.entries(REFUSED)) test("it refuses " +
 
 test("an entry it cannot read stops the migration by name; --allow-skip-bad leaves it behind, listed in the manifest and kept in the backup", async () => {
   const old = legacy(), { dir, feed, file, events, put, notice, loomr } = old, last = makeEvent({ kind: "progress", repo: "app", author: "w1", role: "worker", thread: "A", body: "after the torn line" }, OLD + 3600_000);
-  const torn = '{"id":"torn"', odd = JSON.stringify({ ...events[0], id: "odd", kind: "nonsense" }), long = "bot-webhook-state/" + "x".repeat(180) + "-abc.json";
+  const torn = '{"id":"torn"', odd = JSON.stringify({ ...events[0], id: "odd", kind: "nonsense" }), long = "guard-stop-breaker/" + "x".repeat(180) + "-abc.json";
   appendFileSync(feed, torn + "\n" + odd + "\n" + JSON.stringify(last) + "\n");
   put("blobs/" + "0".repeat(64), "not its digest"); put("lead-cursors/web%40t2.json", '{"id":"e1"}'); put(long, "{}"); put("prompts.json", "[1]"); put("notify-queue.jsonl", notice(3) + "\nbroken\n" + notice(4) + "\n");
   const bad = ["feed-v2.jsonl:9", "feed-v2.jsonl:10", "blobs/" + "0".repeat(64), "lead-cursors/web%40t2.json", long, "prompts.json", "notify-queue.jsonl:2"], before = tree(dir);

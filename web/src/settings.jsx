@@ -5,13 +5,11 @@ import { api } from "./data.js";
 
 const PROVIDER_LABEL = { off: "Off", "gemini-decision-2": "Google \u00b7 gemini-decision-2", jev: "Jev", "jev-omni": "Jev-Omni", custom: "Custom" };
 const PROFILE_COLUMNS = [["Profile", "w-[18%]"], ["Engine", "w-[14%]"], ["Model", "w-[22%]"], ["Effort", "w-[14%]"], ["When", "w-[32%]"]];
-const launchName = ({ agent, model, effort }) => agent + (model || effort ? ":" + (model ?? "") : "") + (effort ? ":" + effort : "");
 const at = (iso) => { const d = new Date(iso); return Number.isNaN(d.getTime()) ? "" : d.toTimeString().slice(0, 5); };
 const plural = (n, one) => n + " " + one + (n === 1 ? "" : "s");
 const pruned = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null && v !== undefined && v !== ""));
 const rawOf = (v) => JSON.stringify({
   lead: pruned(v.lead), worker: pruned(v.worker), workers: v.workers.map(pruned),
-  auto: { wip: v.auto.wip, l0: v.auto.l0.map(launchName), l1: v.auto.l1.map(launchName) },
   decision: pruned({ ...v.decision, status: null }),
 }, null, 2);
 
@@ -25,11 +23,6 @@ const decisionStatus = (s) => {
 const Code = (p) => <code data-settings-value class="rounded-md bg-fill px-1.5 py-px font-mono text-[11.5px] leading-[1.7] text-ink [overflow-wrap:anywhere]">{p.children}</code>;
 const Unset = (p) => <span data-settings-unset class="text-ink-3">{p.children}</span>;
 const Value = (p) => <Show when={p.value} fallback={<Unset>{p.unset}</Unset>}><Code>{p.value}</Code></Show>;
-const Chips = (p) => (
-  <Show when={p.list.length} fallback={<Unset>{p.empty}</Unset>}>
-    <span class="flex min-w-0 flex-wrap gap-1.5"><For each={p.list}>{(x) => <Code>{x}</Code>}</For></span>
-  </Show>
-);
 const Alert = (p) => (
   <Show when={p.text}>
     <p data-settings-error={p.name} role="alert" class="flex min-w-0 items-start gap-1.5 text-[12.5px] leading-snug text-ink">
@@ -163,14 +156,6 @@ function Doc(props) {
             <Show when={view().workers.length} fallback={<p data-settings-profiles-empty class="text-[12.5px] text-ink-3">No profiles: every launch takes the Worker above.</p>}>
               <Profiles list={view().workers} />
             </Show>
-          </Section>
-          <Section name="auto" title="Autonomous fleet" hint={"What the reconciler launches for a goal of each tier. Defaults: wip " + view().defaults.wip + " \u00b7 L0 " + view().defaults.l0.map(launchName).join(", ") + " \u00b7 L1 " + view().defaults.l1.map(launchName).join(", ") + "."}>
-            <Fields>
-              <Field name="wip" label="WIP limit"><Code>{String(view().auto.wip)}</Code>{" "}<span class="text-[12px] text-ink-3">concurrent goals per repo</span></Field>
-              <Field name="l0" label={"L0 \u00b7 fast path"}><Chips list={view().auto.l0.map(launchName)} empty="No entries: an L0 goal launches nothing" /></Field>
-              <Field name="l1" label={"L1 \u00b7 model race"}><Chips list={view().auto.l1.map(launchName)} empty="No entries: an L1 goal launches nothing" /></Field>
-            </Fields>
-            <Alert name="auto" text={view().autoProblem ? "The file's auto section cannot run, so the defaults stand in: " + view().autoProblem : ""} />
           </Section>
           <Decision />
           <Section name="clis" title="Installed CLIs & live models"

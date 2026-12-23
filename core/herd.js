@@ -343,6 +343,9 @@ export function fuzzyCommands(list, query) {
   return head.concat(rest);
 }
 
+export const WORKSPACE_SLUG_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+export const isValidWorkspaceSlug = (s) => typeof s === "string" && WORKSPACE_SLUG_RE.test(s);
+
 export function quoted(path) {
   return /^[A-Za-z0-9_\/.,:@%+=~-]+$/.test(path) ? path : "'" + path.replace(/'/g, "'\\''") + "'";
 }

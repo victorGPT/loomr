@@ -1,29 +1,23 @@
 import { basename, isAbsolute, join, resolve } from "node:path";
-import { homedir } from "node:os";
 import { lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
-import { appendEvents, makeEvent, readFeed, readThreads } from "./ledger.js";
-import { humanCaller } from "./commands.js";
-import { makeRuntime } from "./runtime.js";
+import { look, readThreads } from "./ledger.js";
+import { makeRuntime, selfArgv } from "./runtime.js";
 import { terminalMarkers } from "./registry.js";
-import { bare, gitRepoName, listLiveOrchestrators, SHELLS } from "./terminals.js";
-import { readBots, readWorkspaceRoot } from "./config.js";
+import { bare, gitRepoName, homeCheckouts, listLiveOrchestrators, SHELLS } from "./terminals.js";
+import { readWorkspaceRoot } from "./config.js";
 import { initContract } from "./contract.js";
 import { kvAll, kvPut } from "./store.js";
 import { REPO_RE } from "./chat.js";
 import { isDir } from "./skills.js";
-import { selfArgv } from "./reconciler.js";
-import { confirmed, foldAutoState } from "../core/reconciler.js";
-import { knownRepos, isValidWorkspaceSlug, WORKSPACE_SLUG_RE } from "../core/workspace.js";
+import { isValidWorkspaceSlug, WORKSPACE_SLUG_RE } from "../core/herd.js";
 
-export const PAUSE_REASON = "the human closed this workspace from the web";
 const DIRS = "workspace_dir";
 const statOf = (p) => { try { return lstatSync(p); } catch { return null; } };
 const folder = (p) => typeof p === "string" && isAbsolute(p) && !p.includes("\0") && isDir(p);
 const leadName = (repo) => "lead-" + repo;
 const flag = (v) => v === undefined || typeof v === "boolean";
 const refuse = (code, error, more = {}) => ({ ok: false, code, error, ...more });
-
-export const rememberDir = (file, repo, dir) => kvPut(file, DIRS, repo, { repo, dir, ts: new Date().toISOString() });
+const rememberDir = (file, repo, dir) => kvPut(file, DIRS, repo, { repo, dir, ts: new Date().toISOString() });
 
 function liveIds(terminals) {
   const live = new Set();
@@ -31,7 +25,7 @@ function liveIds(terminals) {
   return live;
 }
 
-export function workersOf({ repo, leads, threads, terminals }) {
+function workersOf({ repo, leads, threads, terminals }) {
   const live = liveIds(terminals), heads = new Set(leads.map(bare)), out = new Set();
   for (const t of threads) if (t.repo === repo && !t.retired && t.terminal && live.has(bare(t.terminal)) && !heads.has(bare(t.terminal))) out.add(bare(t.terminal));
   for (const t of terminals ?? []) {
@@ -41,27 +35,21 @@ export function workersOf({ repo, leads, threads, terminals }) {
   return [...out].sort();
 }
 
-function dirCandidates({ file, env, events, repo }) {
+function dirCandidates({ file, env, repo }) {
   const kept = kvAll(file, DIRS).filter((x) => x?.repo === repo).map((x) => x.dir);
   const marked = terminalMarkers(file).filter((m) => m.repo === repo && m.cwd).sort((a, b) => String(b.ts ?? "").localeCompare(String(a.ts ?? ""))).map((m) => m.cwd);
-  const ready = events.filter((e) => e.kind === "workspace_ready" && e.repo === repo && e.workspace?.dir).map((e) => e.workspace.dir).reverse();
-  let root = null;
-  try { root = readWorkspaceRoot(env); } catch {}
-  const guess = [root && join(root, repo), join(env.HOME || homedir(), repo)].filter((d) => d && gitRepoName(d) === repo);
-  return [...kept, ...marked, ...ready, ...guess];
+  return [...kept, ...marked, ...homeCheckouts(env, repo)];
 }
 
 export async function workspaceList({ file, env, exec, terminals, leads = null }) {
-  const { events, threads } = readFeed(file);
+  const { threads, filed } = look(file, (feed) => ({ threads: feed.threads(), filed: feed.filedRepos() }));
   const orchs = (leads ?? (await listLiveOrchestrators({ file, env, exec, terminals }))).filter((o) => o.guarded && o.repo);
-  let roster = [];
-  try { roster = readBots(env).flatMap((b) => b.repos); } catch {}
   const kept = kvAll(file, DIRS).map((x) => x?.repo).filter(Boolean);
-  const repos = new Set([...knownRepos(events, roster), ...kept, ...orchs.map((o) => o.repo)].filter((r) => REPO_RE.test(r)));
+  const repos = new Set([...filed, ...kept, ...orchs.map((o) => o.repo)].filter((r) => REPO_RE.test(r)));
   const out = [];
   for (const repo of [...repos].sort()) {
     const mine = orchs.filter((o) => o.repo === repo), ids = mine.map((o) => o.terminal);
-    const dir = mine.map((o) => o.cwd).find(folder) ?? dirCandidates({ file, env, events, repo }).find(folder) ?? null;
+    const dir = mine.map((o) => o.cwd).find(folder) ?? dirCandidates({ file, env, repo }).find(folder) ?? null;
     if (!dir && !mine.length) continue;
     out.push({ repo, dir, active: mine.length > 0, leads: ids, workers: mine.length ? workersOf({ repo, leads: ids, threads, terminals }).length : 0 });
   }
@@ -122,22 +110,12 @@ export async function openWorkspace({ file, env, exec, terminals, input }) {
 
 export async function closeWorkspace({ file, env, exec, terminals, input }) {
   if (!input || typeof input !== "object" || Array.isArray(input)) return refuse(400, "close needs a JSON object body");
-  const { repo, stopWorkers, pauseAuto } = input;
+  const { repo, stopWorkers } = input;
   if (typeof repo !== "string" || !REPO_RE.test(repo)) return refuse(400, "repo must match " + REPO_RE.source);
-  if (!flag(stopWorkers) || !flag(pauseAuto)) return refuse(400, "stopWorkers and pauseAuto are booleans when set");
+  if (!flag(stopWorkers)) return refuse(400, "stopWorkers is a boolean when set");
   const orchs = (await listLiveOrchestrators({ file, env, exec, terminals })).filter((o) => o.guarded && o.repo === repo);
   if (!orchs.length) return refuse(409, repo + " has no live Lead: it is closed already");
   const leads = orchs.map((o) => o.terminal), workers = workersOf({ repo, leads, threads: readThreads(file), terminals });
-  let autoPaused = false;
-  if (pauseAuto !== false) {
-    const { author } = humanCaller(env);
-    appendEvents(file, (feed) => {
-      const state = foldAutoState(feed.events());
-      const open = [...state.threads.values()].some((g) => { const t = feed.thread(g.thread); return g.repo === repo && t && !t.retired && !confirmed(t, g); });
-      autoPaused = open && !state.repos.get(repo)?.paused;
-      return autoPaused ? [makeEvent({ kind: "auto_pause", role: "human", author, terminal: null, thread: null, repo, body: PAUSE_REASON })] : [];
-    });
-  }
   const dir = orchs.map((o) => o.cwd).find(folder);
   if (dir) rememberDir(file, repo, dir);
   const hc = makeRuntime("hc", { env, exec }), stop = async (ids) => {
@@ -146,7 +124,7 @@ export async function closeWorkspace({ file, env, exec, terminals, input }) {
     return { done, failed };
   };
   const lead = await stop(leads), crew = stopWorkers === true ? await stop(workers) : { done: [], failed: [] };
-  const out = { repo, stoppedLeads: lead.done, stoppedWorkers: crew.done, keptWorkers: stopWorkers === true ? [] : workers, autoPaused };
+  const out = { repo, stoppedLeads: lead.done, stoppedWorkers: crew.done, keptWorkers: stopWorkers === true ? [] : workers };
   const failed = [...lead.failed, ...crew.failed];
   return failed.length ? refuse(502, "hc could not stop " + failed.join("; "), out) : { ok: true, ...out };
 }

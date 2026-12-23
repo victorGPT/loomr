@@ -4,19 +4,15 @@ import { statSync } from "node:fs";
 import { look, readThreads, feedSeq, sortThreads, liveCandidates, fullBody, staleApproval, DEFAULT_FILE, Exit } from "./ledger.js";
 import { closeDb, openDb } from "./db.js";
 import { executeBrief, executeReply, humanCaller } from "./commands.js";
-import { configPath, discoverModels, readBots, readWebConfig, readWorkspaceRoot, saveWebConfig } from "./config.js";
-import { BotError, botHandler, workspaceVerdict, workspaceRevOf, workspacesOf } from "./bot.js";
-import { askOf as workspaceAsk } from "../core/workspace.js";
-import { pendingRelay } from "../core/bot-contract.js";
+import { configPath, discoverModels, readWebConfig, saveWebConfig } from "./config.js";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
 import { writeServePid, clearServePid } from "./notify-queue.js";
 import { chatHub, REPO_RE } from "./chat.js";
 import { readOrchFeed, sendToOrch, interruptOrch, sendKeysOrch, sendCode, liveTerminal, renameOrch, readOrchCard, answerOrch, approveOrch, modfeedBin, ORCH_TERMINAL_RE, FEED_LIMIT, PicRegistry, attachPics, helperCommands, readPicture, saveUpload, pasteFile, typeOfPath, IMAGE_TYPES, UPLOAD_MAX } from "./orch-bridge.js";
 import { mapTerminals, terminalRepos, listLiveOrchestrators } from "./terminals.js";
 import { isDir, scanSkills } from "./skills.js";
-import { closeWorkspace, openWorkspace, workspaceList } from "./workspace.js";
+import { closeWorkspace, openWorkspace, workspaceList } from "./leads.js";
 import { readPrompts, writePrompts } from "./prompts.js";
-import { autoStatus } from "./reconciler.js";
 import { outlineView, saveOutline, promoteOutlineNode } from "./outline.js";
 import { startLoops } from "./serve-loop.js";
 import { VERSION } from "./update.js";
@@ -54,22 +50,12 @@ const feedIndex = (file) => look(file, (feed) => {
   if (!ix) {
     const snapshots = feed.threads(), current = snapshots.filter((t) => !t.retired), eventsOf = new Map(current.map((t) => [t.thread, []]));
     for (const e of events) eventsOf.get(e.thread)?.push(e);
-    ix = { snapshots, current, eventsOf, byId: new Map(current.map((t) => [t.thread, t])), settled: current.filter(isSettled).sort(byActivity), open: sortThreads(current.filter((t) => !isSettled(t))),
-      workspaces: workspacesOf(events, { now: Date.now() }) };
+    ix = { snapshots, current, eventsOf, byId: new Map(current.map((t) => [t.thread, t])), settled: current.filter(isSettled).sort(byActivity), open: sortThreads(current.filter((t) => !isSettled(t))) };
     INDEX.set(events, ix);
   }
   return ix;
 });
-const workspaceOf = (ix, t) => {
-  const ask = workspaceAsk(ix.workspaces, t.thread);
-  if (!ask || (ask.expires_at && Date.parse(ask.expires_at) <= Date.now())) return null;
-  return { op: ask.op, slug: ask.slug, bot: ask.bot, hold: ask.hold, expires_at: ask.expires_at, rev: workspaceRevOf(ask) };
-};
-const rowOf = (ix, t, hit = null, root = null) => {
-  const row = compactThread(t, ix.eventsOf.get(t.thread), hit), relay = t.blocked_kind === "awaiting_approval" ? pendingRelay(ix.eventsOf.get(t.thread), t.blocked_event_id) : null;
-  const ws = workspaceOf(ix, t), workspace = ws && ws.op === "create" && root ? { ...ws, dir: root + "/" + ws.slug } : ws;
-  return { ...row, ...(relay ? { relay: { decision: relay.decision, by: relay.by, note: relay.note, ts: relay.ts } } : {}), ...(workspace ? { workspace } : {}) };
-};
+const rowOf = (ix, t, hit = null) => compactThread(t, ix.eventsOf.get(t.thread), hit);
 const inRepo = (list, repo) => (repo ? list.filter((t) => t.repo === repo) : list);
 
 export async function terminalsView(file, { env = process.env, exec = spawnExec, hcData = null } = {}) {
@@ -96,11 +82,11 @@ export function idempotencyKey(req, input, thread) {
   return { key: "web:" + thread + ":" + key };
 }
 export const DISMISS_TEXT = "dismissed: obsolete";
-export async function state(file, { repo = null, held = new Set(), workspaceRoot = null } = {}) {
+export async function state(file, { repo = null, held = new Set() } = {}) {
   const ix = feedIndex(file), stats = new Map();
   for (const t of ix.current) {
     const s = stats.get(t.repo) ?? stats.set(t.repo, { blocked: 0, verified: 0, latest: "" }).get(t.repo);
-    if (isPending(t) || workspaceOf(ix, t)) s.blocked++;
+    if (isPending(t)) s.blocked++;
     if (isSettled(t)) s.verified++;
     if ((t.updated ?? "") > s.latest) s.latest = t.updated ?? "";
   }
@@ -108,7 +94,7 @@ export async function state(file, { repo = null, held = new Set(), workspaceRoot
   const repos = [...stats.keys()].sort().map((r) => ({ repo: r, blocked: stats.get(r).blocked, verified: stats.get(r).verified }));
   let chat_repo = null, best = "";
   for (const { repo: r } of repos) { const { latest } = stats.get(r); if (latest > best) { best = latest; chat_repo = r; } }
-  return { repo, threads: threads.map((t) => rowOf(ix, t, null, workspaceRoot)), verified_total: settled.length, repos, chat_repo };
+  return { repo, threads: threads.map((t) => rowOf(ix, t)), verified_total: settled.length, repos, chat_repo };
 }
 
 export const PAGE_ROWS = 20, PAGE_MAX = 100;
@@ -289,9 +275,7 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
     let hit = respCache.get(repo ?? "");
     if (!hit || hit.sig !== sig) {
       if (repo && !repos.has(repo) && !feedIndex(file).snapshots.some((t) => t.repo === repo)) return null;
-      let workspaceRoot = null;
-      try { workspaceRoot = readWorkspaceRoot(env); } catch {}
-      hit = { ...packed({ ...(await state(file, { repo, held, workspaceRoot })), update: notice }), sig };
+      hit = { ...packed({ ...(await state(file, { repo, held })), update: notice }), sig };
       if (respCache.size >= 32) respCache.clear();
       respCache.set(repo ?? "", hit);
     }
@@ -378,11 +362,9 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
     return skills;
   };
 
-  const v1 = botHandler({ file, bots: () => readBots(env) });
   const route = async (req, url, path) => {
     if (!hostOk(req.headers.get("host"))) return bad(403, "host not allowed");
     try {
-      if (path === "/v1" || path.startsWith("/v1/")) return await v1(req);
       if (req.method === "GET" && path === "/") return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...buildHeader } });
       if (req.method === "GET" && path === "/api/health") {
         const ix = feedIndex(file);
@@ -471,11 +453,6 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
         const r = await configHandoff({ file, env, exec: runExec, repo, terminal, terminals: (await getHc()).list, chat });
         if (r.delivered?.terminal) dropFeed(r.delivered.terminal);
         return json(r, 200, { "cache-control": "no-store" });
-      }
-      if (req.method === "GET" && path === "/api/auto/status") {
-        const repo = url.searchParams.get("repo") || null;
-        if (repo && !REPO_RE.test(repo)) return bad(400, "repo must match " + REPO_RE.source);
-        return json({ ok: true, repos: await autoStatus({ file, repo, env, exec: runExec }) }, 200, { "cache-control": "no-store" });
       }
       if (req.method === "GET" && path === "/api/body") {
         const id = url.searchParams.get("id");
@@ -627,20 +604,6 @@ export function handler({ env = process.env, exec, chat, modfeedTimeoutMs, state
       }
       if (path === "/api/reply") {
         const { input, error } = await jsonPost(req); if (error) return error;
-        if (input?.workspace !== undefined) {
-          const thread = str(input, "thread");
-          if (!thread || input.text !== undefined || input.dismiss !== undefined) return bad(400, "a workspace ruling is JSON {thread, workspace: confirm|decline, rev}, with no text or dismiss");
-          const idem = idempotencyKey(req, input, thread); if (idem.error) return bad(400, idem.error);
-          try {
-            const r = await workspaceVerdict({ file, thread, verdict: input.workspace, rev: input.rev, key: idem.key, author: humanCaller(env).author });
-            states.poke();
-            return json({ ok: true, thread, workspace: input.workspace, receipt: r.event.id, ...(r.duplicate ? { duplicate: true } : {}) });
-          } catch (e) {
-            if (!(e instanceof BotError)) throw e;
-            const status = { STALE_REV: 409, NOT_FOUND: 404, IDEMPOTENCY_CONFLICT: 409 }[e.code] ?? 400;
-            return json({ ok: false, error_code: e.code, ...(e.code === "STALE_REV" ? { stale: true } : {}), error: e.message }, status);
-          }
-        }
         const dismiss = input?.dismiss, thread = str(input, "thread"), text = str(input, "text", true);
         if (dismiss !== undefined && dismiss !== true) return bad(400, "dismiss is true when set");
         if (dismiss && input.text !== undefined) return bad(400, "dismiss takes no text");

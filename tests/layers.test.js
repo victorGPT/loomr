@@ -131,9 +131,9 @@ test("no product module but cli/main.js imports cli/feed.js, and cli/commands.js
 });
 
 const verifyExits = (files, readFile) => files.flatMap((f) => [...readFile(f).matchAll(/\bkind: "verify",[^\n]*?\bevidence\b(?:: \{[^}\n]*?\bexit: ([^,}\n]+))?/g)].map((m) => f + ": " + (m[1]?.trim() ?? "evidence")));
-test("I2: a verify event takes its exit from the command loomr ran; until C3 the reconciler's confirm is the one place that writes a zero of its own", () => {
+test("I2: a verify event takes its exit from the command loomr ran; no module writes a zero of its own", () => {
   expect(files.reduce((n, f) => n + read(f).split('kind: "verify"').length - 1, 0)).toBe(verifyExits(files, read).length);
-  expect(verifyExits(files, read).sort()).toEqual(["cli/commands.js: ran.exit", "cli/commands.js: v.exit", "cli/feed.js: evidence", "cli/import-sample.js: r.code", "cli/reconciler.js: 0"]);
+  expect(verifyExits(files, read).sort()).toEqual(["cli/commands.js: ran.exit", "cli/commands.js: v.exit", "cli/feed.js: evidence", "cli/import-sample.js: r.code"]);
   const commands = read("cli/commands.js"), feed = read("cli/feed.js");
   expect(commands).toMatch(/const ran = await runCheck\(argv, /);
   expect(commands).toContain('evidence: { cmd: ran.cmd, exit: ran.exit, head, tree, ');
@@ -153,7 +153,7 @@ const REPLACED = { "Atomics.wait": /\bAtomics\.wait/, "bun:ffi": /\bbun:ffi\b/, 
 const replaced = (files, readFile) => files.flatMap((f) => Object.entries(REPLACED).filter(([, re]) => re.test(readFile(f))).map(([name]) => f + ": " + name));
 test("cli/ and core/ hold none of the locks, caches and claim files the database replaced, and only the store, the migration and the sample import open SQLite", () => {
   const owned = files.filter((f) => /^(?:cli|core)\//.test(f));
-  expect(owned.length).toBeGreaterThan(50);
+  expect(owned.length).toBeGreaterThan(40);
   expect(replaced(owned, read)).toEqual([]);
   expect(files.filter((f) => importsOf(f, read(f)).some(([, spec]) => spec === "bun:sqlite"))).toEqual(["cli/db.js", "cli/import-sample.js", "cli/migrate.js"]);
   const fake = { "cli/a.js": 'import { dlopen } from "bun:ffi";\nAtomics.wait(cell, 0, 0, 5);', "cli/b.js": 'const FOLD_CACHE = new WeakMap(), FEED_CACHE = {}, DELTA_PARENT = 1;\nconst next = prev.concat(events);', "cli/c.js": 'libc.symbols.flock(fd, 2); const claim = file + "." + pid + ".flushing";', "core/d.js": 'import { flockbook } from "./herd.js"; const all = previous.concat(flushing);' };

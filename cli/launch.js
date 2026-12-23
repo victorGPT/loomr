@@ -1,9 +1,8 @@
-import { existsSync, realpathSync, rmSync } from "node:fs";
+import { realpathSync } from "node:fs";
 import { spawnExec } from "./runtime.js";
 import { clip, firstLine, oneLine } from "../core/view.js";
 import { coversPath } from "../core/contract.js";
 import { effortArgs } from "./config.js";
-import { SAFE_GIT, isPrivateClone } from "./confine.js";
 import WORKER_SKILL from "../skills/loomr/SKILL.md" with { type: "text" };
 
 export const AGENTS = {
@@ -17,7 +16,7 @@ export const WORKER_PROTOCOL = WORKER_SKILL.replace(/^---\n[\s\S]*?\n---\n/, "")
 export const slugOf = (thread) => thread.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "thread";
 export const nameOf = (thread) => slugOf(thread).slice(0, 32).replace(/-+$/, "");
 export const RECALL = { days: 60, max: 3, chars: 300 };
-const overlaps = (owns, t) => [...(t.owns ?? []), ...(t.changed_files ?? [])].some((p) => owns.some((o) => coversPath(o, p) || coversPath(p, o)));
+const overlaps = (owns, t) => (t.owns ?? []).some((p) => owns.some((o) => coversPath(o, p) || coversPath(p, o)));
 const recallLine = (r) => "- [" + r.thread + "] " + r.text;
 export function recallDeadEnds(target, threads, now = Date.now()) {
   const owns = target.owns ?? [];
@@ -58,15 +57,13 @@ export const relatedLines = (related) => {
   return doors.length ? ["Related threads (loomr show <ID> as needed):", ...doors.map((r) => "- [" + r.rel + "] " + r.thread + ": " + r.title)] : [];
 };
 export const deadEndLines = (deadEnds, recalled = []) => deadEnds.length || recalled.length ? ["Dead ends (do NOT retry these failed paths):", ...deadEnds.slice(-5).map((d) => "- " + clip(d.text, 500)), ...recalled.map(recallLine)] : [];
-export const checkpointLines = (checkpoint) => checkpoint ? ["The last attempt at this thread failed. Its checkpoint, derived from its branch and the gate that ended it; skip what it already tried:", checkpoint] : [];
-export const firstPrompt = (thread, accept, related = [], deadEnds = [], checkpoint = null, owns = null) => [
+export const firstPrompt = (thread, accept, related = [], deadEnds = [], owns = null) => [
   WORKER_PROTOCOL,
   "You are the worker for thread " + thread + "." + (accept && accept !== DEFAULT_ACCEPT ? " Note: " + accept : ""),
   "Run loomr show " + thread + " first. Non-blocking environment or tool fault: log it with harness-friction --tool <name> \"<symptom>\" and keep going.",
   ...ownsLines(owns),
   ...relatedLines(related),
   ...deadEndLines(deadEnds, related.filter((r) => r.rel === "dead_end")),
-  ...checkpointLines(checkpoint),
 ].join("\n");
 
 const git = (dir, args) => spawnExec(["git", "-C", dir, ...args]);
@@ -89,25 +86,4 @@ export async function dropWorktree(repo, { worktree, branch, created, newBranch 
   if (!created) return;
   await git(repo, ["worktree", "remove", "--force", worktree]);
   if (newBranch) await git(repo, ["branch", "-D", branch]);
-}
-
-export async function ensureClone(repo, thread, { branch = "wt/" + slugOf(thread), base = "main" } = {}) {
-  const dir = repo + "-" + slugOf(thread);
-  if (existsSync(dir)) {
-    if (!isPrivateClone(dir)) throw new Error(dir + " exists and is not a private clone");
-    return { dir, branch, created: false };
-  }
-  const cloned = await spawnExec(["git", ...SAFE_GIT, "clone", "-q", "--no-hardlinks", "--no-tags", "-b", base, "--", repo, dir]);
-  if (cloned.code !== 0) throw new Error("git clone " + repo + " failed: " + firstLine(cloned.stderr || cloned.stdout));
-  for (const args of [["config", "loomr.clone", "true"], ["checkout", "-q", "-b", branch]]) {
-    const r = await spawnExec(["git", ...SAFE_GIT, "-C", dir, ...args]);
-    if (r.code !== 0) { dropClone(dir); throw new Error("git " + args.join(" ") + " in " + dir + " failed: " + firstLine(r.stderr || r.stdout)); }
-  }
-  return { dir, branch, created: true };
-}
-
-export function dropClone(dir) {
-  if (!isPrivateClone(dir)) return false;
-  rmSync(dir, { recursive: true, force: true });
-  return true;
 }

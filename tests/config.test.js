@@ -4,8 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../cli/feed.js";
 import { API_FORMATS, PROVIDER_NAMES } from "../cli/decide.js";
-import { CLAUDE_MODELS, CODEX_FALLBACK, EFFORT_LEVELS, ROLES, autoSettings, botPrincipals, readBots, discoverModels, effortArgs, effortProblem, entryName, modelMismatch, parseEntry, parseModelList, configSchema, formatSchema, readConfig, readWebConfig, resolveWorkerProfile, saveWebConfig, workerProfiles } from "../cli/config.js";
-import { AUTO_DEFAULTS } from "../core/reconciler.js";
+import { CLAUDE_MODELS, CODEX_FALLBACK, EFFORT_LEVELS, ROLES, discoverModels, effortArgs, effortProblem, modelMismatch, parseModelList, configSchema, formatSchema, readConfig, readWebConfig, resolveWorkerProfile, saveWebConfig, workerProfiles } from "../cli/config.js";
 import { AGENTS as LAUNCH } from "../cli/launch.js";
 import { orchPlan } from "../cli/orch.js";
 import { logText } from "./store-fixture.js";
@@ -158,29 +157,6 @@ test("effort: each agent's levels and flag, refused off its agent, null the agen
   }
 });
 
-test("auto entries: agent, agent:model, agent:model:effort, agent::effort and the object form; a model may hold a colon", () => {
-  const cases = [
-    ["agy", { agent: "agy", model: null, effort: null }, "agy"],
-    ["claude:opus", { agent: "claude", model: "opus", effort: null }, "claude:opus"],
-    ["claude:opus:high", { agent: "claude", model: "opus", effort: "high" }, "claude:opus:high"],
-    ["agy::xhigh", { agent: "agy", model: null, effort: "xhigh" }, "agy::xhigh"],
-    ["pi:ollama/qwen3:8b", { agent: "pi", model: "ollama/qwen3:8b", effort: null }, "pi:ollama/qwen3:8b"],
-    ["pi:ollama/qwen3:8b:minimal", { agent: "pi", model: "ollama/qwen3:8b", effort: "minimal" }, "pi:ollama/qwen3:8b:minimal"],
-    ["claude:opus[1m]", { agent: "claude", model: "opus[1m]", effort: null }, "claude:opus[1m]"],
-  ];
-  for (const [text, entry, name] of cases) {
-    const got = autoSettings({ auto: { l0: [text] } }).l0[0];
-    expect([text, parseEntry(text).agent, got, entryName(got)]).toEqual([text, entry.agent, entry, name]);
-  }
-  expect(autoSettings({ auto: { l1: [{ agent: "codex", model: "gpt-5", effort: "xhigh" }, { agent: "agy", effort: "none" }] } }).l1).toEqual([{ agent: "codex", model: "gpt-5", effort: "xhigh" }, { agent: "agy", model: null, effort: "none" }]);
-  expect(autoSettings({}).l0).toEqual(AUTO_DEFAULTS.l0);
-  for (const [entry, why] of [["agy::turbo", 'auto.l0: effort "turbo" is not a level of agy'], ["claude:opus:xhigh", "auto.l0: claude needs"], ["codex::none", 'effort "none" is not a level of codex'], [{ agent: "pi", effort: 2 }, "effort must be a string"], ["claude::high", "claude needs a model"]]) {
-    const run = () => autoSettings({ auto: { l0: [entry] } });
-    if (entry === "claude:opus:xhigh") expect(run().l0[0]).toEqual({ agent: "claude", model: "opus:xhigh", effort: null });
-    else expect(run).toThrow(why);
-  }
-});
-
 test("lead and worker effort from the config file reach the launched argv, and stay with their agent", async () => {
   const config = { lead: { agent: "claude", model: "opus", effort: "max" }, worker: { agent: "codex", model: "gpt-5", effort: "xhigh" } };
   const r = rig({ clis: ALL, config });
@@ -325,13 +301,12 @@ test("loomr config --schema names every agent, effort level, decision provider a
   const s = JSON.parse((await r.loomr("config", "--schema", "--json")).out), text = (await r.loomr("config", "--schema")).out;
   expect([...s.agents].sort()).toEqual([...new Set([...ROLES.lead.order, ...ROLES.worker.order])].sort());
   expect([s.efforts, s.providers.map((p) => p.name), s.apiFormats]).toEqual([EFFORT_LEVELS, PROVIDER_NAMES, API_FORMATS]);
-  expect(Object.keys(s.sections)).toEqual(["lead", "worker", "workers", "auto", "decision", "bots"]);
+  expect(Object.keys(s.sections)).toEqual(["lead", "worker", "workers", "decision"]);
   expect([s.sections.lead.shape.agent, s.sections.workers.shape[0].agent, s.sections.decision.shape.provider, s.sections.decision.shape.api_format]).toEqual([s.agents, s.agents, ["off", ...PROVIDER_NAMES], API_FORMATS]);
-  expect(s.sections.auto.example).toEqual({ wip: AUTO_DEFAULTS.wip, l0: AUTO_DEFAULTS.l0.map(entryName), l1: AUTO_DEFAULTS.l1.map(entryName) });
   for (const a of s.agents) expect(text).toContain(a + " " + EFFORT_LEVELS[a].join("|"));
   for (const word of [...PROVIDER_NAMES, ...API_FORMATS, r.path, "loomr config apply"]) expect(text).toContain(word);
   expect([s.path, s.installed, s.models.claude, s.problem]).toEqual([r.path, ["claude", "codex"], CLAUDE_MODELS, null]);
-  expect(s.current).toMatchObject({ lead: { agent: "agy", model: null, effort: "xhigh" }, workers: [{ name: "docs", agent: "claude", model: "sonnet", when: "docs" }], auto: s.sections.auto.example });
+  expect(s.current).toMatchObject({ lead: { agent: "agy", model: null, effort: "xhigh" }, workers: [{ name: "docs", agent: "claude", model: "sonnet", when: "docs" }] });
   const apply = (patch) => { const p = Bun.spawnSync([process.execPath, SRC, "config", "apply"], { env: r.env, stdin: new TextEncoder().encode(JSON.stringify(patch)) }); return [p.exitCode, p.stderr.toString()]; };
   expect(apply(s.example)).toEqual([0, ""]);
   const set = (o) => Object.fromEntries(Object.entries(o).filter(([, v]) => v !== null));
@@ -344,25 +319,14 @@ test("loomr config --schema names every agent, effort level, decision provider a
   expect([broken.current, broken.problem]).toEqual([null, expect.stringContaining("is not valid JSON")]);
 });
 
-test("config bots: hashes only, unique ids and tokens, a non-empty repo list; apply replaces the roster", () => {
-  const h = (c) => c.repeat(64);
-  const ok = { id: "grok", token_sha256: h("a"), repos: ["app", "app", "docs"] };
-  expect(botPrincipals({})).toEqual([]);
-  expect(botPrincipals({ bots: [ok] })).toEqual([{ id: "grok", token_sha256: h("a"), repos: ["app", "docs"] }]);
-  for (const [bots, why] of [
-    [{}, "bots must be an array"], [[{ ...ok, token: "s3cret" }], "the file keeps the token's sha256 only"], [[{ ...ok, id: "Grok!" }], "bots[0].id must match"],
-    [[ok, { ...ok, token_sha256: h("b") }], "bots[1].id grok is taken"], [[ok, { ...ok, id: "two" }], "bots[1].token_sha256 is another bot's token"],
-    [[{ ...ok, token_sha256: "abc" }], "64 lowercase hex"], [[{ ...ok, repos: [] }], "bots[0].repos must be a non-empty list"], [[{ ...ok, repos: ["a b"] }], "bots[0].repos must be"],
-  ]) expect(() => botPrincipals({ bots })).toThrow(why);
-  const r = rig({ config: { bots: [ok], note: "mine" } });
-  expect(readBots(r.env)).toEqual([{ id: "grok", token_sha256: h("a"), repos: ["app", "docs"] }]);
-  writeFileSync(r.path, JSON.stringify({ bots: [{ ...ok, token: "s3cret" }] }));
-  expect(() => readBots(r.env)).toThrow("the file keeps the token's sha256 only");
-  writeFileSync(r.path, JSON.stringify({ note: "mine" }));
-  saveWebConfig(r.env, { bots: [{ id: "b2", token_sha256: h("c"), repos: ["x"] }] });
-  expect(r.saved()).toEqual({ note: "mine", bots: [{ id: "b2", token_sha256: h("c"), repos: ["x"] }] });
-  saveWebConfig(r.env, { bots: [] });
-  expect(r.saved()).toEqual({ note: "mine" });
+test("the fleet and bot sections of an older config file are never read: whatever they hold, the file works, no view shows them, a save keeps them and apply refuses them", async () => {
+  const old = { auto: { wip: "two", l0: "claude" }, bots: [{ id: "Grok!", token: "s3cret" }] }, r = rig({ clis: ["claude"], config: { ...old, lead: { agent: "claude", model: "opus" } } });
+  const shown = (await r.loomr("config")).out + (await r.loomr("config", "--json")).out + (await r.loomr("config", "--schema", "--json")).out + JSON.stringify(readWebConfig(r.env));
+  expect(shown).not.toMatch(/s3cret|Grok|"auto"|"bots"|^auto /m);
+  await r.loomr("config", "set", "lead.model", "sonnet");
+  saveWebConfig(r.env, { worker: { agent: "agy" } });
+  expect(r.saved()).toEqual({ ...old, lead: { agent: "claude", model: "sonnet" }, worker: { agent: "agy" } });
+  for (const key of ["auto", "bots"]) expect(() => saveWebConfig(r.env, { [key]: old[key] })).toThrow("settings take lead, worker, workers, decision, not " + key);
 });
 
 test("formatSchema caps each agent's model line at 20 and counts the rest; configSchema keeps every model", () => {

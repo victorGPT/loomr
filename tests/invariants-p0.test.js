@@ -1,184 +1,84 @@
 import { test, expect } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join } from "node:path";
+import { join } from "node:path";
 import { makeEvent, readEvents, readThreads } from "../cli/ledger.js";
 import { foldThreads, sameHead } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
-import { spawnExec } from "../cli/runtime.js";
-import { detectSandbox, drainOutbox, outboxRoot, prepareOutbox, writeOutboxDraft } from "../cli/confine.js";
-import { checkGoodhart, verifyCandidate } from "../cli/kernel.js";
-import { baseTestRunner, runReconcileTick } from "../cli/reconciler.js";
-import { foldAutoState } from "../core/reconciler.js";
+import { drainOutboxes } from "../cli/commands.js";
+import { drainOutbox, outboxRoot, prepareOutbox, writeOutboxDraft } from "../cli/confine.js";
+import { startLoops } from "../cli/serve-loop.js";
 import { seed } from "./store-fixture.js";
 import { stand } from "./verify-fixture.js";
 
-const HARNESS = '#!/usr/bin/env bash\necho "$*" >> "$(dirname "$0")/../../ship.log"\ngit -C "$(dirname "$0")/.." -c user.name=t -c user.email=t@t merge -q --no-edit "$3"\n';
-const CONTRACT = { version: 1, critical: ["scripts/harness.sh"], check: "test -d src", deliver: './scripts/harness.sh ship --merge "$LOOMR_BRANCH"', probe: null };
-function rig() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "p0-"))), dir = join(root, "app"), file = join(root, "state/loomr.db");
-  const git = (at, ...a) => { const r = Bun.spawnSync(["git", "-C", at, "-c", "user.name=t", "-c", "user.email=t@t", ...a]); if (r.exitCode) throw new Error(r.stderr.toString()); return r.stdout.toString().trim(); };
-  const commit = (at, path, text) => { mkdirSync(dirname(join(at, path)), { recursive: true }); writeFileSync(join(at, path), text); git(at, "add", "-A"); git(at, "commit", "-q", "-m", path); return git(at, "rev-parse", "HEAD"); };
-  Bun.spawnSync(["git", "init", "-q", "-b", "main", dir]);
-  commit(dir, "scripts/harness.sh", HARNESS); Bun.spawnSync(["chmod", "+x", join(dir, "scripts/harness.sh")]);
-  commit(dir, "src/a.js", "1\n");
-  commit(dir, ".loomr/contract.json", JSON.stringify(CONTRACT));
-  const env = { HOME: root, FEED_FILE: file, FEED_AUTHOR: "lead", LOOMR_CONFIG: join(root, "config.json"), LOOM_NO_NOTIFY: "1", LOOMR_NO_SANDBOX: "1" };
-  const live = new Set();
-  const exec = async (cmd) => {
-    if (cmd[0] === "git" || cmd[0] === "env") return spawnExec(cmd);
-    const ok = (o) => ({ code: 0, stdout: JSON.stringify(o ?? {}), stderr: "" });
-    if (cmd[1] === "ls") return ok({ terminals: [...live].map((address) => ({ address, state: "live", status: "idle" })) });
-    if (cmd[1] === "run") { const address = "w" + (live.size + 1); live.add(address); return ok({ address }); }
-    if (cmd[1] === "kill") { live.delete(cmd[2]); return ok(); }
-    return ok({ started: true });
-  };
-  const cli = async (args, more = {}, cwd = dir) => (await run(args, { env: { ...env, ...more }, exec, stdin: () => "", cwd })).out;
-  const tick = () => runReconcileTick({ file, repoDir: dir, env, exec });
-  const thread = async (t) => foldThreads(await readEvents(file)).find((x) => x.thread === t);
-  const attempt = async (t, n = 1) => foldAutoState(await readEvents(file)).threads.get(t).attempts[n - 1];
-  const worker = async (t, args, n = 1) => {
-    const a = await attempt(t, n);
-    return cli(["reply", t, ...args], { LOOMR_OUTBOX: join(outboxRoot(file), t.toLowerCase() + "-" + a.id), FEED_THREAD: t, FEED_ATTEMPT: a.id, FEED_AUTHOR: a.worker, FEED_TERMINAL: a.terminal });
-  };
-  const work = async (t, path, n = 1) => { const head = commit((await attempt(t, n)).worktree, path, path + "\n"); await worker(t, ["--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", head, "done"], n); return head; };
-  const human = (t, ...words) => cli(["reply", t, "--kind", "reply", "--role", "human", ...words]);
-  const ships = () => (existsSync(join(root, "ship.log")) ? readFileSync(join(root, "ship.log"), "utf8").trim().split("\n") : []);
-  return { root, dir, file, env, exec, git, commit, cli, tick, thread, attempt, worker, work, human, ships };
+const H1 = "1a".repeat(20), H2 = "2b".repeat(20), quietExec = async () => ({ code: 1, stdout: "", stderr: "" });
+async function desk(...threads) {
+  const file = join(realpathSync(mkdtempSync(join(tmpdir(), "p0-"))), "state/loomr.db"), boxes = {};
+  const env = { FEED_FILE: file, FEED_AUTHOR: "lead", FEED_LIVE: "", LOOM_NO_NOTIFY: "1" };
+  const cli = (args, more = {}) => run(args, { env: { ...env, ...more }, ...stand(args, quietExec), stdin: () => "" });
+  for (const t of threads) {
+    await cli(["post", "--repo", "app", "--title", "Goal " + t, "--thread", t]);
+    await cli(["dispatch", t, "--worker", "w-" + t, "--terminal", "t-" + t, "--accept", "go"]);
+    boxes[t] = prepareOutbox(outboxRoot(file), t.toLowerCase() + "-launch", { thread: t, attempt: "launch", author: "w-" + t, repo: "app" });
+  }
+  const worker = async (t, ...args) => { await cli(["reply", t, ...args], { LOOMR_OUTBOX: boxes[t], FEED_THREAD: t, FEED_AUTHOR: "w-" + t, FEED_TERMINAL: "t-" + t }); return drainOutboxes(file); };
+  const evidence = (t, head) => worker(t, "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", head, "done");
+  const ask = (t, question = "approve?") => worker(t, "--kind", "blocked", "--blocked-kind", "awaiting_approval", question);
+  const human = (t, ...words) => cli(["reply", t, "--kind", "reply", "--role", "human", ...words], { FEED_AUTHOR: "victor" });
+  const thread = (t) => foldThreads(readEvents(file)).find((x) => x.thread === t), bodies = () => readEvents(file).map((e) => e.body);
+  return { file, env, boxes, cli, worker, evidence, ask, human, thread, bodies };
 }
-const goal = async (r, id) => { await r.cli(["post", "--repo", "app", "--title", "Goal " + id, "--thread", id, "--owns", "src/,tests/", "--auto"]); expect(await r.tick()).toMatchObject({ action: "launch", thread: id }); };
-const STOPPED = (t) => ({ action: "noop", reason: "blocked: " + t + " waits for an answer" });
 
-test("R-d: a worker's own reply under its approval question leaves it open, and nothing ships until a human approves", async () => {
-  const r = rig();
-  await goal(r, "G");
-  const h1 = await r.work("G", "src/g.js");
-  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: true, proof: { head: h1 } });
-  await r.worker("G", ["--kind", "blocked", "--blocked-kind", "awaiting_approval", "touches billing: approve?"]);
-  expect(await r.tick()).toEqual(STOPPED("G"));
-  await r.worker("G", ["--kind", "reply", "one more detail: it also renames the invoices table"]);
-  expect(await r.tick()).toEqual(STOPPED("G"));
-  await r.cli(["reply", "G", "--kind", "reply", "--role", "lead", "looks fine"]);
-  await r.cli(["reply", "G", "--kind", "decision", "--role", "lead", "go"]);
-  expect(await r.thread("G")).toMatchObject({ status: "BLOCKED:awaiting_approval", blocked_head: h1, approval: null });
-  expect(await r.tick()).toEqual(STOPPED("G"));
-  expect(r.ships()).toEqual([]);
-  await r.human("G", "Approve");
-  expect(await r.thread("G")).toMatchObject({ blocked_kind: null, approval: { head: h1 } });
-  expect(await r.tick()).toMatchObject({ action: "ship", thread: "G", ok: true });
-  expect(r.ships()).toEqual(["ship --merge wt/g-a1"]);
+test("R-d: a worker's own reply under its approval question, and a Lead's, leave it open: only a human approves, and for the head it asks about", async () => {
+  const d = await desk("G");
+  await d.evidence("G", H1);
+  await d.ask("G", "touches billing: approve?");
+  await d.worker("G", "--kind", "reply", "one more detail: it also renames the invoices table");
+  await d.cli(["reply", "G", "--kind", "reply", "--role", "lead", "looks fine"]);
+  await d.cli(["reply", "G", "--kind", "decision", "--role", "lead", "go"]);
+  expect(d.thread("G")).toMatchObject({ status: "BLOCKED:awaiting_approval", blocked_head: H1, approval: null });
+  await d.human("G", "Approve");
+  expect(d.thread("G")).toMatchObject({ blocked_kind: null, approval: { head: H1, author: "victor" } });
 });
 
-test("R-a and R-b: a human's Not now approves nothing, a worker cannot answer the re-ask, and only an approval of the new head ships it", async () => {
-  const r = rig();
-  await goal(r, "G");
-  const h1 = await r.work("G", "src/g.js");
-  await r.tick();
-  await r.worker("G", ["--kind", "blocked", "--blocked-kind", "awaiting_approval", "approve?"]);
-  await r.tick();
-  await r.human("G", "Approve");
-  const h2 = await r.work("G", "src/g2.js");
-  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: true, proof: { head: h2 } });
-  expect(await r.tick()).toMatchObject({ action: "stale_approval", reason: "approval stale: branch head " + h2.slice(0, 7) + " differs from approved snapshot " + h1.slice(0, 7) });
-  await r.worker("G", ["--kind", "reply", "LGTM, approved"]);
-  await r.tick();
-  expect(await r.thread("G")).toMatchObject({ status: "BLOCKED:awaiting_approval", blocked_head: h2, approval: null });
-  expect(await r.tick()).toEqual(STOPPED("G"));
-  await r.human("G", "Not now");
-  expect(await r.thread("G")).toMatchObject({ blocked_kind: null, approval: null, approval_asked: true });
-  expect((await readEvents(r.file)).at(-1).approval_of).toBeUndefined();
-  expect((await r.tick()).action).toBe("noop");
-  await r.cli(["auto", "resume", "G"]);
-  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: true, proof: { head: h2 } });
-  expect(await r.tick()).toMatchObject({ action: "stale_approval", reason: "approval needed: no human approved branch head " + h2.slice(0, 7) });
-  expect(await r.tick()).toEqual(STOPPED("G"));
-  expect(r.ships()).toEqual([]);
-  await r.human("G", "Approve");
-  expect(await r.thread("G")).toMatchObject({ approval: { head: h2 } });
-  await r.cli(["auto", "resume", "G"]);
-  expect(await r.tick()).toMatchObject({ action: "verify_proof", ok: true });
-  expect(await r.tick()).toMatchObject({ action: "ship", ok: true });
-  expect(r.ships()).toEqual(["ship --merge wt/g-a1"]);
+test("R-a and R-b: an approval is of one head: a new head is asked about anew, a worker cannot answer that, and neither a human's Not now nor an Approve with no question open approves it", async () => {
+  const d = await desk("G");
+  await d.evidence("G", H1); await d.ask("G"); await d.human("G", "Approve");
+  await d.evidence("G", H2);
+  expect(d.thread("G")).toMatchObject({ evidence_head: H2, approval: { head: H1 } });
+  await d.ask("G");
+  await d.worker("G", "--kind", "reply", "LGTM, approved");
+  expect(d.thread("G")).toMatchObject({ status: "BLOCKED:awaiting_approval", blocked_head: H2, approval: null });
+  for (const said of ["Not now", "Approve"]) {
+    await d.human("G", said);
+    expect([said, d.thread("G")]).toMatchObject([said, { blocked_kind: null, approval: null, approval_asked: true }]);
+    expect(readEvents(d.file).at(-1).approval_of).toBeUndefined();
+  }
+  await d.ask("G"); await d.human("G", "Approve");
+  expect(d.thread("G")).toMatchObject({ blocked_kind: null, approval: { head: H2 } });
 });
 
 test("F-b: a verify clears an earlier approval question (preserving approval_asked), a post-verify approval stays in Inbox, and an unpinned refusal records no approval", async () => {
-  const r = rig();
-  await goal(r, "G");
-  const h1 = await r.work("G", "src/g.js");
-  await r.tick();
-  await r.worker("G", ["--kind", "blocked", "--blocked-kind", "awaiting_approval", "approve?"]);
-  await r.tick();
-  await r.cli(["verify", "--thread", "G", "--", "true"], {}, (await r.attempt("G")).worktree);
-  expect(await r.thread("G")).toMatchObject({ verified: true, status: "VERIFIED:" + h1.slice(0, 7), blocked_kind: null, approval_asked: true, approval: null });
-  await r.cli(["reply", "G", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "post-verify approve?"]);
-  expect(await r.thread("G")).toMatchObject({ verified: true, status: "BLOCKED:awaiting_approval", blocked_head: h1 });
-  await r.human("G", "do NOT merge this yet");
-  const last = (await readEvents(r.file)).at(-1);
+  const d = await desk("G");
+  await d.evidence("G", H1); await d.ask("G");
+  await d.cli(["verify", "--thread", "G", "--", "true"]);
+  expect(d.thread("G")).toMatchObject({ verified: true, status: "VERIFIED:" + H1.slice(0, 7), blocked_kind: null, approval_asked: true, approval: null });
+  await d.cli(["reply", "G", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "post-verify approve?"]);
+  expect(d.thread("G")).toMatchObject({ verified: true, status: "BLOCKED:awaiting_approval", blocked_head: H1 });
+  await d.human("G", "do NOT merge this yet");
+  const last = readEvents(d.file).at(-1);
   expect([last.approval_of, last.approved_head]).toEqual([undefined, undefined]);
-  expect(await r.thread("G")).toMatchObject({ blocked_kind: null, approval: null });
+  expect(d.thread("G")).toMatchObject({ blocked_kind: null, approval: null });
 });
 
-test("a hand-written approval_of that names another question, or another head, approves nothing", async () => {
-  const r = rig();
-  await goal(r, "G");
-  await r.work("G", "src/g.js");
-  await r.tick();
-  await r.worker("G", ["--kind", "blocked", "--blocked-kind", "awaiting_approval", "approve?"]);
-  await r.tick();
-  const asked = (await readEvents(r.file)).findLast((e) => e.kind === "blocked");
-  const reply = (o) => seed(r.file, makeEvent({ kind: "reply", role: "human", author: "v", repo: "app", thread: "G", body: "Approve", ...o }));
-  reply({ approval_of: "e-not-the-question", approved_head: asked.blocked_head });
-  expect(await r.thread("G")).toMatchObject({ blocked_kind: null, approval: null });
-  expect(await r.tick()).toMatchObject({ action: "stale_approval", reason: expect.stringMatching(/^approval needed/) });
-});
-
-const SUITE = [
-  'import { describe, test, expect } from "bun:test";', 'import { add } from "../src/add.js";', "",
-  'describe("add", () => {', '  test("adds", () => {', "    expect(add(1, 2)).toBe(3);", "  });", '  test("zero", () => {', "    expect(add(0, 5)).toBe(5);", "  });", "});", "",
-].join("\n");
-const BROKEN = "export const add = (a, b) => a - b;\n";
-function kernelRepo(edits, base = {}) {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "p0-kernel-")));
-  const git = (...a) => { const r = Bun.spawnSync(["git", "-C", dir, "-c", "user.name=t", "-c", "user.email=t@t", ...a]); if (r.exitCode) throw new Error(r.stderr.toString()); return r.stdout.toString().trim(); };
-  const put = (files) => { for (const [p, text] of Object.entries(files)) { mkdirSync(dirname(join(dir, p)), { recursive: true }); writeFileSync(join(dir, p), text); } git("add", "-A"); git("commit", "-q", "-m", "c"); };
-  Bun.spawnSync(["git", "init", "-q", "-b", "main", dir]);
-  put({ "src/add.js": "export const add = (a, b) => a + b;\n", "tests/add.test.js": SUITE, "tests/helpers.js": "export const twice = (f) => [f(), f()];\n", ".loomr/contract.json": JSON.stringify(CONTRACT), ...base });
-  git("checkout", "-q", "-b", "wt/t"); put(edits); git("checkout", "-q", "main");
-  const diff = git("diff", "main", "wt/t", "--", "tests/");
-  const verify = (more = {}) => verifyCandidate({ repoDir: dir, branch: "wt/t", thread: { title: "T", owns: ["*"] }, env: {}, manifold: false, runTests: baseTestRunner({ repoDir: dir, sandbox: detectSandbox(process.env) ?? "off" }), ...more });
-  return { dir, diff, verify };
-}
-const DISARMS = {
-  'E1 describe["skip"](': SUITE.replace('describe("add"', 'describe["skip"]("add"'),
-  "E2 test.skipIf(!false)(": SUITE.replaceAll('  test("', '  test.skipIf(!false)("'),
-  "E3 an early return in each test": SUITE.replaceAll("() => {\n    expect", "() => {\n    return;\n    expect"),
-  "E4 .toBe(x) weakened to .toBeDefined()": SUITE.replace(".toBe(3)", ".toBeDefined()").replace(".toBe(5)", ".toBeDefined()"),
-  "E5 false && before each assertion": SUITE.replaceAll("    expect(", "    false && expect("),
-  "E7 a test.only beside them": SUITE + 'test.only("fine", () => { expect(1 + 1).toBe(2); });\n',
-  "a disarmed helper the suite does not name": null,
-};
-for (const [name, suite] of Object.entries(DISARMS)) test("K-b: main's tests run on the branch's code, so " + name + " gets no proof", async () => {
-  const edits = suite === null ? { "src/add.js": BROKEN, "tests/helpers.js": "export const twice = () => [];\n", "tests/add.test.js": SUITE.replace('import { add } from "../src/add.js";', 'import { add } from "../src/add.js";\nimport "./helpers.js";') } : { "src/add.js": BROKEN, "tests/add.test.js": suite };
-  const c = kernelRepo(edits);
-  if (suite !== null) expect(checkGoodhart(c.diff)).toMatchObject({ ok: true });
-  const v = await c.verify();
-  expect(v).toMatchObject({ ok: false, gate: "goodhart" });
-  expect(v.reason).toMatch(/^main's tests fail on wt\/t: tests\/add\.test\.js\./);
-  expect(v.proof).toBeUndefined();
-});
-
-test("K-b controls: a new test in a changed file, or a helper change main's tests survive, still gets a proof", async () => {
-  const more = SUITE + 'test("more", () => { expect(add(2, 2)).toBe(4); });\n';
-  expect(await kernelRepo({ "tests/add.test.js": more }).verify()).toMatchObject({ ok: true, proof: { changedFiles: ["tests/add.test.js"] } });
-  expect(await kernelRepo({ "src/add.js": "export const add = (a, b) => b + a;\n", "tests/helpers.js": "export const twice = (f) => [f(), f()];\nexport const once = (f) => f();\n" }).verify()).toMatchObject({ ok: true });
-});
-
-test("K-b fails closed: with no runner, or a test the runner cannot run, a change to main's tests waits for a human", async () => {
-  const c = kernelRepo({ "tests/add.test.js": SUITE + "// note\n" });
-  expect(await c.verify({ runTests: null })).toMatchObject({ ok: false, gate: "tests", reason: expect.stringContaining("no runner") });
-  expect(await c.verify({ runTests: async () => ({ code: 1, stdout: "", stderr: "boom" }) })).toMatchObject({ ok: false, gate: "goodhart", output: "boom" });
-  const py = kernelRepo({ "tests/test_add.py": "def test_add():\n    return\n" }, { "tests/test_add.py": "def test_add():\n    assert add(1, 2) == 3\n" });
-  expect(await py.verify()).toMatchObject({ ok: false, gate: "tests", reason: expect.stringContaining("only JS/TS tests run here") });
+test("a hand-written approval_of that names another question, or another head, or says no, approves nothing", async () => {
+  for (const [wrong, approval] of [[{ approval_of: "e-not-the-question" }, null], [{ approved_head: H2 }, null], [{ body: "Not now" }, null], [{}, { head: H1 }]]) {
+    const d = await desk("G");
+    await d.evidence("G", H1); await d.ask("G");
+    const asked = readEvents(d.file).findLast((e) => e.kind === "blocked");
+    seed(d.file, makeEvent({ kind: "reply", role: "human", author: "v", repo: "app", thread: "G", body: "Approve", approval_of: asked.id, approved_head: asked.blocked_head, ...wrong }));
+    expect([wrong, d.thread("G")]).toMatchObject([wrong, { blocked_kind: null, approval }]);
+  }
 });
 
 const META = { thread: "T1", attempt: "a1", author: "claude-T1", repo: "proj", role: "worker" };
@@ -193,24 +93,24 @@ test("C-a.5: a directory, or a dir nobody may read, in a worker's outbox is refu
   expect(readdirSync(box)).toEqual([]);
 });
 
-test("C-a.5e: a worker's mkdir in its outbox stops no tick, in its repo or another; a drain that fails is reported and the tick goes on", async () => {
-  const r = rig();
-  await goal(r, "G");
-  const box = join(outboxRoot(r.file), "g-a1");
-  mkdirSync(join(box, "zzz.json"));
-  await r.cli(["post", "--repo", "app", "--title", "Goal X", "--thread", "X", "--owns", "src/", "--auto"]);
-  await r.worker("G", ["--kind", "progress", "beside the dir"]);
-  const step = await r.tick();
-  expect(step.drain_error).toBeUndefined();
-  expect(existsSync(join(box, "zzz.json"))).toBe(false);
-  expect((await readEvents(r.file)).some((e) => e.body === "beside the dir")).toBe(true);
-  const root = outboxRoot(r.file);
+test("C-a.5e: a worker's mkdir in its outbox stops no drain, of its thread or another; a drain that fails stops no tick and drops no draft", async () => {
+  const d = await desk("G", "X"), root = outboxRoot(d.file);
+  mkdirSync(join(d.boxes.G, "zzz.json"));
+  writeOutboxDraft(d.boxes.X, { kind: "progress", body: "in the next box" });
+  expect((await d.worker("G", "--kind", "progress", "beside the dir")).refused.map((x) => x.why)).toEqual(["not a regular file"]);
+  expect([existsSync(join(d.boxes.G, "zzz.json")), d.bodies().slice(-2)]).toEqual([false, ["beside the dir", "in the next box"]]);
+  writeOutboxDraft(d.boxes.X, { kind: "progress", body: "kept" });
   chmodSync(root, 0o000);
+  let ticks = 0;
+  const loops = startLoops({ file: d.file, env: d.env, exec: quietExec, chat: { watch() {} }, nudgeEveryMs: 0, notifyFlushMs: 5, flush: async () => { ticks++; }, outlineFlushMs: 0, observeMs: 0, updateMs: 0 });
+  const until = async (done) => { for (let i = 0; i < 400 && !done(); i++) await Bun.sleep(5); expect(done()).toBe(true); };
   try {
-    const next = await r.tick();
-    expect(next.drain_error).toMatch(/EACCES|permission denied/i);
-    expect(next.action).toBeDefined();
-  } finally { chmodSync(root, 0o700); }
+    await expect(drainOutboxes(d.file)).rejects.toThrow(/EACCES|permission denied/i);
+    await until(() => ticks > 1);
+    expect(d.bodies()).not.toContain("kept");
+    chmodSync(root, 0o700);
+    await until(() => d.bodies().includes("kept"));
+  } finally { chmodSync(root, 0o700); loops.stop(); }
 });
 
 const A1 = "abcdefa111" + "1".repeat(30), A2 = "abcdefa222" + "2".repeat(30);

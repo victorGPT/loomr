@@ -1,7 +1,7 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onSettled } from "solid-js";
 import { ArrowLeft, ChevronRight, Layers, PanelLeftClose, Pencil, Plus, LoomrMark, LoomrWordmark, Settings, SquareTerminal, X } from "./icons.jsx";
 import { plain, clip, isPending, taskStatus, terminalState, leadState, LED_COLOR, age, handleOf, withLive, askEventOf, blockedTag, eventBodyText } from "../../core/view.js";
-import { isValidWorkspaceSlug } from "../../core/workspace.js";
+import { isValidWorkspaceSlug } from "../../core/herd.js";
 import { Dialog, Input, ScrollArea, Skeleton, TabsList, TabsTrigger, cn } from "./ui.jsx";
 import { Bang, Body, ConfirmPick, DecisionOptions, Dot, createPick } from "./bits.jsx";
 import { Composer } from "./chat.jsx";
@@ -186,7 +186,7 @@ export function Sidebar(props) {
       const j = await closeWorkspace({ repo, stopWorkers });
       if (props.repo === repo) tree.scope("");
       const crew = j.stoppedWorkers.length ? " \u00b7 stopped " + workers(j.stoppedWorkers.length) : j.keptWorkers.length ? " \u00b7 " + workers(j.keptWorkers.length) + " still running" : "";
-      say(true, "Closed " + repo + crew + (j.autoPaused ? " \u00b7 auto paused" : ""));
+      say(true, "Closed " + repo + crew);
     } catch (err) { say(false, "Not closed " + repo + " \u00b7 " + err.message); }
     finally { setBusy(null); }
   };
@@ -378,7 +378,7 @@ export function Sidebar(props) {
       <div class="flex h-10 shrink-0 items-center gap-2 px-2 max-lg:h-12">
         <SyncState data={props.scoped} error={props.error} />
         <Show when={props.onSettings}>
-          <button type="button" data-settings-open class="icon-btn ml-auto max-lg:size-10" onClick={() => props.onSettings()} aria-label="Settings" title="Settings \u00b7 Lead, Worker and Autonomous fleet"><Settings /></button>
+          <button type="button" data-settings-open class="icon-btn ml-auto max-lg:size-10" onClick={() => props.onSettings()} aria-label="Settings" title="Settings \u00b7 Lead, Workers and Decision model"><Settings /></button>
         </Show>
       </div>
     </aside>

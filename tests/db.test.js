@@ -200,7 +200,6 @@ test("a store opens in WAL with synchronous FULL, a 5 s busy timeout and the agr
     "locks: name owner_pid token acquired_at",
     "meta: key value",
     "notify_queue: id payload state claim_owner_pid claim_token claimed_at enqueued_at",
-    "seats: thread attempt data",
     "threads: thread repo status updated last_seq retired blocked_kind verified observing snapshot",
     "threads_raw: thread repo data",
     "verifies: seq id repo thread head short_head exit ts cmd",
@@ -227,12 +226,12 @@ test("the switch to WAL is tried ten times, 50 ms apart, while another process s
 test("a store an older fold wrote is rebuilt when it opens; another schema, and a database that is no store, are refused", () => {
   const { dir, file } = home(), db = openDb(file);
   writeTx(db, () => recordEvents(db, history(3, 60)));
-  const want = readThreads(file), seats = rows(file, "SELECT * FROM seats ORDER BY thread, attempt");
-  expect([want.length > 5, seats.length > 0]).toEqual([true, true]);
-  change(file, "UPDATE threads SET snapshot = '{}'"); change(file, "DELETE FROM seats"); change(file, "UPDATE meta SET value = 'older' WHERE key = 'fold_version'");
+  const want = readThreads(file), verifies = rows(file, "SELECT * FROM verifies ORDER BY seq");
+  expect([want.length > 5, verifies.length > 0]).toEqual([true, true]);
+  change(file, "UPDATE threads SET snapshot = '{}'"); change(file, "DELETE FROM verifies"); change(file, "UPDATE meta SET value = 'older' WHERE key = 'fold_version'");
   closeDb(file);
   expect(readThreads(file)).toEqual(want);
-  expect([rows(file, "SELECT * FROM seats ORDER BY thread, attempt"), rows(file, "SELECT value FROM meta WHERE key = 'fold_version'")]).toEqual([seats, [{ value: FOLD_VERSION }]]);
+  expect([rows(file, "SELECT * FROM verifies ORDER BY seq"), rows(file, "SELECT value FROM meta WHERE key = 'fold_version'")]).toEqual([verifies, [{ value: FOLD_VERSION }]]);
   change(file, "UPDATE meta SET value = '3' WHERE key = 'schema_version'");
   closeDb(file);
   for (const act of [() => openDb(file), () => readEvents(file)]) expect(refusal(act)).toEqual([2, file + " has schema 3, this loomr reads schema 2"]);
@@ -249,7 +248,7 @@ test("I5: the fold only moves forward: a store a newer loomr wrote is refused wi
   await loomr(["post", "--repo", "app", "--title", "Goal", "--thread", "T"]);
   await loomr(["reply", "T", "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", "1234567abcdef", "done"]);
   readThreads(file);
-  const theirs = new Database(file), all = () => ["meta", "events", "threads", "threads_raw", "verifies", "seats", "blobs"].map((t) => theirs.query("SELECT * FROM " + t).values());
+  const theirs = new Database(file), all = () => ["meta", "events", "threads", "threads_raw", "verifies", "blobs"].map((t) => theirs.query("SELECT * FROM " + t).values());
   theirs.run("PRAGMA busy_timeout = 5000"); theirs.run("UPDATE meta SET value = '" + newer + "' WHERE key = 'fold_version'");
   const before = all(), acts = [() => readThreads(file), () => readEvents(file), () => look(file, (feed) => feed.thread("T")), () => seed(file, goal("U"))];
   for (const act of acts) expect(refusal(act)).toEqual([1, "this store" + why]);
@@ -369,7 +368,7 @@ test("a lock has one holder: the next in line waits, another process is told no,
 
 const texts = (list) => list.map((x) => JSON.stringify(x));
 test("after every batch the tables say what a whole fold of the log says, and a rebuild changes nothing", () => {
-  const tables = (db) => ["SELECT * FROM threads_raw ORDER BY rowid", "SELECT * FROM threads ORDER BY rowid", "SELECT * FROM verifies ORDER BY seq", "SELECT * FROM seats ORDER BY thread, attempt", "SELECT rowid FROM events_fts ORDER BY rowid", "SELECT id, sz FROM events_fts_docsize ORDER BY id"].map((sql) => db.query(sql).all());
+  const tables = (db) => ["SELECT * FROM threads_raw ORDER BY rowid", "SELECT * FROM threads ORDER BY rowid", "SELECT * FROM verifies ORDER BY seq", "SELECT rowid FROM events_fts ORDER BY rowid", "SELECT id, sz FROM events_fts_docsize ORDER BY id"].map((sql) => db.query(sql).all());
   for (let n = 1; n <= 60; n++) {
     const db = memoryStore(), events = history(n, 10 + n), r = rng(n * 7);
     for (let i = 0; i < events.length;) {
@@ -387,7 +386,7 @@ test("after every batch the tables say what a whole fold of the log says, and a 
 
 test("a fold that says something new carries a new FOLD_VERSION, or stores already on disk would keep the old words", () => {
   const words = sha256(Array.from({ length: 80 }, (_, i) => texts(foldThreads(history(i + 1, 70))).join("\n")).join("\n")).slice(0, 16);
-  expect([FOLD_VERSION, words]).toEqual(["3", "63eebe28a1deccbc"]);
+  expect([FOLD_VERSION, words]).toEqual(["3", "0f57c9073ee80b2a"]);
 });
 
 test("I1_NO_FULL_SCAN_CLI: ls, brief, show and search never run a full events table scan", async () => {

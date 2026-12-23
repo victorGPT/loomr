@@ -2,10 +2,11 @@ import { closeSync, existsSync, fstatSync, mkdtempSync, openSync, readSync, rmSy
 import { constants as osConstants, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { makeRuntime, runtimeOf, spawnExec } from "./runtime.js";
-import { SAFE_GIT, realPath } from "./confine.js";
+import { SAFE_GIT, drainOutbox, outboxRoot, realPath } from "./confine.js";
+import { openDb } from "./db.js";
 import { loadContract } from "./contract.js";
 import { kvClaim, kvDrop, kvKeys } from "./store.js";
-import { armWatchdog, classifyInterrupt, deliverToLead, enqueueNotification, holds, liveSnapshot, serveAlive, workerNotice } from "./notify-queue.js";
+import { armWatchdog, deliverToLead, enqueueNotification, holds, liveSnapshot, serveAlive, workerNotice } from "./notify-queue.js";
 import { terminalMarkers } from "./registry.js";
 import { quoted } from "../core/herd.js";
 import { clip, firstLine } from "../core/view.js";
@@ -19,9 +20,9 @@ export class Stale extends Exit { constructor(message) { super(2, message); this
 
 export const callerOf = (env) => ({
   author: env.FEED_AUTHOR || env.USER || "unknown", terminal: env.FEED_TERMINAL || env.HC_TERMINAL_ID || env.REX_BLOCK || null,
-  outbox: env.LOOMR_OUTBOX || null, thread: env.FEED_THREAD || null, attempt: env.FEED_ATTEMPT || null,
+  outbox: env.LOOMR_OUTBOX || null, thread: env.FEED_THREAD || null,
 });
-export const humanCaller = (env) => ({ author: callerOf(env).author, terminal: null, outbox: null, thread: null, attempt: null });
+export const humanCaller = (env) => ({ author: callerOf(env).author, terminal: null, outbox: null, thread: null });
 
 export const appendAs = ({ file, caller, key = null, now = Date.now() }, build) =>
   appendEvent(file, key, (feed) => makeEvent({ author: caller.author, terminal: caller.terminal, idempotency_key: key, ...externalize(feed, build(feed)) }, now));
@@ -137,17 +138,27 @@ function routeReply({ kind, role, body, summary, blockedKind }) {
   if (kind === "blocked" && role !== LEAD_ROLE) return { kind, lead: true, summary: short, text: `BLOCKED:${blockedKind} (${short})` };
   return null;
 }
-const routineOf = (feed, thread) => feed.timeline(thread).some((e) => e.kind === "intent" && (e.tier === "L0" || e.tier === "L1"));
+export async function drainOutboxes(file) {
+  const root = outboxRoot(file);
+  if (!existsSync(root)) return null;
+  openDb(file);
+  return drainOutbox(root, { append: (fields) => {
+    makeEvent(fields);
+    try {
+      return appendEvent(file, fields.idempotency_key, (feed) => makeEvent(externalize(feed, { ...fields, blocked_head: fields.blocked_head ?? askedHead(fields.blocked_kind, feed.thread(fields.thread)) }))).event;
+    } catch (e) { throw typeof e?.code === "string" ? e : Object.assign(new Error(String(e?.message ?? e)), { code: "STORE" }); }
+  } });
+}
 export async function noticeOutboxPosts({ file, env, exec, posted }) {
   if (!posted.length || env.LOOM_NO_NOTIFY === "1") return [];
   const snap = liveSnapshot({ file, env, exec }), said = [];
   for (const e of posted) {
-    const { target, routine } = look(file, (feed) => ({ target: feed.thread(e.thread), routine: routineOf(feed, e.thread) })), note = target && routeReply({ kind: e.kind, role: e.role, body: e.body, summary: e.evidence?.summary || e.body, blockedKind: e.blocked_kind });
-    if (note && classifyInterrupt({ kind: note.kind, auto: routine }) !== "piggyback") said.push(await noticeToLead({ file, env, exec, snap, target, note, sender: null }).catch(() => null));
+    const target = readThread(file, e.thread), note = target && routeReply({ kind: e.kind, role: e.role, body: e.body, summary: e.evidence?.summary || e.body, blockedKind: e.blocked_kind });
+    if (note) said.push(await noticeToLead({ file, env, exec, snap, target, note, sender: null }).catch(() => null));
   }
   return said;
 }
-export async function noticeToLead({ file, env, exec, snap, target, note, sender }) {
+async function noticeToLead({ file, env, exec, snap, target, note, sender }) {
   const dest = await snap.lead({ repo: target.repo, preferred: target.dispatcher_terminal, since: target.dispatched_at });
   const to = dest?.to;
   const rt = !dest || bareId(to) === bareId(sender) ? null : makeRuntime(dest.runtime, { env, exec }), live = rt ? await snap.live(rt.name) : null;
@@ -284,7 +295,7 @@ export async function outboxMeta(caller, thread) {
 }
 
 export async function executeReply({ file, caller, thread, kind, role, body, blockedKind = null, blockedHead = null, options = null, recommend = null, deadEnds = null, evidence = null,
-  forEvent = null, forHead = null, idempotencyKey = null, rethink = null, toBot = false, noNotify = false, env, exec, now = Date.now() }) {
+  forEvent = null, forHead = null, idempotencyKey = null, rethink = null, noNotify = false, env, exec, now = Date.now() }) {
   if ((role === undefined || role === null) && caller.terminal && !caller.outbox && thread) {
     const t = readThread(file, thread);
     if (t && bareId(caller.terminal) !== bareId(t.terminal) && (bareId(caller.terminal) === bareId(t.dispatcher_terminal) || (await isGuardedLead(file, caller.terminal, t.repo)))) { role = "lead"; kind ??= "reply"; }
@@ -295,8 +306,7 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
   role = pickRole("reply", role, "worker");
   const pinned = forEvent != null || forHead != null;
   if (pinned && (kind !== "reply" || role !== "human")) usage("--for-event and --for-head go with --kind reply --role human only");
-  if (toBot && (role !== LEAD_ROLE || kind !== "reply")) usage("--to-bot goes with a lead's --kind reply only");
-  const rework = role === LEAD_ROLE && (kind === "reply" || kind === "decision") && !toBot;
+  const rework = role === LEAD_ROLE && (kind === "reply" || kind === "decision");
   if (rethink && !rework) usage("--rethink goes with a lead's --kind reply or decision only");
   const blocking = kind === "blocked", opts = replyOptions(kind, options, recommend), dead = replyDeadEnds(kind, deadEnds);
   if (!body) usage("reply needs a body (text or -)");
@@ -306,17 +316,16 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
     const { writeOutboxDraft } = await import("./confine.js"), path = writeOutboxDraft(caller.outbox, { kind, body, evidence, options: opts, dead_ends: dead, idempotency_key: idempotencyKey, blocked_kind: blockedKind ?? null, blocked_head: blocking ? blockedHead : null });
     return { outbox: path, thread };
   }
-  let target = null, prevUpdated = null, routine = false;
+  let target = null, prevUpdated = null;
   const written = appendAs({ file, caller, key: idempotencyKey, now }, (feed) => {
     target = threadIn(feed, thread); prevUpdated = target.updated;
     if (rework) reworkGate(feed.trail(target.thread), target.thread, rethink);
-    routine = routineOf(feed, target.thread);
     const stale = pinned && staleApproval(target, forEvent, forHead);
     if (stale) throw new Stale(stale);
     const approves = kind === "reply" && role === "human" && target.blocked_kind === "awaiting_approval" && !refusesApproval(body);
-    return { kind, role, thread: target.thread, repo: target.repo, blocked_kind: blockedKind ?? null, body, evidence, options: opts, dead_ends: dead, attempt: caller.thread === target.thread ? caller.attempt : null,
+    return { kind, role, thread: target.thread, repo: target.repo, blocked_kind: blockedKind ?? null, body, evidence, options: opts, dead_ends: dead,
       blocked_head: blocking ? blockedHead ?? askedHead(blockedKind, target) : null,
-      approval_of: approves ? target.blocked_event_id : null, approved_head: approves ? target.blocked_head : null, rethink, to_bot: toBot || null };
+      approval_of: approves ? target.blocked_event_id : null, approved_head: approves ? target.blocked_head : null, rethink };
   });
   const notes = [];
   let delivered = null;
@@ -324,7 +333,7 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
     try {
       const snap = liveSnapshot({ file, env, exec }), summary = evidence?.summary || body;
       let note = routeReply({ kind, role, body, summary, blockedKind });
-      if (role !== "worker" && (kind === "reply" || kind === "decision") && !toBot) {
+      if (role !== "worker" && (kind === "reply" || kind === "decision")) {
         const leadAsked = role === "human" && Boolean(target.blocked_kind) && target.blocked_role === LEAD_ROLE;
         const wt = !leadAsked && target.terminal && bareId(target.terminal) !== bareId(caller.terminal) ? target.terminal : null;
         let miss = null;
@@ -347,18 +356,17 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
         note = role === "human" && !delivered ? { kind: "reply", lead: true, summary: clip(summary, 80), text: `human answered (${clip(summary, 80)})${miss ? " · " + miss : ""}` } : null;
         if (miss && !note) notes.push("recorded only, " + miss);
       }
-      if (note && classifyInterrupt({ kind: note.kind, auto: routine }) !== "piggyback") {
+      if (note) {
         const said = await noticeToLead({ file, env, exec, snap, target, note, sender: caller.terminal });
         if (said) notes.push(said);
       }
     } catch {}
   }
-  if (toBot && !written.duplicate) notes.push("for the bots of " + target.repo + ": serve's webhook pushes it");
   return { event: written.event, duplicate: written.duplicate, thread: target, prevUpdated, delivered, notes };
 }
 const threadIn = (feed, id) => { if (!id) usage("reply needs <thread>"); return feed.thread(id) ?? usage("unknown thread: " + id); };
 
-export const unlockedBy = (changes) => changes.filter(({ before, after: t }) => !t.retired && !t.verified && !t.tier && t.needs.length > 0 && t.needs_open.length === 0 && (before?.needs_open.length ?? 0) > 0)
+export const unlockedBy = (changes) => changes.filter(({ before, after: t }) => !t.retired && !t.verified && t.needs.length > 0 && t.needs_open.length === 0 && (before?.needs_open.length ?? 0) > 0)
   .map((c) => c.after).sort((a, b) => (a.created < b.created ? -1 : a.created > b.created ? 1 : 0));
 export async function announceUnlocked({ file, env, exec, sender, changes }) {
   const unlocked = unlockedBy(changes), lines = [];
@@ -403,7 +411,7 @@ export async function executeObserve({ file, caller, verdict, thread, head, summ
   if (verdict === "ok" && !link && !Object.keys(proof ?? {}).length) usage("observe ok needs proof: --witness <json object with what was measured> or --url <link to it>");
   let before = null;
   const found = readThread(file, thread) ?? usage("unknown thread: " + thread);
-  if (!found.setpoint || !sameHead(head, found.evidence_head)) usage(observeRefusal(found, verdict, head));
+  if (!idempotencyKey && (!found.setpoint || !sameHead(head, found.evidence_head))) usage(observeRefusal(found, verdict, head));
   const key = idempotencyKey ?? ["observe", verdict, found.thread, shortHead(head).toLowerCase(), ...(verdict === "ok" ? [found.verify?.id] : [])].join(":");
   const written = appendAs({ file, caller, key, now }, (feed) => {
     before = feed.thread(found.thread);
@@ -412,6 +420,8 @@ export async function executeObserve({ file, caller, verdict, thread, head, summ
     return { kind, role: by, thread: before.thread, repo: before.repo, body: null, head: before.evidence_head, dead_end: dead ?? null, witness: proof, url: link ?? null,
       summary: said ?? clip("setpoint missed: " + before.setpoint, OBSERVE_SUMMARY_CHARS / 2 - 1) };
   });
+  if (written.duplicate && (written.event.kind !== kind || written.event.thread !== found.thread || !sameHead(written.event.head, head)))
+    usage("--idempotency-key " + key + " already names " + written.event.id + ", which is no " + kind + " of " + found.thread + " at " + shortHead(head));
   const after = readThread(file, found.thread), notes = [after.thread + " is " + after.status];
   if (written.duplicate) return { event: written.event, duplicate: true, thread: after, notes, unlocked: [] };
   if (verdict === "ok") {

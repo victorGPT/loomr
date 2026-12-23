@@ -195,18 +195,6 @@ export default function App() {
         return false;
       } finally { hold(thread, false); feed.reload(); }
     },
-    async workspace(t, verdict) {
-      const thread = t.thread, w = t.workspace;
-      if (!w?.rev || held(thread)) return false;
-      hold(thread, true);
-      setAnswered((m) => new Map(m).set(thread, Date.now()));
-      try { await write("/api/reply", { thread, workspace: verdict, rev: w.rev }); notify(true, (verdict === "confirm" ? "Confirmed → " : "Declined → ") + clip(w.slug, 24)); return true; }
-      catch (err) {
-        setAnswered((m) => { const n = new Map(m); n.delete(thread); return n; });
-        notify(false, err.stale ? "Not sent → " + thread + " · the question changed (" + err.message + ")" : failed(thread, err));
-        return false;
-      } finally { hold(thread, false); feed.reload(); }
-    },
     toInbox: (t) => {
       setFocus(null); setTab("pending");
       setTimeout(() => {
@@ -250,7 +238,7 @@ export default function App() {
     </button>
   );
   const settingsBtn = () => (
-    <button type="button" data-settings-open class="icon-btn max-lg:size-10" onClick={() => setSettings(true)} aria-label="Settings" title="Settings \u00b7 Lead, Workers and Autonomous fleet"><Settings /></button>
+    <button type="button" data-settings-open class="icon-btn max-lg:size-10" onClick={() => setSettings(true)} aria-label="Settings" title="Settings \u00b7 Lead, Workers and Decision model"><Settings /></button>
   );
   const sidebar = (extra) => <Sidebar data={feed.all()} scoped={d()} error={feed.error()} repo={feed.repo()} chat={chat} orch={orch} tree={tree} workspaces={orchs.workspaces()} onNotice={notify} onSettings={() => setSettings(true)} {...extra} />;
   const openThread = (t) => {

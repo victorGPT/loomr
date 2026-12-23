@@ -15,9 +15,6 @@ const ENGINE_ENV = { claude: ["ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAU
 export const scrubbedEnv = (engine) => HOST_SECRET_ENV.filter((k) => !(ENGINE_ENV[engine] ?? []).includes(k));
 
 export const SAFE_GIT = ["-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"];
-export function isPrivateClone(dir) {
-  try { return lstatSync(join(dir, ".git")).isDirectory(); } catch { return false; }
-}
 
 const onPath = (name, env, exists) => (env.PATH ?? "").split(":").filter(Boolean).map((d) => join(d, name)).find(exists) ?? null;
 let seatbeltApplies = null;

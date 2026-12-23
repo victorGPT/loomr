@@ -1,26 +1,20 @@
 import { isLive, isReady, isStale, isObj } from "../core/view.js";
-import { CHECKPOINT_BYTES, utf8Bytes } from "../core/checkpoint.js";
-import { TOKEN_KEYS } from "../core/telemetry.js";
 import { foldThreads, isObserveWindow, isSetpoint, sameHead, shortHead, OBSERVE_WINDOW, SETPOINT_CHARS } from "../core/ledger.js";
 import { fail, foldCurrent, memoOf, openDb, readTx, recordEvents, searchFts, usage, writeTx, Exit } from "./db.js";
 export { DEFAULT_FILE, Exit, fail, usage } from "./db.js";
 
-export const ROLES = ["orchestrator", "worker", "human", "system", "bot"], LEAD_ROLE = "orchestrator";
+export const ROLES = ["orchestrator", "worker", "human", "system"], LEAD_ROLE = "orchestrator";
 export const storedRole = (r) => (r === "lead" ? LEAD_ROLE : r);
 export const shownRole = (r) => (r === LEAD_ROLE ? "lead" : r);
-export const KINDS = ["intent", "dispatch", "progress", "evidence", "decision", "blocked", "reply", "verify", "withdraw", "supersede", "reparent",
-  "attempt_fail", "attempt_bounce", "attempt_cancel", "proof", "auto_hold", "auto_resume", "auto_pause", "auto_unpause", "auto_delivered", "auto_ship_fail", "auto_ship_ok",
-  "workspace_hold", "workspace_ready", "observe_ok", "observe_drift"];
+export const KINDS = ["intent", "dispatch", "progress", "evidence", "decision", "blocked", "reply", "verify", "withdraw", "supersede", "reparent", "observe_ok", "observe_drift"];
 export const BLOCKED_KINDS = ["needs_input", "awaiting_approval", "observe_timeout"];
 export const FIELDS = ["id", "ts", "thread", "parent_thread", "needs", "repo", "author", "role", "terminal", "kind", "blocked_kind", "idempotency_key", "title", "body", "body_ref", "evidence", "assignee", "successor", "options"];
-export const OPTIONAL_FIELDS = ["dead_ends", "tier", "owns", "attempt", "branch", "gate", "proof", "blocked_head", "approval_of", "approved_head", "rethink", "workspace", "to_bot", "usage", "checkpoint", "setpoint", "observe_window_s", "head", "summary", "dead_end", "witness", "url"], AUTO_TIERS = ["L0", "L1", "L2"];
+export const OPTIONAL_FIELDS = ["dead_ends", "owns", "attempt", "blocked_head", "approval_of", "approved_head", "rethink", "setpoint", "observe_window_s", "head", "summary", "dead_end", "witness", "url"];
 export const WITNESS_BYTES = 2048, OBSERVE_SUMMARY_CHARS = 500;
 export const INLINE_BYTES = 1024, IDLE_MS = 3600e3;
 
-const BOT_KINDS = new Set(["reply", "decision", "intent"]), BOT_AUTHOR = /^bot:[a-z0-9][a-z0-9_-]{0,31}$/;
 const ROLE_SET = new Set(ROLES), KIND_SET = new Set(KINDS), BLOCKED_SET = new Set(BLOCKED_KINDS);
 const FIELD_SET = new Set([...FIELDS, ...OPTIONAL_FIELDS]);
-const REPO_KINDS = new Set(["auto_pause", "auto_unpause"]), SYSTEM_KINDS = new Set(["attempt_fail", "attempt_bounce", "attempt_cancel", "proof", "auto_delivered", "auto_ship_fail", "auto_ship_ok", "workspace_hold", "workspace_ready"]);
 const ISO_FAST = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,6})?Z$/;
 const SHA64 = /^[0-9a-f]{64}$/;
 
@@ -38,29 +32,6 @@ function checkKeys(o, req, opt, msg) {
 const EV_REQ = new Set(["cmd", "exit", "head", "summary"]), EV_OPT = new Set(["url", "tree"]);
 const AS_REQ = new Set(["worker", "terminal"]), AS_OPT = new Set(["runtime", "worktree"]);
 const BR_REQ = new Set(["sha256", "bytes"]), OPT_REQ = new Set(["label", "recommended"]);
-const WS_STEP = new Set(["op", "of", "dir"]), WS_VERDICT = new Set(["verdict", "of"]);
-const USAGE_COUNTS = new Set([...TOKEN_KEYS, "wall_ms"]);
-const isCount = (v) => Number.isInteger(v) && v >= 0;
-function checkUsage(e) {
-  if (e.usage === undefined) return;
-  const msg = "usage is {" + [...USAGE_COUNTS].join(", ") + ": int >= 0, cache_hit_rate: 0..1 | null}, each optional, on attempt_fail and proof events only";
-  if ((e.kind !== "attempt_fail" && e.kind !== "proof") || !isObj(e.usage) || !Object.keys(e.usage).length) fail(msg);
-  for (const [k, v] of Object.entries(e.usage)) if (USAGE_COUNTS.has(k) ? !isCount(v) : k !== "cache_hit_rate" || !(v === null || (typeof v === "number" && v >= 0 && v <= 1))) fail(msg);
-}
-function checkWorkspace(e) {
-  const ws = e.workspace;
-  if (e.kind === "workspace_hold" || e.kind === "workspace_ready") {
-    const msg = e.kind + " carries workspace {op: create|wake, of: <proposal event id>, dir: path|null}";
-    checkKeys(ws, WS_STEP, null, msg);
-    if ((ws.op !== "create" && ws.op !== "wake") || !isText(ws.of) || !isTextOrNull(ws.dir) || !isText(e.body)) fail(msg);
-  } else if (ws === undefined) return;
-  else if (e.kind === "intent") { if (e.role !== "bot" || !isObj(ws) || Object.keys(ws).length !== 1 || ws.op !== "create") fail('workspace on an intent is {op: "create"}, on a bot\'s proposal of a new workspace only'); }
-  else if (e.kind === "reply") {
-    if (e.role !== "human") fail("workspace on a reply is a human's ruling only: a bot never confirms a workspace");
-    checkKeys(ws, WS_VERDICT, null, "workspace on a reply is {verdict: confirm|decline, of: <proposal event id>}");
-    if ((ws.verdict !== "confirm" && ws.verdict !== "decline") || !isText(ws.of)) fail("workspace on a reply is {verdict: confirm|decline, of: <proposal event id>}");
-  } else fail("workspace is set on intent, reply, workspace_hold and workspace_ready events only");
-}
 
 const OBSERVE_KINDS = new Set(["observe_ok", "observe_drift"]), OBSERVE_FIELDS = ["head", "summary", "dead_end", "witness", "url"], OBSERVED_HEAD = /^[0-9a-z]{7,64}$/i;
 const holdsList = (v) => Array.isArray(v) || (isObj(v) && Object.values(v).some(holdsList));
@@ -68,7 +39,7 @@ export const setpointProblem = (v) => (isSetpoint(v) ? null : "setpoint is a non
 export const observeWindowProblem = (v) => (isObserveWindow(v) ? null : "observe_window_s is a whole number of seconds in " + OBSERVE_WINDOW.join(".."));
 export function witnessProblem(v) {
   if (!isObj(v) || holdsList(v)) return "witness is a JSON object of aggregates: no array at any depth, so no raw rows reach the ledger";
-  return utf8Bytes(JSON.stringify(v)) > WITNESS_BYTES ? "witness is at most " + WITNESS_BYTES + " bytes of JSON" : null;
+  return Buffer.byteLength(JSON.stringify(v)) > WITNESS_BYTES ? "witness is at most " + WITNESS_BYTES + " bytes of JSON" : null;
 }
 function checkObserve(e) {
   if (e.setpoint !== undefined || e.observe_window_s !== undefined) {
@@ -94,14 +65,8 @@ export function checkEvent(e) {
   if (!ROLE_SET.has(e.role)) fail("role must be one of " + ROLES.map(shownRole).join("|"));
   if (!isText(e.repo)) fail("repo required");
   if (!isText(e.author)) fail("author required");
-  if (REPO_KINDS.has(e.kind) ? e.thread !== null : e.kind !== "verify" && !isText(e.thread)) fail(e.kind + (REPO_KINDS.has(e.kind) ? " is about a repo and takes no thread" : " needs a thread"));
+  if (e.kind !== "verify" && !isText(e.thread)) fail(e.kind + " needs a thread");
   if (e.kind === "verify" && e.thread !== null && !isText(e.thread)) fail("a verify's thread is null or a thread id");
-  if (SYSTEM_KINDS.has(e.kind) && e.role !== "system") fail(e.kind + " is written by the system only");
-  if (e.role === "bot") {
-    if (!BOT_KINDS.has(e.kind)) fail("a bot writes reply, decision or intent only, not " + e.kind);
-    if (!BOT_AUTHOR.test(e.author) || e.terminal !== null) fail("a bot writes as bot:<id>, from no terminal");
-    for (const k of ["approval_of", "approved_head", "tier", "owns", "rethink", "dead_ends", "attempt"]) if (e[k] !== undefined) fail("a bot's event carries no " + k + ": only a human approves");
-  }
   if (!isTextOrNull(e.thread) || !isTextOrNull(e.parent_thread) || !isTextOrNull(e.terminal) || !isTextOrNull(e.idempotency_key) || !isTextOrNull(e.body)) fail("thread, parent_thread, terminal, idempotency_key, body are string|null");
   if (!Array.isArray(e.needs) || !e.needs.every(isText)) fail("needs must be string[]");
   if ((e.kind === "intent") !== isText(e.title)) fail("title is set on intent events and only there");
@@ -122,23 +87,14 @@ export function checkEvent(e) {
     if (e.kind !== "blocked") fail("options are set on blocked events only");
   }
   if (e.dead_ends !== undefined && (!Array.isArray(e.dead_ends) || !e.dead_ends.length || !e.dead_ends.every(isText))) fail("dead_ends must be a non-empty string[] when set");
-  if (e.tier !== undefined && (e.kind !== "intent" || !AUTO_TIERS.includes(e.tier))) fail("tier is " + AUTO_TIERS.join("|") + ", on intent events only");
   if (e.owns !== undefined && (e.kind !== "intent" || !Array.isArray(e.owns) || !e.owns.length || !e.owns.every(isText))) fail("owns is a non-empty string[], on intent events only");
   if (e.attempt !== undefined && !isText(e.attempt)) fail("attempt is a non-empty string when set");
-  if (e.branch !== undefined && (e.kind !== "dispatch" || !isText(e.branch))) fail("branch is a non-empty string, on dispatch events only");
-  if (e.gate !== undefined && ((e.kind !== "attempt_fail" && e.kind !== "attempt_bounce") || !isText(e.gate))) fail("gate is a non-empty string, on attempt_fail and attempt_bounce events only");
-  if (e.kind === "attempt_bounce" && (!isText(e.attempt) || !isText(e.gate))) fail("attempt_bounce names its attempt and gate");
   if (e.blocked_head !== undefined && (e.kind !== "blocked" || !isText(e.blocked_head))) fail("blocked_head is a non-empty string, on blocked events only");
   if (e.approval_of !== undefined && (e.kind !== "reply" || e.role !== "human" || !isText(e.approval_of))) fail("approval_of is a non-empty string, on a human reply only");
   if (e.approved_head !== undefined && (e.approval_of === undefined || !isText(e.approved_head))) fail("approved_head is a non-empty string, next to approval_of only");
-  if (e.to_bot !== undefined && (e.to_bot !== true || e.kind !== "reply" || e.role !== LEAD_ROLE)) fail("to_bot is true, on a lead's reply only");
   if (e.rethink !== undefined && ((e.kind !== "reply" && e.kind !== "decision" && e.kind !== "dispatch") || e.role !== LEAD_ROLE || !isText(e.rethink))) fail("rethink is a non-empty string, on a lead's reply, decision or dispatch only");
-  if ((e.kind === "proof") !== (e.proof !== undefined) || (e.proof !== undefined && (!isObj(e.proof) || !isText(e.proof.branch) || !isText(e.proof.head) || !isText(e.attempt)))) fail("proof is {branch, head, ...} with an attempt, on proof events and only there");
   if ((e.kind === "supersede") !== isText(e.successor)) fail("successor is set on supersede events and only there");
-  checkWorkspace(e);
-  checkUsage(e);
   checkObserve(e);
-  if (e.checkpoint !== undefined && (e.kind !== "attempt_fail" || !isText(e.checkpoint) || utf8Bytes(e.checkpoint) > CHECKPOINT_BYTES)) fail("checkpoint is a non-empty string of at most " + CHECKPOINT_BYTES + " bytes, on attempt_fail events only");
   if (e.evidence !== null) {
     checkKeys(e.evidence, EV_REQ, EV_OPT, "evidence keys must be exactly cmd, exit, head, summary, and an optional url or tree");
     if ("url" in e.evidence && !isText(e.evidence.url)) fail("evidence.url is a non-empty string when set");
@@ -276,6 +232,7 @@ const viewOf = (db) => ({
   trail: (thread) => parsed(db.query("SELECT payload FROM events WHERE thread = ?1 OR (kind = 'verify' AND thread IS NULL) ORDER BY seq").all(thread)),
   threads: () => threadsOf(db),
   thread: (id) => threadOf(db, id),
+  filedRepos: () => db.query("SELECT DISTINCT repo FROM events").values().flat(),
   repos: () => (foldCurrent(db) ? db.query("SELECT DISTINCT repo FROM threads").values().flat() : [...new Set(threadsOf(db).map((t) => t.repo))]),
   repoThreads: (repo) => (foldCurrent(db) ? db.query("SELECT snapshot FROM threads WHERE repo = ? ORDER BY rowid").all(repo).map((r) => JSON.parse(r.snapshot)) : threadsOf(db).filter((t) => t.repo === repo)),
   repoDeadEndCandidates: (repo) => (foldCurrent(db) ? db.query("SELECT data FROM threads_raw WHERE repo = ? AND json_array_length(json_extract(data, '$.dead_ends')) > 0 ORDER BY rowid").all(repo).map((r) => JSON.parse(r.data)) : threadsOf(db).filter((t) => t.repo === repo && t.dead_ends?.length)),
@@ -288,7 +245,7 @@ const viewOf = (db) => ({
   search: (query, opts) => searchFts(db, query, opts),
 });
 const none = () => null, empty = () => [];
-const VOID = { db: null, seq: () => 0, tail: () => ({ id: null, n: 0 }), seqOf: none, idAt: none, event: none, keyed: none, events: empty, since: empty, timeline: empty, trail: empty, threads: empty, thread: none, repos: empty, repoThreads: empty, repoDeadEndCandidates: empty, lsLiveCandidates: empty, ls: () => ({ rows: [], total: 0, retiredHidden: 0 }), briefRows: empty, verifiesIn: empty, failedVerifies: empty, threadEventsWithSeq: empty, search: () => ({ hits: [], total: 0 }) };
+const VOID = { db: null, seq: () => 0, tail: () => ({ id: null, n: 0 }), seqOf: none, idAt: none, event: none, keyed: none, events: empty, since: empty, timeline: empty, trail: empty, threads: empty, thread: none, filedRepos: empty, repos: empty, repoThreads: empty, repoDeadEndCandidates: empty, lsLiveCandidates: empty, ls: () => ({ rows: [], total: 0, retiredHidden: 0 }), briefRows: empty, verifiesIn: empty, failedVerifies: empty, threadEventsWithSeq: empty, search: () => ({ hits: [], total: 0 }) };
 export const look = (path, fn) => readTx(path, (db) => fn(db ? viewOf(db) : VOID));
 export const readEvents = (path) => look(path, (feed) => feed.events());
 export const readThreads = (path) => look(path, (feed) => feed.threads());
@@ -306,15 +263,13 @@ export function commitEvents(path, build) {
   });
 }
 export const appendEvents = (path, build) => commitEvents(path, build).events;
-export function appendEvent(path, idempotencyKey, build, { scope = null, same = null } = {}) {
-  const key = idempotencyKey && scope ? scope + ":" + idempotencyKey : idempotencyKey;
+export function appendEvent(path, idempotencyKey, build) {
   let existing = null;
   const { events: [event], changes } = commitEvents(path, (feed) => {
-    existing = key ? feed.keyed(key) : null;
-    return existing ? [] : [build(feed, key)];
+    existing = idempotencyKey ? feed.keyed(idempotencyKey) : null;
+    return existing ? [] : [build(feed)];
   });
-  if (!existing) return { event, duplicate: false, changes };
-  return same && !same(existing) ? { event: existing, duplicate: false, conflict: true, changes } : { event: existing, duplicate: true, changes };
+  return { event: existing ?? event, duplicate: existing !== null, changes };
 }
 
 export const sha256 = (data) => new Bun.CryptoHasher("sha256").update(data).digest("hex");

@@ -2,14 +2,7 @@ import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node
 import { join } from "node:path";
 import { spawnExec } from "./runtime.js";
 
-export const DEFAULT_CLOSURES = {
-  web: ["web/", "cli/", "core/", "skills/loomr/SKILL.md", "package.json", ".loomr/contract.json"],
-  mods: ["mods/", "core/", "tests/loomr/", "tests/panel.test.mjs", "tests/panel-outline.test.mjs", "tests/stage-mod.mjs", "cli/", "web/dist/index.html", "skills/loomr/SKILL.md", "package.json", ".loomr/contract.json"],
-  cli: ["cli/", "core/", "tests/", "scripts/", "mods/", "web/src/", "web/dist/index.html", "skills/loomr/SKILL.md", "package.json", ".loomr/contract.json"],
-};
-
 export const ACTION_CLOSURES = {
-  ...DEFAULT_CLOSURES,
   "web-smoke": ["web/", "cli/", "core/", "mods/", "skills/loomr/SKILL.md", "tests/fake-agent.js", "scripts/harness.sh", "package.json", "bunfig.toml", ".loomr/contract.json"],
 };
 
@@ -20,7 +13,7 @@ function compile(pattern) {
   return (path) => p === "*" || p === path || path.startsWith(folder) || Boolean(glob?.match(path));
 }
 const matcherOf = (pattern) => { if (!MATCHERS.has(pattern)) MATCHERS.set(pattern, compile(pattern)); return MATCHERS.get(pattern); };
-const inside = (patterns, path) => patterns.some((p) => matcherOf(p)(path));
+export const inside = (patterns, path) => patterns.some((p) => matcherOf(p)(path));
 
 export async function closureKey({ repoDir, ref = "HEAD", patterns, extra = [], exec = spawnExec }) {
   const r = await exec(["git", "-C", repoDir, "ls-tree", "-r", "--full-tree", "-z", "--end-of-options", ref]);
@@ -51,14 +44,6 @@ export function writeActionCache(cacheDir, action, key, receipt) {
   try { writeFileSync(tmp, JSON.stringify(full) + "\n"); renameSync(tmp, path); }
   catch (e) { rmSync(tmp, { force: true }); throw e; }
   return full;
-}
-
-export const touchedClosures = (changedFiles, closures = DEFAULT_CLOSURES) => Object.keys(closures).filter((name) => changedFiles.some((f) => inside(closures[name], f)));
-
-export function areClosuresDisjoint(filesA, filesB, closures = DEFAULT_CLOSURES) {
-  const reach = (files) => { const each = (files ?? []).map((f) => touchedClosures([f], closures)); return each.length && each.every((names) => names.length) ? new Set(each.flat()) : null; };
-  const a = reach(filesA), b = a && reach(filesB);
-  return Boolean(b) && a.isDisjointFrom(b);
 }
 
 const USAGE = `usage: bun cli/cache.js key <action> --repo-dir <d> [--extra <v>]...   print the action's key for HEAD of <d>

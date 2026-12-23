@@ -9,11 +9,11 @@ import { foldThreads } from "../core/ledger.js";
 import { isObj, oneLine } from "../core/view.js";
 
 const MANIFEST = "MANIFEST.json", TAILS = ["", "-wal", "-shm"], SHA = /^[0-9a-f]{64}$/;
-const KEYED = { "lead-cursors": "lead_cursor", "worker-watchdog": "watchdog", "guard-stop-breaker": "breaker", "bot-webhook-state": "webhook_state", "workspace-dirs": "workspace_dir" };
+const KEYED = { "lead-cursors": "lead_cursor", "worker-watchdog": "watchdog", "guard-stop-breaker": "breaker", "workspace-dirs": "workspace_dir" };
 const asObject = (value) => { if (!isObj(value)) throw new Error("not a JSON object"); };
 const SINGLE = [["prompts.json", "prompts", validatePrompts], ["update-check.json", "update-check", asObject]], LAUNCHED = "observe-launched.json", QUEUE = "notify-queue.jsonl";
 const CLAIMED = /^notify-queue\.jsonl\.(\d+)\.(?:[a-z0-9]+\.)?flushing$/, BESIDE = /^(?:prompts|update-check|observe-launched)\.json(?:\..+)?$/;
-const PLAIN = new Set(["blobs", ...Object.keys(KEYED), QUEUE, "reconcile.lock", "workspace.lock"]), OUTLINE_LOCK = "outlines/.lock", BACKUP = "backup-pre-sqlite-";
+const PLAIN = new Set(["blobs", ...Object.keys(KEYED), QUEUE, "bot-webhook-state", "reconcile.lock", "workspace.lock"]), OUTLINE_LOCK = "outlines/.lock", BACKUP = "backup-pre-sqlite-";
 
 const there = (path) => lstatSync(path, { throwIfNoEntry: false }) !== undefined;
 const namesIn = (dir) => (there(dir) ? readdirSync(dir).sort() : []);

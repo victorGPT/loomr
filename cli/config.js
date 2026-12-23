@@ -3,8 +3,6 @@ import { dirname } from "node:path";
 import { Exit } from "./ledger.js";
 import { API_FORMATS, HTTP_URL, PROVIDERS, PROVIDER_NAMES, decisionSettings } from "./decide.js";
 import { isObj } from "../core/view.js";
-import { BOT_ID_RE, REPO_RE as BOT_REPO_RE } from "../core/bot-contract.js";
-import { AUTO_DEFAULTS } from "../core/reconciler.js";
 
 export const ROLES = {
   lead: { order: ["agy", "claude", "codex", "pi"], agentEnv: ["LOOMR_LEAD_AGENT", "LOOMR_ORCH_AGENT"], modelEnv: ["LOOMR_LEAD_MODEL"] },
@@ -53,37 +51,8 @@ export function readConfig(path) {
     if (effort) bad(`config ${path}: ${role}.${effort}`);
   }
   workerProfiles(data, (m) => bad(`config ${path}: ${m}`));
-  botPrincipals(data, (m) => bad(`config ${path}: ${m}`));
   if (data.workspace_root != null) workspaceRootOf(data, {}, (m) => bad(`config ${path}: ${m}`));
   return data;
-}
-
-export const BOT_FIELDS = ["id", "token_sha256", "repos", "allow_new_repos"], TOKEN_SHA256 = /^[0-9a-f]{64}$/;
-export function botPrincipals(data, no = bad) {
-  const list = data?.bots ?? [];
-  if (!Array.isArray(list)) no('bots must be an array like [{"id": "grok", "token_sha256": "<64 hex>", "repos": ["app"]}]');
-  const ids = new Set(), hashes = new Set(), idRe = new RegExp(BOT_ID_RE), repoRe = new RegExp(BOT_REPO_RE);
-  return list.map((b, i) => {
-    const at = `bots[${i}]`;
-    if (!isObj(b)) no(`${at} must be an object like {"id", "token_sha256", "repos"}`);
-    const extra = Object.keys(b).filter((k) => !BOT_FIELDS.includes(k));
-    if (extra.length) no(`${at} takes ${BOT_FIELDS.join(", ")}, not ${extra.join(", ")}` + (extra.some((k) => /token/i.test(k)) ? ": the file keeps the token's sha256 only" : ""));
-    if (typeof b.id !== "string" || !idRe.test(b.id)) no(`${at}.id must match ${BOT_ID_RE}`);
-    if (ids.has(b.id)) no(`${at}.id ${b.id} is taken by another bot`);
-    if (typeof b.token_sha256 !== "string" || !TOKEN_SHA256.test(b.token_sha256)) no(`${at}.token_sha256 must be the token's sha256, 64 lowercase hex`);
-    if (hashes.has(b.token_sha256)) no(`${at}.token_sha256 is another bot's token`);
-    if (!Array.isArray(b.repos) || !b.repos.length || !b.repos.every((r) => typeof r === "string" && repoRe.test(r))) no(`${at}.repos must be a non-empty list of repo names matching ${BOT_REPO_RE}`);
-    if (b.allow_new_repos !== undefined && typeof b.allow_new_repos !== "boolean") no(`${at}.allow_new_repos must be true or false`);
-    ids.add(b.id); hashes.add(b.token_sha256);
-    return { id: b.id, token_sha256: b.token_sha256, repos: [...new Set(b.repos)], ...(b.allow_new_repos ? { allow_new_repos: true } : {}) };
-  });
-}
-export const readBots = (env) => botPrincipals(readConfig(configPath(env)));
-export function addBotRepo(env, id, repo) {
-  const bots = readBots(env), bot = bots.find((b) => b.id === id);
-  if (!bot || bot.repos.includes(repo)) return { bot: Boolean(bot), added: false };
-  saveWebConfig(env, { bots: bots.map((b) => (b.id === id ? { ...b, repos: [...b.repos, repo] } : b)) });
-  return { bot: true, added: true };
 }
 
 export const WORKSPACE_ROOT_DEFAULT = "~/Developer";
@@ -168,49 +137,13 @@ export function checkModel({ agent, model, modelFrom }) {
   if (no) bad(no + (modelFrom && modelFrom !== "--model" ? ` (model set by ${modelFrom})` : ""));
 }
 
-export function parseEntry(x) {
-  if (isObj(x)) return { agent: x.agent, model: x.model, effort: x.effort };
-  if (typeof x !== "string") return {};
-  const at = x.indexOf(":");
-  if (at < 0) return { agent: x, model: null, effort: null };
-  const agent = x.slice(0, at), rest = x.slice(at + 1), cut = rest.lastIndexOf(":"), tail = cut < 0 ? null : rest.slice(cut + 1);
-  if (tail !== null && (cut === 0 || EFFORT_LEVELS[agent]?.includes(tail))) return { agent, model: rest.slice(0, cut) || null, effort: tail || null };
-  return { agent, model: rest || null, effort: null };
-}
-export const entryName = ({ agent, model, effort }) => agent + (model || effort ? ":" + (model ?? "") : "") + (effort ? ":" + effort : "");
-export function autoSettings(data, path = "file", no = (m) => bad(`config ${path}: ${m}`)) {
-  const auto = data?.auto ?? {};
-  if (!isObj(auto)) no('auto must be an object like {"wip": 2, "l0": ["claude:opus"], "l1": ["claude:opus", "agy"]}');
-  const wip = auto.wip ?? AUTO_DEFAULTS.wip;
-  if (!Number.isInteger(wip) || wip < 1) no("auto.wip must be a positive integer");
-  const portfolio = (key) => {
-    const list = auto[key] ?? AUTO_DEFAULTS[key];
-    if (!Array.isArray(list) || !list.length) no(`auto.${key} must be a non-empty array like ["claude:opus", "agy"]`);
-    return list.map((x) => {
-      const { agent, model, effort } = parseEntry(x);
-      if (!AGENTS.includes(agent)) no(`auto.${key}: the agent must be ${AGENTS.join("|")}, got ${JSON.stringify(x)}`);
-      if (model && typeof model !== "string") no(`auto.${key}: the model must be a string, got ${JSON.stringify(x)}`);
-      if (agent === "claude" && !model) no(`auto.${key}: claude needs a model, e.g. "claude:opus"`);
-      const mismatch = modelMismatch(agent, model);
-      if (mismatch) no(`auto.${key}: ${mismatch.split(" — ")[0]}`);
-      const effortBad = effortProblem(agent, effort);
-      if (effortBad) no(`auto.${key}: ${effortBad}, got ${JSON.stringify(x)}`);
-      return { agent, model: model || null, effort: effort || null };
-    });
-  };
-  return { wip, l0: portfolio("l0"), l1: portfolio("l1") };
-}
-export const readAutoSettings = (env) => autoSettings(readConfig(configPath(env)), configPath(env));
-function autoView(config, path) {
-  if (config.auto == null) return null;
-  try { return { ...autoSettings(config, path), problem: null }; } catch (e) { return { problem: e.message }; }
-}
+const entryName = ({ agent, model, effort }) => agent + (model || effort ? ":" + (model ?? "") : "") + (effort ? ":" + effort : "");
 
 export function configView(env) {
   const path = configPath(env), config = readConfig(path);
   const roles = Object.keys(ROLES).map((role) => { const r = resolveAgent(role, { env, config }); return [role, { ...r, problem: AGENTS.includes(r.agent) ? modelMismatch(r.agent, r.model) : `unknown agent "${r.agent}": pick ${AGENTS.join("|")}` }]; });
   const view = Object.fromEntries(roles);
-  return { ...view, workers: workerProfiles(config), decision: decisionView(env, config, path, view.worker.agent), auto: autoView(config, path), path, installed: onPath(env) };
+  return { ...view, workers: workerProfiles(config), decision: decisionView(env, config, path, view.worker.agent), path, installed: onPath(env) };
 }
 function decisionView(env, config, path, workerAgent) {
   const { active, provider, from, keyEnv, light_model, heavy_model, reason } = decisionSettings(env, config, path);
@@ -224,9 +157,8 @@ export function formatConfig(view) {
   const d = view.decision, tiers = `light ${d.light_model ?? "unset"} · heavy ${d.heavy_model ?? "unset"}`;
   const decision = !d.provider && !d.light_model && !d.heavy_model ? ""
     : `decision ${d.provider ? `${d.provider} (${d.from})` : "unset"} · ${d.active ? "on" : "off, the agent decides itself"} · ${tiers}${d.routes ? " · --launch without --model routes by task" : ""}\n` + d.problems.map((p) => `  ! ${p}\n`).join("");
-  const a = view.auto, auto = !a ? "" : a.problem ? `auto   off\n  ! ${a.problem}\n` : `auto   wip ${a.wip} · L0 ${a.l0.map(entryName).join(", ")} · L1 ${a.l1.map(entryName).join(", ")}\n`;
   const profiles = view.workers.map((w) => `profile ${w.name} · ${entryName(w)}${w.when ? " · " + w.when : ""}\n`).join("");
-  return Object.keys(ROLES).map((role) => line(role, view[role])).join("") + profiles + decision + auto + `file   ${view.path}\nPATH   ${view.installed.join(", ") || "no agent CLI found"}\n`;
+  return Object.keys(ROLES).map((role) => line(role, view[role])).join("") + profiles + decision + `file   ${view.path}\nPATH   ${view.installed.join(", ") || "no agent CLI found"}\n`;
 }
 
 export function setConfig(env, key, value) {
@@ -272,14 +204,12 @@ function decisionWebView(env, data, path) {
 export function readWebConfig(env) {
   const path = configPath(env), data = readConfig(path);
   const role = (r) => ({ agent: data[r]?.agent || null, model: data[r]?.model || null, effort: data[r]?.effort || null });
-  let auto, autoProblem = null;
-  try { auto = autoSettings(data, path); } catch (e) { auto = autoSettings({}, path); autoProblem = e.message; }
-  return { path, agents: AGENTS, installed: onPath(env), efforts: EFFORT_LEVELS, lead: role("lead"), worker: role("worker"), workers: workerProfiles(data), auto, autoProblem, defaults: AUTO_DEFAULTS,
+  return { path, agents: AGENTS, installed: onPath(env), efforts: EFFORT_LEVELS, lead: role("lead"), worker: role("worker"), workers: workerProfiles(data),
     decision: decisionWebView(env, data, path), decisionProviders: DECISION_PROVIDERS, apiFormats: API_FORMATS };
 }
 
-const ROLE_KEYS = ["lead", "worker"], WEB_KEYS = [...ROLE_KEYS, "workers", "auto", "decision", "bots"];
-export const ROLE_FIELDS = ["agent", "model", "effort"], AUTO_FIELDS = ["wip", "l0", "l1"], ENTRY_FIELDS = ROLE_FIELDS;
+const ROLE_KEYS = ["lead", "worker"], WEB_KEYS = [...ROLE_KEYS, "workers", "decision"];
+export const ROLE_FIELDS = ["agent", "model", "effort"];
 const onlyKeys = (o, keys, at) => { const extra = Object.keys(o).filter((k) => !keys.includes(k)); if (extra.length) bad(`${at} takes ${keys.join(", ")}, not ${extra.join(", ")}`); };
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/;
 function decisionInput(d, old) {
@@ -306,7 +236,7 @@ function decisionInput(d, old) {
   return next;
 }
 export function saveWebConfig(env, input) {
-  if (!isObj(input)) bad('settings must be an object like {"lead": {...}, "worker": {...}, "workers": [...], "auto": {...}, "decision": {...}}');
+  if (!isObj(input)) bad('settings must be an object like {"lead": {...}, "worker": {...}, "workers": [...], "decision": {...}}');
   const extra = Object.keys(input).filter((k) => !WEB_KEYS.includes(k));
   if (extra.length) bad(`settings take ${WEB_KEYS.join(", ")}, not ${extra.join(", ")}`);
   const path = configPath(env), data = readConfig(path), next = { ...data };
@@ -331,21 +261,9 @@ export function saveWebConfig(env, input) {
     const workers = workerProfiles({ workers: input.workers ?? [] }).map((w) => Object.fromEntries(Object.entries(w).filter(([, x]) => x !== null)));
     if (workers.length) next.workers = workers; else delete next.workers;
   }
-  if ("auto" in input) {
-    if (isObj(input.auto)) {
-      onlyKeys(input.auto, AUTO_FIELDS, "auto");
-      for (const k of ["l0", "l1"]) if (Array.isArray(input.auto[k])) input.auto[k].forEach((e, i) => { if (isObj(e)) onlyKeys(e, ENTRY_FIELDS, `auto.${k}[${i}]`); });
-    }
-    const auto = autoSettings({ auto: input.auto ?? {} }, path, bad);
-    next.auto = { ...(isObj(data.auto) ? data.auto : {}), wip: auto.wip, l0: auto.l0.map((e) => entryName({ ...e, model: e.model?.trim() })), l1: auto.l1.map((e) => entryName({ ...e, model: e.model?.trim() })) };
-  }
   if ("decision" in input) {
     const decision = decisionInput(input.decision, isObj(data.decision) ? data.decision : {});
     if (Object.keys(decision).length) next.decision = decision; else delete next.decision;
-  }
-  if ("bots" in input) {
-    const bots = botPrincipals({ bots: input.bots ?? [] });
-    if (bots.length) next.bots = bots; else delete next.bots;
   }
   writeConfig(path, next);
   return readWebConfig(env);
@@ -411,7 +329,6 @@ const sample = (agent) => ({ agent, model: agent === "claude" ? CLAUDE_MODELS[0]
 export function configSchema({ env, models = null } = {}) {
   const path = configPath(env), worker = ROLES.worker.order[0], lead = ROLES.lead.order[0];
   const vendors = Object.entries(VENDORS).map(([a, v]) => a + " takes " + v.pick).join(", ");
-  const entryForms = '"agent", "agent:model", "agent:model:effort", "agent::effort", or {"agent", "model", "effort"}';
   const role = (name) => ({
     shape: { agent: AGENTS, model: "string", effort: "one of the agent's efforts" },
     rules: [
@@ -433,37 +350,24 @@ export function configSchema({ env, models = null } = {}) {
       rules: ["the whole roster: send every profile to keep, [] removes them all", "name: unique whatever its case; a launch picks one with --worker <name>", "agent required; model and effort follow the worker's rules (claude needs a model)"],
       example: [PROFILE_SAMPLE],
     },
-    auto: {
-      shape: { wip: "integer >= 1", l0: "entries", l1: "entries" },
-      rules: ["wip: how many goals of one repo run at once", "l0, l1: what a goal of that tier launches, one attempt per entry, a non-empty list", "an entry: " + entryForms, "each entry follows the worker's rules (claude needs a model)", "a field left out keeps its default: " + JSON.stringify({ wip: AUTO_DEFAULTS.wip, l0: AUTO_DEFAULTS.l0.map(entryName), l1: AUTO_DEFAULTS.l1.map(entryName) })],
-      example: { wip: AUTO_DEFAULTS.wip, l0: AUTO_DEFAULTS.l0.map(entryName), l1: AUTO_DEFAULTS.l1.map(entryName) },
-    },
     decision: {
       shape: { ...Object.fromEntries(DECISION_FIELDS.map((k) => [k, "string"])), provider: ["off", ...PROVIDER_NAMES], api_format: API_FORMATS },
       rules: ["optional cheap classifier; off unless provider names one and its key is set in the environment", "apply never takes an API key: " + own.join(", ") + " names its variable in api_key_env, every other provider reads its own (providers[].keyEnv)",
         "base_url: an http(s) URL; api_format only where the provider has no fixed format", "light_model, heavy_model: worker models; with both set, a --launch without --model asks it which to take"],
       example: { provider: PROVIDER_NAMES[0], light_model: CLAUDE_MODELS[1], heavy_model: CLAUDE_MODELS[0] },
     },
-    bots: {
-      shape: [{ id: BOT_ID_RE, token_sha256: TOKEN_SHA256.source, repos: [BOT_REPO_RE], allow_new_repos: "boolean, false when left out" }],
-      rules: ["the external chat bots that may call loomr serve's /v1 contract with Authorization: Bearer <token>; the whole roster, [] removes them all",
-        "token_sha256: the sha256 of the bearer token, never the token itself; loomr bot add <id> --repos <r1,r2> makes one, saves its sha256 and prints the token once",
-        "repos: what the bot may read and act in; a bot relays approvals for the human to confirm in the Inbox, and proposes goals with no tier",
-        "id: unique; its events are written as bot:<id>",
-        "allow_new_repos: true lets it propose a repo outside its repos as a new workspace: nothing is made before the human confirms it in the Inbox, and then the repo joins its repos, made as <workspace_root>/<slug> (the file's workspace_root, an absolute or ~/ path; unset, " + WORKSPACE_ROOT_DEFAULT + ")"],
-      example: [{ id: "grok", token_sha256: "0".repeat(64), repos: ["app"] }],
-    },  };
+  };
   let current = null, status = null, problem = null;
   try {
     const w = readWebConfig(env);
-    current = { lead: w.lead, worker: w.worker, workers: w.workers.map((p) => Object.fromEntries(Object.entries(p).filter(([, x]) => x !== null))),
-      auto: { wip: w.auto.wip, l0: w.auto.l0.map(entryName), l1: w.auto.l1.map(entryName) }, decision: Object.fromEntries(DECISION_FIELDS.map((k) => [k, w.decision[k]])), bots: readBots(env) };
-    status = { decision: w.decision.status, autoProblem: w.autoProblem };
+    current = { lead: w.lead, worker: w.worker, workers: w.workers.map((p) => Object.fromEntries(Object.entries(p).filter(([, x]) => x !== null))), decision: Object.fromEntries(DECISION_FIELDS.map((k) => [k, w.decision[k]])) };
+    status = { decision: w.decision.status };
   } catch (e) { problem = e.message; }
   return {
     path, apply: "loomr config apply < patch.json, or --file <path>",
     applyRules: ["a JSON object with any of " + WEB_KEYS.join(", ") + "; each section sent replaces that section whole, one left out stays as it is",
-      "every key is checked first: one refusal exits 2 naming it, and the file stays byte for byte as it was", "keys the file holds that no section shows (decision.api_key, newer ones) are kept"],
+      "every key is checked first: one refusal exits 2 naming it, and the file stays byte for byte as it was", "keys the file holds that no section shows (decision.api_key, workspace_root) are kept",
+      "workspace_root is set in the file by hand: the folder a new workspace is made in, an absolute or ~/ path; unset, " + WORKSPACE_ROOT_DEFAULT],
     agents: AGENTS, installed: onPath(env), efforts: EFFORT_LEVELS, providers, apiFormats: API_FORMATS, sections,
     example: { lead: sections.lead.example, worker: sections.worker.example }, current, status, problem, models: models?.models ?? null,
   };
@@ -485,7 +389,7 @@ export function formatSchema(s) {
     + list("providers", s.providers.map((p) => p.name + " · key " + p.keyEnv + (p.keyOptional ? " (optional)" : "") + (p.defaultModel ? " · model " + p.defaultModel : "") + (p.format ? " · format " + p.format : "")))
     + list("example", [compact(s.example)])
     + list("current", [s.current ? compact(s.current) : "unreadable: " + s.problem])
-    + (s.status ? list("status", ["decision " + (s.status.decision.active ? "active · " + s.status.decision.model : "off · " + s.status.decision.reason), ...(s.status.autoProblem ? ["auto cannot run, the defaults stand in: " + s.status.autoProblem] : [])]) : "");
+    + (s.status ? list("status", ["decision " + (s.status.decision.active ? "active · " + s.status.decision.model : "off · " + s.status.decision.reason)]) : "");
 }
 export function applyConfig(env, text) {
   const src = String(text ?? "").trim();

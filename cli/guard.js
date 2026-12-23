@@ -3,7 +3,6 @@ import { basename, dirname, extname, join, resolve } from "node:path";
 import { kvGet, kvPut } from "./store.js";
 import { bare, isOrchestrator, markerOf, nameTerminal, readMarker, validSession, writeMarker } from "./registry.js";
 import { readFeed, repoOfCwd } from "./ledger.js";
-import { energyOf, foldAutoState, stopReason } from "../core/reconciler.js";
 import { decisionOf } from "./config.js";
 
 export const HOOK_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash|Read|Grep|Glob";
@@ -15,24 +14,13 @@ export const AGENT_HOOKS = {
 export const STOP_WINDOW_MS = 600_000;
 export const STOP_REASON = "You asked the human in chat, but nothing is in the Inbox. Make reversible decisions yourself and keep going. If the human must decide, run loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\" first, then stop.";
 export const ASK_QUESTION_REASON = "A lead does not ask the human through ask_question: the web and mobile Inbox cannot reliably answer an AGY terminal picker (flockbook-modfeed rejects multi-question and wrapped prompts). Make reversible decisions yourself and keep going. If the human must decide, put it in the Loomr Inbox: loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option \"<A>\" --option \"<B>\" --recommend \"<A>\" \"<context>\" (no thread fits: loomr post one first), then stop.";
-export const PIPELINE_REASON = "Pipeline still has ready/active goals (E > 0) with no irreversible barrier. Management by Exception: do not ask whether to continue \u2014 push the pipeline forward or record a real blocked exception.";
 export const LEAD_READ_SLICE_MAX = 80;
 export const LEAD_READ_REASON = "A lead's context is for decisions, not source code. Delegate source investigation to a lightweight read-only subagent (e.g. flash/haiku) and have it return only the conclusion. To check one spot yourself, read a slice of at most " + LEAD_READ_SLICE_MAX + " lines (Read with limit, read_file with StartLine and EndLine). Docs, logs and manifests such as package.json stay open in full.";
 const MANIFESTS = new Set(["package.json", "mod.json", "tsconfig.json", "jsconfig.json", "biome.json"]);
 const CODE = new Set("js mjs cjs jsx ts mts cts tsx py rb go rs java kt kts swift c h cc cpp hpp m mm cs php sh bash zsh fish sql vue svelte css scss sass less html lua dart scala ex exs zig ipynb json jsonc yaml yml toml".split(" "));
 const ASKS = /\u7b49\u4f60[:\uff1a]|\u7b49\u4f60(\u6765)?(\u62cd\u677f|\u5b9a|\u51b3\u5b9a|\u786e\u8ba4|\u9009|\u56de\u590d)|\u8bf7(\u4f60)?\u62cd\u677f|\u4f60(\u6765)?\u5b9a[\u5427\u3002\uff1f?\uff01!]|\u7531\u4f60(\u6765)?\u5b9a|\u9009\s*\S{1,20}?\s*\u8fd8\u662f|[AB12\u4e00\u4e8c]\s*\u8fd8\u662f\s*[AB12\u4e00\u4e8c]|\u4f60\u56de[\u300c"\u201c]|\u786e\u8ba4\u4e00\u4e0b|\u8981\u4e0d\u8981|\u662f\u5426\u9700\u8981\u4f60|\bwaiting (for|on) your\b|\byour call\b|\bshould I\b|\bdo you want me to\b|\bwhich (one|option) (do|would|should) you\b|\blet me know (which|whether|if)\b/i;
-const GO_ON = "(?:(?:just|now|also|then|still)\\s+)?(?:continue|proceed|resume|move\\s+(?:on|forward|ahead)|go\\s+(?:on|ahead)|carry\\s+on|keep\\s+(?:going|pushing)|(?:start|begin|launch|dispatch|do|run|take)\\s+(?:on\\s+|with\\s+)?(?:the\\s+)?(?:next|step|phase|stage))\\b";
-const CONTINUE = new RegExp([
-  "\\b(?:should|shall|can|may|could)\\s+(?:I|we)\\s+" + GO_ON,
-  "(?:\\blet me know (?:if|whether) )?(?:\\byou(?:'d| would)? )?\\b(?:want|like|need)\\s+(?:me|us)\\s+to\\s+" + GO_ON,
-  "\\bready\\s+(?:for|to\\s+(?:start|begin|move\\s+(?:on\\s+)?to|proceed\\s+(?:to|with)))\\s+(?:the\\s+)?(?:next\\s+)?(?:step|phase|stage)\\b",
-  /(?:\u8981\u4e0d\u8981|\u662f\u5426(?:\u9700\u8981|\u5e94\u8be5|\u8981)?|\u9700\u4e0d\u9700\u8981|\u80fd\u4e0d\u80fd|\u53ef\u4e0d\u53ef\u4ee5|\u53ef\u5426)(?:\u6211\u4eec?|\u73b0\u5728|\u76f4\u63a5|\u9a6c\u4e0a|\u518d)*(?:\u7ee7\u7eed|\u63a5\u7740|\u5f80\u4e0b|\u63a8\u8fdb|(?:\u5f00\u59cb|\u542f\u52a8|\u8fdb\u5165|\u6267\u884c|\u505a)(?:\u4e0b\u4e00|\u6b65\u9aa4|\u9636\u6bb5|\u7b2c))/.source,
-  /\u63a5\u4e0b\u6765(?:\u6211\u4eec?)?(?:\u8981\u4e0d\u8981|\u662f\u5426|\u9700\u4e0d\u9700\u8981)/.source,
-  /(?:\u7ee7\u7eed|\u63a5\u7740|\u5f80\u4e0b|\u63a8\u8fdb|(?:\u5f00\u59cb|\u542f\u52a8|\u8fdb\u5165|\u6267\u884c|\u505a)(?:\u4e0b\u4e00|\u6b65\u9aa4|\u9636\u6bb5|\u7b2c))[^\u3002\uff01\uff1f!?\uff0c,\uff1b;\n]{0,20}(?:\u5417|[\uff1f?])/.source,
-].join("|"), "gi");
 
 export const asksHuman = (text) => typeof text === "string" && ASKS.test(text);
-export const asksToContinue = (text) => typeof text === "string" && text.search(CONTINUE) >= 0;
 
 function repoRoot(from, home) {
   for (let dir = from; dir !== "/"; dir = dirname(dir)) {
@@ -287,19 +275,6 @@ async function leadOf({ ids, cwd }, feedFile, env, known) {
   return { repo: typeof cwd === "string" && cwd ? (await import("./outline.js")).cwdRepo(cwd) : null, terminal };
 }
 
-async function pipelineOf(feedFile, repo) {
-  const { events, threads } = readFeed(feedFile), state = foldAutoState(events), byId = new Map(threads.map((t) => [t.thread, t]));
-  const energy = (id) => energyOf(byId.get(id), state.threads.get(id)), goals = [...state.threads.values()].filter((g) => g.repo === repo && !byId.get(g.thread).retired);
-  if (!goals.length) return null;
-  const moving = (g) => {
-    const t = byId.get(g.thread), round = g.attempts.filter((a) => !a.retired);
-    if (g.tier === "L2" || g.held || t.blocked_kind || !energy(g.thread)) return false;
-    return round.length ? round.some((a) => !["failed", "rejected", "cancelled"].includes(a.status)) : !t.shell && t.needs.every((id) => !energy(id));
-  };
-  return !stopReason(repo, threads, state) && goals.some(moving) ? "moving" : "settled";
-}
-export const pseudoPromptVerdict = async (text, feedFile, repo) => (repo && asksToContinue(text) && (await pipelineOf(feedFile, repo)) === "moving" ? PIPELINE_REASON : null);
-
 export const TRANSCRIPT_TAIL = 32 * 1024;
 const textOf = (c) => (typeof c === "string" ? c : Array.isArray(c) ? c.flatMap((b) => (typeof b === "string" ? [b] : b?.type === "text" && typeof b.text === "string" ? [b.text] : [])).join("\n") : "");
 export function lastAssistantText(path) {
@@ -338,19 +313,18 @@ function stopping(text, feedFile, env, agent) {
 export const EVIDENCE_WINDOW_MS = 86_400_000;
 export const evidenceReason = (threads) => "Worker evidence on " + threads.join(", ") + " is still unaddressed. Before you stop, verify it (in a checkout that holds the commit: loomr verify --thread <T> -- <acceptance command>), reply with the rework it needs, or put the decision in the Inbox: loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\".";
 export const WAITING_REASON = "You are holding the work for a human, but nothing is in the Inbox. Make reversible decisions yourself and keep going. If the human must decide, run loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\" on the thread it concerns (none fits: loomr post a thread for it first), then stop.";
-const TRANSITIONS = new Set(["intent", "dispatch", "verify", "decision", "reply", "withdraw", "supersede", "reparent", "auto_hold", "auto_resume", "auto_pause", "auto_unpause"]);
+const TRANSITIONS = new Set(["intent", "dispatch", "verify", "decision", "reply", "withdraw", "supersede", "reparent"]);
 const ANSWERS = new Set(["reply", "decision", "dispatch"]);
 
 export function owedEvidence(events, threads, repo, now) {
   const mine = threads.filter((t) => t.repo === repo && !t.retired);
-  const open = new Set(mine.filter((t) => !t.verified).map((t) => t.thread)), auto = new Set(), owed = new Map();
+  const open = new Set(mine.filter((t) => !t.verified).map((t) => t.thread)), owed = new Map();
   for (const e of events) {
     if (!open.has(e.thread)) continue;
-    if (e.kind === "intent" && e.tier) auto.add(e.thread);
     if (e.kind === "evidence" && e.role === "worker") owed.set(e.thread, e);
     else if (e.kind === "blocked" || (ANSWERS.has(e.kind) && e.role !== "worker")) owed.delete(e.thread);
   }
-  return [...owed.values()].filter((e) => !auto.has(e.thread) && now - Date.parse(e.ts) <= EVIDENCE_WINDOW_MS).map((e) => e.thread);
+  return [...owed.values()].filter((e) => now - Date.parse(e.ts) <= EVIDENCE_WINDOW_MS).map((e) => e.thread);
 }
 
 function transitioned(events, { repo, terminal }, now) {
@@ -379,13 +353,7 @@ export async function stopGate(text, feedFile, env, now, agent = null, { setting
   if (owed.length) return block("L1_STRUCTURE", evidenceReason(owed));
   const fresh = new Set(events.filter((e) => e.kind === "blocked" && now - Date.parse(e.ts) <= STOP_WINDOW_MS).map((e) => e.thread));
   if (threads.some((t) => fresh.has(t.thread) && t.blocked_kind && !t.retired)) return allow("INBOX_PRESENT");
-  const goesOn = asksToContinue(said);
-  if (goesOn || asksHuman(said)) {
-    const repo = goesOn ? lead.repo : null, pseudo = await pseudoPromptVerdict(said, feedFile, repo);
-    const rest = !pseudo && repo && (await pipelineOf(feedFile, repo)) === "settled" ? said.replace(CONTINUE, " ") : said;
-    const reason = pseudo ?? (asksHuman(rest) ? STOP_REASON : null);
-    if (reason) return block("KEYWORD", reason);
-  }
+  if (asksHuman(said)) return block("KEYWORD", STOP_REASON);
   if (!lead.repo) return allow("NO_REPO");
   if (threads.some((t) => t.repo === lead.repo && !t.retired && t.blocked_kind)) return allow("INBOX_PRESENT");
   if (!said.trim() || !transitioned(events, lead, now)) return allow("PURE_CHAT");

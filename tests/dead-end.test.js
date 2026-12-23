@@ -77,23 +77,24 @@ test("dispatch --launch puts the 5 most recent dead ends in the prompt, and no s
 });
 
 const DAY = 86400000;
-const snap = (thread, over = {}) => ({ thread, repo: "app", title: thread, status: "OPEN", owns: null, changed_files: [], dead_ends: [], parent_thread: null, needs: [], retired: null, ...over });
+const snap = (thread, over = {}) => ({ thread, repo: "app", title: thread, status: "OPEN", owns: null, dead_ends: [], parent_thread: null, needs: [], retired: null, ...over });
 const de = (text, ts) => ({ id: "e" + text, ts, author: "w", text });
 
-test("recallDeadEnds: OWNS overlap with a past thread's owns or proof changedFiles recalls its dead ends, newest first, same repo, 60-day window, at most 3 and 300 chars", async () => {
+test("recallDeadEnds: OWNS overlap with a past thread's owns recalls its dead ends, newest first, same repo, 60-day window, at most 3 and 300 chars", async () => {
   const { recallDeadEnds, RECALL } = await import("../cli/launch.js");
   const now = Date.parse("2026-12-20T00:00:00Z"), at = (d) => new Date(now - d * DAY).toISOString();
   const target = snap("NEW", { owns: ["cli/launch.js"] });
   const all = [
     target,
     snap("OWNS-DIR", { owns: ["cli/"], dead_ends: [de("tried A", at(1))] }),
-    snap("PROOF", { changed_files: ["cli/launch.js", "README.md"], dead_ends: [de("tried B", at(2))] }),
+    snap("FILE", { owns: ["cli/launch.js", "README.md"], dead_ends: [de("tried B", at(2))] }),
     snap("GLOB", { owns: ["cli/*.js"], dead_ends: [de("tried C", at(3)), de("tried D", at(4))] }),
     snap("OLD", { owns: ["cli/launch.js"], dead_ends: [de("tried E", at(61))] }),
     snap("FAR", { repo: "other", owns: ["cli/launch.js"], dead_ends: [de("tried F", at(0))] }),
-    snap("APART", { owns: ["web/"], changed_files: ["web/a.js"], dead_ends: [de("tried G", at(0))] }),
+    snap("APART", { owns: ["web/"], dead_ends: [de("tried G", at(0))] }),
+    snap("NO-OWNS", { dead_ends: [de("tried H", at(0))] }),
   ];
-  expect(recallDeadEnds(target, all, now).map((r) => r.thread + ":" + r.text)).toEqual(["OWNS-DIR:tried A", "PROOF:tried B", "GLOB:tried C"]);
+  expect(recallDeadEnds(target, all, now).map((r) => r.thread + ":" + r.text)).toEqual(["OWNS-DIR:tried A", "FILE:tried B", "GLOB:tried C"]);
   expect(recallDeadEnds({ ...target, owns: null }, all, now)).toEqual([]);
   expect(recallDeadEnds({ ...target, dead_ends: [de("tried A", at(1))] }, all, now).map((r) => r.text)).toEqual(["tried B", "tried C", "tried D"]);
   const long = [target, ...[1, 2, 3].map((n) => snap("L" + n, { owns: ["cli/launch.js"], dead_ends: [de(n + " " + "x".repeat(400), at(n))] }))];
@@ -115,8 +116,8 @@ test("dispatch --launch: a thread with no parent or needs gets a past same-repo 
   expect(prompt).not.toContain("canvas rail");
 });
 
-test("firstPrompt: recalled dead ends join the thread's own under one header, ahead of the prior-attempt checkpoint", async () => {
+test("firstPrompt: recalled dead ends join the thread's own under one header", async () => {
   const { firstPrompt } = await import("../cli/launch.js");
-  const p = firstPrompt("T", "x", [{ rel: "parent", thread: "P", title: "Parent", status: "OPEN" }, { rel: "dead_end", thread: "OLD", title: "Old", status: "OPEN", text: "tried Y" }], [{ text: "tried X" }], "CHECKPOINT");
-  expect(p.slice(p.indexOf("Related threads")).split("\n")).toEqual(["Related threads (loomr show <ID> as needed):", "- [parent] P: Parent", HEADER, "- tried X", "- [OLD] tried Y", expect.stringMatching(/^The last attempt at this thread failed/), "CHECKPOINT"]);
+  const p = firstPrompt("T", "x", [{ rel: "parent", thread: "P", title: "Parent", status: "OPEN" }, { rel: "dead_end", thread: "OLD", title: "Old", status: "OPEN", text: "tried Y" }], [{ text: "tried X" }]);
+  expect(p.slice(p.indexOf("Related threads")).split("\n")).toEqual(["Related threads (loomr show <ID> as needed):", "- [parent] P: Parent", HEADER, "- tried X", "- [OLD] tried Y"]);
 });
