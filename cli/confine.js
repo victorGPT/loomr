@@ -56,17 +56,17 @@ export function engineState(engine, { home, workspace, uid }) {
   return STATE[engine]();
 }
 
-export function darwinProfile({ workspace, tmp, outbox = null, engine = null, denyPorts = [SERVE_PORT], home, uid = 0, darwinTemp = null, darwinCache = null, mode = "clone", gitDir = null, commonDir = null, branch = null }) {
+export function darwinProfile({ workspace, tmp, outbox = null, engine = null, denyPorts = [SERVE_PORT], home, uid = 0, darwinTemp = null, darwinCache = null, mode = "clone", gitDir = null, commonDir = null, branch = null, cwd = workspace }) {
   const params = {}, at = (key, value) => { if (!isText(value) || !value.startsWith("/")) throw new Error(key + " must be an absolute path, got " + JSON.stringify(value)); params[key] = value; return '(param "' + key + '")'; };
   const ports = denyPorts.map((n) => (Number.isInteger(n) && n > 0 && n < 65536 ? n : (() => { throw new Error("denyPorts takes ports 1-65535, got " + JSON.stringify(n)); })()));
-  if (mode !== "clone" && mode !== "worktree") throw new Error('mode is "clone" or "worktree"');
+  if (!["clone", "worktree", "readonly"].includes(mode)) throw new Error('mode is "clone", "worktree" or "readonly"');
   if (!isText(home)) throw new Error("home is required");
-  const allow = [], deny = [], unlink = [], objects = [];
+  const caches = [], allow = [], deny = [], unlink = [], objects = [], readonly = mode === "readonly";
   const WS = at("WS", workspace), TMP = at("TMP", tmp);
-  allow.push("(subpath " + WS + ")", "(subpath " + TMP + ")"); unlink.push("(literal " + WS + ")");
+  allow.push(...(readonly ? [] : ["(subpath " + WS + ")"]), "(subpath " + TMP + ")"); unlink.push("(literal " + WS + ")");
   if (outbox) { const OB = at("OUTBOX", outbox); allow.push("(subpath " + OB + ")"); unlink.push("(literal " + OB + ")"); }
-  if (darwinTemp) allow.push("(subpath " + at("DARWIN_T", darwinTemp) + ")");
-  if (darwinCache) allow.push("(subpath " + at("DARWIN_C", darwinCache) + ")");
+  if (darwinTemp) caches.push("(subpath " + at("DARWIN_T", darwinTemp) + ")");
+  if (darwinCache) caches.push("(subpath " + at("DARWIN_C", darwinCache) + ")");
   allow.push('(literal "/dev/null")', '(literal "/dev/ptmx")', '(regex #"^/dev/tty")');
   if (mode === "worktree") {
     if (!isText(branch) || !BRANCH.test(branch)) throw new Error("worktree mode needs a plain branch name, got " + JSON.stringify(branch));
@@ -81,14 +81,16 @@ export function darwinProfile({ workspace, tmp, outbox = null, engine = null, de
     unlink.push("(literal " + GD + ")", "(literal " + cat("COMMON", "/objects") + ")", '(regex (string-append "^" (param "COMMON_RE") "/objects/[0-9a-f][0-9a-f]$"))');
     objects.push('(regex (string-append "^" (param "COMMON_RE") "/objects/[0-9a-f][0-9a-f]/[0-9a-f]+$"))', '(regex (string-append "^" (param "COMMON_RE") "/objects/pack/pack-[0-9a-f]+\\\\."))');
   }
-  engineState(engine, { home, workspace, uid }).forEach(([match, path, tail], i) => {
+  engineState(engine, { home, workspace: cwd, uid }).forEach(([match, path, tail], i) => {
     const key = "S" + i;
     if (match === "regex") { if (path) at(key, regexQuote(path)); allow.push('(regex (string-append "^" ' + (path ? '(param "' + key + '")' : '""') + ' "' + tail.replace(/\\/g, "\\\\") + '"))'); return; }
     allow.push("(" + match + " " + at(key, path) + ")");
     if (match === "subpath") unlink.push("(literal (param \"" + key + "\"))");
   });
   const secrets = [["SSH", "subpath", "/.ssh"], ["AWS", "subpath", "/.aws"], ["GH", "subpath", "/.config/gh"], ["LOOMR", "subpath", "/.config/loomr"], ["NETRC", "literal", "/.netrc"]].map(([k, m, rel]) => "(" + m + " " + at(k, home + rel) + ")");
-  const profile = ["(version 1)", "(allow default)", "(deny file-write*)", "(allow file-write*\n  " + allow.join("\n  ") + ")",
+  const profile = ["(version 1)", "(allow default)", "(deny file-write*)",
+    ...(caches.length ? ["(allow file-write*\n  " + caches.join("\n  ") + ")"] : []), ...(readonly ? ["(deny file-write* (subpath " + WS + "))"] : []),
+    "(allow file-write*\n  " + allow.join("\n  ") + ")",
     ...(deny.length ? ["(deny file-write*\n  " + deny.join("\n  ") + ")"] : []),
     "(deny file-write-unlink\n  " + unlink.join("\n  ") + ")",
     ...(objects.length ? ["(deny file-write-data file-write-unlink file-write-mode\n  " + objects.join("\n  ") + ")"] : []),
@@ -116,7 +118,7 @@ function gitDirOf(workspace) {
   if (!m) throw new Error(workspace + "/.git names no gitdir: worktree mode needs a linked worktree");
   return realPath(resolve(workspace, m[1].trim()));
 }
-export function confineArgv({ argv, workspace, tmp, outbox = null, engine = null, denyPorts = [SERVE_PORT], env = process.env, mode = "clone", commonDir = null, branch = null, sandbox = detectSandbox(env), darwinTemp, darwinCache, uid = process.getuid?.() ?? 0 }) {
+export function confineArgv({ argv, workspace, tmp, outbox = null, engine = null, denyPorts = [SERVE_PORT], env = process.env, mode = "clone", commonDir = null, branch = null, cwd = workspace, sandbox = detectSandbox(env), darwinTemp, darwinCache, uid = process.getuid?.() ?? 0 }) {
   if (!Array.isArray(argv) || !argv.length || !argv.every(isText)) throw new Error("argv must be a non-empty string[]");
   if (!sandbox) throw new Error("no OS sandbox here: need " + SANDBOX_EXEC + " (macOS) or bwrap on PATH (Linux)");
   if (!isText(workspace) || !isText(tmp)) throw new Error("workspace and tmp are required");
@@ -126,7 +128,7 @@ export function confineArgv({ argv, workspace, tmp, outbox = null, engine = null
   if (sandbox !== "sandbox-exec") throw new Error("unknown sandbox " + JSON.stringify(sandbox));
   const dt = darwinTemp === undefined ? getconf("DARWIN_USER_TEMP_DIR") : darwinTemp, dc = darwinCache === undefined ? getconf("DARWIN_USER_CACHE_DIR") : darwinCache;
   const wt = mode === "worktree" ? { gitDir: gitDirOf(ws), commonDir: realPath(commonDir ?? (() => { throw new Error("worktree mode needs commonDir"); })()), branch } : {};
-  const { profile, params } = darwinProfile({ workspace: ws, tmp: tp, outbox: ob, engine, denyPorts, home, uid, darwinTemp: dt && realPath(dt), darwinCache: dc && realPath(dc), mode, ...wt });
+  const { profile, params } = darwinProfile({ workspace: ws, tmp: tp, outbox: ob, engine, denyPorts, home, uid, darwinTemp: dt && realPath(dt), darwinCache: dc && realPath(dc), mode, cwd: realPath(cwd), ...wt });
   return { argv: [SANDBOX_EXEC, ...Object.entries(params).flatMap(([k, v]) => ["-D", k + "=" + v]), "-p", profile, "/usr/bin/env", ...scrubbedEnv(engine).flatMap((k) => ["-u", k]), ...vars, ...argv], profile, params };
 }
 

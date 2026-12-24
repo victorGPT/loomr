@@ -425,3 +425,27 @@ test("formatSchema caps each agent's model line at 20 and counts the rest; confi
   expect(line("codex")).toBe("codex " + models.codex.join(", "));
   expect(line("claude")).toBe("claude " + CLAUDE_MODELS.join(", "));
 });
+
+test("workers[].worktree: true or false only; only false is kept and shown, and a save with true, or that leaves it out, gives the worktree back", async () => {
+  const of = (worktree) => workerProfiles({ workers: [{ name: "x", agent: "agy", worktree }] })[0], bare = workerProfiles({ workers: [{ name: "x", agent: "agy" }] })[0];
+  expect(of(false)).toStrictEqual({ ...bare, worktree: false });
+  for (const on of [undefined, null, true]) expect(of(on)).toStrictEqual(bare);
+  for (const wrong of ["false", "", 1, 0, [], {}]) {
+    let got = null;
+    try { of(wrong); } catch (e) { got = [e.exit, e.message]; }
+    expect([wrong, got]).toEqual([wrong, [2, "workers.x.worktree must be true or false, got " + JSON.stringify(wrong)]]);
+  }
+  const reader = { name: "reader", agent: "agy", worktree: false }, r = rig({ clis: ["agy"], config: { workers: [reader] } });
+  expect((await r.loomr("config")).out).toContain("profile reader · agy · no worktree\n");
+  const schema = JSON.parse((await r.loomr("config", "--schema", "--json")).out);
+  expect([schema.current.workers, schema.sections.workers.shape[0].worktree]).toEqual([[reader], "boolean"]);
+  expect((await r.loomr("config", "--schema")).out).toContain("worktree: false starts its workers in the repo's main checkout");
+  saveWebConfig(r.env, { workers: readWebConfig(r.env).workers });
+  expect(r.saved().workers).toEqual([reader]);
+  for (const back of [{ worktree: true }, {}, { worktree: null }]) {
+    saveWebConfig(r.env, { workers: [reader] });
+    expect(r.saved().workers).toEqual([reader]);
+    saveWebConfig(r.env, { workers: [{ name: "reader", agent: "agy", ...back }] });
+    expect(r.saved().workers).toEqual([{ name: "reader", agent: "agy" }]);
+  }
+});

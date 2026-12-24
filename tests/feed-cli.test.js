@@ -2,12 +2,13 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, realpathSync, existsSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { makeEvent, appendEvent, readEvents, readThreads, INLINE_BYTES } from "../cli/ledger.js";
+import { makeEvent, appendEvent, readEvents, readThread, readThreads, INLINE_BYTES } from "../cli/ledger.js";
 import { reduceThreads, foldThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
 import { briefView, formatBrief, unlockedBy, BRIEF_BYTES } from "../cli/commands.js";
 import { pidPath, buildDeltaDigest } from "../cli/notify-queue.js";
 import { closeDb } from "../cli/db.js";
+import { kvAll } from "../cli/store.js";
 import { human, postReply } from "./human.js";
 import { change, queued, rows, seed as put } from "./store-fixture.js";
 import { stand } from "./verify-fixture.js";
@@ -588,6 +589,60 @@ test("dispatch --launch from inside a terminal makes it the worker's hc parent, 
   const run0 = rig.runs[0];
   expect(run0.slice(run0.indexOf("--parent"), run0.indexOf("--parent") + 3)).toEqual(["--parent", "orch-7", "--outlive-parent"]);
   expect(run0).not.toContain("--no-parent");
+});
+
+test("--no-worktree, or worktree: false on the profile, launches inside the main checkout, in a directory of its own: no worktree, no branch, none on the event, the watchdog armed without a head; a failed start leaves the repo as it was", async () => {
+  const file = tempFile(), rig = launchRig(), config = join(rig.root, "config.json");
+  writeFileSync(config, JSON.stringify({ workers: [{ name: "reader", agent: "agy", worktree: false }, { name: "coder", agent: "agy" }] }));
+  const go = (args, exec = rig.exec) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", LOOMR_CONFIG: config, LOOMR_NO_SANDBOX: "1" }, exec, stdin: () => "" });
+  const post = (id, ...more) => go(["post", "--repo", "app", "--title", id, "--thread", id, "--launch", "--runtime", "hc", "--repo-dir", rig.repo, ...more]);
+  for (const [i, [id, ...more]] of [["FLAG", "--worker", "coder", "--no-worktree"], ["PROFILE", "--worker", "reader"]].entries()) {
+    const r = await post(id, ...more), terminal = "tl" + (i + 1), argv = rig.runs.at(-1);
+    expect([r.code, r.out]).toEqual([0, expect.stringMatching(new RegExp("launched hc " + terminal + " in " + rig.repo + "/.loomr/readonly \\(no worktree, and no sandbox keeps it from writing there\\)\n$"))]);
+    expect(argv[argv.indexOf("--cwd") + 1]).toBe(rig.repo + "/.loomr/readonly");
+    expect(argv).toContain(JSON.stringify({ trustedWorkspaces: [rig.repo + "/.loomr/readonly", rig.repo] }));
+    expect(readEvents(file).at(-1).assignee).toEqual({ worker: "agy-" + id.toLowerCase(), terminal, runtime: "hc", profile: more[1] });
+    expect(readThread(file, id).worktree).toBeNull();
+    expect(kvAll(file, "watchdog").find((a) => a.thread === id)).toMatchObject({ terminal, headAtSend: null });
+  }
+  const down = launchRig({ fail: true });
+  await go(["post", "--repo", "app", "--title", "Down", "--thread", "DOWN"]);
+  await expect(go(["dispatch", "DOWN", "--launch", "--no-worktree", "--cmd", "true", "--runtime", "hc", "--repo-dir", down.repo], down.exec)).rejects.toThrow("launch on hc failed");
+  for (const x of [rig, down]) expect([x.worktrees(), x.branches()]).toEqual([[x.repo], ["main"]]);
+  expect((await post("CODER", "--worker", "coder")).out).toEndWith("in " + rig.repo + "-coder\n");
+  expect(rig.worktrees()).toEqual([rig.repo, rig.repo + "-coder"]);
+});
+
+test("a --no-worktree worker of any engine starts where no loomr lead --resume looks: the CLIs continue the last session of their exact cwd, and the lead's is the checkout", async () => {
+  const file = tempFile(), rig = launchRig(), env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", LOOMR_CONFIG: join(rig.root, "config.json"), LOOMR_NO_SANDBOX: "1", HOME: rig.root, PATH: process.env.PATH };
+  const go = (...args) => run(args, { env, exec: rig.exec, stdin: () => "" });
+  for (const agent of ["claude", "codex", "agy", "pi"]) {
+    await go("post", "--repo", "app", "--title", agent, "--thread", agent, "--launch", "--no-worktree", "--agent", agent, "--model", { claude: "opus", codex: "gpt-5", agy: "gemini-3-pro", pi: "" }[agent], "--runtime", "hc", "--repo-dir", rig.repo);
+    const argv = rig.runs.at(-1), at = argv[argv.indexOf("--cwd") + 1], lead = JSON.parse((await go("lead", "--dir", rig.repo, "--repo", "app", "--agent", agent, "--resume", "--print-cmd")).out);
+    expect([agent, lead.cwd, at]).toEqual([agent, rig.repo, rig.repo + "/.loomr/readonly"]);
+    expect(argv.at(-1)).toContain("The repo is checked out at " + rig.repo + ".");
+    if (agent === "claude") expect(argv.slice(argv.lastIndexOf("claude"), -1)).toEqual(["claude", "--add-dir", rig.repo, "--model", "opus"]);
+  }
+  const git = (...args) => Bun.spawnSync(["git", "-C", rig.repo + "/.loomr/readonly", ...args]).stdout.toString().trim();
+  expect([git("rev-parse", "--show-toplevel"), git("status", "--porcelain"), readdirSync(rig.repo + "/.loomr/readonly")]).toEqual([rig.repo, "", []]);
+});
+
+test("--no-worktree from a linked worktree, by --repo-dir or by cwd, still lands in the main checkout; without it the worktree is the base as before", async () => {
+  const file = tempFile(), rig = launchRig(), linked = join(rig.root, "linked"), env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", LOOMR_NO_SANDBOX: "1" };
+  expect(Bun.spawnSync(["git", "-C", rig.repo, "worktree", "add", "-q", "-b", "side", linked]).exitCode).toBe(0);
+  const post = (id, ...more) => run(["post", "--repo", "app", "--title", id, "--thread", id, "--launch", "--runtime", "hc", ...more], { env, exec: rig.exec, stdin: () => "" });
+  const at = () => { const argv = rig.runs.at(-1); return argv[argv.indexOf("--cwd") + 1]; };
+  await post("AGENT", "--no-worktree", "--agent", "agy", "--repo-dir", linked);
+  expect(at()).toBe(rig.repo + "/.loomr/readonly");
+  await post("CMD", "--no-worktree", "--cmd", "true", "--repo-dir", linked);
+  expect(at()).toBe(rig.repo);
+  const back = process.cwd();
+  try { process.chdir(linked); await post("HERE", "--no-worktree", "--cmd", "true"); } finally { process.chdir(back); }
+  expect(at()).toBe(rig.repo);
+  expect([rig.worktrees(), existsSync(linked + "/.loomr")]).toEqual([[rig.repo, linked], false]);
+  await expect(run(["post", "--repo", "app", "--title", "Job", "--exec", "true", "--no-worktree"], { env, exec: rig.exec, stdin: () => "" })).rejects.toThrow("drop --no-worktree");
+  await post("TREE", "--cmd", "true", "--repo-dir", linked);
+  expect(at()).toBe(linked + "-tree");
 });
 
 test("dispatch --launch refuses a live thread, and relaunches into the same worktree once the terminal is gone", async () => {
@@ -1955,7 +2010,7 @@ test("loomr config apply: invalid JSON, unknown keys, another vendor's model, a 
     ["{}", "config apply needs a non-empty JSON object with any of lead, worker, workers, decision"],
     ['{"leed": {"agent": "claude"}}', "settings take lead, worker, workers, decision, not leed"],
     ['{"lead": {"agent": "claude", "efort": "high"}}', "lead takes agent, model, effort, not efort"],
-    ['{"workers": [{"name": "docs", "agent": "claude", "model": "sonnet", "whne": "docs"}]}', "workers[0] takes name, agent, model, effort, when, skills, auto, not whne"],
+    ['{"workers": [{"name": "docs", "agent": "claude", "model": "sonnet", "whne": "docs"}]}', "workers[0] takes name, agent, model, effort, when, skills, auto, worktree, not whne"],
     ['{"decision": {"provider": "custom", "api_key": "sk-x"}}', "decision takes provider, model, base_url, api_format, api_key_env, light_model, heavy_model, not api_key"],
     ['{"worker": {"agent": "claude", "model": "gpt-5"}}', 'worker: model "gpt-5" belongs to codex, not claude'],
     ['{"workers": [{"name": "deep", "agent": "agy", "model": "opus"}]}', 'workers.deep: model "opus" belongs to claude, not agy'],

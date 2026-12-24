@@ -2,7 +2,8 @@ import { test, expect } from "bun:test";
 import { mkdtempSync, existsSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { readEvents } from "../cli/ledger.js";
+import { makeEvent, readEvents, readThread } from "../cli/ledger.js";
+import { seed } from "./store-fixture.js";
 import { run } from "../cli/feed.js";
 import { spawnExec } from "../cli/runtime.js";
 
@@ -28,7 +29,7 @@ async function rig() {
     return (await readEvents(file)).findLast((e) => e.thread === thread && e.kind === "dispatch").assignee;
   };
   const notes = async (thread) => (await readEvents(file)).filter((e) => e.thread === thread && e.kind === "progress").map((e) => e.body);
-  return { file, live, exec, r, post, launch, notes };
+  return { file, repo, live, exec, r, post, launch, notes };
 }
 
 test("withdraw closes the live terminal, removes the clean worktree and records it, even under an idempotency key", async () => {
@@ -90,4 +91,21 @@ test("prune closes the terminals of pruned threads; --dry-run touches nothing", 
   expect(done.out).toContain("retired T1 · closed " + a.terminal);
   expect(c.live.has(a.terminal)).toBe(false);
   expect(existsSync(a.worktree)).toBe(false);
+});
+
+test("retire of a thread launched with --no-worktree closes its terminal and leaves the checkout, dirty as it is, and every branch alone", async () => {
+  const c = await rig();
+  await c.post("T1");
+  expect((await c.r(["dispatch", "T1", "--launch", "--no-worktree", "--runtime", "hc", "--repo-dir", c.repo, "--cmd", "true"])).code).toBe(0);
+  const { terminal } = readThread(c.file, "T1"), state = async () => (await Promise.all([["worktree", "list"], ["branch", "--list"], ["status", "--porcelain"]].map((a) => git(["-C", c.repo, ...a])))).map((r) => r.stdout);
+  writeFileSync(c.repo + "/notes.txt", "unsaved");
+  const before = await state(), head = (await git(["-C", c.repo, "rev-parse", "HEAD"])).stdout.trim();
+  seed(c.file, makeEvent({ kind: "evidence", role: "worker", thread: "T1", repo: "app", author: "w", body: "done", evidence: { cmd: "true", exit: 0, head, summary: "ok" } }),
+    makeEvent({ kind: "verify", role: "system", repo: "app", author: "loomr", thread: "T1", body: "verified", evidence: { cmd: "true", exit: 0, head, summary: "ok" } }));
+  expect(readThread(c.file, "T1")).toMatchObject({ worktree: null, verified: true });
+  const done = await c.r(["retire", "T1"]);
+  expect([done.code, done.out]).toEqual([0, expect.stringContaining("retired T1 · closed " + terminal + "\n")]);
+  expect(c.live.has(terminal)).toBe(false);
+  expect([await state(), existsSync(c.repo + "/notes.txt")]).toEqual([before, true]);
+  expect(await c.notes("T1")).toEqual(["retired: closed " + terminal]);
 });

@@ -1,4 +1,5 @@
-import { realpathSync } from "node:fs";
+import { mkdirSync, realpathSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { spawnExec } from "./runtime.js";
 import { clip, firstLine, oneLine } from "../core/view.js";
 import { coversPath } from "../core/contract.js";
@@ -6,9 +7,9 @@ import { effortArgs } from "./config.js";
 import WORKER_SKILL from "../skills/loomr/SKILL.md" with { type: "text" };
 
 export const AGENTS = {
-  claude: (model, prompt, _cwd, effort) => ["claude", ...(model ? ["--model", model] : []), ...effortArgs("claude", effort), prompt],
+  claude: (model, prompt, cwd, effort, checkout = cwd) => ["claude", ...(checkout === cwd ? [] : ["--add-dir", checkout]), ...(model ? ["--model", model] : []), ...effortArgs("claude", effort), prompt],
   codex: (model, prompt, _cwd, effort) => ["codex", ...(model ? ["-m", model] : []), ...effortArgs("codex", effort), prompt],
-  agy: (model, prompt, cwd, effort) => ["agy", ...(model ? ["--model", model] : []), ...effortArgs("agy", effort), "--settings", JSON.stringify({ trustedWorkspaces: [cwd] }), "--dangerously-skip-permissions", "-i", prompt],
+  agy: (model, prompt, cwd, effort, checkout = cwd) => ["agy", ...(model ? ["--model", model] : []), ...effortArgs("agy", effort), "--settings", JSON.stringify({ trustedWorkspaces: [...new Set([cwd, checkout])] }), "--dangerously-skip-permissions", "-i", prompt],
   pi: (model, prompt, _cwd, effort) => ["pi", ...(model ? ["--model", model] : []), ...effortArgs("pi", effort), "--approve", prompt],
 };
 export const DEFAULT_ACCEPT = "Post evidence for each acceptance criterion in the thread.";
@@ -58,10 +59,12 @@ export const relatedLines = (related) => {
 };
 export const deadEndLines = (deadEnds, recalled = []) => deadEnds.length || recalled.length ? ["Dead ends (do NOT retry these failed paths):", ...deadEnds.slice(-5).map((d) => "- " + clip(d.text, 500)), ...recalled.map(recallLine)] : [];
 export const skillLines = (skills) => (skills.length ? ["Skills of your worker profile: read each file in full before you start, then follow it.", ...skills.map((f) => "- " + f)] : []);
-export const firstPrompt = (thread, accept, related = [], deadEnds = [], owns = null, skills = []) => [
+export const checkoutLines = (checkout) => (checkout ? ["The repo is checked out at " + checkout + ". You start in an empty directory inside it, which keeps your session apart from the lead's: take every path from " + checkout + ", read anything there and change nothing."] : []);
+export const firstPrompt = (thread, accept, related = [], deadEnds = [], owns = null, skills = [], checkout = null) => [
   WORKER_PROTOCOL,
   "You are the worker for thread " + thread + "." + (accept && accept !== DEFAULT_ACCEPT ? " Note: " + accept : ""),
   "Run loomr show " + thread + " first. Non-blocking environment or tool fault: log it with harness-friction --tool <name> \"<symptom>\" and keep going.",
+  ...checkoutLines(checkout),
   ...ownsLines(owns),
   ...relatedLines(related),
   ...deadEndLines(deadEnds, related.filter((r) => r.rel === "dead_end")),
@@ -73,6 +76,18 @@ const git = (dir, args) => spawnExec(["git", "-C", dir, ...args]);
 export async function gitRoot(dir) {
   const r = await git(dir, ["rev-parse", "--show-toplevel"]);
   return r.code === 0 ? realpathSync(r.stdout.trim()) : null;
+}
+
+export async function mainCheckout(dir, run = git) {
+  const r = await run(dir, ["rev-parse", "--path-format=absolute", "--git-common-dir"]), common = r.code === 0 ? String(r.stdout).trim() : "";
+  if (common.endsWith("/.git")) return realpathSync(dirname(common));
+  return common ? gitRoot(dir) : null;
+}
+
+export function readerDir(checkout) {
+  const dir = join(checkout, ".loomr", "readonly");
+  mkdirSync(dir, { recursive: true });
+  return dir;
 }
 
 export async function ensureWorktree(repo, thread) {

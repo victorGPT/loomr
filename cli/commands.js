@@ -601,17 +601,18 @@ async function startReview(t, { file, repos, env, exec }) {
   if (!cwd) return { done: false, skipped: "no checkout here" };
   const git = (...args) => exec(["git", ...SAFE_GIT, "-C", cwd, ...args]);
   const read = async (...args) => { const r = await git(...args); if (r.code !== 0) throw new Error("git " + args[0] + " failed in " + cwd + ": " + (firstLine(r.stderr) || "exited " + r.code)); return String(r.stdout); };
-  const common = (await read("rev-parse", "--path-format=absolute", "--git-common-dir")).trim();
+  const { mainCheckout } = await import("./launch.js"), root = await mainCheckout(cwd, (dir, args) => exec(["git", ...SAFE_GIT, "-C", dir, ...args]));
+  if (!root) throw new Error("git finds no checkout at " + cwd);
   const known = await git("rev-parse", "--verify", "--quiet", "--end-of-options", t.evidence_head + "^{commit}");
   if (known.code !== 0) return { skipped: "no commit" };
-  const root = common.endsWith("/.git") ? dirname(common) : cwd, head = String(known.stdout).trim(), base = (await read("merge-base", "main", head)).trim();
+  const head = String(known.stdout).trim(), base = (await read("merge-base", "main", head)).trim();
   const files = (await read("diff", "--name-only", "--no-renames", "-z", base, head)).split("\0").filter(Boolean);
   if (!files.length) return { skipped: "no change against main" };
   if (classifyFiles(files) === "docs") return { skipped: "docs" };
   const { contract } = await loadContract(root, { exec }), id = reviewId(t);
   const r = await runLoomr(["post", "--repo", t.repo, "--thread", id, "--parent", t.thread, "--title", "Review " + shortHead(head) + ": " + clip(t.title ?? t.thread, 120), "--body", reviewBrief(t, { root, head }),
     ...(contract?.require_setpoint ? ["--setpoint", "The review verdict on " + shortHead(head) + " is filed"] : []),
-    "--launch", "--worker", REVIEWER, "--repo-dir", root, "--idempotency-key", AUTO_REVIEW + ":" + id],
+    "--launch", "--worker", REVIEWER, "--no-worktree", "--repo-dir", root, "--idempotency-key", AUTO_REVIEW + ":" + id],
   { cwd: root, env: { ...offTerminal(env), FEED_FILE: resolve(file), FEED_AUTHOR: "loomr", FEED_TERMINAL: t.dispatcher_terminal ?? "" } });
   if (r.code !== 0) throw new Error(firstLine(r.stderr || r.stdout) || "loomr post " + (r.code === null ? "timed out" : "exited " + r.code));
   return { launched: true };

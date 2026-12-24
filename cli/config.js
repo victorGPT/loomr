@@ -76,7 +76,7 @@ export function decisionOf(env) {
 export const WORKER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 export const WHEN_MAX = 160;
 export const SKILLS_MAX = 10;
-export const PROFILE_FIELDS = ["name", "agent", "model", "effort", "when", "skills", "auto"];
+export const PROFILE_FIELDS = ["name", "agent", "model", "effort", "when", "skills", "auto", "worktree"];
 const PROFILE_SAMPLE = { name: "docs", agent: "claude", model: "sonnet", when: "docs and small fixes" }, PROFILE_EXAMPLE = JSON.stringify(PROFILE_SAMPLE);
 function skillPaths(raw, at, no) {
   if (raw === null || raw === undefined) return [];
@@ -108,7 +108,8 @@ export function workerProfiles(data, no = bad) {
     if (when && when.length > WHEN_MAX) no(`${at}.when must be at most ${WHEN_MAX} characters, got ${when.length}`);
     const skills = skillPaths(w.skills, at + ".skills", no);
     if (w.auto != null && typeof w.auto !== "boolean") no(`${at}.auto must be true or false, got ${JSON.stringify(w.auto)}`);
-    return { name, agent: w.agent, model, effort, when, ...(skills.length ? { skills } : {}), ...(w.auto ? { auto: true } : {}) };
+    if (w.worktree != null && typeof w.worktree !== "boolean") no(`${at}.worktree must be true or false, got ${JSON.stringify(w.worktree)}`);
+    return { name, agent: w.agent, model, effort, when, ...(skills.length ? { skills } : {}), ...(w.auto ? { auto: true } : {}), ...(w.worktree === false ? { worktree: false } : {}) };
   });
 }
 export function resolveWorkerProfile(name, { env, config = null }) {
@@ -178,7 +179,7 @@ export function formatConfig(view) {
   const d = view.decision, tiers = `light ${d.light_model ?? "unset"} · heavy ${d.heavy_model ?? "unset"}`;
   const decision = !d.provider && !d.light_model && !d.heavy_model ? ""
     : `decision ${d.provider ? `${d.provider} (${d.from})` : "unset"} · ${d.active ? "on" : "off, the agent decides itself"} · ${tiers}${d.routes ? " · --launch without --model routes by task" : ""}\n` + d.problems.map((p) => `  ! ${p}\n`).join("");
-  const profiles = view.workers.map((w) => `profile ${w.name} · ${entryName(w)}${w.when ? " · " + w.when : ""}${w.skills ? " · skills " + w.skills.join(", ") : ""}${w.auto ? " · auto" : ""}\n`).join("");
+  const profiles = view.workers.map((w) => `profile ${w.name} · ${entryName(w)}${w.when ? " · " + w.when : ""}${w.skills ? " · skills " + w.skills.join(", ") : ""}${w.auto ? " · auto" : ""}${w.worktree === false ? " · no worktree" : ""}\n`).join("");
   return Object.keys(ROLES).map((role) => line(role, view[role])).join("") + profiles + decision + `file   ${view.path}\nPATH   ${view.installed.join(", ") || "no agent CLI found"}\n`;
 }
 
@@ -372,10 +373,11 @@ export function configSchema({ env, models = null } = {}) {
     lead: role("lead"),
     worker: role("worker"),
     workers: {
-      shape: [Object.fromEntries(PROFILE_FIELDS.map((k) => [k, k === "agent" ? AGENTS : k === "name" ? WORKER_NAME.source : k === "when" ? "string, at most " + WHEN_MAX + " characters" : k === "effort" ? "one of the agent's efforts" : k === "skills" ? ["path"] : k === "auto" ? "boolean" : "string"]))],
+      shape: [Object.fromEntries(PROFILE_FIELDS.map((k) => [k, k === "agent" ? AGENTS : k === "name" ? WORKER_NAME.source : k === "when" ? "string, at most " + WHEN_MAX + " characters" : k === "effort" ? "one of the agent's efforts" : k === "skills" ? ["path"] : k === "auto" || k === "worktree" ? "boolean" : "string"]))],
       rules: ["the whole roster: send every profile to keep, [] removes them all", "name: unique whatever its case; a launch picks one with --worker <name>", "agent required; model and effort follow the worker's rules (claude needs a model)",
         "skills: at most " + SKILLS_MAX + " files, absolute or ~/ paths, that a worker launched with this profile reads before it starts; a missing file refuses the launch; left out keeps the profile's own, [] clears them",
-        "auto: true on the profile named reviewer has loomr serve launch it on every new evidence commit that changes more than docs; other profiles ignore it; left out keeps the profile's own, false turns it off"],
+        "auto: true on the profile named reviewer has loomr serve launch it on every new evidence commit that changes more than docs; other profiles ignore it; left out keeps the profile's own, false turns it off",
+        "worktree: false starts its workers in the repo's main checkout, which the sandbox keeps read-only (an agent in its empty .loomr/readonly, so lead --resume never picks its session up), with no worktree and no branch: for reviews and research; true or left out gives each its own worktree"],
       example: [PROFILE_SAMPLE],
     },
     decision: {

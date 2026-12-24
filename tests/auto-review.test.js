@@ -34,7 +34,8 @@ function rig({ profile = {} } = {}) {
   const evidence = (thread, head) => cli("reply", thread, "--kind", "evidence", "--cmd", "check", "--exit", "0", ...(head ? ["--head", head] : []), "--summary", "done", "done");
   const tick = (over = {}) => tickAutoReview({ file, repos: async (name) => (name === "app" ? repo : null), env, exec, ...over });
   const runs = () => (existsSync(join(home, "runs")) ? readFileSync(join(home, "runs"), "utf8").split("\0\x01\0").filter(Boolean).map((r) => r.split("\0")) : []);
-  return { home, repo, file, skill, env, exec, asked, configure, git, commit, cli, evidence, tick, runs, thread: (id) => readThread(file, id), post: (id, ...more) => cli("post", "--repo", "app", "--title", "Task " + id, "--thread", id, ...more) };
+  const trees = () => ({ worktrees: git("worktree", "list", "--porcelain").split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9)), branches: git("branch", "--format=%(refname:short)").split("\n") });
+  return { home, repo, file, skill, env, trees, exec, asked, configure, git, commit, cli, evidence, tick, runs, thread: (id) => readThread(file, id), post: (id, ...more) => cli("post", "--repo", "app", "--title", "Task " + id, "--thread", id, ...more) };
 }
 const NONE = { launched: [], faults: [] }, idOf = (thread, head) => thread + "-review-" + head.slice(0, 7);
 
@@ -51,7 +52,7 @@ test("without a reviewer profile, or with its auto off, a tick runs no command a
   expect([r.asked, r.runs(), readEvents(r.file).length, kvKeys(r.file, "auto_review")]).toEqual([[], [], wrote, []]);
 });
 
-test("a code commit starts the reviewer once, under the thread, with its skills and a read-only brief; a tick again starts nothing, and a new head starts one more", async () => {
+test("a code commit starts the reviewer once, under the thread, in the main checkout with no worktree or branch, with its skills and a read-only brief; a tick again starts nothing, and a new head starts one more", async () => {
   const r = rig();
   await r.post("T"); await r.cli("dispatch", "T", "--worker", "w", "--terminal", "tw", "--accept", "do it");
   const h1 = r.commit("src/a.js"), id = idOf("T", h1);
@@ -64,7 +65,11 @@ test("a code commit starts the reviewer once, under the thread, with its skills 
   expect(argv).toContain("agy");
   expect(prompt.endsWith("\n- " + r.skill)).toBe(true);
   expect(prompt).toContain("You are the worker for thread " + id + ".");
-  expect([events.map((e) => e.kind), events[1].assignee.profile]).toEqual([["intent", "dispatch"], "reviewer"]);
+  expect(events.map((e) => e.kind)).toEqual(["intent", "dispatch"]);
+  expect(events[1].assignee).toEqual({ worker: "agy-" + id.toLowerCase(), terminal: "trev", runtime: "hc", profile: "reviewer" });
+  expect(r.thread(id).worktree).toBeNull();
+  expect(argv[argv.indexOf("--cwd") + 1]).toBe(r.repo + "/.loomr/readonly");
+  expect(r.trees()).toEqual({ worktrees: [r.repo], branches: ["main", "work"] });
   for (const part of ["thread T (app): Task T", "Checkout: " + r.repo, "Head: " + h1, "git diff --merge-base main " + h1, "loomr reply " + id + " --kind evidence --summary", "no --head"]) expect(body).toContain(part);
   for (let i = 0; i < 3; i++) expect(await r.tick({ now: Date.now() + i * REVIEW_RETRY_MS })).toEqual(NONE);
   expect(r.runs()).toHaveLength(1);
@@ -135,7 +140,7 @@ test("a launch that fails is one fault, waits before it tries again, and then go
   writeFileSync(down, "");
   await r.post("T"); await r.evidence("T", head);
   expect(await r.tick({ now: at })).toEqual({ launched: [], faults: [expect.stringMatching(/^auto review of T: .*hc is down/)] });
-  expect([r.thread(id).worker, existsSync(r.repo + "-" + id.toLowerCase())]).toEqual([null, false]);
+  expect([r.thread(id).worker, r.trees()]).toEqual([null, { worktrees: [r.repo], branches: ["main", "work"] }]);
   rmSync(down);
   expect(await r.tick({ now: at + REVIEW_RETRY_MS - 1 })).toEqual(NONE);
   expect((await r.tick({ now: at + REVIEW_RETRY_MS })).launched.map((l) => l.review)).toEqual([id]);

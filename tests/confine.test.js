@@ -94,6 +94,25 @@ test("darwinProfile: a worktree writes its own branch, never another ref, its po
   expect(profile).toContain('(deny file-write-data file-write-unlink file-write-mode');
 });
 
+test("readonly: the main checkout, whose .git is a directory, gets no write rule; it is shut after the temp dirs open and before the outbox and engine state do", () => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "cfr-"))), ws = join(dir, "app"), outbox = join(ws, ".state/outbox/a1");
+  mkdirSync(join(ws, ".git"), { recursive: true });
+  const at = { argv: ["true"], workspace: ws, tmp: dir + "/tmp", outbox, engine: "claude", sandbox: "sandbox-exec", darwinTemp: dir, darwinCache: null, env: { HOME: dir } };
+  expect(() => confineArgv({ ...at, mode: "worktree", commonDir: ws + "/.git", branch: "wt/x" })).toThrow();
+  const { argv, profile, params } = confineArgv({ ...at, mode: "readonly" }), WS = '(subpath (param "WS"))';
+  expect([argv[0], params.WS, params.GITDIR, params.COMMON]).toEqual([SANDBOX_EXEC, ws, undefined, undefined]);
+  const allowed = profile.match(/\(allow file-write\*[\s\S]*?\)\)\)\n/g).join("");
+  expect(allowed).not.toContain('"WS"');
+  for (const key of ["TMP", "OUTBOX", "DARWIN_T", "S0"]) expect(allowed).toContain('(param "' + key + '")');
+  for (const dev of ['(literal "/dev/null")', '(literal "/dev/ptmx")', '(regex #"^/dev/tty")']) expect(profile).toContain(dev);
+  const order = ['(subpath (param "DARWIN_T"))', "(deny file-write* " + WS + ")", '(subpath (param "OUTBOX"))'].map((s) => profile.indexOf(s));
+  expect([order.includes(-1), order]).toEqual([false, order.toSorted((a, b) => a - b)]);
+  const own = confineArgv({ ...at, mode: "readonly", cwd: ws + "/.loomr/readonly" }).params, held = Object.values(own);
+  expect([own.WS, held.includes(dir + "/.claude/projects/" + claudeSlug(ws + "/.loomr/readonly")), held.includes(dir + "/.claude/projects/" + claudeSlug(ws))]).toEqual([ws, true, false]);
+  expect(darwinProfile({ ...BASE }).profile).toContain(WS);
+  expect(() => darwinProfile({ ...BASE, mode: "rw" })).toThrow('"readonly"');
+});
+
 test("bwrapArgv: confines an engine-less command in a clone, read-only root, no shared network when a port is denied", () => {
   const argv = bwrapArgv({ bwrap: "/usr/bin/bwrap", argv: ["make", "check"], workspace: "/w/ws", tmp: "/w/tmp", outbox: "/w/ob", home: "/h", exists: (p) => p === "/h/.ssh" || p === "/h/.config/loomr" });
   expect(argv.slice(0, 7)).toEqual(["/usr/bin/bwrap", "--die-with-parent", "--new-session", "--ro-bind", "/", "/", "--dev"]);
@@ -481,6 +500,23 @@ describe.skipIf(SBX !== "sandbox-exec")("sandbox-exec: dispatch --launch", () =>
     expect([sh("git rev-parse main", L.repo).out, logText(L.file), sh("git log --format=%s -1 wt/t1", L.repo).out.trim()]).toEqual([main, feed, "boxed"]);
     expect(await postOutboxes({ file: L.file, state: {} })).toMatchObject({ drained: [{ event: { kind: "evidence" } }], refused: [], faults: [] });
     expect(readEvents(L.file).at(-1)).toMatchObject({ kind: "evidence", role: "worker", thread: "T1", author: "claude-t1", attempt: "launch", body: "from the box", evidence: { cmd: "probe", exit: 0, head: sh("git rev-parse wt/t1", L.repo).out.trim(), summary: "green" } });
+  });
+
+  test("a --no-worktree worker reads the main checkout and cannot change it: no file, no commit, no ref; its evidence still leaves through an outbox inside that checkout", async () => {
+    const file = join(L.repo, ".state/loomr.db"), env = { ...lead, HOME: L.home, PATH: process.env.PATH, FEED_FILE: file }, x = rig();
+    await run(["post", "--repo", "app", "--title", "goal", "--thread", "R1"], { env });
+    const probe = ["git log --format=%s -1; echo \"log=$?\"", "echo 2 > a; echo \"edit=$?\"", "echo n > n; echo \"new=$?\"", "git commit -q --allow-empty -m boxed; echo \"commit=$?\"", "git update-ref refs/heads/x HEAD; echo \"ref=$?\"", 'echo t > "$TMPDIR/t"; echo "tmp=$?"',
+      process.execPath + " " + SRC + ' reply R1 --kind evidence --summary PASS "no finding"; echo "reply=$?"'].join("\n");
+    const out = (await run(["dispatch", "R1", "--launch", "--no-worktree", "--runtime", "hc", "--repo-dir", L.repo, "--cmd", probe], { env, exec: x.exec })).out;
+    expect(out).toContain("launched hc tl1 in " + L.repo + " (no worktree, read-only) · confined by sandbox-exec");
+    const state = () => [sh("git rev-parse HEAD; git branch --list; git status --porcelain -uno", L.repo).out, readFileSync(L.repo + "/a", "utf8"), existsSync(L.repo + "/n"), existsSync(L.repo + "-r1")], before = state();
+    const p = Bun.spawn(x.argv(), { cwd: L.repo, env: { ...GITENV, HOME: L.home, PATH: process.env.PATH }, stdout: "pipe", stderr: "pipe" });
+    const [o, e] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+    for (const ok of ["log", "tmp", "reply"]) expect(o + e).toMatch(new RegExp("^" + ok + "=0$", "m"));
+    for (const no of ["edit", "new", "commit", "ref"]) expect(o + e).toMatch(new RegExp("^" + no + "=(?!0$)\\d+$", "m"));
+    expect(state()).toEqual(before);
+    expect(before.slice(2)).toEqual([false, false]);
+    expect((await postOutboxes({ file, state: {} })).drained).toMatchObject([{ event: { kind: "evidence", thread: "R1" } }]);
   });
 
   test("--no-sandbox and LOOMR_NO_SANDBOX=1 launch unconfined; --sandbox wins over the env; both flags at once are refused before anything starts", async () => {
