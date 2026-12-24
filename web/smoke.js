@@ -4322,6 +4322,89 @@ scenes.peers = async () => {
         } finally { await p.context().close(); }
       }
     });
+    const twoLeads = async (fn) => {
+      const p = await open({ url: "about:blank", restarts: true, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+      const pane = p.locator('section[aria-label="Lead chat"]'), asks = [];
+      let answer = null;
+      await p.route("**/api/orch/feed*", async (route) => {
+        const req = route.request(), t = new URL(req.url()).searchParams.get("terminal"), ask = { t, tag: req.headers()["if-none-match"] ?? null };
+        asks.push(ask);
+        await (answer?.(ask, route) ?? route.continue()).catch(() => {});
+      });
+      const to = async (t) => {
+        await p.locator('[data-orch-row="' + t + '"] .srow-main').click();
+        await p.locator('[data-chat-mode="herdr"][data-orch="' + t + '"]').waitFor();
+      };
+      const asked = async (ok, what, ms = 7000) => { for (const end = Date.now() + ms; !ok(); await p.waitForTimeout(25)) if (Date.now() > end) throw new Error(what + ": " + JSON.stringify(asks)); };
+      try {
+        await p.goto(url);
+        await p.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
+        await pane.getByText("O-WEB 进展").waitFor();
+        await fn({ p, pane, asks, to, asked, answer: (f) => { answer = f; } });
+      } finally {
+        await p.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {});
+        await p.context().close();
+      }
+    };
+    await step("Two Leads in alpha: back to a Lead already read shows its rows at once, never Reading Lead…, while its feed is still on the way; then it polls with its own etag", () => twoLeads(async ({ p, pane, asks, to, asked, answer }) => {
+      await to("t2");
+      await pane.getByText("t2 的独立会话").waitFor();
+      await p.evaluate(() => {
+        const el = document.querySelector('section[aria-label="Lead chat"]');
+        window.smokeReading = 0;
+        new MutationObserver(() => { if (el.innerText.includes("Reading Lead…")) window.smokeReading++; }).observe(el, { childList: true, subtree: true, characterData: true });
+      });
+      for (const [t, text] of [["t1", "O-WEB 进展"], ["t2", "t2 的独立会话"]]) {
+        const gate = Promise.withResolvers(), n = asks.length, mine = () => asks.slice(n).filter((a) => a.t === t);
+        answer(async (a, route) => { await gate.promise; await route.continue(); });
+        await to(t);
+        await asked(() => mine().length > 0, "no refresh of " + t);
+        await p.waitForTimeout(200);
+        same([await pane.getByText(text).count() > 0, await p.evaluate(() => window.smokeReading)], [true, 0], t + "'s rows, and Reading Lead… seen, before its feed answers");
+        gate.resolve();
+        await asked(() => mine().some((a) => a.tag), t + " never polled with an etag");
+        same(await p.evaluate(() => window.smokeReading), 0, "Reading Lead… seen on " + t);
+      }
+    }));
+    await step("Two Leads in alpha: a 304 that overtakes a Lead's slow first feed drops nothing: no etag is sent before rows land, and the slow answer still shows", () => twoLeads(async ({ p, pane, asks, to, asked, answer }) => {
+      const slow = Promise.withResolvers(), rest = Promise.withResolvers(), mine = () => asks.filter((a) => a.t === "t2");
+      answer(async (a, route) => {
+        if (a.t !== "t2") return route.continue();
+        const n = mine().length;
+        if (n === 2) return route.fulfill({ status: 304 });
+        await (n === 1 ? slow : rest).promise;
+        await route.continue();
+      });
+      try {
+        await to("t2");
+        await pane.getByText("Reading Lead…").waitFor();
+        await asked(() => mine().length >= 3, "t2 was not polled again");
+        same(mine().map((a) => a.tag).filter(Boolean), [], "etags sent before t2's rows landed");
+        slow.resolve();
+        await pane.getByText("t2 的独立会话").waitFor({ timeout: 3000 });
+        same(await pane.getByText("Reading Lead…").count(), 0, "Reading Lead… after the slow answer");
+      } finally { slow.resolve(); rest.resolve(); }
+    }));
+    await step("Two Leads in alpha: a first feed that fails, then a 304, never leaves Reading Lead… behind: the reason stays until the next full read", () => twoLeads(async ({ p, pane, asks, to, asked, answer }) => {
+      const rest = Promise.withResolvers(), mine = () => asks.filter((a) => a.t === "t2");
+      answer(async (a, route) => {
+        if (a.t !== "t2") return route.continue();
+        const n = mine().length;
+        if (n === 1) return route.abort();
+        if (n === 2) return route.fulfill({ status: 304 });
+        await rest.promise;
+        await route.continue();
+      });
+      try {
+        await to("t2");
+        await pane.getByText("Herdr feed unavailable").waitFor();
+        await asked(() => mine().length >= 3, "t2 was not polled again");
+        same([await pane.getByText("Herdr feed unavailable").count(), await pane.getByText("Reading Lead…").count()], [1, 0], "the reason, and Reading Lead…, after the 304");
+        same(mine().map((a) => a.tag).filter(Boolean), [], "etags sent before t2's rows landed");
+        rest.resolve();
+        await pane.getByText("t2 的独立会话").waitFor({ timeout: 3000 });
+      } finally { rest.resolve(); }
+    }));
     await step("A project Lead with only old Verified threads: Threads says it is loading, then why it could not, and never that there are none", async () => {
       setRole(fileP, "S-idle", true, { terminal: "t2qm", agent: "antigravity", repo: "alpha" });
       const reads = /\/api\/threads\?.*dispatcher=t2qm/;

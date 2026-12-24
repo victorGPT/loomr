@@ -383,20 +383,27 @@ export function createOrchs() {
 }
 
 const CARD_BLANK = { card: null, kept: null, draft: null, busy: false, read: false, note: "", error: "", sent: {} };
-const ORCH_BLANK = { loaded: false, list: [], terminal: null, rows: [], status: null, error: null, fed: false, pending: [], note: "" };
+const FEED_BLANK = { rows: [], status: null, error: null, fed: false, tag: null, pending: [], note: "" }, FEEDS_KEPT = 16;
+const ORCH_BLANK = { loaded: false, list: [], terminal: null, ...FEED_BLANK };
 export function createOrch(repo, terms) {
   const [s, setS] = createSignal({ ...ORCH_BLANK, repo: null });
-  const cache = new Map(), etags = new Map();
-  const snap = (o) => ({ loaded: o.loaded, list: o.list, terminal: o.terminal, rows: o.rows, status: o.status, fed: o.fed, pending: o.pending, note: o.note });
-  const keep = (o) => { if (o.repo && o.loaded) cache.set(o.repo, snap(o)); return o; };
+  const leads = new Map(), feeds = new Map();
+  const keepFeed = (t, { rows, status, error, fed, tag, pending, note }) => {
+    feeds.delete(t);
+    feeds.set(t, { rows, status, error, fed, tag, pending, note });
+    if (feeds.size > FEEDS_KEPT) feeds.delete(feeds.keys().next().value);
+  };
+  const feedOf = (t) => { const hit = feeds.get(t) ?? FEED_BLANK; return { ...hit, error: hit.fed ? null : hit.error }; };
+  const keep = (o) => {
+    if (o.repo && o.loaded) leads.set(o.repo, { list: o.list, terminal: o.terminal });
+    if (o.terminal) keepFeed(o.terminal, o);
+    return o;
+  };
   const restore = (r) => {
-    const hit = r ? cache.get(r) : null;
+    const hit = r ? leads.get(r) : null;
     if (!hit) return { ...ORCH_BLANK, repo: r };
-    const want = localStorage.getItem(orchKey(r));
-    if (want && want !== hit.terminal && hit.list.some((o) => o.terminal === want)) {
-      return { ...ORCH_BLANK, repo: r, loaded: true, list: hit.list, terminal: want };
-    }
-    return { ...ORCH_BLANK, ...hit, repo: r, error: null };
+    const t = pickOrch(hit.list, localStorage.getItem(orchKey(r)), hit.terminal);
+    return { repo: r, loaded: true, list: hit.list, terminal: t, ...feedOf(t) };
   };
   const commit = (fn) => setS((o) => { const next = fn(o); return next === o ? o : keep(next); });
   const patch = (p) => commit((o) => ({ ...o, ...(typeof p === "function" ? p(o) : p) }));
@@ -418,7 +425,7 @@ export function createOrch(repo, terms) {
         commit((o) => {
           if (o.repo !== r) return o;
           const t = pickOrch(leads, o.terminal, localStorage.getItem(orchKey(r)));
-          return t === o.terminal ? { ...o, loaded: true, list } : { ...o, ...ORCH_BLANK, repo: r, loaded: true, list, terminal: t };
+          return t === o.terminal ? { ...o, loaded: true, list } : { repo: r, loaded: true, list, terminal: t, ...feedOf(t) };
         });
       } catch { if (!dead) setS((o) => (o.loaded || o.repo !== r ? o : { ...o, loaded: true })); }
     };
@@ -431,22 +438,24 @@ export function createOrch(repo, terms) {
   const expire = (rows) => commit((o) => { const next = prunePending(o.pending, rows ?? o.rows, Date.now()); return next === o.pending ? o : { ...o, pending: next }; });
   const pull = async (t, force = false) => {
     if (!t || terminal() !== t || (!force && document.hidden)) return;
-    const my = ++pullTurn, tag = force ? null : etags.get(t);
+    const my = ++pullTurn, tag = force || !view().fed ? null : view().tag;
     try {
       const r = await fetch("/api/orch/feed?terminal=" + encodeURIComponent(t) + "&limit=" + ORCH_FEED_LIMIT, { headers: tag ? { "if-none-match": tag } : {} });
       if (terminal() !== t || my < pullLanded) return;
-      pullLanded = my;
-      if (r.status === 304) { commit((o) => (o.terminal === t && o.error ? { ...o, error: null } : o)); return expire(); }
+      if (r.status === 304) {
+        if (!tag || view().tag !== tag) return;
+        pullLanded = my;
+        commit((o) => (o.terminal === t && o.error ? { ...o, error: null } : o));
+        return expire();
+      }
       const j = await r.json().catch(() => ({ ok: false, error: "HTTP " + r.status }));
       if (terminal() !== t || my < pullLanded) return;
-      const nextTag = r.headers.get("etag");
-      if (!j.ok) { etags.delete(t); return setS((o) => (o.terminal !== t ? o : { ...o, error: j.error || "HTTP " + r.status, fed: true })); }
-      if (nextTag) etags.set(t, nextTag); else etags.delete(t);
-      commit((o) => (o.terminal !== t ? o : { ...o, rows: j.rows ?? [], status: j.status ?? o.status, error: null, fed: true, pending: prunePending(o.pending, j.rows ?? []) }));
+      if (!j.ok) return commit((o) => (o.terminal !== t ? o : { ...o, error: j.error || "HTTP " + r.status, tag: null }));
+      pullLanded = my;
+      commit((o) => (o.terminal !== t ? o : { ...o, rows: j.rows ?? [], status: j.status ?? o.status, error: null, fed: true, tag: r.headers.get("etag"), pending: prunePending(o.pending, j.rows ?? []) }));
     } catch (err) {
       if (terminal() === t && my >= pullLanded) {
-        pullLanded = my;
-        setS((o) => (o.terminal !== t ? o : { ...o, error: err.message }));
+        commit((o) => (o.terminal !== t ? o : { ...o, error: err.message }));
         expire();
       }
     }
@@ -457,14 +466,21 @@ export function createOrch(repo, terms) {
     return every(ORCH_POLL_MS, (force) => pull(t, force));
   });
 
-  const mark = (id, p) => patch((o) => ({ pending: o.pending.map((x) => (x.id === id ? { ...x, ...p } : x)) }));
+  const mark = ({ id, terminal: t }, p) => {
+    const marked = (o) => ({ ...o, pending: o.pending.map((x) => (x.id === id ? { ...x, ...p } : x)) });
+    commit((o) => {
+      if (o.terminal === t) return marked(o);
+      if (feeds.has(t)) feeds.set(t, marked(feeds.get(t)));
+      return o;
+    });
+  };
   const inflight = new Map();
   const post = async (p) => {
     try {
       const { synced } = await api("/api/orch/send", { terminal: p.terminal, text: p.raw, ...(p.files?.length ? { files: p.files.map((f) => f.path) } : {}) });
-      if (terminal() === p.terminal) mark(p.id, { at: Date.now(), ...(synced?.length ? { synced } : {}) });
-      etags.delete(p.terminal); pull(p.terminal, true); setTimeout(() => pull(p.terminal, true), 900);
-    } catch (err) { if (terminal() === p.terminal) mark(p.id, { failed: true, error: err.message }); }
+      mark(p, { at: Date.now(), ...(synced?.length ? { synced } : {}) });
+      pull(p.terminal, true); setTimeout(() => pull(p.terminal, true), 900);
+    } catch (err) { mark(p, { failed: true, error: err.message }); }
   };
   const fire = (p) => {
     const sent = post(p).finally(() => inflight.delete(p.id));
@@ -481,7 +497,7 @@ export function createOrch(repo, terms) {
   };
   const again = (p) => {
     const q = { ...p, failed: false, unconfirmed: false, error: null, at: Date.now() };
-    mark(p.id, { failed: false, unconfirmed: false, error: null, at: q.at });
+    mark(p, { failed: false, unconfirmed: false, error: null, at: q.at });
     return fire(q);
   };
   const retry = (id) => {
@@ -492,7 +508,7 @@ export function createOrch(repo, terms) {
   const select = (t) => {
     if (!t || t === terminal() || !view().list.some((o) => o.terminal === t)) return;
     localStorage.setItem(orchKey(repo()), t);
-    patch((o) => ({ ...ORCH_BLANK, repo: o.repo, loaded: true, list: o.list, terminal: t }));
+    patch({ loaded: true, terminal: t, ...feedOf(t) });
   };
   const live = createMemo(() => list().find((o) => o.terminal === terminal()) ?? null);
   const status = () => view().status ?? live()?.status ?? null;
@@ -509,7 +525,7 @@ export function createOrch(repo, terms) {
     }
     const lost = waiting.filter((p) => !settled(p, rows));
     for (const p of lost) await again(p);
-    etags.delete(t); pull(t, true); setTimeout(() => pull(t, true), 900);
+    pull(t, true); setTimeout(() => pull(t, true), 900);
     relistOrchs();
     return lost.length > 0;
   };
@@ -556,7 +572,7 @@ export function createOrch(repo, terms) {
     try { out = await run(c0.card, t); note = doneNote(out); }
     catch (err) { note = (label ?? "The answer") + " did not go out · " + err.message; }
     setCard(t, (o) => ({ busy: false, ...(out?.sent ? { card: null, kept: null, draft: null, sent: { ...o.sent, [c0.card.request]: Date.now() } } : {}) }));
-    if (out) { etags.delete(t); pull(t, true); setTimeout(() => pull(t, true), 900); }
+    if (out) { pull(t, true); setTimeout(() => pull(t, true), 900); }
     await readCard(t, true);
     if (out?.result === "changed" && !out.message && !untrack(card).card) note = "The screen changed. Answer in the terminal.";
     setCard(t, { note });
