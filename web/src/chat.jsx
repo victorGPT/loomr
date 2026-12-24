@@ -246,6 +246,7 @@ export function Composer(props) {
           <div role="alert" data-composer-note class="flex min-w-0 items-center gap-2 px-3.5 pb-2.5 text-[12px] text-ink-2"><span class="dot red" /><span class="min-w-0 truncate">{note() || stopNote() || failedAtt()?.error}</span></div>
         </Show>
       </div>
+      <Engine of={props.engine} class="mt-1.5 block px-3.5 leading-4" />
     </form>
   );
 }
@@ -685,7 +686,6 @@ export function Chat(props) {
                 </div>
               </Match>
             </Switch>
-            <Show when={herdr()}><Engine of={orch.live} class="max-w-[40%] max-sm:hidden" /></Show>
             <span data-chat-status class={cn("shrink-0 items-center gap-1.5 whitespace-nowrap text-[12px] font-[560] text-ink-2 sm:inline-flex", lost() ? "inline-flex" : "hidden")}
               title={stale() ? "Herdr " + orch.terminal + " · retrying · " + orch.error : herdr() ? "Herdr " + orch.terminal + " · " + (orch.status ?? "live") : chat.link}>
               <span class={cn("dot", link()[0])} /><span>{link()[1]}</span>
@@ -780,7 +780,7 @@ export function Chat(props) {
         <PinnedPrompts prompts={prompts.list} disabled={off()} onPick={usePrompt} />
         <Composer bind={(h) => (composer = h)} slashRepo={chat.repo} prompts={prompts.list} onPrompts={() => setLibrary(true)} attach={canAttach()} disabled={off()} onSend={send}
           working={herdr() && leadState({ mode: mode(), status: orch.status }).tone === "working"} onStop={() => orch.interrupt()}
-          onSent={() => scroller.toBottom()} quote={props.quote} onQuoted={props.onQuoted} anchor={anchor()} onAnchor={setAnchor}
+          onSent={() => scroller.toBottom()} quote={props.quote} onQuoted={props.onQuoted} anchor={anchor()} onAnchor={setAnchor} engine={herdr() ? orch.live : null}
           label={plain() ? "Message " + title() : undefined} placeholder={!chat.repo ? "Pick a project first" : mode() === "loading" ? "Connecting to Lead…" : herdr() ? "Message " + title() + "…" : "Ask Lead…"} />
       </div>
 

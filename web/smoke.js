@@ -403,6 +403,21 @@ const assertEngine = async (at, text) => {
   const got = await at.evaluate((el) => { const s = getComputedStyle(el); return [el.innerText.trim(), el.title, s.fontSize, s.borderTopWidth, s.backgroundColor, s.color === getComputedStyle(document.documentElement).color]; });
   same(got, [text, text, "11px", "0px", "rgba(0, 0, 0, 0)", false], "the engine label");
 };
+// The Lead's model · effort: under the composer's box, inside its column and foot, whole, clear of the phone's dock and droplet.
+const assertFootEngine = async (p, what) => {
+  const got = await p.evaluate(() => {
+    const all = document.querySelectorAll('section[aria-label="Lead chat"] [data-engine]'), el = all[0], foot = el?.closest("[data-composer-foot]");
+    if (!foot) return { count: all.length, foot: false };
+    const r = el.getBoundingClientRect(), box = foot.querySelector("[data-cbox]").getBoundingClientRect(), f = foot.getBoundingClientRect();
+    const over = ["[data-dock]", "[data-radial-dock]", "[data-radial-actions]"].filter((s) => {
+      const o = document.querySelector(s)?.getBoundingClientRect();
+      return o && !(o.right <= r.left || r.right <= o.left || o.bottom <= r.top || r.bottom <= o.top);
+    });
+    return { count: all.length, foot: true, seen: el.checkVisibility() && r.width > 0 && r.height > 0, outside: !el.closest("[data-cbox]"), below: r.top >= box.bottom, column: Math.abs(r.left - box.left) <= 1 && Math.abs(r.right - box.right) <= 1,
+      inside: r.bottom <= f.bottom && r.bottom <= innerHeight && r.right <= innerWidth, whole: el.scrollWidth <= el.clientWidth, over };
+  });
+  same(got, { count: 1, foot: true, seen: true, outside: true, below: true, column: true, inside: true, whole: true, over: [] }, what + ": the engine line under the composer");
+};
 const step = async (name, fn) => { try { await fn(); check(name, true); } catch (err) { check(name + " · " + err.message.split("\n").filter((l) => l.trim()).slice(0, 3).join(" | "), false); } };
 
 // Geometric regression checks: zero horizontal overflow, zero right-edge clipping, single-line status chrome,
@@ -1353,16 +1368,17 @@ scenes.worker = async () => {
     await page.getByLabel("Ask Lead").waitFor();
     await page.getByText("收到：截图前最后确认一下？").waitFor();
   });
-  await step("the Chat bar names the Lead's model · effort quietly, whole in the tooltip; a session that names none shows nothing", async () => {
-    const bar = page.locator('section[aria-label="Lead chat"] [data-chat-bar]');
-    await assertEngine(bar.locator("[data-engine]"), "gemini-pro-orchestrator-neon · high");
-    if (await bar.locator("[data-engine]").evaluate((el) => el.scrollWidth > el.clientWidth)) throw new Error("the label is cut at 1440px beside free room");
+  await step("the line under the composer names the Lead's model · effort quietly, whole in the tooltip, and the Chat bar does not; a session that names none shows nothing", async () => {
+    const pane = page.locator('section[aria-label="Lead chat"]'), bar = pane.locator("[data-chat-bar]"), engine = pane.locator("[data-composer-foot] [data-engine]");
+    await assertEngine(engine, "gemini-pro-orchestrator-neon · high");
+    same(await bar.locator("[data-engine]").count(), 0, "engine labels in the Chat bar");
+    await assertFootEngine(page, "1440px");
     await page.screenshot({ path: join(out, "desktop-engine-chat.png") });
     await bar.locator('[data-orch-pick="t2"]').click();
     await bar.locator('[data-orch-pick="t2"][aria-checked="true"]').waitFor();
-    if (await bar.locator("[data-engine]").count()) throw new Error("t2 names no model, yet the bar shows " + (await bar.locator("[data-engine]").innerText()));
+    same(await pane.locator("[data-engine]").count(), 0, "engine labels for t2, which names no model");
     await bar.locator('[data-orch-pick="t1"]').click();
-    await bar.locator("[data-engine]").waitFor();
+    await engine.waitFor();
     await page.getByText("收到：截图前最后确认一下？").waitFor();
     await assertNoOverflow(page);
   });
@@ -2895,6 +2911,23 @@ scenes.phone = async () => {
     await assertNoOverflow(phone);
     await settle(phone);
     await phone.screenshot({ path: join(out, "phone-chat.png") });
+  });
+  await step("phone 390/375/360/320px Chat: the Lead's model · effort shows under the composer, clear of the dock and the radial droplet, at rest and fanned open", async () => {
+    await phone.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
+    await assertEngine(phone.locator("[data-composer-foot] [data-engine]"), "gemini-pro-orchestrator-neon · high");
+    const drop = phone.locator("[data-radial-dock]"), fan = async (open) => { await drop.click(); await phone.locator("[data-radial]" + (open ? "[data-open]" : ":not([data-open])")).waitFor({ state: "attached" }); await phone.waitForTimeout(450); };
+    for (const w of [390, 375, 360, 320]) {
+      await phone.setViewportSize({ width: w, height: 812 });
+      await settle(phone);
+      await assertFootEngine(phone, w + "px");
+      await fan(true);
+      await assertFootEngine(phone, w + "px fanned");
+      await fan(false);
+      await assertNoOverflow(phone);
+      if (w === 375) await phone.screenshot({ path: join(out, "phone-375-engine-chat.png") });
+    }
+    await phone.setViewportSize({ width: 390, height: 844 });
+    await settle(phone);
   });
   await step("phone 390px Chat: the same live t1 conversation as the desk (capsules, quiet chip, footer), sends into t1, zero overflow", async () => {
     const pane = phone.locator('section[aria-label="Lead chat"]');
@@ -5410,6 +5443,26 @@ scenes.radial = async () => {
       await page.mouse.up();
       await chatOf("t2");
       same(await page.evaluate(() => [localStorage.getItem("loomr.repo"), localStorage.getItem("loomr.orch.alpha")]), ["alpha", "t2"], "repo and Lead after the slide");
+      await fannedIs(page, false, "fanned after the slide");
+      await page.waitForTimeout(400);
+      await page.locator(DOCK).click();
+      await fannedIs(page, true, "fanned before the fold");
+      await page.waitForTimeout(500);
+      const fold = await page.evaluate(async () => {
+        const dock = document.querySelector("[data-radial-dock]"), caps = [...document.querySelectorAll("[data-radial-cap]")], hits = new Set(), end = performance.now() + 450;
+        const style = (k) => caps.map((c) => getComputedStyle(c)[k]);
+        const open = style("pointerEvents");
+        dock.click();
+        await new Promise(requestAnimationFrame);
+        const closing = [document.querySelector("[data-radial]").hasAttribute("data-open"), style("visibility"), style("pointerEvents")];
+        while (performance.now() < end) {
+          const r = dock.getBoundingClientRect();
+          hits.add(dock.contains(document.elementFromPoint(Math.min(innerWidth - 2, r.left + r.width / 2), r.top + r.height / 2)));
+          await new Promise(requestAnimationFrame);
+        }
+        return { open, closing, hits: [...hits] };
+      });
+      same(fold, { open: ["auto", "auto"], closing: [false, ["visible", "visible"], ["none", "none"]], hits: [true] }, "a press on the droplet while the capsules fold back over it");
       await page.context().close();
     });
   } finally { serverLone.stop(true); serverPair.stop(true); }
