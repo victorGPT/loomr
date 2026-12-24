@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { readEvents } from "../cli/ledger.js";
 import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
-import { commitLeadCursor, enqueueNotification, flushNotifyQueue, holds, formatMergedNotification, pidPath, readLeadCursor, serveAlive, feedThreads, waitLimit } from "../cli/notify-queue.js";
+import { IDLE_BATCH_MS, commitLeadCursor, enqueueNotification, flushNotifyQueue, holds, formatMergedNotification, pidPath, readLeadCursor, serveAlive, feedThreads, waitLimit } from "../cli/notify-queue.js";
 import { closeDb } from "../cli/db.js";
 import { human, postReply } from "./human.js";
 import { change, claimAs, claimedBy, queued, rows } from "./store-fixture.js";
@@ -23,6 +23,7 @@ function fakeHc(status = {}) {
 const tempFile = () => join(mkdtempSync(join(tmpdir(), "notify-")), "loomr.db");
 const markServe = (file, pid = process.pid) => writeFileSync(pidPath(file), String(pid));
 const DEAD_PID = 2 ** 22 - 3;
+const flushNow = (job) => flushNotifyQueue({ idleBatchMs: 0, ...job });
 
 async function setup(threads = ["T"], status = { t1: "working", w1: "working" }) {
   const file = tempFile(), hc = fakeHc(status);
@@ -48,12 +49,21 @@ test("evidence for a working lead is queued, not sent, while serve is alive", as
   expect(queued(file)).toEqual([expect.objectContaining({ to: "t1", runtime: "hc", thread: "T", summary: "all green", msg: "<loomr> T evidence ready (all green) · loomr show T" })]);
 });
 
-test("evidence goes out at once when the lead is idle/done, or no serve is running", async () => {
+test("C-NOTIFY-BATCH evidence for an idle/done lead is queued while serve runs, and one flush after the window wakes the lead once for all of it", async () => {
+  for (const s of ["idle", "done"]) {
+    const { file, hc, evidence } = await setup(["A", "B", "C"], { t1: s, w1: "working" });
+    markServe(file);
+    for (const t of ["A", "B", "C"]) expect((await evidence(t, "green")).out).toContain("queued t1 (batching)");
+    expect(hc.sends()).toEqual([]);
+    expect(await flushNotifyQueue({ file, exec: hc.exec, now: Date.now() + IDLE_BATCH_MS })).toEqual({ sent: 3, dropped: 0, pending: 0 });
+    expect(hc.sends()).toEqual([["send", "t1", "<loomr> 3 threads evidence ready: A (green) · B (green) · C (green) · loomr show <T>"]]);
+  }
+});
+
+test("evidence goes out at once when no serve is running, whatever the lead is doing", async () => {
   for (const s of ["idle", "done"]) {
     const { file, hc, evidence } = await setup(["T"], { t1: s, w1: "working" });
-    markServe(file);
-    const r = await evidence("T", "green " + s);
-    expect(r.out).toContain("notified t1");
+    expect((await evidence("T", "green " + s)).out).toContain("notified t1");
     expect(hc.sends()).toEqual([["send", "t1", "<loomr> T evidence ready (green " + s + ") · loomr show T"]]);
     expect(queued(file)).toEqual([]);
   }
@@ -85,32 +95,32 @@ test("formatMergedNotification: one thread keeps the plain line, ×N on repeats;
 
 test("flushNotifyQueue: empty is free; waits while working; merges once idle; workingWaitMs fallback; offline target dropped", async () => {
   const { file, hc, evidence } = await setup(["A", "B"]);
-  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 0, pending: 0 });
+  expect(await flushNow({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 0, pending: 0 });
   expect(hc.calls).toEqual([]);
   markServe(file);
   for (const s of ["a1", "a2", "a3"]) expect((await evidence("A", s)).out).toContain("queued t1 (working)");
   hc.calls.length = 0;
-  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 2, pending: 1 });
+  expect(await flushNow({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 2, pending: 1 });
   expect(hc.sends()).toEqual([]);
   expect(queued(file).map((i) => i.summary)).toEqual(["a3"]);
   hc.status.t1 = "idle";
-  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
+  expect(await flushNow({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t1", "<loomr> A evidence ready (a3) · loomr show A"]]);
   expect(rows(file, "SELECT id FROM notify_queue")).toEqual([]);
   hc.status.t1 = "working";
   await evidence("A", "a4"); await evidence("B", "b1");
   hc.calls.length = 0; hc.status.t1 = "done";
-  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 2, dropped: 0, pending: 0 });
+  expect(await flushNow({ file, exec: hc.exec })).toEqual({ sent: 2, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t1", "<loomr> 2 threads evidence ready: A (a4) · B (b1) · loomr show <T>"]]);
   hc.status.t1 = "working";
   await evidence("B", "b2");
   hc.calls.length = 0;
-  expect((await flushNotifyQueue({ file, exec: hc.exec, now: Date.now(), workingWaitMs: 60_000 })).sent).toBe(0);
-  expect(await flushNotifyQueue({ file, exec: hc.exec, now: Date.now() + 61_000, workingWaitMs: 60_000 })).toEqual({ sent: 1, dropped: 0, pending: 0 });
+  expect((await flushNow({ file, exec: hc.exec, now: Date.now(), workingWaitMs: 60_000 })).sent).toBe(0);
+  expect(await flushNow({ file, exec: hc.exec, now: Date.now() + 61_000, workingWaitMs: 60_000 })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t1", "<loomr> B evidence ready (b2) · loomr show B"]]);
   await evidence("A", "a5");
   hc.calls.length = 0; delete hc.status.t1;
-  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 1, pending: 0 });
+  expect(await flushNow({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 1, pending: 0 });
   expect(hc.sends()).toEqual([]);
   expect(queued(file)).toEqual([]);
 });
@@ -120,20 +130,20 @@ test("flushNotifyQueue: a lead asking a question or a permission (blocked) is he
   markServe(file);
   await evidence("A", "a1"); await evidence("B", "b1");
   hc.status.t1 = "blocked"; hc.calls.length = 0;
-  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 0, pending: 2 });
+  expect(await flushNow({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 0, pending: 2 });
   expect(hc.sends()).toEqual([]);
   expect(queued(file).map((i) => i.thread)).toEqual(["A", "B"]);
   for (const s of ["idle", "done"]) {
-    if (s === "done") { hc.status.t1 = "working"; await evidence("A", "a2"); hc.status.t1 = "blocked"; expect((await flushNotifyQueue({ file, exec: hc.exec })).sent).toBe(0); }
+    if (s === "done") { hc.status.t1 = "working"; await evidence("A", "a2"); hc.status.t1 = "blocked"; expect((await flushNow({ file, exec: hc.exec })).sent).toBe(0); }
     hc.status.t1 = s; hc.calls.length = 0;
-    const r = await flushNotifyQueue({ file, exec: hc.exec });
+    const r = await flushNow({ file, exec: hc.exec });
     expect(r).toEqual({ sent: s === "idle" ? 2 : 1, dropped: 0, pending: 0 });
     expect(hc.sends()).toEqual([["send", "t1", s === "idle" ? "<loomr> 2 threads evidence ready: A (a1) · B (b1) · loomr show <T>" : "<loomr> A evidence ready (a2) · loomr show A"]]);
     expect(queued(file)).toEqual([]);
   }
   hc.status.t1 = "working"; await evidence("B", "b2"); hc.status.t1 = "blocked"; hc.calls.length = 0;
-  expect((await flushNotifyQueue({ file, exec: hc.exec, now: Date.now(), blockedWaitMs: 60_000 })).pending).toBe(1);
-  expect(await flushNotifyQueue({ file, exec: hc.exec, now: Date.now() + 61_000, blockedWaitMs: 60_000 })).toEqual({ sent: 1, dropped: 0, pending: 0 });
+  expect((await flushNow({ file, exec: hc.exec, now: Date.now(), blockedWaitMs: 60_000 })).pending).toBe(1);
+  expect(await flushNow({ file, exec: hc.exec, now: Date.now() + 61_000, blockedWaitMs: 60_000 })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t1", "<loomr> B evidence ready (b2) · loomr show B"]]);
 });
 
@@ -149,7 +159,7 @@ test("C-NOTIFY-HOLD waitLimit: 15s for working, 5m for blocked, none otherwise; 
 
 const heldFor = (status) => {
   const file = tempFile(), hc = fakeHc({ t1: status }), t0 = Date.parse("2026-12-10T10:00:00.000Z");
-  const add = (thread, at = 0) => enqueueNotification(file, { to: "t1", runtime: "hc", thread, summary: "s", msg: "m", ts: new Date(t0 + at).toISOString() });
+  const add = (thread, at = 0, more = {}) => enqueueNotification(file, { to: "t1", runtime: "hc", thread, summary: "s", msg: "m", ts: new Date(t0 + at).toISOString(), ...more });
   add("A");
   return { file, hc, add, at: (ms, exec = hc.exec) => flushNotifyQueue({ file, exec, now: t0 + ms }) };
 };
@@ -162,6 +172,37 @@ test("C-NOTIFY-HOLD I5: a working lead's notice is held at 10s and goes out at 1
   q.add("B", 12_000);
   expect(await q.at(15_000)).toEqual({ sent: 2, dropped: 0, pending: 0 });
   expect(q.hc.sends()).toEqual([["send", "t1", "<loomr> 2 threads evidence ready: A (s) · B (s) · loomr show <T>"]]);
+});
+
+test("C-NOTIFY-BATCH an idle or done lead's evidence waits 5s from the oldest, then goes out as one line with what came meanwhile", async () => {
+  for (const status of ["idle", "done"]) {
+    const q = heldFor(status);
+    for (const ms of [0, 4_999]) expect([ms, await q.at(ms)]).toEqual([ms, HELD]);
+    q.add("B", 4_500);
+    expect(q.hc.sends()).toEqual([]);
+    expect(await q.at(5_000)).toEqual({ sent: 2, dropped: 0, pending: 0 });
+    expect(q.hc.sends()).toEqual([["send", "t1", "<loomr> 2 threads evidence ready: A (s) · B (s) · loomr show <T>"]]);
+  }
+});
+
+test("C-NOTIFY-BATCH evidence posted again on one thread replaces the older notice but never restarts the wait, also across flushes", async () => {
+  for (const [status, limit] of [["idle", 5_000], ["working", 15_000]]) {
+    const q = heldFor(status);
+    q.add("A", limit - 1_000, { summary: "again" });
+    expect([status, await q.at(limit - 900)]).toEqual([status, { sent: 0, dropped: 1, pending: 1 }]);
+    q.add("A", limit - 100, { summary: "last" });
+    expect([status, await q.at(limit)]).toEqual([status, { sent: 1, dropped: 1, pending: 0 }]);
+    expect(q.hc.sends()).toEqual([["send", "t1", "<loomr> A evidence ready (last) · loomr show A"]]);
+  }
+});
+
+test("C-NOTIFY-BATCH a blocked, a human's answer or a watchdog hold in the batch goes to an idle lead at once and takes the waiting evidence with it", async () => {
+  for (const kind of ["blocked", "reply", "hold"]) {
+    const q = heldFor("idle");
+    q.add("B", 0, { kind, text: "says " + kind });
+    expect([kind, await q.at(0)]).toEqual([kind, { sent: 2, dropped: 0, pending: 0 }]);
+    expect(q.hc.sends()).toEqual([["send", "t1", "<loomr> 2 notices: A evidence ready (s) | B says " + kind + " · loomr show <T>"]]);
+  }
 });
 
 test("C-NOTIFY-HOLD I6: a blocked lead's notice is still held at 60s and goes out at 5m", async () => {
@@ -188,8 +229,8 @@ test("a failed send keeps the items for the next flush", async () => {
   const file = tempFile(), hc = fakeHc({ t1: "idle" });
   enqueueNotification(file, { to: "t1", runtime: "hc", thread: "A", summary: "s", msg: "m" });
   const failing = async (cmd) => (cmd[1] === "send" ? { code: 1, stdout: "", stderr: "boom" } : hc.exec(cmd));
-  expect(await flushNotifyQueue({ file, exec: failing })).toEqual({ sent: 0, dropped: 0, pending: 1, faults: ["not delivered to t1: boom"] });
-  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
+  expect(await flushNow({ file, exec: failing })).toEqual({ sent: 0, dropped: 0, pending: 1, faults: ["not delivered to t1: boom"] });
+  expect(await flushNow({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
 });
 
 async function settledSetup(threads) {
@@ -213,7 +254,7 @@ for (const [name, settle] of [
     expect((await settle(s)).code).toBe(0);
     s.hc.calls.length = 0;
     enqueueNotification(s.file, { to: "t1", runtime: "hc", thread: "A", summary: "again", msg: "m" });
-    const r = await flushNotifyQueue({ file: s.file, exec: s.hc.exec });
+    const r = await flushNow({ file: s.file, exec: s.hc.exec });
     expect(r).toEqual({ sent: 1, dropped: 2, pending: 0 });
     expect(s.hc.sends()).toEqual([["send", "t1", "<loomr> Z evidence ready (Z green) · loomr show Z"]]);
     expect(queued(s.file)).toEqual([]);
@@ -225,9 +266,9 @@ test("a send hc turns down for what the terminal is doing keeps the notice and i
   enqueueNotification(file, { to: "t1", runtime: "hc", thread: "A", summary: "s", msg: "m" });
   for (const kind of ["box_not_empty", "blocked", "not_found"]) {
     const no = async (cmd) => (cmd[1] === "send" ? { code: 1, stdout: "", stderr: JSON.stringify({ error: { kind, message: "no" } }) } : hc.exec(cmd));
-    expect([kind, await flushNotifyQueue({ file, exec: no })]).toEqual([kind, { sent: 0, dropped: 0, pending: 1 }]);
+    expect([kind, await flushNow({ file, exec: no })]).toEqual([kind, { sent: 0, dropped: 0, pending: 1 }]);
   }
-  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
+  expect(await flushNow({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
 });
 
 test("flushNotifyQueue: an hc that does not answer drops nothing; the batch waits and goes out once hc is back", async () => {
@@ -236,8 +277,8 @@ test("flushNotifyQueue: an hc that does not answer drops nothing; the batch wait
   expect((await evidence("A", "a1")).out).toContain("queued t1 (working)");
   hc.status.t1 = "idle"; hc.calls.length = 0;
   const silences = [["herdr-core is not running", async () => ({ code: 1, stdout: "", stderr: "herdr-core is not running" })], ["spawn hc ENOENT", async () => { throw new Error("spawn hc ENOENT"); }], ["ls --json printed no list of terminals", async () => ({ code: 0, stdout: "<html>", stderr: "" })]];
-  for (const [why, down] of silences) expect(await flushNotifyQueue({ file, exec: down })).toEqual({ sent: 0, dropped: 0, pending: 1, faults: ["hc did not answer: " + why] });
-  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
+  for (const [why, down] of silences) expect(await flushNow({ file, exec: down })).toEqual({ sent: 0, dropped: 0, pending: 1, faults: ["hc did not answer: " + why] });
+  expect(await flushNow({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t1", "<loomr> A evidence ready (a1) \u00b7 loomr show A"]]);
 });
 
@@ -247,7 +288,7 @@ test("flushNotifyQueue: a runtime that does not answer holds only the notices th
     const file = tempFile(), exec = async (cmd) => ((cmd[1] === "block" ? "rex" : "hc") === down ? mute : none);
     for (const [runtime, role] of [["rex", "worker"], ["hc", "worker"], ["rex", "lead"], ["hc", "lead"]])
       enqueueNotification(file, { to: runtime === "rex" ? "block:gone" : "gone", runtime, thread: runtime + " " + role, repo: "app", role, summary: "s", msg: "m" });
-    expect([down, await flushNotifyQueue({ file, exec })]).toEqual([down, { sent: 0, dropped: 4 - left.length, pending: left.length, faults: [down + " did not answer: not running"] }]);
+    expect([down, await flushNow({ file, exec })]).toEqual([down, { sent: 0, dropped: 4 - left.length, pending: left.length, faults: [down + " did not answer: not running"] }]);
     expect([down, queued(file).map((i) => i.thread)]).toEqual([down, left]);
   }
 });
@@ -256,7 +297,7 @@ test("flushNotifyQueue: an all-settled batch sends nothing and never queries the
   const s = await settledSetup(["A"]);
   await s.verify(0);
   s.hc.calls.length = 0;
-  expect(await flushNotifyQueue({ file: s.file, exec: s.hc.exec })).toEqual({ sent: 0, dropped: 1, pending: 0 });
+  expect(await flushNow({ file: s.file, exec: s.hc.exec })).toEqual({ sent: 0, dropped: 1, pending: 0 });
   expect(s.hc.calls).toEqual([]);
   expect(queued(s.file)).toEqual([]);
 });
@@ -265,7 +306,7 @@ test("flushNotifyQueue: mixed batch sends only the open thread; verified one dro
   const s = await settledSetup(["A", "B"]);
   await s.verify(0);
   s.hc.calls.length = 0;
-  expect(await flushNotifyQueue({ file: s.file, exec: s.hc.exec })).toEqual({ sent: 1, dropped: 1, pending: 0 });
+  expect(await flushNow({ file: s.file, exec: s.hc.exec })).toEqual({ sent: 1, dropped: 1, pending: 0 });
   expect(s.hc.sends()).toEqual([["send", "t1", "<loomr> B evidence ready (B green) · loomr show B"]]);
 });
 
@@ -273,7 +314,7 @@ test("flushNotifyQueue: settled threads still pending while the lead works are d
   const s = await settledSetup(["A", "B"]);
   await s.verify(0);
   s.hc.status.t1 = "working"; s.hc.calls.length = 0;
-  expect(await flushNotifyQueue({ file: s.file, exec: s.hc.exec })).toEqual({ sent: 0, dropped: 1, pending: 1 });
+  expect(await flushNow({ file: s.file, exec: s.hc.exec })).toEqual({ sent: 0, dropped: 1, pending: 1 });
   expect(queued(s.file).map((i) => i.thread)).toEqual(["B"]);
 });
 
@@ -282,14 +323,14 @@ test("flushNotifyQueue: an empty store, or threads that cannot be read, fail ope
   expect(existsSync(file)).toBe(false);
   expect(await feedThreads(file)).toEqual(new Map());
   enqueueNotification(file, { to: "t1", runtime: "hc", thread: "A", summary: "s", msg: "m" });
-  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
+  expect(await flushNow({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t1", "<loomr> A evidence ready (s) · loomr show A"]]);
   const torn = (await setup(["A"])).file;
   expect([feedThreads(torn).size, change(torn, "UPDATE threads SET snapshot = '{torn'")]).toEqual([1, 1]);
   closeDb(torn);
   enqueueNotification(torn, { to: "t1", runtime: "hc", thread: "A", summary: "s", msg: "m" });
   expect(feedThreads(torn)).toEqual(new Map());
-  expect(await flushNotifyQueue({ file: torn, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
+  expect(await flushNow({ file: torn, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
 });
 
 const servers = [];
@@ -300,7 +341,7 @@ test("serve lifecycle: writes serve.pid, flushes on its interval, stop() clears 
   const file = tempFile(), hc = fakeHc({ t1: "idle" });
   let flushes = 0;
   const flush = async (o) => { flushes++; expect(o.file).toBe(file); return flushNotifyQueue(o); };
-  enqueueNotification(file, { to: "t1", runtime: "hc", thread: "A", summary: "s", msg: "m" });
+  enqueueNotification(file, { to: "t1", runtime: "hc", thread: "A", summary: "s", msg: "m", ts: new Date(Date.now() - IDLE_BATCH_MS).toISOString() });
   const server = serve({ port: 0, env: { FEED_FILE: file }, exec: hc.exec, chat: quietChat, nudgeEveryMs: 0, notifyFlushMs: 20, flush });
   servers.push(server);
   expect(readFileSync(pidPath(file), "utf8")).toBe(String(process.pid));
@@ -362,7 +403,7 @@ test("human answer no worker takes: a working lead gets it queued, never sent mi
   expect(ctx.hc.sends()).toEqual([]);
   expect(queued(ctx.file)).toEqual([expect.objectContaining({ to: "t1", thread: "T", kind: "reply", summary: "pick B" })]);
   ctx.hc.status.t1 = "done";
-  expect(await flushNotifyQueue({ file: ctx.file, exec: ctx.hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
+  expect(await flushNow({ file: ctx.file, exec: ctx.hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(toOrch(ctx.hc)).toEqual(["<loomr> T human answered (pick B) · worker w1 is offline · loomr show T"]);
 });
 
@@ -420,7 +461,7 @@ test("worker blocked: told at once when the lead is idle, queued while it works"
   expect((await as(ctx, "w1")(block("T", "drop the table?", "awaiting_approval"))).out).toContain("queued t1 (working)");
   expect(ctx.hc.sends()).toEqual([]);
   ctx.hc.status.t1 = "idle";
-  expect((await flushNotifyQueue({ file: ctx.file, exec: ctx.hc.exec })).sent).toBe(1);
+  expect((await flushNow({ file: ctx.file, exec: ctx.hc.exec })).sent).toBe(1);
   expect(ctx.hc.sends()).toEqual([["send", "t1", line]]);
 });
 
@@ -458,7 +499,7 @@ test("flush: an answered blocked is dropped, an open one survives its thread's v
   await ctx.orch(["verify", "--repo", "app", "--head", "abc1234", "--", "true"]);
   await worker(block("B", "merge?"));
   ctx.hc.calls.length = 0; ctx.hc.status.t1 = "idle";
-  expect(await flushNotifyQueue({ file: ctx.file, exec: ctx.hc.exec })).toEqual({ sent: 2, dropped: 2, pending: 0 });
+  expect(await flushNow({ file: ctx.file, exec: ctx.hc.exec })).toEqual({ sent: 2, dropped: 2, pending: 0 });
   expect(toOrch(ctx.hc)).toEqual(["<loomr> 2 notices: A human answered (yes) · worker w1 is offline | B BLOCKED:needs_input (merge?) · loomr show <T>"]);
 });
 
@@ -481,10 +522,10 @@ test("flushNotifyQueue: a batch queued for t1 goes to the new live Lead t2 once 
   expect(queued(file).map((i) => [i.to, i.repo, i.role])).toEqual([["t1", "app", "lead"], ["t1", "app", "lead"]]);
   delete hc.status.t1; hc.status.t2 = "working"; markLead(file, "t2");
   hc.calls.length = 0;
-  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 0, pending: 2 });
+  expect(await flushNow({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 0, pending: 2 });
   expect(queued(file).map((i) => i.to)).toEqual(["t2", "t2"]);
   hc.status.t2 = "idle";
-  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 2, dropped: 0, pending: 0 });
+  expect(await flushNow({ file, exec: hc.exec })).toEqual({ sent: 2, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t2", "<loomr> 2 threads evidence ready: A (a1) · B (b1) · loomr show <T>"]]);
 });
 
@@ -495,7 +536,7 @@ test("flushNotifyQueue: T2 t1 still runs when loomr lead --force starts its peer
   expect((await evidence("A", "a1")).out).toContain("queued t1 (working)");
   markLead(file, "t2"); hc.status.t2 = "idle"; hc.status.t1 = "idle";
   hc.calls.length = 0;
-  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
+  expect(await flushNow({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t1", "<loomr> A evidence ready (a1) · loomr show A"]]);
 });
 
@@ -503,10 +544,10 @@ test("flushNotifyQueue: T2 a notice goes by the thread's sender at delivery, wha
   const { file, hc } = await setup(["A"], { t1: "idle", t2: "idle", w1: "working" });
   markLead(file, "t1", 60_000); markLead(file, "t2");
   enqueueNotification(file, { to: "t2", runtime: "hc", thread: "A", summary: "a1", msg: "m" });
-  await flushNotifyQueue({ file, exec: hc.exec });
+  await flushNow({ file, exec: hc.exec });
   delete hc.status.t1;
   enqueueNotification(file, { to: "t1", runtime: "hc", thread: "A", summary: "a2", msg: "m" });
-  await flushNotifyQueue({ file, exec: hc.exec });
+  await flushNow({ file, exec: hc.exec });
   expect(hc.sends()).toEqual([["send", "t1", "<loomr> A evidence ready (a1) · loomr show A"], ["send", "t2", "<loomr> A evidence ready (a2) · loomr show A"]]);
 });
 
@@ -515,7 +556,7 @@ test("flushNotifyQueue: notices queued under t1 and under t2 merge into one line
   markLead(file, "t2");
   enqueueNotification(file, { to: "t1", runtime: "hc", thread: "A", summary: "a1", msg: "m" });
   enqueueNotification(file, { to: "t2", runtime: "hc", thread: "B", repo: "app", summary: "b1", msg: "m" });
-  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 2, dropped: 0, pending: 0 });
+  expect(await flushNow({ file, exec: hc.exec })).toEqual({ sent: 2, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t2", "<loomr> 2 threads evidence ready: A (a1) · B (b1) · loomr show <T>"]]);
 });
 
@@ -523,10 +564,10 @@ test("flushNotifyQueue: dropped only when the repo has no live Lead; a Lead of a
   const { file, hc } = await setup(["A"], { t2: "idle", w1: "working" });
   markLead(file, "t2", 0, "other");
   enqueueNotification(file, { to: "t1", runtime: "hc", thread: "A", summary: "a1", msg: "m" });
-  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 1, pending: 0 });
+  expect(await flushNow({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 1, pending: 0 });
   markLead(file, "t2");
   enqueueNotification(file, { to: "t1", runtime: "hc", thread: "A", role: "worker", summary: "a1", msg: "m" });
-  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 1, pending: 0 });
+  expect(await flushNow({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 1, pending: 0 });
   expect(hc.sends()).toEqual([]);
   expect(queued(file)).toEqual([]);
 });
@@ -548,7 +589,7 @@ test("N-b: a claim left by a dead flusher, also one whose pid a younger process 
   await evidence("U", "queued after");
   try {
     hc.status.t1 = "idle";
-    expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 3, dropped: 0, pending: 0 });
+    expect(await flushNow({ file, exec: hc.exec })).toEqual({ sent: 3, dropped: 0, pending: 0 });
     expect(hc.sends()).toEqual([["send", "t1", "<loomr> 3 threads evidence ready: T (from the dead flush) · V (from a pid used again) · U (queued after) · loomr show <T>"]]);
     expect([queued(file), claimedBy(file)]).toEqual([[], [live.pid]]);
   } finally { live.kill(); }
@@ -566,7 +607,7 @@ const exec = async (cmd) => {
   if (cmd[1] === "send") { console.log("SENDING"); return new Promise(() => {}); }
   return { code: 0, stdout: "", stderr: "" };
 };
-await flushNotifyQueue({ file: process.argv[2], exec });`);
+await flushNotifyQueue({ file: process.argv[2], exec, idleBatchMs: 0 });`);
   const child = Bun.spawn([process.execPath, script, file], { stdout: "pipe", stderr: "inherit" });
   const reader = child.stdout.getReader();
   let said = "";
@@ -576,7 +617,7 @@ await flushNotifyQueue({ file: process.argv[2], exec });`);
   await child.exited;
   expect([queued(file), claimedBy(file)]).toEqual([[], [child.pid]]);
   hc.status.t1 = "idle";
-  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
+  expect(await flushNow({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t1", "<loomr> T evidence ready (survives the kill) · loomr show T"]]);
   expect([queued(file), claimedBy(file)]).toEqual([[], []]);
 }, 30_000);
@@ -585,7 +626,7 @@ test("N-b: what a flush cannot send goes back to the queue in the transaction th
   const { file, hc, evidence } = await setup();
   markServe(file);
   await evidence("T", "held");
-  expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 0, pending: 1 });
+  expect(await flushNow({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 0, pending: 1 });
   expect([queued(file).length, claimedBy(file)]).toEqual([1, []]);
 });
 

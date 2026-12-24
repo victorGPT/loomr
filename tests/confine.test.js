@@ -1,4 +1,5 @@
 import { test, expect, describe, beforeAll, afterAll } from "bun:test";
+import { flushNotifyQueue, IDLE_BATCH_MS } from "../cli/notify-queue.js";
 import { chmodSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -307,7 +308,9 @@ test("serve's 2s loop drains a confined worker's outbox into the ledger and tell
   expect(await tick()).toEqual([0, [], { said: [], faults: [] }]);
   writeOutboxDraft(r.box, { kind: "evidence", body: "done", evidence: { cmd: "make check", exit: 0, head: "abc1234", summary: "green" } });
   writeOutboxDraft(r.box, { kind: "progress", body: "halfway" });
-  expect(await tick()).toEqual([2, [], { said: ["notified t1"], faults: [] }]);
+  expect(await tick()).toEqual([2, [], { said: ["queued t1 (batching)"], faults: [] }]);
+  expect(calls.filter((c) => c[1] === "send")).toEqual([]);
+  await flushNotifyQueue({ file: r.file, env: { FEED_FILE: r.file }, exec, now: Date.now() + IDLE_BATCH_MS });
   expect(r.events().slice(-2).map((e) => [e.kind, e.role, e.author, e.attempt])).toEqual([["evidence", "worker", "claude-T1", "a1"], ["progress", "worker", "claude-T1", "a1"]]);
   expect(calls.filter((c) => c[1] === "send").map((c) => [c[2], c[3]])).toEqual([["t1", "<loomr> T1 evidence ready (green) · loomr show T1"]]);
   expect(await tick()).toEqual([0, [], { said: [], faults: [] }]);

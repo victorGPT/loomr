@@ -163,7 +163,7 @@ test("multi-AC evidence on one thread collapses to one notice: the latest, with 
   await r.verified("U", "8888888bbb");
   expect(r.hc.sent.filter(([to]) => to === "lead1").length).toBe(1);
   r.hc.sent.length = 0; r.hc.live.get("lead1").status = "idle";
-  expect(await flushNotifyQueue({ file: r.file, exec: r.exec })).toEqual({ sent: 1, dropped: 2, pending: 0 });
+  expect(await flushNotifyQueue({ file: r.file, exec: r.exec, idleBatchMs: 0 })).toEqual({ sent: 1, dropped: 2, pending: 0 });
   expect(r.toLead()).toEqual([["lead1", "[since last turn: U verified 8888888]\n<loomr> T evidence ready (ac3) · loomr show T"]]);
 }, 30_000);
 

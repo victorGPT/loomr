@@ -45,7 +45,7 @@ export function parseModfeed(text) {
 }
 
 const NOTE_RE = /^\s*<(?:loomr|hc)(?:\s|>)/i;
-const DECISION_NOTE_RE = /^\s*<loomr>\s+(?:OUTLINE:|CONFIG:|.*\bBLOCKED\b)/i;
+const DECISION_NOTE_RE = /^\s*<loomr>\s+(?:OUTLINE:|CONFIG:|(?:\d+ notices: (?:.* \| )?)?\S+ BLOCKED:[a-z_]+)/i;
 export const DIGEST_LINE_RE = /^\s*\[since last turn: [^\n]*\]\r?\n/;
 export const isNote = (r) => r?.k === "user" && (r.from != null || NOTE_RE.test(String(r.text ?? "").replace(DIGEST_LINE_RE, "")));
 export const isDecisionNote = (r) => isNote(r) && DECISION_NOTE_RE.test(String(r.text ?? "").replace(DIGEST_LINE_RE, ""));

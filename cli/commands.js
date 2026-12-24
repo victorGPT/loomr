@@ -9,7 +9,7 @@ import { loadContract } from "./contract.js";
 import { configPath, profileSkills, readConfig, workerProfiles } from "./config.js";
 import { classifyFiles } from "../core/policy.js";
 import { kvAll, kvClaim, kvDrop, kvGet, kvKeys, kvUpdate } from "./store.js";
-import { armWatchdog, deliverToLead, enqueueNotification, flushNotifyQueue, holds, liveSnapshot, serveAlive, undeliveredKey, workerNotice } from "./notify-queue.js";
+import { armWatchdog, batches, deliverToLead, enqueueNotification, flushNotifyQueue, holds, liveSnapshot, serveAlive, undeliveredKey, workerNotice } from "./notify-queue.js";
 import { leadRepo, leadRoster, SCOPE_MAX, terminalMarkers } from "./registry.js";
 import { gitRepoName } from "./terminals.js";
 import { quoted } from "../core/herd.js";
@@ -202,6 +202,7 @@ async function noticeToLead({ file, env, exec, snap, target, note, sender, servi
   let why = dest ? null : snap.silent.get(runtime) ?? snap.silent.get("hc");
   if ((!dest && !why) || (sender && bareId(to) === bareId(sender))) return null;
   if (dest && serving && holds(dest.status)) why = dest.status;
+  else if (dest && serving && batches(note.kind)) why = "batching";
   else if (dest) {
     const rt = makeRuntime(runtime, { env, exec }), { ok, result } = await deliverToLead({ file, repo, terminal: to, msg, send: (text) => rt.send(to, text) });
     if (ok) return "notified " + to;
@@ -686,7 +687,7 @@ async function endJob({ file, thread, env, sys, by = null, sender = null, why = 
 }
 async function tellOwed({ file, env, exec, sys }) {
   if (serveAlive(file)) return [];
-  try { return (await flushNotifyQueue({ file, env, exec, now: sys.now() })).faults ?? []; } catch (e) { return [String(e?.message ?? e)]; }
+  try { return (await flushNotifyQueue({ file, env, exec, now: sys.now(), idleBatchMs: 0 })).faults ?? []; } catch (e) { return [String(e?.message ?? e)]; }
 }
 
 export function execOrder({ exec: cmd, cwd, url, ttl }, base) {

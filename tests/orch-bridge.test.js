@@ -571,7 +571,9 @@ test("isDecisionNote + foldOrch: tags background turns with bg: true and omits b
   const digest = "[since last turn: B1 shipped abc1234]\n";
   for (const text of [
     "<loomr> T1 BLOCKED:needs_input (A or B?)",
-    "<loomr> T1 blocked waiting on approval",
+    "<loomr> T BLOCKED:awaiting_approval (bar) · loomr show T",
+    "<loomr> 2 notices: A evidence ready (ok) | B BLOCKED:needs_input (A or B?) · loomr show <T>",
+    "<loomr> 2 notices: A BLOCKED:needs_input (1?) | B evidence ready (ok) · loomr show <T>",
     "<loomr> OUTLINE: added node",
     "<loomr> CONFIG: updated worker model",
     digest + "<loomr> T1 BLOCKED:awaiting_approval",
@@ -588,6 +590,11 @@ test("isDecisionNote + foldOrch: tags background turns with bg: true and omits b
     "<hc> t9 finished",
     digest + "<loomr> X-1 evidence ready (ok)",
     "<loomr> X-1 unblocked",
+    "<loomr> T1 blocked waiting on approval",
+    "<loomr> T-review-1234567 evidence ready (BLOCKED: foo)",
+    digest + "<loomr> T-review-1234567 evidence ready (BLOCKED: foo) · loomr show T-review-1234567",
+    "<loomr> 2 threads evidence ready: T-review-1234567 (BLOCKED: foo) · B (ok) · loomr show <T>",
+    "<loomr> 2 notices: T-review-1234567 evidence ready (BLOCKED: foo) | B human answered (ok) · loomr show <T>",
     "plain human text mentioning BLOCKED",
   ]) {
     expect(isDecisionNote({ k: "user", text })).toBe(false);
@@ -613,6 +620,8 @@ test("isDecisionNote + foldOrch: tags background turns with bg: true and omits b
     { id: "f4", k: "footer", text: "10:03" },
     { id: "n4", k: "user", text: "<loomr> X-3 evidence ready" },
     { id: "a5", k: "assistant", text: "bg before blocked" },
+    { id: "r1", k: "user", text: "<loomr> T-review-1234567 evidence ready (BLOCKED: foo)" },
+    { id: "ar", k: "assistant", text: "review noted" },
     { id: "n5", k: "user", text: "<loomr> X-4 BLOCKED:needs_input" },
     { id: "a6", k: "assistant", text: "need decision" },
     { id: "f6", k: "footer", text: "10:04" },
@@ -645,6 +654,8 @@ test("isDecisionNote + foldOrch: tags background turns with bg: true and omits b
     ["f4", false, false],
     ["quiet-n4", true, true],
     ["a5", true, true],
+    ["quiet-r1", true, true],
+    ["ar", true, true],
     ["quiet-n5", false, false],
     ["a6", false, false],
     ["f6", false, false],

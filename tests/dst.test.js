@@ -9,7 +9,7 @@ import { drainOutbox, outboxRoot, prepareOutbox, writeOutboxDraft } from "../cli
 import { closeDb, dropClaim, Exit } from "../cli/db.js";
 import { endOf, jobFiles, jobNames, readMeta, PS_WAIT_MS } from "../cli/exec.js";
 import { appendEvent, appendEvents, feedSeq, fullBody, LEAD_ROLE, makeEvent, readEvents, readThreads } from "../cli/ledger.js";
-import { clearServePid, flushNotifyQueue, KICK_TRIES, readArms, tickWorkerWatchdog, writeServePid } from "../cli/notify-queue.js";
+import { batches, clearServePid, flushNotifyQueue, IDLE_BATCH_MS, KICK_TRIES, readArms, tickWorkerWatchdog, writeServePid } from "../cli/notify-queue.js";
 import { markerOf, writeMarker } from "../cli/registry.js";
 import { noticePosts, postOutboxes, startLoops } from "../cli/serve-loop.js";
 import { handler } from "../cli/serve.js";
@@ -463,7 +463,7 @@ function checkTick(w, luck, { at, from, heardAt, held, stale, idle }, out) {
   for (const i of held) {
     if (moot(threads.get(i.thread), i.kind) || !leadsOf(w, i.repo).length) continue;
     if (!left.some((x) => x.thread === i.thread && x.kind === i.kind) && !reached(w, heard, i)) viol(w, "held_notice_dropped", (silent(luck) ? "hc silent: " : "") + JSON.stringify(i));
-    if (idle.has(i.repo) && !missed(luck) && !heard.some((h) => leadsOf(w, i.repo).includes(h.to))) viol(w, "idle_lead_left_waiting", JSON.stringify(i));
+    if (idle.has(i.repo) && !(batches(i.kind) && at - Date.parse(i.ts) < IDLE_BATCH_MS) && !missed(luck) && !heard.some((h) => leadsOf(w, i.repo).includes(h.to))) viol(w, "idle_lead_left_waiting", JSON.stringify(i));
   }
   for (const i of stale) if (moot(threads.get(i.thread), i.kind) && heard.some((h) => [i.text, "(" + i.summary + ")"].some((said) => h.text.includes(i.thread + " " + said)))) viol(w, "stale_notice_sent", JSON.stringify(i));
   for (const id of w.serve?.gaveUp ?? []) {
