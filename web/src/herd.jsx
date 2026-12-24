@@ -7,7 +7,7 @@ import { Bang, Body, ConfirmPick, DecisionOptions, Dot, createPick } from "./bit
 import { Composer, Conversation } from "./chat.jsx";
 import { closeWorkspace, createConversation, openWorkspace, relistOrchs, renameOrch, stampOf } from "./data.js";
 import { chatMode, orchAgent, roleName } from "./orch.js";
-import { agentOf, closedWorkspaces, countNeeds, foldKey, isShell, needKey, needsOf, rowLabel } from "./rail.js";
+import { agentOf, blockedKeys, closedWorkspaces, countNeeds, foldKey, isShell, leadWorkers, needKey, needsOf, ownedBy, rowLabel } from "./rail.js";
 import { createScroller } from "./scroll.js";
 import { LOCAL } from "./tree.js";
 import { Engine, Evidence, VerifiedMark } from "./work.jsx";
@@ -168,6 +168,7 @@ function CloseAsk(props) {
   );
 }
 
+const EMPTY = { orchs: [], sessions: [], away: [] };
 export function Sidebar(props) {
   const tree = props.tree;
   const known = createMemo(() => new Map((props.workspaces ?? []).map((w) => [w.repo, w])));
@@ -224,7 +225,7 @@ export function Sidebar(props) {
     const left = () => (p.base ? "12px" : "var(--row-x)"), deep = () => Math.max(0, Math.min(p.x.depth, 3) - p.base) * 12 + "px";
     return (
       <button type="button" data-terminal={id()} data-depth={p.x.depth} data-role={r().role} title={r().tip} aria-current={here(id())}
-        onClick={() => { tree.pickAgent(p.repo, id()); props.onPicked?.(); }}
+        onClick={() => { tree.pickAgent(p.repo, id()); props.onReveal?.(); props.onPicked?.(); }}
         class={cn("srow h-7 text-[12.5px] max-lg:h-10", on(id()) && "on")} style={{ "padding-left": `calc(${left()} + ${deep()})` }}>
         <Dot led={termLed(p.x.t)} />
         <span data-row-label class={cn("min-w-0 truncate", !bare() && "flex-1")}>{r().label}</span>
@@ -234,11 +235,17 @@ export function Sidebar(props) {
     );
   };
   const Rows = (p) => <For each={p.rows} keyed={(x) => x.t.address}>{(x) => <Row x={x()} repo={p.repo} base={p.base} />}</For>;
-  const Inside = (p) => <Bang n={p.shut ? waiting(p.rows) : 0} title="Blocked inside" />;
 
   const Orch = (p) => {
     const id = () => p.o.id, active = () => tree.orchRow() === id(), key = () => foldKey.orch(id()), shut = () => tree.isShut(key());
     const led = () => (active() ? chatLed() : termLed(p.o.t));
+    const alerts = createMemo(() => {
+      if (p.o.local) return 0;
+      const rows = (props.data?.threads ?? []).filter((t) => t.repo === p.repo), space = tree.directory().get(p.repo) ?? EMPTY;
+      const keys = blockedKeys(ownedBy(rows, space.orchs, id()), leadWorkers(space, id()).map((x) => x.t), byId());
+      if (led() === "blocked") keys.add(needKey(p.o.t, byId()) ?? id());
+      return keys.size;
+    });
     const engine = () => (p.o.local ? props.chat.agent : orchAgent(p.o.t.agent));
     const [edit, setEdit] = createSignal(null);
     const open = () => { tree.pickOrch(p.repo, p.o.local ? null : id()); props.onPicked?.(); };
@@ -279,7 +286,6 @@ export function Sidebar(props) {
                 <span data-row-name class="min-w-0 truncate font-[560] text-ink">{p.o.name}</span>
                 <span data-row-meta class="m flex-1">{p.o.tag}</span>
               </Show>
-              <Bang n={!p.o.local && led() === "blocked" ? 1 : 0} />
             </button>
             <Show when={!p.o.local}>
               <button type="button" data-rename-orch aria-label={"Rename Lead " + (p.o.name ?? engine())} title="Rename" onClick={() => rename()}
@@ -289,8 +295,11 @@ export function Sidebar(props) {
               </button>
             </Show>
           </Show>
+          <Show when={alerts()}>
+            <span data-orch-alert class={cn("flex h-full shrink-0 cursor-pointer items-center pl-1", !p.o.workers.length && "pr-3")} onClick={() => { open(); props.onReveal?.(); }}><Bang n={alerts()} title={alerts() + " blocked under this Lead"} /></span>
+          </Show>
           <Show when={p.o.workers.length}>
-            <span class="srow-count" data-count={key()} onClick={open}><Inside shut={shut()} rows={p.o.workers} /><span>{p.o.workers.length}</span></span>
+            <span class="srow-count" data-count={key()} onClick={open}><span>{p.o.workers.length}</span></span>
           </Show>
         </div>
         <Show when={p.o.workers.length && !shut()}><div class="branch"><Rows rows={p.o.workers} repo={p.repo} base={1} /></div></Show>
@@ -311,7 +320,6 @@ export function Sidebar(props) {
     );
   };
 
-  const EMPTY = { orchs: [], sessions: [], away: [] };
   const Space = (p) => {
     const s = () => tree.spaces().get(p.r) ?? EMPTY, open = () => tree.isOpen(p.r), scoped = () => props.repo === p.r;
     const rows = createMemo(() => [...s().orchs.flatMap((o) => [{ t: o.t }, ...o.workers]), ...s().sessions]);

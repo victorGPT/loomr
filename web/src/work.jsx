@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Inbox, Link2, ListTree, Pencil, Quote, RotateCcw, RotateCw, SquareTerminal, X } from "./icons.jsx";
-import { LED_COLOR, engineLabel, terminalAlert, pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, isCompactGroup, compactRow, freshCount, rowTerminal, pastWorker, eventBodyText, eventSummary, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, isSettled, threadState, plain, ACTION, blockedTag, choicesOf, age, clip, heartbeat, hrefOf } from "../../core/view.js";
+import { LED_COLOR, engineLabel, terminalAlert, terminalState, pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, isCompactGroup, compactRow, freshCount, rowTerminal, pastWorker, eventBodyText, eventSummary, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, isSettled, threadState, plain, ACTION, blockedTag, choicesOf, age, clip, heartbeat, hrefOf } from "../../core/view.js";
 import { Button, buttonVariants, ScrollArea, Sheet, Skeleton, cn } from "./ui.jsx";
 import { CopyButton } from "./copy.jsx";
 import { Body, ConfirmPick, DecisionOptions, Empty, ExpandToggle, Markdown, Mono, ReplyBox, TermBadge, createPick } from "./bits.jsx";
@@ -40,7 +40,7 @@ const Kick = (props) => (
   <div class={cn("kick", props.class)}>
     <Show when={props.mark} fallback={<span class={cn("dot", props.dot)} />}><VerifiedMark mark={props.mark} title={props.label} /></Show>
     <b data-task-status={props.status} data-terminal-blocked={props.blockedTerm} title={props.title}>{props.label}</b>
-    <span class="sep">·</span><span class="shrink-0 tabular-nums">{props.age}</span>
+    <Show when={props.age}><span class="sep">·</span><span class="shrink-0 tabular-nums">{props.age}</span></Show>
     <Show when={props.repo}><span class="sep">·</span><span class="min-w-0 truncate">#{props.repo}</span></Show>
   </div>
 );
@@ -61,11 +61,28 @@ function useOverflow() {
 const isSnoozed = (map, t, now) => (map[t.thread] ?? 0) > now;
 export const livePending = (threads, snoozed, now, answered) => pendingOf(threads).filter((t) => !isSnoozed(snoozed, t, now) && !answered?.has(t.thread));
 
+function StuckCard(props) {
+  const w = () => props.w, state = () => terminalState(w());
+  return (
+    <button type="button" data-stuck-card={props.chat ? undefined : w().address} data-chat-stuck={props.chat ? w().address : undefined} onClick={() => props.act.peek(w().address)}
+      class={cn("card w-full cursor-pointer text-left animate-in fade-in-0 duration-200", props.chat && "shrink-0 snap-start snap-always")}>
+      <Kick dot={LED_COLOR[state().tone]} label={state().label} repo={w().repo} />
+      <span class="card-title clamp-2" title={w().title}>{w().title}</span>
+      <span class="card-body">{"@" + w().address + " \u00b7 terminal " + w().status}</span>
+      <span class="foot mt-1 h-7.5 text-[12px] text-ink-3">
+        <span class="min-w-0 truncate font-mono text-[11.5px]">{[w().name, w().thread].filter((x) => x && x !== w().title).join(" \u00b7 ")}</span>
+        <span class="mr-2 ml-auto inline-flex shrink-0 items-center gap-1 font-[560] text-ink-2">Open worker<ChevronRight class="size-3.5" /></span>
+      </span>
+    </button>
+  );
+}
+
 export function Pending(props) {
   const shown = createMemo(() => livePending(props.threads, props.act.snoozed, Date.now(), props.act.answered));
+  const stuck = () => props.stuck ?? [];
   const parked = () => pendingOf(props.threads).filter((t) => isSnoozed(props.act.snoozed, t, Date.now())).length;
   return (
-    <Show when={shown().length} fallback={
+    <Show when={shown().length + stuck().length} fallback={
       <div class="flex min-w-0 flex-col items-center gap-2.5">
         <Empty icon={Inbox} title="No pending decisions" hint={props.away ? props.away + " pending in other projects · switch to All" : "Workers show up here when they need you."} />
         <Show when={parked() > 0}><button type="button" data-goto-snoozed onClick={() => props.act.showSnoozed()} class="ghost">{parked()} snoozed · View</button></Show>
@@ -73,6 +90,7 @@ export function Pending(props) {
     }>
       <div class="flex min-w-0 flex-col gap-3.5">
         <For each={shown()} keyed={(t) => t.thread}>{(t) => <PendingCard t={t()} act={props.act} />}</For>
+        <For each={stuck()} keyed={(w) => w.address}>{(w) => <StuckCard w={w()} act={props.act} />}</For>
       </div>
     </Show>
   );
@@ -80,40 +98,44 @@ export function Pending(props) {
 
 export function ChatPending(props) {
   const shown = createMemo(() => livePending(props.threads, props.act.snoozed, Date.now(), props.act.answered));
-  const ids = createMemo(() => shown().map((t) => t.thread).join(" "));
+  const stuck = () => props.stuck ?? [];
+  const total = () => shown().length + stuck().length;
+  const ids = createMemo(() => [...shown().map((t) => "card:" + t.thread), ...stuck().map((w) => "stuck:" + w.address)].join(" "));
+  const cardOf = (el) => (el.dataset.chatStuck ? "stuck:" + el.dataset.chatStuck : "card:" + el.dataset.chatCard);
   const [at, setAt] = createSignal(0);
   let track, reading = null;
   const lefts = () => [...track.children].map((el) => el.offsetLeft - track.firstElementChild.offsetLeft);
   const read = () => {
     if (!track?.children.length) return;
     const x = track.scrollLeft, i = lefts().reduce((best, l, n, all) => (Math.abs(l - x) < Math.abs(all[best] - x) ? n : best), 0);
-    reading = track.children[i].dataset.chatCard;
+    reading = cardOf(track.children[i]);
     setAt(i);
   };
   const go = (i) => track.scrollTo({ left: lefts()[i], behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   const keep = () => {
     if (!track?.children.length) return;
-    const i = [...track.children].findIndex((el) => el.dataset.chatCard === reading);
+    const i = [...track.children].findIndex((el) => cardOf(el) === reading);
     if (i >= 0) track.scrollTo({ left: lefts()[i], behavior: "instant" });
     read();
   };
-  createEffect(ids, (list) => { if (list) keep(); });
+  createEffect(ids, (list) => { if (list) return keep(); reading = null; setAt(0); });
   let width = 0;
   const ro = new ResizeObserver(() => { const w = track?.clientWidth; if (w && w !== width) { width = w; keep(); } });
   const onScroll = () => { if (track.clientWidth === width) read(); };
   onSettled(() => () => ro.disconnect());
   return (
-    <Show when={shown().length}>
-      <section data-chat-pending={shown().length} aria-label="Pending decisions" class="-mx-5 flex min-w-0 flex-col lg:-mx-8">
+    <Show when={total()}>
+      <section data-chat-pending={total()} aria-label="Pending decisions" class="-mx-5 flex min-w-0 flex-col lg:-mx-8">
         <div ref={(el) => { ro.disconnect(); track = el; if (el) ro.observe(el); }} data-chat-track onScroll={onScroll}
           class="no-scrollbar -mt-1 -mb-5 flex min-w-0 items-end snap-x snap-mandatory scroll-px-5 gap-3 overflow-x-auto overflow-y-hidden overscroll-x-contain px-5 pt-1 pb-7 lg:scroll-px-8 lg:px-8">
           <For each={shown()} keyed={(t) => t.thread}>{(t) => <PendingCard t={t()} act={props.act} chat />}</For>
+          <For each={stuck()} keyed={(w) => w.address}>{(w) => <StuckCard w={w()} act={props.act} chat />}</For>
         </div>
-        <Show when={shown().length > 1}>
+        <Show when={total() > 1}>
           <div class="relative flex items-center justify-center gap-1 text-[12px] text-ink-3">
             <button type="button" class="icon-btn max-lg:size-10" data-chat-prev aria-label="Previous decision" disabled={at() === 0} onClick={() => go(at() - 1)}><ChevronLeft /></button>
-            <span data-chat-page class="min-w-9 text-center tabular-nums">{Math.min(at(), shown().length - 1) + 1} / {shown().length}</span>
-            <button type="button" class="icon-btn max-lg:size-10" data-chat-next aria-label="Next decision" disabled={at() >= shown().length - 1} onClick={() => go(at() + 1)}><ChevronRight /></button>
+            <span data-chat-page class="min-w-9 text-center tabular-nums">{Math.min(at(), total() - 1) + 1} / {total()}</span>
+            <button type="button" class="icon-btn max-lg:size-10" data-chat-next aria-label="Next decision" disabled={at() >= total() - 1} onClick={() => go(at() + 1)}><ChevronRight /></button>
           </div>
         </Show>
       </section>

@@ -185,6 +185,8 @@ const keySends = []; // every hc keys, as [terminal, ...keys]; the screen hc rea
 let failKeys = false; // the next hc keys fails once
 let queueNextSend = false; // the next hc send to an orchestrator is only queued in the agent: no echo, and a stop drops it
 let failNextSend = false, expectStatus = 0; // failNextSend: the next hc send to an orchestrator fails once (an offline Herdr), so the inline Retry shows
+// t6 waits on a permission prompt from the start, so it has a card in t1's Inbox and Chat until someone answers it there.
+const freeWorker = () => { HC.terminals.find((t) => t.address === "t6").status = "idle"; };
 const hcExec = (hc) => async (cmd) => {
   if (cmd[0] === MODFEED) return modfeedCmd(cmd);
   if (failNextSend && cmd[0] === "hc" && cmd[1] === "send" && ORCH_ROWS[cmd[2]]) { failNextSend = false; return { code: 1, stdout: "", stderr: "herdr-core is not running" }; }
@@ -1169,7 +1171,7 @@ scenes.scroll = async () => {
     const atEnd = () => page.waitForFunction(() => { const v = document.querySelector('section[aria-label="Lead chat"] [data-scroll-viewport]'); return v.scrollHeight - v.scrollTop - v.clientHeight < 4; });
     const topOf = (id) => vp.evaluate((v, id) => v.querySelector('[data-quote-row="' + id + '"]').closest("[data-row]").getBoundingClientRect().top - v.getBoundingClientRect().top, id);
     const near = (got, want, what) => { if (!(Math.abs(got - want) <= 2)) throw new Error(what + ": " + want + " → " + got); };
-    const up = async () => { await vp.hover(); await page.mouse.wheel(0, -900); await button.waitFor(); await page.waitForTimeout(250); };
+    const up = async () => { await vp.hover(); await page.mouse.wheel(0, -900); await button.waitFor(); await page.waitForTimeout(250); await page.evaluate(() => Promise.all([...document.querySelectorAll("[data-jump-index], [data-jump-bottom]")].flatMap((el) => el.getAnimations()).map((a) => a.finished))); };
     const writes = [], onRequest = (r) => { if (r.method() !== "GET") writes.push(r.method() + " " + r.url()); };
     try {
       for (let i = 0; i < 16; i++) rows.push({ id: "ix" + i, k: i % 2 ? "assistant" : "user", text: "索引第 " + i + " 条。" + "正文只为让对话足够长。".repeat(24), ts: at(16, 10 + i) });
@@ -1528,13 +1530,16 @@ scenes.worker = async () => {
     if (JSON.stringify(end) !== JSON.stringify({ text: "4", icons: 0, last: true, right: 12 })) throw new Error("the count: " + JSON.stringify(end));
     if (/[▸▾▴▶▼]/.test(await rail.innerText())) throw new Error("a solid triangle in the rail");
   });
-  await step("rail: Lead folds its 4 workers alone; folded over blocked ones the red ! badge shows beside its count", async () => {
-    const fold = rail.locator('[data-fold="orch:t1"]'), count = rail.locator('[data-count="orch:t1"]'), alarm = count.locator("[data-alert]");
+  await step("rail: Lead folds its 4 workers alone; open or folded, its own row carries the red ! count of everything blocked under it, a blocked thread with no terminal included", async () => {
+    const fold = rail.locator('[data-fold="orch:t1"]'), count = rail.locator('[data-count="orch:t1"]'), alarm = rail.locator('[data-orch-row="t1"] [data-orch-alert] [data-alert]');
+    const says = async (when) => same([await alarm.innerText(), await alarm.getAttribute("title")], ["! 3", "3 blocked under this Lead"], "the Lead's badge " + when);
     if ((await count.innerText()).trim() !== "4") throw new Error("count reads " + (await count.innerText()));
-    if (await alarm.count()) throw new Error("alarm shown while the blocked rows are visible");
+    await rail.locator('[data-terminal="t6"] [data-alert]').waitFor();
+    await says("over its open workers");
+    await tree.screenshot({ path: join(out, "rail-open-alert.png"), clip: { x: 0, y: 0, width: 320, height: 520 } });
     await fold.click();
     for (const t of ["t9", "t8", "t6", "t7"]) await gone(`[data-terminal="${t}"]`);
-    await alarm.waitFor();
+    await says("folded");
     const red = await alarm.evaluate((e) => getComputedStyle(e).backgroundColor), want = await tree.evaluate(() => { const d = document.body.appendChild(document.createElement("i")); d.style.color = "var(--red)"; const c = getComputedStyle(d).color; d.remove(); return c; });
     if (red !== want) throw new Error("alarm is " + red + ", want " + want);
     if ((await fold.getAttribute("aria-expanded")) !== "false") throw new Error("aria-expanded");
@@ -1548,7 +1553,7 @@ scenes.worker = async () => {
     await tree.locator('[data-pending-card="WEB-DIST"]').getByTitle("Peek terminal").click(); // focusing a hidden worker opens the way to it
     await rail.locator('[data-terminal="t7"]').waitFor();
     await greyIs(tree, "t7", "revealed worker");
-    if (await alarm.count()) throw new Error("alarm stayed after unfolding");
+    await says("unfolded again");
   });
   await step("rail: a workspace's chevron only folds (scope and view stay); its name scopes in one click, unfolds a folded one, never folds; only the scope reads bold with a tick", async () => {
     const scopeIs = async (want, when) => { const got = await tree.evaluate(() => localStorage.getItem("loomr.repo")); if ((got ?? "") !== want) throw new Error(when + ": scope is " + got + ", want " + want); };
@@ -1906,12 +1911,12 @@ scenes.lead = async () => {
     await omRail.locator('[data-terminal="t11"]').waitFor();
     await om.locator('[data-pending-card="BETA-ASK"]').waitFor();
     const rows = () => omRail.evaluate((el) => [...el.querySelectorAll(".srow[data-terminal], .srow[data-orch-row]")].filter((r) => r.querySelector("[data-alert]")).map((r) => r.dataset.terminal ?? r.dataset.orchRow).join(" "));
-    same([await rows(), await railBadge('[data-space="alpha"]'), await railBadge('[data-space="beta"]'), await omRail.locator('[data-space="gamma"]').count(), await railBadge('[data-space="*"]')], ["t6 t7", "! 3", "!", 0, "! 4"], "the badges");
+    same([await rows(), await railBadge('[data-space="alpha"]'), await railBadge('[data-space="beta"]'), await omRail.locator('[data-space="gamma"]').count(), await railBadge('[data-space="*"]')], ["t1 t6 t7", "! 3", "!", 0, "! 4"], "the badges");
     const look = await omRail.locator('[data-space="alpha"] [data-alert]').evaluate((b) => { const row = b.closest(".srow").getBoundingClientRect(), r = b.getBoundingClientRect(), cs = getComputedStyle(b); return { right: Math.round(row.right - r.right), h: r.height, bg: cs.backgroundColor, ink: cs.color, weight: cs.fontWeight }; });
     same(look, { right: 12, h: 16, bg: "rgb(214, 51, 74)", ink: "rgb(255, 255, 255)", weight: "700" }, "alpha's badge");
     await omRail.locator('[data-fold="orch:t1"]').click();
     await omRail.locator('[data-terminal="t6"]').waitFor({ state: "detached" });
-    same([await railBadge('[data-count="orch:t1"]'), await rows()], ["! 2", "t1"], "the folded Lead answers for its two blocked workers");
+    same([await railBadge('[data-orch-row="t1"]'), await rows()], ["! 3", "t1"], "the folded Lead answers for its blocked worker, terminal and thread");
     await omRail.locator('[data-space-fold="alpha"]').click();
     await omRail.locator('[data-folder="alpha"]').waitFor({ state: "detached" });
     same(await railBadge('[data-space="alpha"]'), "! 3", "a folded workspace keeps its count");
@@ -2217,6 +2222,8 @@ scenes.inbox = async () => {
     await page.locator('[data-pending-card="WEB-GPU"]').waitFor({ state: "detached" });
     const s3 = await snoozeOf();
     if (Math.abs(s3["WEB-GPU"] - (t0 + 3 * 86400000)) > 10000) throw new Error("3d stored " + s3["WEB-GPU"]);
+    await page.locator('[data-stuck-card="t6"]').waitFor();
+    freeWorker();
     await page.getByText("No pending decisions").waitFor();
     await page.locator("[data-goto-snoozed]").getByText("2 snoozed · View").click();
     const grp = page.locator('[data-deliverable-group="snoozed"]');
@@ -2885,6 +2892,8 @@ scenes.phone = async () => {
     await phone.getByText(/Delivered → t7/).waitFor();
     await pickThenConfirm(phone.locator('[data-pending-card="WEB-GPU"]'), /先不上常驻 GPU/);
     await phone.getByText(/Delivered → WEB-GPU/).waitFor();
+    await phone.locator('[data-stuck-card="t6"]').waitFor();
+    freeWorker();
     await phone.getByText("No pending decisions").waitFor();
   });
   await step("phone 390px: the app shell follows the layout viewport as a keyboard resizes it", async () => {
@@ -3188,6 +3197,7 @@ scenes.offline = async () => {
 };
 
 scenes.deckPhone = async () => {
+  freeWorker();
   for (const w of [390, 375, 320]) {
     await step(`Chat pending cards, phone ${w}px: three sit side by side at one card's height after the last message, a swipe snaps to the next with the page and the chat still, zero overflow, white paper, no blue`, async () => {
       const p = await open({ url: baseDeck, viewport: { width: w, height: w === 320 ? 640 : 844 }, colorScheme: "light", isMobile: true, hasTouch: true });
@@ -3225,6 +3235,7 @@ scenes.deckPhone = async () => {
 };
 
 scenes.deck = async () => {
+  freeWorker();
   const deck = await open({ url: baseDeck, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
   const card = (t) => deck.locator('[data-chat-card="' + t + '"]');
   await step("Chat pending cards, desktop: only the chat's own project, the pager walks them, zero overflow from 1440 to 1040px, white paper, no blue", async () => {
@@ -3293,6 +3304,7 @@ scenes.deck = async () => {
 };
 
 scenes.deckConfirm = async () => {
+  freeWorker();
   await humanReply(baseDeck, "WEB-NAME", "就叫工作台");
   const deck = await open({ url: baseDeck, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
   const card = (t) => deck.locator('[data-chat-card="' + t + '"]');
@@ -3414,6 +3426,7 @@ scenes.deckConfirm = async () => {
 // Dismiss: an obsolete card closes for good from either surface, approving nothing and waking nobody. A failed one comes back
 // with the reason on it. Phones keep the extra button inside the card, paper and ink only.
 scenes.deckDismiss = async () => {
+  freeWorker();
   const card = (p, t) => p.locator('[data-chat-card="' + t + '"]');
   const decided = async (t) => (await readEvents(fileDeck)).filter((e) => e.thread === t && e.kind === "decision" && e.role === "human").map((e) => e.body);
   for (const w of [375, 320]) {
@@ -4213,7 +4226,8 @@ scenes.peers = async () => {
   const pdir = join(dir, "peers");
   mkdirSync(pdir);
   const fileP = join(pdir, "loomr.db"), ended = new Set(), asLead = (t) => ({ FEED_FILE: fileP, FEED_TERMINAL: t }), by = (t) => ({ FEED_FILE: fileP, ...worker(t) });
-  const execP = async (cmd) => (cmd[0] === "hc" && cmd[1] === "ls" ? { code: 0, stdout: JSON.stringify({ terminals: HC.terminals.filter((t) => !ended.has(t.address)) }), stderr: "" } : exec(cmd));
+  const execP = async (cmd) => (cmd[0] === "hc" && cmd[1] === "ls" ? { code: 0, stdout: JSON.stringify({ terminals: [...HC.terminals, ...extra].filter((t) => !ended.has(t.address)) }), stderr: "" } : exec(cmd));
+  const extra = [];
   const post = async (lead, thread, title) => {
     await feed(["post", "--repo", "alpha", "--thread", thread, "--title", title], "", asLead(lead), execP);
     await feed(["dispatch", thread, "--worker", "w-" + thread, "--terminal", "gone-" + thread, "--accept", "x"], "", asLead(lead), execP);
@@ -4240,6 +4254,7 @@ scenes.peers = async () => {
   const idsOf = (sel, key) => page.locator(sel).evaluateAll((els, k) => els.map((e) => e.dataset[k]).sort(), key);
   const until = async (read, want, what, ms = 5000) => { const end = Date.now() + ms; let got = await read(); while (JSON.stringify(got) !== JSON.stringify(want) && Date.now() < end) { await page.waitForTimeout(50); got = await read(); } same(got, want, what); };
   const chatCards = () => idsOf("[data-chat-card]", "chatCard"), inbox = () => idsOf("[data-pending-card]", "pendingCard"), rows = () => idsOf("[data-stream-card]", "streamCard");
+  const stuck = async () => [await idsOf("[data-stuck-card]", "stuckCard"), await idsOf("[data-chat-stuck]", "chatStuck")], leadBadge = (t) => page.locator('[data-orch-row="' + t + '"] [data-alert]').innerText();
   const badge = () => page.locator('[role="tab"][data-tab="pending"] .seg-n').innerText().then((t) => t.trim());
   const verified = () => page.locator('[data-group-toggle="verified"] .n').innerText();
   const tab = (t) => page.locator('[role="tab"][data-tab="' + t + '"]').click();
@@ -4255,7 +4270,8 @@ scenes.peers = async () => {
       await until(chatCards, ["M-ASK"], "cards in t1's Chat");
       await tab("pending");
       await until(inbox, ["M-ASK", "P-ASK"], "t1's Inbox");
-      same(await badge(), "2", "t1's Inbox count");
+      await until(stuck, [["t6"], ["t6"]], "t1's worker stuck in its terminal");
+      same([await badge(), await leadBadge("t1"), await leadBadge("t2")], ["3", "! 2", "!"], "t1's Inbox count and both Leads' badges");
       await tab("deliverables");
       await until(rows, ["M-DONE", "P-DONE"], "t1's Threads");
       same(await verified(), "(23)", "t1's Verified count");
@@ -4274,11 +4290,84 @@ scenes.peers = async () => {
       await search.fill("");
       await tab("pending");
       await until(inbox, ["P-ASK"], "t2's Inbox");
-      same(await badge(), "1", "t2's Inbox count");
+      same([await badge(), await stuck()], ["1", [[], []]], "t2's Inbox count, without the other Lead's stuck worker");
       same(await railCount(), whole, "the rail's count with t2 open");
       await page.screenshot({ path: join(out, "peers-project.png") });
       await view("t1");
       await until(inbox, ["M-ASK", "P-ASK"], "back on t1, the whole Inbox");
+    });
+    await step("A worker stuck in its terminal, desk and phone: its card in the Lead's Inbox and Chat names it and opens its Worker view in one click", async () => {
+      const text = await page.locator('[data-stuck-card="t6"]').innerText();
+      if (!text.includes("Blocked") || !text.includes("@t6 \u00b7 terminal blocked") || !text.includes("claude-web-perm")) throw new Error("the card reads " + text);
+      await assertInkOnly(page, "stuck card");
+      await page.screenshot({ path: join(out, "stuck-desk.png") });
+      same(await page.locator("[data-chat-page]").innerText(), "1 / 2", "the Chat's pager counts the stuck worker");
+      for (const sel of ['[data-stuck-card="t6"]', '[data-chat-stuck="t6"]']) {
+        await page.locator(sel).click();
+        await page.locator('section[data-worker="t6"]').waitFor();
+        await page.getByLabel("Back to Chat").click();
+      }
+      const p = await open({ url, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "light", before: (x) => x.addInitScript(() => { for (const [k, v] of [["loomr.repo", "alpha"], ["loomr.chat.repo", "alpha"], ["loomr.orch.alpha", "t1"], ["loomr.tab", "pending"]]) localStorage.setItem(k, v); }) });
+      try {
+        await p.locator('[data-stuck-card="t6"]').waitFor();
+        for (const width of [320, 390]) {
+          await p.setViewportSize({ width, height: 844 });
+          same(await p.locator('[data-stuck-card="t6"]').evaluate((el) => { const r = el.getBoundingClientRect(); return [el.scrollWidth <= el.clientWidth, r.left >= 0 && r.right <= innerWidth]; }), [true, true], width + "px: the stuck card fits");
+        }
+        await p.screenshot({ path: join(out, "stuck-phone.png") });
+        await p.locator('[data-stuck-card="t6"]').tap();
+        await p.locator('section[data-worker="t6"]').waitFor();
+      } finally { await p.context().close(); }
+    });
+    await step("A worker stuck under the project Lead, desk and phone: its badge, its card and its row all open the Worker view, over an expanded Outline too, and the phone's Chat tab leads back to the Lead; a threaded session with no Lead is the main Lead's, in Lead mode too", async () => {
+      const loose = "gone-S-WORK";
+      await post("t11", "S-WORK", "sent by a session that is no Lead");
+      extra.push({ address: "t21", name: "claude-rag-perm", agent: "claude-code", parent: "t2", cwd: "/Users/me/alpha", state: "live", status: "blocked", turn: 1 }, { address: loose, agent: "claude-code", cwd: "/Users/me/alpha", state: "live", status: "blocked", turn: 1 });
+      const badges = async () => [await leadBadge("t1"), await leadBadge("t2")], shown = (p, id) => p.locator('section[data-worker="' + id + '"]').waitFor(), back = () => page.getByLabel("Back to Chat").click();
+      const expandOutline = async () => { await tab("outline"); await page.locator("[data-outline-expand]").click(); await page.locator('[data-outline-mode="center"]').waitFor(); };
+      const inboxOpen = async (what) => same([await page.locator('[data-outline-mode]').count(), await page.locator('[role="tab"][data-tab="pending"]').getAttribute("aria-selected")], [0, "true"], what + ": Outline modes, Inbox tab");
+      const reload = async (set, orch) => { await page.evaluate((kv) => { for (const [k, v] of kv) localStorage.setItem(k, v); }, set); await page.reload(); await page.locator('[data-chat-mode="herdr"][data-orch="' + orch + '"]').waitFor({ state: "attached" }); };
+      try {
+        await until(stuck, [[loose, "t21", "t6"], [loose, "t6"]], "t1's stuck workers", 15_000);
+        await until(badges, ["! 3", "! 2"], "both Leads' badges");
+        await reload([["loomr.leadMode", "on"]], "t1");
+        await until(badges, ["! 3", "! 2"], "both Leads' badges in Lead mode");
+        await reload([["loomr.leadMode", "off"]], "t1");
+        await view("t2");
+        await until(stuck, [["t21"], ["t21"]], "t2's stuck worker");
+        same([await badge(), await inbox()], ["2", ["P-ASK"]], "t2's Inbox");
+        for (const sel of ['[data-stuck-card="t21"]', '[data-chat-stuck="t21"]']) { await page.locator(sel).click(); await shown(page, "t21"); await back(); }
+        await expandOutline();
+        await page.locator('[data-orch-row="t2"] [data-orch-alert]').click();
+        await page.locator('[data-chat-mode="herdr"][data-orch="t2"]').waitFor();
+        await inboxOpen("after the badge");
+        await expandOutline();
+        await page.locator('.srow[data-terminal="t21"]').click();
+        await shown(page, "t21");
+        await inboxOpen("after the worker's row");
+        await back();
+        await reload([["loomr.tab", "outline"], ["loomr.outline.expand", "1"]], "t2");
+        await page.locator('[data-outline-mode="center"]').waitFor();
+        await page.locator('[data-stuck-card="t21"]').click();
+        await shown(page, "t21");
+        await inboxOpen("after the card");
+        await back();
+        const p = await open({ url, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: "light", before: (x) => x.addInitScript(() => { for (const [k, v] of [["loomr.repo", "alpha"], ["loomr.chat.repo", "alpha"], ["loomr.orch.alpha", "t2"], ["loomr.tab", "pending"]]) localStorage.setItem(k, v); }) });
+        try {
+          const dock = (t) => p.locator('[data-dock] [data-tab="' + t + '"]').tap(), lead = () => p.locator('[data-chat-mode="herdr"][data-orch="t2"]').waitFor();
+          for (const by of [[], ["pending"]]) {
+            await p.locator('[data-stuck-card="t21"]').tap();
+            await shown(p, "t21");
+            for (const t of by) await dock(t);
+            await dock("chat");
+            await lead();
+            same(await p.locator("section[data-worker]").count(), 0, "Worker views left after Chat");
+            await dock("pending");
+          }
+        } finally { await p.context().close(); }
+      } finally { extra.length = 0; }
+      await view("t1");
+      await until(stuck, [["t6"], ["t6"]], "t1's stuck workers once those are gone", 15_000);
     });
     await step("Two Leads in alpha: All shows every thread whichever Lead's Chat is open, and a Chat still looking for its Lead shows no card", async () => {
       await view("t2");
@@ -5765,6 +5854,8 @@ scenes.dock = async () => {
       await page.getByText(/Delivered → t7/).waitFor();
       await pickThenConfirm(page.locator('[data-pending-card="WEB-GPU"]'), /先不上常驻 GPU/);
       await page.getByText(/Delivered → WEB-GPU/).waitFor();
+      await page.locator('[data-stuck-card="t6"]').waitFor();
+      freeWorker();
       await page.getByText("No pending decisions").waitFor();
       await page.locator("[data-dock-alert]").waitFor({ state: "detached" });
       same(await page.locator('[data-dock] [data-tab="pending"]').getAttribute("aria-label"), "Inbox", "the Inbox tab with nothing waiting");

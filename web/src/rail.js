@@ -78,10 +78,24 @@ export const needKey = (t, byId) => {
   const th = byId.get(t.thread);
   return terminalState(t, th).tone !== "blocked" ? null : th && isPending(th) ? t.thread : t.address;
 };
+const leadTerms = (o) => [o.t, ...o.workers.map((x) => x.t)];
+export const spaceTerms = (s) => [...s.orchs.flatMap(leadTerms), ...s.sessions.map((x) => x.t)];
+export const blockedKeys = (threads, terms, byId) => new Set([...threads.filter(isPending).map((t) => t.thread), ...terms.map((t) => needKey(t, byId)).filter(Boolean)]);
+export function leadWorkers(s, lead) {
+  const one = leadIn(s.orchs, lead), main = !one || s.orchs[0].id === lead;
+  return [...s.orchs.filter((o) => !one || o.id === lead).flatMap((o) => o.workers), ...(main ? s.sessions.filter((x) => x.t.thread) : [])];
+}
+export function stuckWorkers(spaces, repo, lead, byId) {
+  const out = new Map(), stuck = (t, th) => !(th && isPending(th)) && terminalState(t, th).tone === "blocked";
+  for (const s of repo ? [spaces.get(repo)].filter(Boolean) : spaces.values()) {
+    for (const { t } of leadWorkers(s, lead)) if (stuck(t, byId.get(t.thread))) out.set(t.address, { address: t.address, status: t.status, repo: t.repo, thread: t.thread ?? null, name: t.name ?? null, title: byId.get(t.thread)?.title || t.thread || t.name || t.address });
+  }
+  return [...out.values()];
+}
 export function needsOf(spaces, byId) {
   const out = new Map(), add = (repo, key) => key && (out.get(repo) ?? out.set(repo, new Set()).get(repo)).add(key);
   for (const th of byId.values()) if (isPending(th)) add(th.repo, th.thread);
-  for (const s of spaces.values()) for (const t of [...s.orchs.flatMap((o) => [o.t, ...o.workers.map((x) => x.t)]), ...s.sessions.map((x) => x.t)]) add(s.repo, needKey(t, byId));
+  for (const s of spaces.values()) for (const t of spaceTerms(s)) add(s.repo, needKey(t, byId));
   return out;
 }
 export function countNeeds(needs, shown = []) {

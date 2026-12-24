@@ -1,5 +1,5 @@
-import { isPending, terminalState } from "../../core/view.js";
-import { isLive, ownedBy } from "./rail.js";
+import { terminalState } from "../../core/view.js";
+import { blockedKeys, isLive, leadWorkers, ownedBy, spaceTerms } from "./rail.js";
 
 export const FAN = Object.freeze({ radius: 170, step: 37.5, span: 105, cap: 112, capH: 38, gap: 6, lift: 24, rest: 15, at: 0.65, dead: 22, edge: 12, slop: 8, actionsH: 42, actionsGap: 18, bottomClear: 136 });
 
@@ -12,15 +12,16 @@ export const awayAlert = (keys, current, blocked) => keys.some((k) => k !== curr
 export function repoTone(blocked, space, threads = new Map()) {
   if (blocked > 0) return "blocked";
   if (!space) return "offline";
-  const terms = [...space.orchs.flatMap((o) => [o.t, ...o.workers.map((x) => x.t)]), ...space.sessions.map((x) => x.t)];
-  if (terms.some((t) => terminalState(t, threads.get(t.thread)).tone === "working")) return "working";
+  const tones = new Set(spaceTerms(space).map((t) => terminalState(t, threads.get(t.thread)).tone));
+  if (tones.has("blocked")) return "blocked";
+  if (tones.has("working")) return "working";
   return isLive(space) ? "idle" : "offline";
 }
 
 export function radialItems({ repos, spaces, label, threads = [], here = "", lead = null }) {
   const byId = new Map(threads.map((t) => [t.thread, t]));
   const item = (rows, space, rest) => {
-    const blocked = rows.filter(isPending).length;
+    const blocked = blockedKeys(rows, space ? spaceTerms(space) : [], byId).size;
     return { ...rest, blocked, tone: repoTone(blocked, space, byId) };
   };
   return repos.flatMap((repo) => {
@@ -28,7 +29,7 @@ export function radialItems({ repos, spaces, label, threads = [], here = "", lea
     if (leads.length < 2) return [item(rows, space, { key: repo, repo, terminal: null, label: name, tag: "", hint: name, current: repo === here })];
     return leads.map((o, i) => {
       const tag = o.name ? o.tag ?? "" : i ? "#" + (i + 1) : "", own = [o.name ?? name, tag].filter(Boolean).join(" ");
-      return item(ownedBy(rows, leads, o.id), { ...space, orchs: [o], sessions: i ? [] : space.sessions },
+      return item(ownedBy(rows, leads, o.id), { ...space, orchs: [{ ...o, workers: leadWorkers(space, o.id) }], sessions: [] },
         { key: repo + ":" + o.id, repo, terminal: o.id, label: o.name ?? name, tag, hint: o.name ? own + " \u00b7 " + name : own, current: repo === here && o.id === lead });
     });
   });

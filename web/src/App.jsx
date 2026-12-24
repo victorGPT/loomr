@@ -7,7 +7,7 @@ import { Deliverables, Pending, TerminalSheet, livePending } from "./work.jsx";
 import { Brand, REPO_RE, Sidebar, WorkerView } from "./herd.jsx";
 import { api, write, writeKey, copyText, questionPin, createChat, createFeed, createMedia, createOrch, createOrchs, createOutline, createSnooze, createTheme, createThreadEvents, createThreadRows } from "./data.js";
 import { OUTLINE_KEYS, Outline } from "./outline.jsx";
-import { leadsOf, ownedBy, ownerOf, projectLead, readSide, writeSide } from "./rail.js";
+import { leadsOf, ownedBy, ownerOf, projectLead, readSide, stuckWorkers, writeSide } from "./rail.js";
 import { createTree, without } from "./tree.js";
 import { threadRefs } from "../../core/outline.js";
 import { createScroller } from "./scroll.js";
@@ -67,6 +67,11 @@ export default function App() {
     setAutofocus(true);
     if (on) { if (tab() === "outline") setTab("pending"); setExpanded(true); }
     else { setExpanded(false); setTab("outline"); }
+  };
+  const reveal = () => {
+    if (!expanded()) return;
+    if (tab() === "outline") setTab("pending");
+    setExpanded(false);
   };
   const jumpOutline = () => {
     setAutofocus(true);
@@ -146,7 +151,7 @@ export default function App() {
     clock: () => Date.now() + skew,
     history,
     get bodies() { return bodies(); }, drafts, sending: (to) => sending().has(to), get open() { return open(); },
-    peek: (id) => { if (!wide()) { closeOutline(); setTab("chat"); } setFocus(id); }, term: setPeek,
+    peek: (id) => { if (!wide()) { closeOutline(); setTab("chat"); } else reveal(); setFocus(id); }, term: setPeek,
     get wide() { return wide(); },
     past: (thread, id) => { if (wide()) setFocus({ id, thread }); },
     toggle: (id) => setOpen((s) => toggled(s, id)),
@@ -222,7 +227,10 @@ export default function App() {
   const chatLeads = createMemo(() => tree.directory().get(chat.repo)?.orchs ?? []);
   const panelLead = createMemo(() => (chat.repo && feed.repo() === chat.repo ? projectLead(chatLeads(), orch.terminal) : null));
   const threads = createMemo(() => { const all = d()?.threads ?? []; return panelLead() ? ownedBy(all, chatLeads(), panelLead()) : all; });
-  const pending = createMemo(() => livePending(threads(), snz.map(), Date.now(), answered()).length);
+  const byId = createMemo(() => new Map((feed.all()?.threads ?? []).map((t) => [t.thread, t])));
+  const stuck = createMemo(() => stuckWorkers(tree.directory(), feed.repo(), panelLead(), byId()));
+  const chatStuck = createMemo(() => (orch.loaded && chat.repo ? stuckWorkers(tree.directory(), chat.repo, orch.terminal, byId()) : []));
+  const pending = createMemo(() => livePending(threads(), snz.map(), Date.now(), answered()).length + stuck().length);
   const away = () => (d()?.repos ?? []).filter((r) => r.repo !== feed.repo()).reduce((n, r) => n + r.blocked, 0);
   const rail = () => (tab() === "chat" || (tab() === "outline" && expanded()) ? "pending" : tab());
   const wtab = () => (tab() === "outline" || (wide() && tab() === "chat") ? "pending" : tab());
@@ -243,7 +251,7 @@ export default function App() {
   const cols = () => (sideOpen() ? 3 : 2);
   const grid = () => (sideOpen() ? "grid-cols-[clamp(224px,17.5vw,252px)_minmax(0,1fr)_clamp(360px,30vw,428px)]" : "grid-cols-[minmax(0,1fr)_clamp(360px,36vw,420px)]");
   const chatThreads = createMemo(() => (orch.loaded ? ownedBy((feed.all()?.threads ?? []).filter((t) => t.repo === chat.repo), chatLeads(), orch.terminal) : []));
-  const chatView = () => <Chat chat={chat} orch={orch} threads={chatThreads()} act={act} repos={d()?.repos ?? []} label={tree.label} quote={quote()} onQuoted={() => setQuote(null)} lead={expandBtn()} phone={!wide()} picker={wide() && !sideOpen()} focus={chatFocus()} onToggleFocus={() => setChatFocus((f) => !f)} onShowAll={() => setChatFocus(false)} />;
+  const chatView = () => <Chat chat={chat} orch={orch} threads={chatThreads()} stuck={chatStuck()} act={act} repos={d()?.repos ?? []} label={tree.label} quote={quote()} onQuoted={() => setQuote(null)} lead={expandBtn()} phone={!wide()} picker={wide() && !sideOpen()} focus={chatFocus()} onToggleFocus={() => setChatFocus((f) => !f)} onShowAll={() => setChatFocus(false)} />;
   const center = () => <Show when={focus()} keyed fallback={chatView()}>{(f) => <WorkerView id={f.id ?? f} thread={f.thread} data={feed.all()} onBack={() => setFocus(null)} act={act} lead={expandBtn()} />}</Show>;
   const here = () => { const r = (tab() === "chat" && !focus() && chat.repo) || feed.repo(); return r ? tree.label(r) : "All"; };
   const themeBtn = () => (
@@ -283,7 +291,7 @@ export default function App() {
   };
   const askLead = async () => {
     setSettings(false); setFocus(null);
-    if (!wide()) { closeOutline(); setTab("chat"); } else if (expanded()) setExpanded(false);
+    if (!wide()) { closeOutline(); setTab("chat"); } else reveal();
     const repo = chat.repo || feed.repo() || null;
     let j;
     try { j = await api("/api/config/handoff", { repo, terminal: (repo && repo === chat.repo && orch.terminal) || null }); }
@@ -301,7 +309,7 @@ export default function App() {
   const hereRepo = () => feed.repo() || chat.repo || "";
   const chatHerdr = createMemo(() => chatMode(orch) === "herdr");
   const chatHiddenCount = createMemo(() => (chatFocus() && chatHerdr() ? withPending(orch.rows, orch.pending).filter((r) => r.bg).length : 0));
-  const ring = createMemo(() => radialItems({ repos: tree.repos(), spaces: tree.spaces(), label: tree.label, threads: feed.all()?.threads ?? [], here: hereRepo(), lead: hereRepo() === chat.repo ? orch.terminal : null }));
+  const ring = createMemo(() => radialItems({ repos: tree.repos(), spaces: tree.directory(), label: tree.label, threads: feed.all()?.threads ?? [], here: hereRepo(), lead: hereRepo() === chat.repo ? orch.terminal : null }));
   const ringAlert = () => awayAlert(ring().map((i) => i.key), ring().find((i) => i.current)?.key, new Map(ring().map((i) => [i.key, i.blocked])));
   const radialOn = () => radialShown({ phone: !wide(), repos: tree.repos(), editing: phoneOutline() });
   const radialFocusShown = () => tab() === "chat" && !focus() && chatHerdr();
@@ -337,7 +345,7 @@ export default function App() {
           <Show when={feed.error()}><div class="flex min-w-0 items-center gap-2 rounded-xl bg-sheet px-3.5 py-2.5 text-[12.5px] text-ink-2 shadow-[var(--shadow-card)]"><span class="dot red" /><span class="min-w-0 break-words">Feed read failed · {feed.error()}</span></div></Show>
           <Show when={d()} fallback={<For each={[0, 1, 2]}>{() => <div class="card gap-3"><div class="flex gap-2"><Skeleton class="h-4 w-16" /><Skeleton class="h-4 w-24" /></div><Skeleton class="h-4 w-3/4" /><Skeleton class="h-10 w-full" /></div>}</For>}>
             <Show when={wtab() === "pending"} fallback={<Deliverables feed={feed} threads={threads()} verified={d().verified_total} repo={feed.repo()} dispatcher={panelLead()} q={q()} act={act} />}>
-              <Pending threads={threads()} act={act} away={away()} />
+              <Pending threads={threads()} stuck={stuck()} act={act} away={away()} />
             </Show>
           </Show>
         </div>
@@ -374,11 +382,11 @@ export default function App() {
           </Show>
         </div>
         <PhoneDock tabs={TABS} labels={TAB_LABEL} tab={wtab()} pending={pending()} outline={phoneOutline()} queued={outline.queued()} keys={OUTLINE_KEYS}
-          onSelect={(t) => { if (phoneOutline()) closeOutline(); setTab(t); }} onOutline={() => (phoneOutline() ? closeOutline() : jumpOutline())} />
+          onSelect={(t) => { if (phoneOutline()) closeOutline(); if (t === "chat") setFocus(null); setTab(t); }} onOutline={() => (phoneOutline() ? closeOutline() : jumpOutline())} />
         </>
       }>
         <div data-cols={cols()} data-outline-mode={expanded() ? "center" : railOutline() ? "rail" : undefined} class={cn("grid min-h-0 flex-1 overflow-hidden py-2 pr-2", grid(), !sideOpen() && "pl-2")}>
-          <Show when={sideOpen()}>{sidebar({ class: "pt-2 pr-2.5 pl-3", onCollapse: () => setSide(false) })}</Show>
+          <Show when={sideOpen()}>{sidebar({ class: "pt-2 pr-2.5 pl-3", onCollapse: () => setSide(false), onReveal: reveal })}</Show>
           <main class="sheet flex min-h-0 min-w-0 flex-col overflow-hidden overflow-x-hidden">
             <Show when={expanded()}>{outlineView("center", expandBtn())}</Show>
             <div class={cn("flex min-h-0 min-w-0 flex-1 flex-col", expanded() && "hidden")}>{center()}</div>
