@@ -5,7 +5,10 @@ import { dirname, join } from "node:path";
 import { run } from "../cli/feed.js";
 import { orchPlan, startOrch } from "../cli/orch.js";
 import { liveSnapshot } from "../cli/notify-queue.js";
-import { readEvents } from "../cli/ledger.js";
+import { readEvents, readThread } from "../cli/ledger.js";
+import { evidenceReason, stopVerdict } from "../cli/guard.js";
+import { eventBodyText, postByline } from "../core/view.js";
+import { spacesOf } from "../web/src/rail.js";
 import { human } from "./human.js";
 
 function fakeHc(terms = {}) {
@@ -182,6 +185,75 @@ test("(e) a decision goes to the worker, never to a Lead, even when the worker i
   expect(r.out).not.toContain("notified");
   expect(r.out).toContain("recorded only, worker w1 is offline");
   expect(s.hc.sends()).toEqual([]);
+});
+
+test("handoff: the worker's evidence and questions reach the new Lead only, the Stop Hook moves with the thread, and nothing else on it changes", async () => {
+  const s = await setup({ t1: "idle", t2: "idle", w1: "working" });
+  for (const [t, at] of [["t1", FUTURE], ["t2", PAST]]) {
+    mark(s.file, t, iso(at));
+    writeFileSync(join(dirname(s.file), "orchestrators", t), JSON.stringify({ terminal: t, repo: "app", agent: "claude", ts: iso(at), pid: process.pid }) + "\n");
+  }
+  const held = async (terminal) => (await stopVerdict(JSON.stringify({ session_id: terminal, cwd: "/x/app", last_assistant_message: "ok" }), s.file, { FEED_FILE: s.file, FEED_TERMINAL: terminal }, Date.now()))?.reason ?? null;
+  const owed = evidenceReason(["T"]), kept = ({ dispatcher_terminal: _, updated: _u, events: _e, ...rest }) => rest;
+  await s.evidence("e1");
+  expect([await held("t1"), await held("t2")]).toEqual([owed, null]);
+  const before = readThread(s.file, "T");
+  expect(before.delivered_at).toBeString();
+  s.hc.calls.length = 0;
+  expect((await s.as("t1")(["handoff", "T", "--to", "t2"])).out).toContain("notified t2");
+  const after = readThread(s.file, "T");
+  expect([after.dispatcher_terminal, kept(after)]).toEqual(["t2", kept(before)]);
+  expect(to(s.hc)).toEqual(["t2"]);
+  expect([await held("t1"), await held("t2")]).toEqual([null, owed]);
+  s.hc.calls.length = 0;
+  await s.evidence("e2");
+  await s.blocked();
+  expect(to(s.hc)).toEqual(["t2", "t2"]);
+  const asked = readThread(s.file, "T");
+  await s.as("t2")(["handoff", "T", "--to", "t1"]);
+  expect(kept(readThread(s.file, "T"))).toEqual(kept(asked));
+  expect(asked.blocked_kind).toBe("awaiting_approval");
+});
+
+test("handoff: an approval outlives it, a Lead that takes a thread itself is not told, and a repeated key counts once", async () => {
+  const s = await setup({ t1: "idle", t2: "idle", w1: "working" });
+  for (const t of ["t1", "t2"]) mark(s.file, t, iso(PAST));
+  await s.evidence();
+  await s.as("w1")(["reply", "T", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "Approve", "--option", "Hold", "ship?"]);
+  await s.answer("Approve");
+  const { approval } = readThread(s.file, "T");
+  expect(approval).toMatchObject({ head: "abc1234" });
+  s.hc.calls.length = 0;
+  for (let i = 0; i < 2; i++) expect((await s.as("t2")(["handoff", "T", "--to", "t2", "--idempotency-key", "take-over"])).code).toBe(0);
+  expect(readThread(s.file, "T")).toMatchObject({ approval, dispatcher_terminal: "t2", worker: "w", terminal: "w1" });
+  expect(readEvents(s.file).filter((e) => e.kind === "handoff")).toHaveLength(1);
+  expect(s.hc.sends()).toEqual([]);
+});
+
+test("handoff --body: the note is kept like a positional one, two notes are refused, and the views name the sender, not the Lead it goes to", async () => {
+  const s = await setup({ t1: "idle", t2: "idle", w1: "working" });
+  for (const t of ["t1", "t2"]) mark(s.file, t, iso(PAST));
+  const before = readEvents(s.file).length;
+  await expect(s.as("t1")(["handoff", "T", "--to", "t2", "--body", "a", "b"])).rejects.toMatchObject({ exit: 2, message: expect.stringMatching(/one note/) });
+  expect(readEvents(s.file)).toHaveLength(before);
+  await s.as("t1")(["handoff", "T", "--to", "t2", "--body", "yours now"]);
+  const e = readEvents(s.file).at(-1), who = String(e.author).split(":").at(-1);
+  expect(e).toMatchObject({ kind: "handoff", terminal: "t2", body: "yours now" });
+  expect([postByline(e), eventBodyText(e)]).toEqual(["Lead " + who, "→ Lead t2 · yours now"]);
+});
+
+test("spacesOf: a worker sits under its live dispatcher; once that Lead or its parent closes, the first Lead left takes it", () => {
+  const list = ["t1", "t2"].map((terminal) => ({ terminal, repo: "app", agent: "claude", guarded: true }));
+  const under = (worker, extra = []) => {
+    const terms = [...list.map((l) => ({ address: l.terminal, agent: l.agent, repo: "app" })), ...extra, { address: "w1", agent: "claude", repo: "app", thread: "T", ...worker }];
+    return spacesOf(terms, list).get("app").orchs.find((o) => o.workers.some((x) => x.t.address === "w1"))?.id ?? null;
+  };
+  expect(under({ parent: "t1", dispatcher: "t2" })).toBe("t2");
+  expect(under({ parent: null, dispatcher: "gone" })).toBe("t1");
+  expect(under({ parent: "t2", dispatcher: "gone" })).toBe("t1");
+  expect(under({ parent: "gone", dispatcher: "x" }, [{ address: "x", agent: "claude", repo: "app" }])).toBe("t1");
+  expect(under({ parent: "t2" })).toBe("t2");
+  expect(under({ parent: null })).toBe(null);
 });
 
 test("liveSnapshot.lead: one hc ls per snapshot; preferred kept, superseded, or replaced; null with nobody live", async () => {

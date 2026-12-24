@@ -144,6 +144,31 @@ test("--brief starts the first turn on every agent, after the L0 brief where the
   }
 });
 
+test("loomr handoff takes only a live guarded Lead of the thread's repo: any other target, or a bad thread, exits 2, writes nothing and tells no one", async () => {
+  const d = hcDesk({ LOOM_NO_NOTIFY: "" }), lead = (t, repo, pid = process.pid) => setRole(d.file, t, true, { terminal: t, agent: "claude", repo, pid });
+  d.box.terms = [...["t10", "t11", "t12", "t13", "w1"].map((address) => ({ address, agent: "claude-code", cwd: "/w/alpha", state: "live", status: "idle" })), { address: "t14", agent: "claude-code", state: "exited" }];
+  for (const [t, repo] of [["t10", "alpha"], ["t12", "alpha"], ["t13", "beta"], ["t14", "alpha"], ["t15", "alpha"]]) lead(t, repo);
+  for (const id of ["T", "OLD"]) await d.loomr(["post", "--repo", "alpha", "--title", "Job " + id, "--thread", id]);
+  await d.loomr(["dispatch", "T", "--worker", "w", "--terminal", "w1", "--runtime", "hc", "--accept", "go"]);
+  await d.loomr(["withdraw", "OLD", "done"]);
+  const before = readEvents(d.file), sent = d.of("send").length;
+  for (const [args, message] of [
+    [["T"], /needs <thread> and --to/], [["--to", "t12"], /needs <thread> and --to/], [["T", "--to", "t12", "a", "b"], /at most one note/], [["T", "--to", "hc:"], /needs --to/],
+    [["NOPE", "--to", "t12"], /unknown thread: NOPE/], [["OLD", "--to", "t12"], /retired: OLD/],
+    [["T", "--to", "t11"], /t11 is not a guarded Lead of alpha/], [["T", "--to", "t13"], /t13 is not a guarded Lead of alpha/],
+    [["T", "--to", "t14"], /t14 is not live in hc/], [["T", "--to", "t15"], /t15 is not live in hc/], [["T", "--to", "t12", "--role", "worker"], /--role for handoff must be lead/],
+  ]) await expect(d.loomr(["handoff", ...args])).rejects.toMatchObject({ exit: 2, message: expect.stringMatching(message) });
+  const terms = d.box.terms;
+  d.box.terms = null;
+  await expect(d.loomr(["handoff", "T", "--to", "t12"])).rejects.toMatchObject({ exit: 2, message: expect.stringMatching(/^t12 may not be live, /) });
+  d.box.terms = terms;
+  expect([readEvents(d.file), d.of("send").length]).toEqual([before, sent]);
+  expect(JSON.parse((await d.loomr(["handoff", "T", "--to", "hc:t12", "--json", "yours now"])).out)).toEqual({ ok: true, thread: "T", to: "t12", worker: "w" });
+  expect(readEvents(d.file).slice(before.length)).toMatchObject([{ kind: "handoff", role: "orchestrator", thread: "T", repo: "alpha", terminal: "t12", body: "yours now" }]);
+  expect(d.of("send").slice(sent)).toEqual([["send", "t12", expect.stringMatching(/<loomr> T handed off to you \(Job T\) · loomr show T$/)]]);
+  expect((await d.loomr(["show", "T"])).out).toContain("[lead/handoff] me → lead@t12\n  yours now");
+});
+
 test("loomr lead close ends that one live Lead and no other terminal; a session that is no Lead, or is gone, is refused", async () => {
   const d = hcDesk();
   d.box.terms = [...TERMS, { address: "t12", agent: "claude-code", cwd: "/w/alpha", state: "live", status: "idle" }];

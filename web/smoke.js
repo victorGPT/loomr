@@ -1988,6 +1988,23 @@ scenes.lead = async () => {
       await assertInkOnly(om, "two Leads");
       await om.mouse.move(700, 5);
       await om.screenshot({ path: join(out, "rail-two-orchs.png"), clip: { x: 0, y: 0, width: 320, height: 520 } });
+      const underLead = () => omRail.locator('[data-folder="alpha"]').evaluate((el) => {
+        const out = {}; let lead = null;
+        for (const r of el.querySelectorAll(".srow[data-terminal], .srow[data-orch-row]")) if (r.dataset.orchRow) out[(lead = r.dataset.orchRow)] = []; else if (lead && ["t9", "t8", "t6", "t7"].includes(r.dataset.terminal)) out[lead].push(r.dataset.terminal + "+" + getComputedStyle(r).paddingLeft);
+        return out;
+      });
+      const handoff = (to) => feed(["handoff", "WEB-UI", "--to", to], "", { FEED_FILE: fileOrch }, execOrch), owner = async (id) => Object.entries(await underLead()).find(([, rows]) => rows.some((r) => r.startsWith(id + "+")))?.[0];
+      const settled = async (id, lead) => { for (let i = 0; i < 40 && (await owner(id)) !== lead; i++) await om.waitForTimeout(250); };
+      const was = await underLead();
+      same([await owner("t9"), await owner("t8"), was.t2qm], ["t1", "t1", []], "before the handoff");
+      await handoff("t2qm");
+      await settled("t9", "t2qm");
+      const now = await underLead();
+      same([now.t2qm, now.t1], [was.t1.filter((r) => /^t[98]\+/.test(r)), was.t1.filter((r) => /^t[67]\+/.test(r))], "the handed-off worker and its subtree sit under the new Lead, at the same indent, with no reload");
+      await om.screenshot({ path: join(out, "rail-handoff.png"), clip: { x: 0, y: 0, width: 320, height: 520 } });
+      await handoff("t1");
+      await settled("t9", "t1");
+      same(await underLead(), was, "handed back");
     } finally { setRole(fileOrch, "S-second", false); }
     await om.waitForTimeout(1600);
     await om.reload();

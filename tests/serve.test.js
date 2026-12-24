@@ -324,7 +324,7 @@ test("GET /api/terminals lists hc's live terminals tied to threads and repos; wh
   const { terminals, live, unknown } = await view(JSON.stringify(hcOut));
   expect([unknown, (await view('{"terminals":[]}')).unknown]).toEqual([undefined, undefined]);
   expect(terminals).toEqual([
-    { address: "t9", name: "w1", agent: "claude-code", state: "live", status: "working", parent: "t1", cwd: "/x/alpha-wt", where: "other / 1", turn: 3, repo: "alpha", workspace: "other", thread: "B1" },
+    { address: "t9", name: "w1", agent: "claude-code", state: "live", status: "working", parent: "t1", cwd: "/x/alpha-wt", where: "other / 1", turn: 3, repo: "alpha", workspace: "other", thread: "B1", dispatcher: "t1" },
     { address: "t1", name: null, agent: "antigravity", state: "live", status: "done", parent: null, cwd: "/x/nawaban", where: "nawaban / 5", turn: null, repo: "nawaban", workspace: "nawaban", thread: null },
     { address: "t5", name: null, agent: "zsh", state: "live", status: null, parent: null, cwd: "/Users/me/商务中心/roubao", where: null, turn: null, repo: "roubao", workspace: null, thread: null },
     { address: "t6", name: null, agent: "zsh", state: "live", status: null, parent: null, cwd: "/x/beta", where: "", turn: null, repo: "beta", workspace: null, thread: null },

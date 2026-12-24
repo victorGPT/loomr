@@ -30,9 +30,11 @@ export function spacesOf(terms, list = []) {
     leads.set(o.terminal, lead); at(o.repo).orchs.push(lead);
   }
   const live = new Set(terms.filter((t) => (t.state ?? "live") === "live").map((t) => t.address));
+  const closed = (id) => Boolean(id) && !live.has(id);
   const rehomed = terms.map((t) => {
     if (leads.has(t.address)) return { ...t, parent: null };
-    const heir = t.thread && t.parent && live.has(t.address) && !live.has(t.parent) && out.get(t.repo)?.orchs[0];
+    if (t.thread && leads.has(t.dispatcher) && live.has(t.dispatcher)) return { ...t, parent: t.dispatcher };
+    const heir = t.thread && live.has(t.address) && (closed(t.dispatcher) || closed(t.parent)) && out.get(t.repo)?.orchs[0];
     return heir ? { ...t, parent: heir.id } : t;
   });
   let home = null;

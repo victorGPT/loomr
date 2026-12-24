@@ -283,7 +283,7 @@ export async function executeVerify({ file, caller, key = null, thread = null, r
   }
 }
 
-const ROLE_CHOICES = { post: ["lead", "human"], observe: ["lead", "human"], reply: ["worker", "lead", "human"], withdraw: ["lead", "human"], supersede: ["lead", "human"], reparent: ["lead", "human"], stop: ["lead", "human"] };
+const ROLE_CHOICES = { post: ["lead", "human"], observe: ["lead", "human"], reply: ["worker", "lead", "human"], withdraw: ["lead", "human"], supersede: ["lead", "human"], reparent: ["lead", "human"], handoff: ["lead"], stop: ["lead", "human"] };
 export const pickRole = (cmd, role, fb) => (role === undefined || role === null ? fb : ROLE_CHOICES[cmd].includes(shownRole(role)) ? storedRole(role) : usage(`--role for ${cmd} must be ${ROLE_CHOICES[cmd].join("|")}`));
 export const reworkGate = (events, id, rethink) => { if (rethink) return; const r = reworkRoundsOf(events, id); if (r.tripped) fail(breakerRefusal(id, r.rounds)); };
 
@@ -386,6 +386,25 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
     } catch (e) { notes.push("notice failed: " + clip(e?.message ?? e, 160)); }
   }
   return { event: written.event, duplicate: written.duplicate, thread: target, prevUpdated, delivered, notes };
+}
+
+export async function executeHandoff({ file, caller, thread, to, role = null, body = null, idempotencyKey = null, env, exec, now = Date.now() }) {
+  const dest = bareId(to), stored = pickRole("handoff", role, LEAD_ROLE);
+  if (!dest) usage("handoff needs --to <lead-terminal>");
+  const openIn = (feed) => { const t = threadIn(feed, thread); if (t.retired) usage(`retired: ${t.thread} is ${t.status}`); return t; };
+  const { repo } = look(file, openIn), snap = liveSnapshot({ file, env, exec }), refuse = (why) => usage(`${dest} ${why}: nothing was written`);
+  if (!(await isGuardedLead(file, dest, repo))) refuse("is not a guarded Lead of " + repo);
+  const runtime = runtimeOf(dest), live = await snap.live(runtime);
+  if (snap.silent.has(runtime)) refuse("may not be live, " + snap.silent.get(runtime));
+  if (!live.has(dest)) refuse("is not live in " + runtime);
+  const { event, duplicate } = appendAs({ file, caller: { ...caller, terminal: dest }, key: idempotencyKey, now }, (feed) => {
+    const t = openIn(feed);
+    return { kind: "handoff", role: stored, thread: t.thread, repo: t.repo, body };
+  });
+  const target = readThread(file, event.thread), summary = clip(target.title, 80);
+  const said = duplicate || env.LOOM_NO_NOTIFY === "1" ? null
+    : await tellLead({ file, env, exec, snap, target, note: { kind: "handoff", summary, text: `handed off to you (${summary})` }, sender: caller.terminal });
+  return { event, duplicate, thread: target, to: event.terminal, notes: said ? [said] : [] };
 }
 
 const RAW_SENT = "raw_sent", RAW_KEPT = 50;

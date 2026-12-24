@@ -6,7 +6,7 @@ export { DEFAULT_FILE, Exit, fail, usage } from "./db.js";
 export const ROLES = ["orchestrator", "worker", "human", "system"], LEAD_ROLE = "orchestrator";
 export const storedRole = (r) => (r === "lead" ? LEAD_ROLE : r);
 export const shownRole = (r) => (r === LEAD_ROLE ? "lead" : r);
-export const KINDS = ["intent", "dispatch", "progress", "evidence", "decision", "blocked", "reply", "verify", "withdraw", "supersede", "reparent", "observe_ok", "observe_drift"];
+export const KINDS = ["intent", "dispatch", "progress", "evidence", "decision", "blocked", "reply", "verify", "withdraw", "supersede", "reparent", "handoff", "observe_ok", "observe_drift"];
 export const BLOCKED_KINDS = ["needs_input", "awaiting_approval", "observe_timeout"];
 export const FIELDS = ["id", "ts", "thread", "parent_thread", "needs", "repo", "author", "role", "terminal", "kind", "blocked_kind", "idempotency_key", "title", "body", "body_ref", "evidence", "assignee", "successor", "options"];
 export const OPTIONAL_FIELDS = ["dead_ends", "owns", "attempt", "blocked_head", "approval_of", "approved_head", "rethink", "setpoint", "observe_window_s", "head", "summary", "dead_end", "witness", "url"];
@@ -72,6 +72,7 @@ export function checkEvent(e) {
   if ((e.kind === "intent") !== isText(e.title)) fail("title is set on intent events and only there");
   if (e.kind !== "intent" && e.needs.length) fail("needs are set on intent events only");
   if (e.kind !== "intent" && e.kind !== "reparent" && e.parent_thread !== null) fail("parent_thread is set on intent and reparent events only");
+  if (e.kind === "handoff" && !isText(e.terminal)) fail("handoff names the Lead terminal it goes to");
   if ((e.kind === "blocked") !== (e.blocked_kind !== null)) fail("blocked_kind is set on blocked events and only there");
   if (e.blocked_kind !== null && !BLOCKED_SET.has(e.blocked_kind)) fail("blocked_kind must be " + BLOCKED_KINDS.join("|"));
   e.body_ref ??= null; e.successor ??= null; e.options ??= null;

@@ -12,7 +12,7 @@ import { withLock } from "./db.js";
 import { RETIRE_KINDS, shortHead, sameHead, expansions, threadStatus } from "../core/ledger.js";
 import { CONTRACT_PATH, approvedBy, matchesCritical, parseOwns, setpointTrigger } from "../core/contract.js";
 import { decisionOf } from "./config.js";
-import { callerOf, appendAs, execOrder, executeExec, superviseExec, stopExec, jobRuns, liveTerminals, liveThreads, mayHold, showStatus, unknownNote, executeBrief, executeReply, headOf, pickRole, reworkGate, announceUnlocked, executeObserve, executeVerify, VERIFY_FAILS, VERIFY_LIMIT_MS } from "./commands.js";
+import { callerOf, appendAs, execOrder, executeExec, superviseExec, stopExec, jobRuns, liveTerminals, liveThreads, mayHold, showStatus, unknownNote, executeBrief, executeHandoff, executeReply, headOf, pickRole, reworkGate, announceUnlocked, executeObserve, executeVerify, VERIFY_FAILS, VERIFY_LIMIT_MS } from "./commands.js";
 
 export const SHOW_TAIL = 3, LS_DEFAULT_LIMIT = 30;
 const writtenLine = (event, duplicate) => `${duplicate ? "dup " : "ok "}${event.id} ${event.thread ?? event.repo}\n`;
@@ -72,7 +72,7 @@ export function formatShow({ thread: t, events, cursor }, { since = null, now = 
       return;
     }
     shownCount++;
-    lines.push([e.id, relTime(e.ts, now), `[${shownRole(e.role)}/${e.kind}]`, e.author + (e.terminal ? "@" + e.terminal : ""), e.blocked_kind, e.blocked_head && "@" + shortHead(e.blocked_head), e.approval_of && "approves " + e.approval_of + (e.approved_head ? "@" + shortHead(e.approved_head) : ""), e.assignee && "→ " + e.assignee.worker + (e.assignee.terminal ? "@" + e.assignee.terminal : ""), e.successor && "→ " + e.successor, e.kind === "reparent" && "→ ^" + (e.parent_thread ?? "none")].filter(Boolean).join(" "));
+    lines.push([e.id, relTime(e.ts, now), `[${shownRole(e.role)}/${e.kind}]`, e.author + (e.terminal && e.kind !== "handoff" ? "@" + e.terminal : ""), e.blocked_kind, e.blocked_head && "@" + shortHead(e.blocked_head), e.approval_of && "approves " + e.approval_of + (e.approved_head ? "@" + shortHead(e.approved_head) : ""), e.assignee && "→ " + e.assignee.worker + (e.assignee.terminal ? "@" + e.assignee.terminal : ""), e.successor && "→ " + e.successor, e.kind === "reparent" && "→ ^" + (e.parent_thread ?? "none"), e.kind === "handoff" && "→ lead@" + e.terminal].filter(Boolean).join(" "));
     if (e.body) {
       const kept = KEEP_KINDS.has(e.kind) || i >= tailStart;
       const total = !full && e.body_ref ? e.body_ref.bytes : Buffer.byteLength(e.body);
@@ -116,6 +116,7 @@ export const USAGE = [
   "loomr observe ok|drift <t> --head <sha> [--summary <1..500 chars>] [--dead-end <text>] [--witness <json object, 2KB at most>] [--url <u>] [--role lead|human] [--json]   rule on the setpoint of a verified thread at the head it runs; any other head exits 2 and writes nothing. ok: the thread is VERIFIED and unlocks its dependents; it needs --summary and proof, a non-empty --witness or a --url, else it exits 2 and writes nothing. drift: needs neither; that head never counts as verified again, --dead-end (else the summary) is pinned as a dead end, and the repo's Lead is told to rework it; drift on a second head blocks the thread (observe_breaker) for a ruling. The same ruling on the same head counts once. --witness holds aggregates such as {\"p95_ms\": 180}: arrays are refused, so no raw rows reach the ledger",
   "loomr ratchet <t> [--files <a,b>] [--repo-dir <d>] [--json]   2-strike detector: the rework breaker ever tripped on the thread, a dead end, or 2+ lead rejections; or, on a fix thread only, one of its changed files (--files, else its evidence head's diff in --repo-dir) fixed 3+ times in 14 days (git log of --repo-dir, and fix threads); prints the verdict and, when it strikes, a worker brief to lock the pitfall into a red-before-green test",
   "loomr withdraw|supersede|reparent <t> [--by <t>|--parent <t>|none] [<reason>|-] | retire [<t>|--all] [--dry-run] [--force] | prune [--repo <r>] [--older-than 48h] [--dry-run]",
+  "loomr handoff <t> --to <lead-terminal> [--json] [[--body] <note>|-]   give the thread, its running worker included, to another live guarded Lead of the same repo: from then on that Lead is told of its evidence and questions, its Stop Hook answers for it, and the web sidebar shows the worker under it. The worker is not told, stopped or restarted, and an open question or approval stays as it is. A --to that is not live, not guarded or leads another repo exits 2 and writes nothing",
   "loomr decide --input <text>|- (--q <question> [--choice <a,b,...>|--score <low,...,high>] ... | --questions-json <json>|-) [--json]   ask the optional decision model closed questions; with none configured, or on any failure, it prints a fallback (exit 0, --json: {ok: false, fallback: true, reason}) and you decide yourself",
   "loomr outline [read] [--repo <r>] [--json] | outline add <text>|- [--repo <r>] [--queue] [--json]   one outline per workspace, <feed dir>/outlines/<repo>.md (--repo defaults to the current git repo, a worktree's own repo, else the cwd's name); add appends a draft line, --queue marks it for the idle pull: serve hands it to the repo's lead once the repo has no BLOCKED thread, no working worker and an idle lead. Only that delivery strikes a line through (sent)",
   "loomr --version|-v | update [--json]   --version prints the version (package.json), and a second line when the last check found a newer release; it never goes online. update asks GitHub for the latest release now and caches it for 24h, which loomr serve also refreshes in the background and shows on the web page. Upgrade: git pull && ./install.sh, then restart loomr serve. LOOMR_NO_UPDATE_CHECK=1 turns every check off",
@@ -740,6 +741,11 @@ export async function run(argv, deps = {}) {
     if (command === "reparent") return done;
     const retired = await reclaimRetired([done.event.thread]);
     return emit({ id: done.event.id, duplicate: done.duplicate, thread: done.event.thread, retired: retired || null }, done.out + (retired ? retired + "\n" : ""));
+  }
+  if (command === "handoff") {
+    if (!positionals[0] || positionals.length > (v.body === undefined ? 2 : 1) || !v.to) usage("handoff needs <thread> and --to <lead-terminal>, then at most one note (quote it), as --body or on its own");
+    const r = await executeHandoff({ file, caller, thread: positionals[0], to: v.to, role: v.role, body: await textArg(v.body ?? positionals[1], stdin), idempotencyKey: key, env, exec, now });
+    return emit({ ok: true, thread: r.thread.thread, to: r.to, worker: r.thread.worker }, writtenLine(r.event, r.duplicate) + r.notes.map((n) => n + "\n").join(""));
   }
   if (command === "prune") {
     const dur = v["older-than"] ?? "48h", olderThan = parseDuration(dur) ?? usage("--older-than must be <N>m|<N>h|<N>d, e.g. 48h");

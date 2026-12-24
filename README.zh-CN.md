@@ -112,7 +112,7 @@ Loomr 把 Lauren Tan（`@poteto` / 土豆姐）的 `pstack` 铁律写成拦得�
 
 | 层级 | 它做什么 |
 | --- | --- |
-| **1. 单文件 SQLite WAL 账本（`loomr.db`）** | `meta`、`events`、`blobs`、物化 `threads_raw`/`threads`/`verifies`、`kv`、`notify_queue`、`locks` 与 `events_fts` 全部原子提交进单个 `bun:sqlite` WAL 文件——零 JSONL、零 `flock`、零 Docker 或 Redis。`FOLD_VERSION = "4"` 在折叠规则升级时自动重建投影，并拒绝旧版二进制回退。`HEAD` 绑定证明、一次性空闲看门狗与 ≤ 400 字节增量摘要（`[since last turn: ...]`）让 Lead 前缀缓存常热、不被琐事打断。 |
+| **1. 单文件 SQLite WAL 账本（`loomr.db`）** | `meta`、`events`、`blobs`、物化 `threads_raw`/`threads`/`verifies`、`kv`、`notify_queue`、`locks` 与 `events_fts` 全部原子提交进单个 `bun:sqlite` WAL 文件——零 JSONL、零 `flock`、零 Docker 或 Redis。`FOLD_VERSION = "5"` 在折叠规则升级时自动重建投影，并拒绝旧版二进制回退。`HEAD` 绑定证明、一次性空闲看门狗与 ≤ 400 字节增量摘要（`[since last turn: ...]`）让 Lead 前缀缓存常热、不被琐事打断。 |
 | **2. SQL 原生渐进披露** | **L0：** `loomr ls` 把过滤、排序与默认 30 行上限直接下推 SQL（`--limit 0` 或 `--json` 取全量）；`loomr brief --after <seq>` 只吐新行并附 `seq <N>` 游标（上限 3 KB）。**L1：** `loomr show <T>` 把 `OWNS:` 与 `Dead ends:` 钉在开头，折叠被覆盖的 `progress`（`--kind progress` 展开）。**L2：** `loomr body <id>` 直读 `blobs`，`loomr search <q>` 走不存副本的 FTS5（`content=''`），以 C 级 `bm25()` 对英文词与中文 2-gram 排序并输出干净 `snippet()`——零 JS 全表扫描。 |
 | **3. 实测 `verify` 与通道绑定审批** | `loomr submit` 提交改动、跑仓库验收脚本，标红即回滚。`loomr verify --thread <T> -- <argv>` 在含 `head` 的干净检出里亲自跑命令，拒收 `--cmd`/`--exit` 自报结果，记录 `head`、`tree` 与实测 `exit`，同一提交连续失败 2 次即停直到 worker 重新提交证据。审批方面，`loomr reply --role human` 直接以退出码 2（`role_is_channel`）拒绝：只有 `POST /api/reply`（Web 页面或 Herdr 面板）能批准 `awaiting_approval` 卡片，并将 `approval_of` 与 `approved_head` 绑定到该卡片与确切提交（仅卡片上唯一的 `Approve`/`批准` 选项或单词本身有效；过期或未绑定请求返回 HTTP 409）。[`scripts/harness.sh`](scripts/harness.sh) `ship` 从 `main` 读 [`cli/policy.js`](cli/policy.js) 分类，合入 8 个关键文件前强制 `loomr approved --head <tip>`。 |
 | **4. OS 沙箱与 Lead 守卫** | [`cli/confine.js`](cli/confine.js) 在私有 clone 里用 macOS `sandbox-exec` 或 Linux `bwrap`（无引擎 clone）约束 worker，只读访问 `.state`，回复经宿主 outbox 收割（[`cli/serve-loop.js`](cli/serve-loop.js) 每 2 秒刷写）。[`cli/guard.js`](cli/guard.js) 用 `PreToolUse`/`Stop` 钩子拦住 Lead 改代码、把单次源码读片卡在 80 行、拒掉裸 `hc send`，并禁止 Lead 自证 `loomr observe ok`。返工熔断器在 3 轮证据 → 返工后停机，除非附 `--rethink`（≥ 20 字符）重置。 |
@@ -161,7 +161,7 @@ Loomr 把 Lauren Tan（`@poteto` / 土豆姐）的 `pstack` 铁律写成拦得�
 
 | 数字 | 实测内容 | 由谁把关 |
 | --- | --- | --- |
-| **8,762 行纯 JS** | `core/`（1,617 行，10 文件，零 I/O/时钟/随机）+ `cli/`（7,145 行，35 文件）；全部状态落在一个内嵌 SQLite WAL 文件（`loomr.db`，`FOLD_VERSION = "4"`） | [`tests/purity.test.js`](tests/purity.test.js)、[`cli/db.js`](cli/db.js) |
+| **8,762 行纯 JS** | `core/`（1,617 行，10 文件，零 I/O/时钟/随机）+ `cli/`（7,145 行，35 文件）；全部状态落在一个内嵌 SQLite WAL 文件（`loomr.db`，`FOLD_VERSION = "5"`） | [`tests/purity.test.js`](tests/purity.test.js)、[`cli/db.js`](cli/db.js) |
 | **4 引擎，1 套 Harness** | Claude Code、Codex、AGY、Pi 共享 Lead 禁改守卫、80 行源码读片上限与 `dispatch --launch` worker 档案 | [`cli/guard.js`](cli/guard.js)、[`cli/launch.js`](cli/launch.js) |
 | **1,675 通过 · 189/189 冒烟** | 105 个测试文件（21 个环境门控跳过、17,833 条断言）、确定性 `web/dist/index.html` 构建与 189/189 浏览器冒烟，统一由 `./scripts/harness.sh check` 把关 | [`scripts/harness.sh`](scripts/harness.sh) |
 | **100 × 80 轮 DST 仿真** | 默认种子仿真覆盖真实 Lead、worker、人工与 `serve` 路径（`3,830` 条事件、14 个故障注入检测器、0 不变量违背、5 tick 内收敛；8 个种子逆序确定性重放） | [`tests/dst.test.js`](tests/dst.test.js) |

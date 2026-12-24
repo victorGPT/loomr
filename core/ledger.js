@@ -9,7 +9,7 @@ export function saysApprove(body, options) {
   return APPROVE_ALONE.test(said) || (yes.length === 1 && yes[0] === said);
 }
 const LINK = /https?:\/\/[^\s"'<>()[\]{}\uff0c\u3002\u3001\uff1b\uff01\uff1f]+/i;
-export const FOLD_VERSION = "4";
+export const FOLD_VERSION = "5";
 
 export const shortHead = (h) => (h ?? "").slice(0, 7);
 export const sameHead = (a, b) => Boolean(a && b) && (a.startsWith(b) || b.startsWith(a)) && Math.min(a.length, b.length) >= 7;
@@ -89,6 +89,7 @@ export function foldEvent(store, e, seq) {
     if (e.terminal != null) t.dispatcher_terminal = e.terminal;
   } else if (k === "observe_ok" || k === "observe_drift") foldObserve(t, e, seq);
   else if (k === "reparent") t.parent_thread = e.parent_thread;
+  else if (k === "handoff" && e.terminal != null) t.dispatcher_terminal = e.terminal;
   else if (RETIRE_SET.has(k)) t.retired = { event: e.id, ts: e.ts, successor: e.successor };
   if (e.role !== "system") {
     if (k === "blocked") {

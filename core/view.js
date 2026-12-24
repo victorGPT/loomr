@@ -4,7 +4,7 @@ export const STREAM_LIMIT = 40, POST_LIMIT = 120, POST_CHARS = 240, SUMMARY_CHAR
 export const ACTOR = { orchestrator: "O", worker: "W", human: "Y", system: "S" };
 export const ROLE_NAME = { orchestrator: "Lead", worker: "worker", human: "You", system: "System" };
 export const ROLE_TAG = { orchestrator: "LEAD", worker: "WORKER", human: "YOU", system: "SYS" };
-export const ACTION = { intent: "intent", dispatch: "dispatched", progress: "progress", evidence: "evidence", decision: "decided", blocked: "blocked", reply: "replied", verify: "verified", reparent: "moved", observe_ok: "observed ok", observe_drift: "observed drift" };
+export const ACTION = { intent: "intent", dispatch: "dispatched", progress: "progress", evidence: "evidence", decision: "decided", blocked: "blocked", reply: "replied", verify: "verified", reparent: "moved", handoff: "handed off", observe_ok: "observed ok", observe_drift: "observed drift" };
 
 export const feedBin = (h) => `${h}/.local/bin/loomr`;
 export const stateDir = (h) => `${h}/loomr/.state`;
@@ -216,7 +216,7 @@ export function summaryOf(text, max = SUMMARY_CHARS) {
 
 export const fullPostText = (e) => (e.kind === "dispatch" ? ["→ " + (e.assignee?.worker ?? "?"), plain(e.body)] : e.kind === "intent" ? [plain(e.title), plain(e.body)] : [plain(e.body)]).filter(Boolean).join(" · ");
 export const postText = (e) => clip(fullPostText(e), POST_CHARS);
-export const handleOf = (e) => e.terminal || String(e.author ?? "?").split(":").at(-1);
+export const handleOf = (e) => (e.kind !== "handoff" && e.terminal) || String(e.author ?? "?").split(":").at(-1);
 export const postByline = (e) => (e.role === "human" ? "You" : e.role === "system" ? "System" : e.role === "orchestrator" ? (handleOf(e) === "?" ? "Lead" : `Lead ${handleOf(e)}`) : handleOf(e));
 
 const THREAD_POSTS_CACHE = new WeakMap();
@@ -267,9 +267,10 @@ export function eventBodyText(e) {
   if (isObservation(e)) return [plain(e.summary), e.dead_end && e.dead_end !== e.summary && "dead end: " + plain(e.dead_end)].filter(Boolean).join(" · ");
   if (e.kind === "dispatch") return ["→ " + (e.assignee?.worker ?? "?"), plain(e.body)].filter(Boolean).join(" · ");
   if (e.kind === "reparent") return plain(e.body) || (e.parent_thread ? "Moved under " + e.parent_thread : "Detached from parent");
+  if (e.kind === "handoff") return ["→ Lead " + e.terminal, plain(e.body)].filter(Boolean).join(" · ");
   return plain(e.body);
 }
-export const isNoiseEvent = (e) => !e || (e.role === "system" && e.kind === "progress") || (!plain(e.body) && !e.evidence && !isObservation(e) && e.kind !== "dispatch" && e.kind !== "intent" && e.kind !== "reparent");
+export const isNoiseEvent = (e) => !e || (e.role === "system" && e.kind === "progress") || (!plain(e.body) && !e.evidence && !isObservation(e) && e.kind !== "dispatch" && e.kind !== "intent" && e.kind !== "reparent" && e.kind !== "handoff");
 export function latestEventOf(list) {
   if (!list?.length) return null;
   for (let i = list.length - 1; i >= 0; i--) if (!isNoiseEvent(list[i])) return list[i];

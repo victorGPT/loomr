@@ -88,15 +88,18 @@ export function terminalRepos({ file = null, threads = [], terminals = [] } = {}
     memo.set(id, r);
     return r;
   };
-  return (t) => ({ repo: repoOf(t, new Set()), thread: owner.get(bare(t.address))?.thread ?? null, workspace: workspaceOf(t) });
+  return (t) => {
+    const held = owner.get(bare(t.address));
+    return { repo: repoOf(t, new Set()), thread: held?.thread ?? null, workspace: workspaceOf(t), ...(held?.dispatcher_terminal ? { dispatcher: bare(held.dispatcher_terminal) } : {}) };
+  };
 }
 
 export function mapTerminals(list, identity) {
   const out = [];
   for (const t of list) {
     if (t?.state !== "live" || !t.address) continue;
-    const { repo, thread, workspace } = identity(t);
-    out.push({ address: t.address, name: t.name ?? null, agent: t.agent ?? null, state: t.state, status: t.status ?? null, parent: t.parent ?? null, cwd: t.cwd ?? null, where: t.where ?? null, turn: t.turn ?? null, repo, workspace, thread });
+    const { repo, thread, workspace, dispatcher } = identity(t);
+    out.push({ address: t.address, name: t.name ?? null, agent: t.agent ?? null, state: t.state, status: t.status ?? null, parent: t.parent ?? null, cwd: t.cwd ?? null, where: t.where ?? null, turn: t.turn ?? null, repo, workspace, thread, ...(dispatcher ? { dispatcher } : {}) });
   }
   return out;
 }
