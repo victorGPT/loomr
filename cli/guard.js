@@ -428,6 +428,30 @@ function transitioned(events, { repo, terminal }, now) {
   return false;
 }
 
+export const READY_WINDOW_MS = 86_400_000;
+const PARENT_DEPTH = 16;
+export const readyReason = (threads) => "Ready phases with no worker yet: " + threads.join(", ") + ". Every step they need is done, so the plan goes on. Before you stop, dispatch each one: loomr dispatch <T> --launch --model <m> --repo-dir <path>, put what holds it in the Inbox: loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\", or drop it: loomr withdraw <T> \"<reason>\" (on the parent thread, that pauses the whole plan).";
+
+function parentHalted(t, byId) {
+  const seen = new Set([t.thread]);
+  for (let p = byId.get(t.parent_thread); p && !seen.has(p.thread) && seen.size <= PARENT_DEPTH; p = byId.get(p.parent_thread)) {
+    if (p.retired || p.blocked_kind) return true;
+    seen.add(p.thread);
+  }
+  return false;
+}
+
+export function readyPhases(events, threads, repo, now) {
+  const ready = threads.filter((t) => t.repo === repo && !t.retired && !t.verified && !t.blocked_kind && !t.dispatched_at && !t.terminal && t.needs.length > 0 && t.needs_open.length === 0);
+  if (!ready.length) return [];
+  const byId = new Map(threads.map((t) => [t.thread, t])), needed = new Set(ready.flatMap((t) => t.needs)), settled = new Map();
+  const settle = (id, ts) => settled.set(id, Math.max(settled.get(id) ?? 0, Date.parse(ts) || 0));
+  for (const id of needed) settle(id, byId.get(id)?.verified_at);
+  for (const e of events) if (e.kind === "observe_ok" && needed.has(e.thread)) settle(e.thread, e.ts);
+  const since = (t) => Math.max(Date.parse(t.created), ...t.needs.map((id) => settled.get(id)));
+  return ready.filter((t) => since(t) >= now - READY_WINDOW_MS && !parentHalted(t, byId)).map((t) => t.thread).sort();
+}
+
 const BREAKER = "breaker";
 export const breakerAt = (feedFile, key) => kvGet(feedFile, BREAKER, key)?.cursor;
 export function recordBreaker(feedFile, key, cursor) {
@@ -447,8 +471,14 @@ export async function stopGate(text, feedFile, env, now, agent = null, { setting
   if (asksHuman(said)) return block("KEYWORD", STOP_REASON);
   if (!lead.repo) return allow("NO_REPO");
   if (threads.some((t) => t.repo === lead.repo && !t.retired && t.blocked_kind)) return allow("INBOX_PRESENT");
-  if (!said.trim() || !transitioned(events, lead, now)) return allow("PURE_CHAT");
   const key = lead.repo + "@" + bare(lead.terminal || s.ids.find(Boolean) || ""), cursor = events.at(-1)?.id ?? "";
+  const ready = readyPhases(events, threads, lead.repo, now);
+  if (ready.length) {
+    const readyKey = "ready:" + key + ":" + ready.join(",");
+    if (breakerAt(feedFile, readyKey) === cursor) return allow("CIRCUIT_BREAKER");
+    return recordBreaker(feedFile, readyKey, cursor) ? block("L1_READY_PHASE", readyReason(ready)) : allow("FAIL_OPEN");
+  }
+  if (!said.trim() || !transitioned(events, lead, now)) return allow("PURE_CHAT");
   if (breakerAt(feedFile, key) === cursor) return allow("CIRCUIT_BREAKER");
   const { checkWaitingForHuman } = await import("./decide.js");
   const r = await checkWaitingForHuman(said, { env, settings: settings ?? (await decisionOf(env)), fetchImpl: fetch, timeoutMs });

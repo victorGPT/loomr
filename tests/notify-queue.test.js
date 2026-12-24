@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { readEvents } from "../cli/ledger.js";
 import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
-import { commitLeadCursor, enqueueNotification, flushNotifyQueue, holds, formatMergedNotification, pidPath, readLeadCursor, serveAlive, feedThreads } from "../cli/notify-queue.js";
+import { commitLeadCursor, enqueueNotification, flushNotifyQueue, holds, formatMergedNotification, pidPath, readLeadCursor, serveAlive, feedThreads, waitLimit } from "../cli/notify-queue.js";
 import { closeDb } from "../cli/db.js";
 import { human, postReply } from "./human.js";
 import { change, claimAs, claimedBy, queued, rows } from "./store-fixture.js";
@@ -83,7 +83,7 @@ test("formatMergedNotification: one thread keeps the plain line, ×N on repeats;
   expect(formatMergedNotification([it("A", "a1"), it("B", "b1"), it("A", "a2")])).toBe("<loomr> 2 threads evidence ready: A (a2) ×2 · B (b1) · loomr show <T>");
 });
 
-test("flushNotifyQueue: empty is free; waits while working; merges once idle; maxWait fallback; offline target dropped", async () => {
+test("flushNotifyQueue: empty is free; waits while working; merges once idle; workingWaitMs fallback; offline target dropped", async () => {
   const { file, hc, evidence } = await setup(["A", "B"]);
   expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 0, dropped: 0, pending: 0 });
   expect(hc.calls).toEqual([]);
@@ -105,8 +105,8 @@ test("flushNotifyQueue: empty is free; waits while working; merges once idle; ma
   hc.status.t1 = "working";
   await evidence("B", "b2");
   hc.calls.length = 0;
-  expect((await flushNotifyQueue({ file, exec: hc.exec, now: Date.now(), maxWaitMs: 60_000 })).sent).toBe(0);
-  expect(await flushNotifyQueue({ file, exec: hc.exec, now: Date.now() + 61_000, maxWaitMs: 60_000 })).toEqual({ sent: 1, dropped: 0, pending: 0 });
+  expect((await flushNotifyQueue({ file, exec: hc.exec, now: Date.now(), workingWaitMs: 60_000 })).sent).toBe(0);
+  expect(await flushNotifyQueue({ file, exec: hc.exec, now: Date.now() + 61_000, workingWaitMs: 60_000 })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t1", "<loomr> B evidence ready (b2) · loomr show B"]]);
   await evidence("A", "a5");
   hc.calls.length = 0; delete hc.status.t1;
@@ -132,13 +132,56 @@ test("flushNotifyQueue: a lead asking a question or a permission (blocked) is he
     expect(queued(file)).toEqual([]);
   }
   hc.status.t1 = "working"; await evidence("B", "b2"); hc.status.t1 = "blocked"; hc.calls.length = 0;
-  expect((await flushNotifyQueue({ file, exec: hc.exec, now: Date.now(), maxWaitMs: 60_000 })).pending).toBe(1);
-  expect(await flushNotifyQueue({ file, exec: hc.exec, now: Date.now() + 61_000, maxWaitMs: 60_000 })).toEqual({ sent: 1, dropped: 0, pending: 0 });
+  expect((await flushNotifyQueue({ file, exec: hc.exec, now: Date.now(), blockedWaitMs: 60_000 })).pending).toBe(1);
+  expect(await flushNotifyQueue({ file, exec: hc.exec, now: Date.now() + 61_000, blockedWaitMs: 60_000 })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(hc.sends()).toEqual([["send", "t1", "<loomr> B evidence ready (b2) · loomr show B"]]);
 });
 
 test("holds: working and blocked wait; idle, done and unknown statuses take the notice", () => {
   expect(["working", "blocked", "idle", "done", null, undefined, "live"].map(holds)).toEqual([true, true, false, false, false, false, false]);
+});
+
+test("C-NOTIFY-HOLD waitLimit: 15s for working, 5m for blocked, none otherwise; each limit is set alone", () => {
+  expect(["working", "blocked", "idle", "done", null, undefined].map((s) => waitLimit(s))).toEqual([15_000, 300_000, 0, 0, 0, 0]);
+  expect(["working", "blocked", "idle"].map((s) => waitLimit(s, { workingWaitMs: 1 }))).toEqual([1, 300_000, 0]);
+  expect(["working", "blocked", "idle"].map((s) => waitLimit(s, { blockedWaitMs: 2 }))).toEqual([15_000, 2, 0]);
+});
+
+const heldFor = (status) => {
+  const file = tempFile(), hc = fakeHc({ t1: status }), t0 = Date.parse("2026-12-10T10:00:00.000Z");
+  const add = (thread, at = 0) => enqueueNotification(file, { to: "t1", runtime: "hc", thread, summary: "s", msg: "m", ts: new Date(t0 + at).toISOString() });
+  add("A");
+  return { file, hc, add, at: (ms, exec = hc.exec) => flushNotifyQueue({ file, exec, now: t0 + ms }) };
+};
+const HELD = { sent: 0, dropped: 0, pending: 1 }, SENT = { sent: 1, dropped: 0, pending: 0 };
+
+test("C-NOTIFY-HOLD I5: a working lead's notice is held at 10s and goes out at 15s, merged with what came meanwhile", async () => {
+  const q = heldFor("working");
+  for (const ms of [0, 10_000, 14_999]) expect([ms, await q.at(ms)]).toEqual([ms, HELD]);
+  expect(q.hc.sends()).toEqual([]);
+  q.add("B", 12_000);
+  expect(await q.at(15_000)).toEqual({ sent: 2, dropped: 0, pending: 0 });
+  expect(q.hc.sends()).toEqual([["send", "t1", "<loomr> 2 threads evidence ready: A (s) · B (s) · loomr show <T>"]]);
+});
+
+test("C-NOTIFY-HOLD I6: a blocked lead's notice is still held at 60s and goes out at 5m", async () => {
+  const q = heldFor("blocked");
+  for (const ms of [15_000, 60_000, 299_999]) expect([ms, await q.at(ms)]).toEqual([ms, HELD]);
+  expect(q.hc.sends()).toEqual([]);
+  expect(await q.at(300_000)).toEqual(SENT);
+  expect(q.hc.sends().length).toBe(1);
+});
+
+test("C-NOTIFY-HOLD I7: a send at 15s that meets text in the input box keeps the notice, with no fault, and the next flush delivers it once", async () => {
+  const q = heldFor("working");
+  let tries = 0;
+  const full = async (cmd) => (cmd[1] === "send" ? (tries++, { code: 1, stdout: "", stderr: JSON.stringify({ error: { kind: "box_not_empty", message: "no" } }) }) : q.hc.exec(cmd));
+  for (const ms of [15_000, 17_000]) expect([ms, await q.at(ms, full)]).toEqual([ms, HELD]);
+  expect(tries).toBe(2);
+  expect(queued(q.file).map((i) => i.thread)).toEqual(["A"]);
+  expect(await q.at(19_000)).toEqual(SENT);
+  expect(await q.at(21_000)).toEqual({ sent: 0, dropped: 0, pending: 0 });
+  expect(q.hc.sends().length).toBe(1);
 });
 
 test("a failed send keeps the items for the next flush", async () => {

@@ -155,7 +155,10 @@ export async function deliverToLead({ file, repo, terminal, msg, send }) {
   return { ok: Boolean(result?.ok), result, synced: result?.ok ? digest.items : [] };
 }
 
-export const holds = (status) => status === "working" || status === "blocked";
+export const WORKING_WAIT_MS = 15_000;
+export const BLOCKED_WAIT_MS = 300_000;
+export const waitLimit = (status, { workingWaitMs = WORKING_WAIT_MS, blockedWaitMs = BLOCKED_WAIT_MS } = {}) => (status === "blocked" ? blockedWaitMs : status === "working" ? workingWaitMs : 0);
+export const holds = (status) => waitLimit(status) > 0;
 
 const moot = (t, kind = "evidence") => Boolean(t && (t.retired || (kind === "evidence" && t.verified) || (kind === "blocked" && !t.blocked_kind)));
 
@@ -180,18 +183,18 @@ function settleClaim(file, token, keep) {
   });
 }
 
-export async function flushNotifyQueue({ file, env = process.env, exec, now = Date.now(), maxWaitMs = 5 * 60 * 1000 } = {}) {
+export async function flushNotifyQueue({ file, env = process.env, exec, now = Date.now(), workingWaitMs, blockedWaitMs } = {}) {
   const token = newClaim();
   try {
     const rows = claimQueued(file, token);
     if (!rows.length) return { sent: 0, dropped: 0, pending: 0 };
     let out;
-    try { out = await deliverBatch(rows, { file, env, exec, now, maxWaitMs }); } catch (e) { out = { sent: 0, dropped: 0, keep: rows, faults: [String(e?.message ?? e)] }; }
+    try { out = await deliverBatch(rows, { file, env, exec, now, workingWaitMs, blockedWaitMs }); } catch (e) { out = { sent: 0, dropped: 0, keep: rows, faults: [String(e?.message ?? e)] }; }
     return { sent: out.sent, dropped: out.dropped, pending: settleClaim(file, token, out.keep), ...(out.faults.length ? { faults: out.faults } : {}) };
   } finally { dropClaim(token); }
 }
 
-async function deliverBatch(rows, { file, env, exec, now, maxWaitMs }) {
+async function deliverBatch(rows, { file, env, exec, now, workingWaitMs, blockedWaitMs }) {
   const groups = new Map(), keep = [], faults = new Set();
   let sent = 0, dropped = 0, snap = null;
   const threads = feedThreads(file), lastEvidence = new Map();
@@ -220,7 +223,8 @@ async function deliverBatch(rows, { file, env, exec, now, maxWaitMs }) {
     try {
       const group = held.map((h) => h.item);
       const oldest = Math.min(...group.map((i) => Date.parse(i.ts) || now));
-      if (holds(status) && now - oldest < maxWaitMs) { keep.push(...held); continue; }
+      const wait = waitLimit(status, { workingWaitMs, blockedWaitMs });
+      if (wait > 0 && now - oldest < wait) { keep.push(...held); continue; }
       const rt = makeRuntime(runtime, { env, exec }), msg = formatMergedNotification(group);
       const lead = group.every((i) => (i.role ?? "lead") === "lead"), repo = lead ? [...new Set(group.map((i) => i.repo).filter(Boolean))][0] ?? null : null;
       const result = repo ? (await deliverToLead({ file, repo, terminal: to, msg, send: (text) => rt.send(to, text) })).result : await rt.send(to, msg);
