@@ -8,7 +8,7 @@ import { logText, rows } from "./store-fixture.js";
 import { run } from "../cli/feed.js";
 import { setRole } from "../cli/guard.js";
 import { customNames, guardedTerminals, isOrchestrator, markerOf } from "../cli/registry.js";
-import { startOrch } from "../cli/orch.js";
+import { goalTurn, startOrch } from "../cli/orch.js";
 
 const ROOT = join(import.meta.dir, ".."), tmp = () => mkdtempSync(join(tmpdir(), "lead-"));
 const TERMS = [
@@ -40,7 +40,7 @@ test("LOOMR_LEAD_AGENT picks the agent, LOOMR_ORCH_AGENT only while it is unset 
 
 test("--help speaks of the lead only", async () => {
   const { out } = await run(["--help"], { env: {} });
-  for (const s of ["loomr lead [--dir", "loomr lead rename <terminal> --name <label>", "LOOMR_LEAD_AGENT", "--role worker|lead]"]) expect(out).toContain(s);
+  for (const s of ["loomr lead [--dir", "loomr lead rename <terminal> --name <label>", "loomr lead close <terminal>", "[--brief <text>|-]", "[--launch", "LOOMR_LEAD_AGENT", "--role worker|lead]"]) expect(out).toContain(s);
   expect(out).not.toMatch(/orchestrator|LOOMR_ORCH|loomr orch/i);
 });
 
@@ -81,6 +81,80 @@ test("loomr lead rename names a live Lead on its marker, clears it with an empty
   await expect(loomr("lead", "rename", "t77", "--name", "x")).rejects.toMatchObject({ exit: 1, message: "no live lead in hc: t77" });
   for (const bad of [["t10"], ["--name", "x"], ["t10", "t11", "--name", "x"], ["t10", "--name", "x".repeat(33)], ["../t10", "--name", "x"]])
     await expect(loomr("lead", "rename", ...bad)).rejects.toMatchObject({ exit: 2 });
+});
+
+function hcDesk(env = {}) {
+  const dir = realpathSync(tmp()), file = join(dir, "loomr.db"), box = { calls: [], terms: [...TERMS], fail: null };
+  const exec = async (cmd) => {
+    box.calls.push(cmd.slice(1));
+    if (cmd[1] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: box.terms }), stderr: "" };
+    if (cmd[1] === box.fail) return { code: 1, stdout: "", stderr: "hc: no core" };
+    if (cmd[1] === "run") return { code: 0, stdout: JSON.stringify({ address: "t12" }), stderr: "" };
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  const loomr = (args, text = "") => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "me", FEED_LIVE: "", HOME: dir, LOOM_NO_NOTIFY: "1", HC_TERMINAL_ID: "t10", ...env }, exec, stdin: () => text });
+  return { dir, file, loomr, box, of: (verb) => box.calls.filter((c) => c[0] === verb) };
+}
+const GOAL = "- ship \"it\" for $HOME; rm -rf `x` 'q' \\ \u4e2d\u6587\n\n--force line\n" + "long ".repeat(8000) + "end";
+
+test("loomr lead --launch starts a peer in its own hc terminal while the caller's Lead runs, and the brief arrives whole, whatever is in it", async () => {
+  const d = hcDesk();
+  setRole(d.file, "t10", true, { terminal: "t10", agent: "agy", repo: "alpha", pid: process.pid });
+  const flags = ["lead", "--launch", "--dir", d.dir, "--repo", "alpha", "--agent", "claude", "--name", "Search desk"];
+  const r = await d.loomr([...flags, "--brief", GOAL, "--json"]);
+  expect(JSON.parse(r.out)).toEqual({ ok: true, repo: "alpha", dir: d.dir, terminal: "t12", name: "Search desk" });
+  expect((await d.loomr([...flags, "--brief", "-"], GOAL + "\n")).out).toBe("t12\n");
+  const [one, two] = d.of("run"), argv = one.slice(one.indexOf("--") + 1);
+  expect(two).toEqual(one);
+  expect([one.includes("--no-parent"), one[one.indexOf("--name") + 1], one[one.indexOf("--cwd") + 1]]).toEqual([true, "lead-alpha", d.dir]);
+  expect(argv.slice(0, 2)).toEqual(["env", "FEED_FILE=" + d.file]);
+  const args = argv.slice(argv.indexOf("lead")), child = JSON.parse((await d.loomr([...args, "--print-cmd"])).out);
+  expect(args).toContain("--force");
+  expect(child).toMatchObject({ agent: "claude", repo: "alpha", cwd: d.dir, name: "Search desk" });
+  expect(child.args.at(-1)).toEndWith("\n\n" + GOAL);
+  expect([...guardedTerminals(d.file)]).toEqual(["t10"]);
+  expect(d.of("kill")).toEqual([]);
+});
+
+test("loomr lead --launch: each peer gets a free hc name; a failed start or a bad flag starts nothing", async () => {
+  const d = hcDesk();
+  const nameFor = async (repo) => { await d.loomr(["lead", "--launch", "--dir", d.dir, "--repo", repo]); const c = d.of("run").at(-1); return c[c.indexOf("--name") + 1]; };
+  d.box.terms = [...TERMS, { address: "t20", name: "lead-alpha", state: "live" }, { address: "t21", name: "lead-alpha-2", state: "live" }, { address: "t22", name: "lead-beta", state: "exited" }];
+  expect([await nameFor("alpha"), await nameFor("beta"), await nameFor("My.App")]).toEqual(["lead-alpha-3", "lead-beta", "lead-my-app"]);
+  const long = "r".repeat(50), first = await nameFor(long);
+  d.box.terms.push({ address: "t23", name: first, state: "live" });
+  const next = await nameFor(long);
+  for (const n of [first, next]) expect(n).toMatch(/^[a-z0-9_-]{1,32}$/);
+  expect(next).not.toBe(first);
+  const runs = d.of("run").length, at = ["lead", "--launch", "--dir", d.dir];
+  for (const bad of [[...at, "--brief", " "], [...at, "--brief", "a\0b"], [...at, "--resume"], [...at, "--print-cmd"], [...at, "--name", "x".repeat(33)], ["lead", "--launch", "--dir", join(d.dir, "none")], ["lead", "--dir", d.dir, "--brief", "x", "--resume", "s1", "--print-cmd"]])
+    await expect(d.loomr(bad)).rejects.toMatchObject({ exit: 2 });
+  expect(d.of("run").length).toBe(runs);
+  d.box.fail = "run";
+  await expect(d.loomr([...at, "--repo", "alpha"])).rejects.toMatchObject({ exit: 1, message: "the Lead of alpha did not start: hc: no core" });
+});
+
+test("--brief starts the first turn on every agent, after the L0 brief where the two share a prompt; without it the command is as before", async () => {
+  const d = hcDesk(), plan = async (agent, ...more) => JSON.parse((await d.loomr(["lead", "--dir", d.dir, "--repo", "alpha", "--agent", agent, "--print-cmd", ...more])).out).args;
+  for (const agent of ["claude", "agy", "codex", "pi"]) {
+    const plain = await plan(agent), told = await plan(agent, "--brief", "- fix search");
+    const turn = goalTurn("- fix search");
+    if (agent === "claude" || agent === "pi") expect([agent, told]).toEqual([agent, [...plain, turn]]);
+    else expect([agent, told]).toEqual([agent, [...plain.slice(0, -1), plain.at(-1) + "\n\n" + turn]]);
+  }
+});
+
+test("loomr lead close ends that one live Lead and no other terminal; a session that is no Lead, or is gone, is refused", async () => {
+  const d = hcDesk();
+  d.box.terms = [...TERMS, { address: "t12", agent: "claude-code", cwd: "/w/alpha", state: "live", status: "idle" }];
+  for (const t of ["t10", "t12"]) setRole(d.file, t, true, { terminal: t, agent: "claude", repo: "alpha", pid: process.pid });
+  for (const t of ["t11", "t77"]) await expect(d.loomr(["lead", "close", t])).rejects.toMatchObject({ exit: 1, message: t + " is not a live Lead in hc: nothing was closed" });
+  for (const bad of [[], ["t10", "t12"]]) await expect(d.loomr(["lead", "close", ...bad])).rejects.toMatchObject({ exit: 2 });
+  expect(d.of("kill")).toEqual([]);
+  expect((await d.loomr(["lead", "close", "hc:t12"])).out).toBe("closed t12 (alpha)\n");
+  expect([d.of("kill"), d.of("rm")]).toEqual([[["kill", "t12"]], [["rm", "t12"]]]);
+  d.box.fail = "kill";
+  await expect(d.loomr(["lead", "close", "t10", "--json"])).rejects.toMatchObject({ exit: 1, message: "hc could not stop t10: hc: no core" });
 });
 
 test("the skill is skills/lead, and it uses the new words only", () => {
@@ -203,4 +277,11 @@ test("a resumed lead is guarded at once, by its terminal and by its session id, 
     expect(seen).toEqual(keys.map(() => true));
     expect(keys.map((k) => isOrchestrator(file, k))).toEqual(keys.map(() => false));
   }
+});
+
+test("the lead skill lists one command per line: none is glued to the end of another", () => {
+  const skill = readFileSync(new URL("../skills/lead/SKILL.md", import.meta.url), "utf8");
+  const block = skill.split("## Commands\n")[1].split("```")[1];
+  expect(block).toContain("\nloomr brief;");
+  expect(block).not.toMatch(/[a-z0-9]loomr /);
 });

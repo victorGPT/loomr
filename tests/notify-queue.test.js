@@ -488,7 +488,7 @@ test("flushNotifyQueue: a batch queued for t1 goes to the new live Lead t2 once 
   expect(hc.sends()).toEqual([["send", "t2", "<loomr> 2 threads evidence ready: A (a1) · B (b1) · loomr show <T>"]]);
 });
 
-test("flushNotifyQueue: t1 still runs but loomr lead --force started t2 after it: the batch goes to t2", async () => {
+test("flushNotifyQueue: T2 t1 still runs when loomr lead --force starts its peer t2: t1's batch stays with t1", async () => {
   const { file, hc, evidence } = await setup(["A"]);
   markLead(file, "t1", 60_000);
   markServe(file);
@@ -496,7 +496,18 @@ test("flushNotifyQueue: t1 still runs but loomr lead --force started t2 after it
   markLead(file, "t2"); hc.status.t2 = "idle"; hc.status.t1 = "idle";
   hc.calls.length = 0;
   expect(await flushNotifyQueue({ file, exec: hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
-  expect(hc.sends()).toEqual([["send", "t2", "<loomr> A evidence ready (a1) · loomr show A"]]);
+  expect(hc.sends()).toEqual([["send", "t1", "<loomr> A evidence ready (a1) · loomr show A"]]);
+});
+
+test("flushNotifyQueue: T2 a notice goes by the thread's sender at delivery, whatever terminal it was queued under: back to the sender while that runs, else to the newest Lead", async () => {
+  const { file, hc } = await setup(["A"], { t1: "idle", t2: "idle", w1: "working" });
+  markLead(file, "t1", 60_000); markLead(file, "t2");
+  enqueueNotification(file, { to: "t2", runtime: "hc", thread: "A", summary: "a1", msg: "m" });
+  await flushNotifyQueue({ file, exec: hc.exec });
+  delete hc.status.t1;
+  enqueueNotification(file, { to: "t1", runtime: "hc", thread: "A", summary: "a2", msg: "m" });
+  await flushNotifyQueue({ file, exec: hc.exec });
+  expect(hc.sends()).toEqual([["send", "t1", "<loomr> A evidence ready (a1) · loomr show A"], ["send", "t2", "<loomr> A evidence ready (a2) · loomr show A"]]);
 });
 
 test("flushNotifyQueue: notices queued under t1 and under t2 merge into one line for t2; the repo comes from the thread when the item has none", async () => {

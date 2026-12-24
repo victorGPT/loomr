@@ -56,7 +56,8 @@ export default function App() {
   let started = false;
   const d = () => feed.data();
 
-  const outline = createOutline(() => feed.repo() || chat.repo || feed.all()?.repos?.[0]?.repo || "");
+  const outline = createOutline(() => feed.repo() || chat.repo || feed.all()?.repos?.[0]?.repo || "",
+    (to) => (to === chat.repo && orch.list.find((o) => o.terminal === orch.terminal && o.orch)?.terminal) || null);
   const [expanded, setExpandedState] = createSignal(localStorage.getItem("loomr.outline.expand") === "1");
   const setExpanded = (on) => { localStorage.setItem("loomr.outline.expand", on ? "1" : "0"); setExpandedState(on); };
   const [phoneOutline, setPhoneOutline] = createSignal(false), [autofocus, setAutofocus] = createSignal(false);

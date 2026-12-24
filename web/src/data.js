@@ -667,7 +667,7 @@ export function copyText(text) {
 }
 
 const OUTLINE_SAVE_MS = 350, OUTLINE_RETRY_MS = 3000;
-function outlineStore(repo) {
+function outlineStore(repo, leadOn) {
   const live = { nodes: null };
   let hist = createHistory(), dirty = false, seq = 0, saves = 0, timer = null, inflight = null;
   const [tree, setTree] = createSignal(null), [state, setState] = createSignal("saved"), [error, setError] = createSignal(null), [hoist, setHoist] = createSignal(null);
@@ -732,7 +732,7 @@ function outlineStore(repo) {
     try {
       dirty = true;
       if (!(await save())) throw new Error(error() || "Not saved");
-      const j = await api("/api/outline/promote", { repo, nodeId: id, targetRepo: to, includeAncestors, mode });
+      const j = await api("/api/outline/promote", { repo, nodeId: id, targetRepo: to, includeAncestors, mode, terminal: mode === "now" ? leadOn(to) : null });
       adopt(j.nodes);
       return { ok: true, ...j };
     } catch (err) { return { ok: false, error: promoteError(err.message, to) }; }
@@ -746,9 +746,9 @@ function outlineStore(repo) {
   };
 }
 
-export function createOutline(repo) {
+export function createOutline(repo, leadOn) {
   const stores = new Map();
-  const storeOf = (r) => { if (!stores.has(r)) stores.set(r, outlineStore(r)); return stores.get(r); };
+  const storeOf = (r) => { if (!stores.has(r)) stores.set(r, outlineStore(r, leadOn)); return stores.get(r); };
   const [cur, setCur] = createSignal(null);
   createEffect(() => repo() || "", (r) => {
     const was = untrack(cur), next = r ? storeOf(r) : null;

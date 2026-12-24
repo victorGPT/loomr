@@ -3,6 +3,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../cli/feed.js";
+import { setRole } from "../cli/guard.js";
 import { serve } from "../cli/serve.js";
 import { parseOutline, formatOutline, readOutline, writeOutline, saveOutline, addOutline, packOutlineContext, promoteOutlineNode, flushOutlineQueue, outlinePath, outlinesDir, outlineRepos, cwdRepo, strike } from "../cli/outline.js";
 
@@ -254,6 +255,23 @@ test("outline: promote checks its input, falls back to the web Chat, and a faile
   expect((await post("/api/outline/promote", { nodeId: "nT", repo: "alpha" })).body.delivered.terminal).toBe("t10");
   expect(struck(file)).toEqual(["nT", "nT1", "nT2", "nP", "nX"]);
   expect(byId(file, "nT1").queued).toBeNull();
+});
+
+test("T6 outline: send now goes to the Lead the page names, not the default one; if that Lead is gone, before or during the send, it answers 409 and strikes nothing", async () => {
+  const { file, hc, post } = await server([lead(), lead("working", "t11")]);
+  for (const t of ["t10", "t11"]) setRole(file, t, true, { terminal: t, repo: "alpha" });
+  const now = (nodeId, terminal) => post("/api/outline/promote", { nodeId, repo: "alpha", mode: "now", ...(terminal ? { terminal } : {}) });
+  const names = [];
+  for (const t of ["t10", "t11"]) names.push((await now(t === "t10" ? "nP" : "nS", t)).body.delivered.terminal);
+  expect([names, hc.sends.map((s) => s.terminal)]).toEqual([["t10", "t11"], ["t10", "t11"]]);
+  const before = struck(file), exec = hc.exec, solo = await server();
+  for (const t of ["t10", "t11"]) setRole(solo.file, t, true, { terminal: t, repo: "alpha" });
+  const gone = await solo.post("/api/outline/promote", { nodeId: "nT", repo: "alpha", mode: "now", terminal: "t11" });
+  expect([gone.status, gone.body.error, struck(solo.file), solo.hc.sends]).toEqual([409, "terminal t11 is not a live lead for repo alpha", [], []]);
+  const midway = await promoteOutlineNode({ file, nodeId: "nT", repo: "alpha", terminal: "t10", env: {}, exec: (cmd) => (cmd[1] === "send" ? { code: 1, stdout: "", stderr: JSON.stringify({ error: { kind: "not_found", message: "no terminal t10" } }) } : exec(cmd)) });
+  expect(midway).toMatchObject({ ok: false, code: 409, kind: "not_found" });
+  expect([struck(file), hc.sends.length]).toEqual([before, 2]);
+  expect((await now("nT")).body.delivered.terminal).toBe("t11");
 });
 
 test("outline: POST /api/outline/save is write-once for the server's marks: no forging, clearing or rewriting a struck node, deleting is fine", async () => {

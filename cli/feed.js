@@ -100,7 +100,8 @@ export const USAGE = [
   "loomr show <thread> [--since <id>] [--kind <k>] [--full] [--json] | body <event_id> | search <query> [--repo <r>] [--limit N] [--all] [--json]",
   "loomr brief [--repo <r>] [--after <seq>] [--json]",
   "loomr view [--repo <r>] [--filter ...|--ready|--stale|--all] [--threads <a,b>] [--json]   one read for a whole panel: {threads, events}. threads is what ls prints for the same flags; events maps each thread the panel streams (the newest non-retired ones) and each one --threads names to the events show prints for it",
-  "loomr lead [--dir <path>] [--agent agy|claude|codex|pi] [--model <m>] [--repo <r>] [--print-cmd] [--force] [--name <label>] [--effort <e>] [--resume [<session-id>]]   start the repo's lead here (agent and model: see loomr config; --name: what the web and Herdr call it, at most 32 characters): L0 brief warm-start, guard on; claude, agy and pi also deny file edits, codex by its hook; refused while the repo has another live lead, unless --force. --resume: continue the agent's most recent session, or that one, with no new brief or prompt",
+  "loomr lead [--dir <path>] [--agent agy|claude|codex|pi] [--model <m>] [--repo <r>] [--print-cmd] [--force] [--name <label>] [--effort <e>] [--brief <text>|-] [--resume [<session-id>]] [--launch [--json]]   start the repo's lead here (agent and model: see loomr config; --name: what the web and Herdr call it, at most 32 characters): L0 brief warm-start, guard on; claude, agy and pi also deny file edits, codex by its hook; refused while the repo has another live lead, unless --force. --resume: continue the agent's most recent session, or that one, with no new brief or prompt. --brief: the goal and its context, which it starts on at once instead of waiting for you (- reads stdin). --launch: start it as one more lead of the repo in a new hc terminal, beside the ones already there, and print that terminal; each lead is told about the threads it sent, and those of a lead that is gone go to the newest one",
+  "loomr lead close <terminal>   end one live lead and its terminal; its workers and the repo's other leads run on, and its open threads go to the newest of those",
   "loomr lead rename <terminal> --name <label>   name a live lead, --name \"\" for its default again",
   "loomr config [--json] | config --schema [--json] | config apply [--file <path>] [--json] | config set lead.agent|lead.model|lead.effort|worker.agent|worker.model|worker.effort|decision.provider|decision.light_model|decision.heavy_model <value>   show which agent and model the lead and the workers get and where each comes from, or save one (\"\" clears it). Order: --agent/--model, env, config file, first agent CLI on PATH (lead: agy, claude, codex, pi; worker: claude, codex, agy, pi); another vendor's model is refused, except on pi. Optional decision model (off by default, needs its API key): with both tiers set, post|dispatch --launch without --model asks it light or heavy and takes that tier's model; any failure keeps the usual model. --schema: every section, field and rule the file takes, with live models, an example and the current values, written from the checks themselves. apply: a JSON object on stdin (or --file) with any of lead, worker, workers, decision, each section whole; all of it holds or nothing is written (exit 2 names the refusal)",
   "loomr post --repo <r> --title <t> [--thread <id>] [--parent <t>] [--needs <a,b>] [--body <t>|-] [--owns <p1,p2,...>] [--setpoint <1..500 chars> [--observe-window <60..86400>]] [--launch --model <m> ... | --exec <cmd> [--cwd <d>] [--url <u>] [--ttl <s>]]   --setpoint states what must hold in the running system: a passing verify then leaves the thread OBSERVING, not VERIFIED, and its dependents waiting, until loomr observe rules on that head; it is mandatory when .loomr/contract.json on main sets require_setpoint: true, or observe_fanin: true and the thread needs 2 or more others, or observe_paths and it owns one of them (read from --repo-dir, else from here when here is a checkout of --repo); --observe-window <seconds> has serve block the thread for a human when no ruling came in that time after the verify. --launch takes the flags of dispatch --launch: --worker <profile> takes a named profile's agent, model and effort from the config file's workers, each overridden by its own flag. --owns (or an \"OWNS:\" bullet list in the body) names the only paths its worker may change: dir/, an exact path, or a glob with *",
@@ -124,7 +125,7 @@ export const USAGE = [
 ].join("\n");
 
 const FLAGS = new Set(["json", "force", "help", "full", "all", "launch", "dry-run", "retire", "ready", "stale", "raw", "print-cmd", "queue", "schema", "sandbox", "no-sandbox", "allow-skip-bad"]);
-const VALUES = new Set(["repo", "filter", "since", "after", "title", "thread", "parent", "needs", "role", "idempotency-key", "body", "worker", "terminal", "accept", "runtime", "kind", "blocked-kind", "cmd", "exit", "head", "summary", "file", "by", "repo-dir", "agent", "model", "limit", "option", "recommend", "dead-end", "session", "settings", "host", "port", "url", "message", "pre", "older-than", "cwd", "dir", "name", "files", "threads", "owns", "effort", "rethink", "setpoint", "observe-window", "witness", "from", "to", "rollback", "exec", "ttl"]);
+const VALUES = new Set(["repo", "filter", "since", "after", "title", "thread", "parent", "needs", "role", "idempotency-key", "body", "worker", "terminal", "accept", "runtime", "kind", "blocked-kind", "cmd", "exit", "head", "summary", "file", "by", "repo-dir", "agent", "model", "limit", "option", "recommend", "dead-end", "session", "settings", "host", "port", "url", "message", "pre", "older-than", "cwd", "dir", "name", "files", "threads", "owns", "effort", "rethink", "setpoint", "observe-window", "witness", "brief", "from", "to", "rollback", "exec", "ttl"]);
 export function parseArgv(args, short = {}) {
   const values = {}, positionals = [];
   for (let i = 0; i < args.length; i++) {
@@ -526,6 +527,16 @@ export async function run(argv, deps = {}) {
       if (!r.ok) throw new Exit(r.code === 400 ? 2 : 1, r.error);
       return emit(r, `named ${r.terminal} ${r.name ?? "(default)"}\n`);
     }
+    if (positionals[0] === "close") {
+      if (!positionals[1] || positionals.length > 2) usage("lead close needs one <terminal>");
+      const { closeLead } = await import("./leads.js"), r = await closeLead({ terminal: positionals[1], file, env, exec });
+      if (!r.ok) throw new Exit(1, r.error);
+      return emit(r, `closed ${r.terminal}${r.repo ? " (" + r.repo + ")" : ""}\n`);
+    }
+    if (v.brief !== undefined && v.resume) usage("--brief starts a new session: it does not go with --resume");
+    if (v.launch && (v.resume || v["print-cmd"])) usage("--launch starts a new session in its own terminal: it does not go with --resume or --print-cmd");
+    const goal = v.brief === undefined ? null : String((await textArg(v.brief, stdin)) ?? "").trim();
+    if (goal === "" || goal === "-" || goal?.includes("\0")) usage("--brief needs a text, with no NUL in it");
     const [{ ORCH_AGENTS, orchPlan, codexInstructions, guardKey, startOrch, otherOrchs, refusal }, { cleanName }, { resolve, basename }, { resolveAgent, checkModel, effortProblem }] = await Promise.all([import("./orch.js"), import("./registry.js"), import("node:path"), import("./config.js")]);
     const picked = resolveAgent("lead", { flags: v, env }), { agent, model, effort } = picked, cwd = resolve(v.dir ?? process.cwd());
     const effortBad = effortProblem(agent, effort);
@@ -535,8 +546,14 @@ export async function run(argv, deps = {}) {
     if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) usage("--dir is not a directory: " + cwd);
     let name = null;
     if (v.name !== undefined) try { name = cleanName(v.name) || null; } catch (e) { usage("--name: " + e.message); }
-    const repo = v.repo ?? basename(cwd), { text: brief } = await executeBrief({ file, repo, env, exec, sys, now });
-    const plan = orchPlan({ agent, model, effort, repo, cwd, brief, guard: guardKey(agent, env, undefined, v.resume), resume: v.resume, name, instructions: agent === "codex" ? codexInstructions(env) : "" });
+    const repo = v.repo ?? basename(cwd);
+    if (v.launch) {
+      const { launchPeer } = await import("./leads.js"), r = await launchPeer({ file, env, exec, repo, dir: cwd, agent, model, effort, name, brief: goal });
+      if (!r.ok) throw new Exit(1, r.error);
+      return emit(r, r.terminal + "\n");
+    }
+    const { text: brief } = await executeBrief({ file, repo, env, exec, sys, now });
+    const plan = orchPlan({ agent, model, effort, repo, cwd, brief, guard: guardKey(agent, env, undefined, v.resume), resume: v.resume, name, goal, instructions: agent === "codex" ? codexInstructions(env) : "" });
     if (v["print-cmd"]) return { code: 0, out: JSON.stringify(plan) + "\n" };
     const others = v.force ? [] : otherOrchs(file, { repo, env });
     if (others.length) {

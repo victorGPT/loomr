@@ -212,7 +212,7 @@ async function deliver({ target, repo, text, env, exec, terminals, chat }) {
   const r = await sendToOrch({ terminal: target.terminal, text, env, exec, terminals });
   if (r.ok) return { ok: true, via: "lead", terminal: target.terminal };
   if (r.kind === "not_started") return { ok: true, via: "lead", terminal: target.terminal, note: r.error };
-  return { ok: false, code: r.code ?? 502, error: r.error, ...(r.kind ? { kind: r.kind } : {}) };
+  return { ok: false, code: r.code === 404 ? 409 : r.code ?? 502, error: r.error, ...(r.kind ? { kind: r.kind } : {}) };
 }
 
 export function strike(nodes, nodeId, mark) {

@@ -6,7 +6,7 @@ import { readEvents } from "../cli/ledger.js";
 import { foldThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
 import { installPi, piExtension, hook, verdict, bashTargets, bareHcSend, install, asksHuman, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, STOP_REASON, preToolUse, stopGate, evidenceReason, WAITING_REASON, EVIDENCE_WINDOW_MS, breakerAt, owedEvidence, ASK_QUESTION_REASON, brainBulkCopy, BRAIN_WATCH_REASON, installAgent, uninstall, homeBin, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER, LEAD_READ_REASON, LEAD_READ_SLICE_MAX, LEAD_OBSERVE_OK_REASON, leadObserveOk, LEAD_BG_REASONS, leadExec, checkpointAt, skillPathProblem, readyPhases, readyReason, READY_WINDOW_MS } from "../cli/guard.js";
-import { isOrchestrator, customNames, guardedTerminals, markerOf, nameTerminal } from "../cli/registry.js";
+import { isOrchestrator, customNames, guardedTerminals, markerOf, nameTerminal, writeMarker } from "../cli/registry.js";
 import { checkWaitingForHuman, WAITING_QUESTION } from "../cli/decide.js";
 import { kvKeys } from "../cli/store.js";
 import { human } from "./human.js";
@@ -522,6 +522,55 @@ test("C-SF-STOP I2: a withdrawn or blocked ancestor pauses its phases", async ()
     expect([how, await p.at()]).toEqual([how, []]);
     const [layer, allowed] = await p.stop("Phase one is merged.", Date.now() + 11 * 60_000);
     expect([how, layer, allowed]).toEqual([how, "PURE_CHAT", true]);
+  }
+});
+
+const peer = (p, more = {}) => writeMarker(markerOf(p.b.feed, "t2"), { terminal: "t2", repo: "proj", agent: "claude", ts: new Date().toISOString(), pid: process.pid, ...more });
+const byPeer = (p, ...args) => cli(p.b, args, "", { FEED_TERMINAL: "t2" });
+
+test("T4 peer Leads: neither the evidence nor the ready phases of a live peer's threads hold this one, its own still do", async () => {
+  const p = await plan();
+  await byPeer(p, "post", "--repo", "proj", "--title", "Q", "--thread", "Q", "--needs", "P1");
+  await byPeer(p, "post", "--repo", "proj", "--title", "E", "--thread", "E");
+  await p.unlock();
+  await p.evidence("c".repeat(40), "E");
+  expect((await stopVerdict(stop(p.b, "ok"), p.b.feed, p.env, Date.now(), null, { fetch: p.m.fetch })).reason).toBe(evidenceReason(["E"]));
+  peer(p);
+  expect((await stopVerdict(stop(p.b, "ok"), p.b.feed, p.env, Date.now(), null, { fetch: p.m.fetch })).reason).toBe(readyReason(["P2"]));
+  await p.evidence("d".repeat(40));
+  expect((await stopVerdict(stop(p.b, "ok"), p.b.feed, p.env, Date.now(), null, { fetch: p.m.fetch })).reason).toBe(evidenceReason(["T1"]));
+});
+
+test("T4 peer Leads: a thread the peer dispatched is the peer's, whoever posted it", async () => {
+  const p = await momentum(), m = model(true);
+  await byPeer(p, "dispatch", "T1", "--worker", "w", "--terminal", "w1", "--accept", "go");
+  await p.evidence("a".repeat(40));
+  peer(p);
+  expect((await p.gate("ok", m))[0]).not.toBe("L1_STRUCTURE");
+  peer(p, { repo: "elsewhere" });
+  expect(await p.gate("ok", m)).toEqual(["L1_STRUCTURE", false]);
+});
+
+test("T4 peer Leads: a question waiting on the peer's thread, fresh or old, does not let this one stop", async () => {
+  const p = await plan();
+  await byPeer(p, "post", "--repo", "proj", "--title", "E", "--thread", "E");
+  await p.unlock();
+  await byPeer(p, "reply", "E", ...BLOCK);
+  peer(p);
+  for (const later of [0, 11 * 60_000]) expect([later, (await p.stop("Merged.", Date.now() + later))[1]]).toEqual([later, later === 0 ? false : true]);
+  expect(await p.stop(asks[0])).toEqual(["KEYWORD", false]);
+  await p.ok("reply", "T1", ...BLOCK);
+  expect(await p.stop(asks[0])).toEqual(["INBOX_PRESENT", true]);
+});
+
+test("T3/T5: a peer that exited, or a marker with no pid, exempts nothing: this Lead answers for those threads too", async () => {
+  const p = await momentum(), m = model(true), gone = Bun.spawn(["true"]);
+  await gone.exited;
+  await byPeer(p, "post", "--repo", "proj", "--title", "E", "--thread", "E");
+  await p.evidence("c".repeat(40), "E");
+  for (const [how, more, layer] of [["live", {}, "PURE_CHAT"], ["exited", { pid: gone.pid }, "L1_STRUCTURE"], ["no pid", { pid: undefined }, "L1_STRUCTURE"], ["no guard", { guard: false }, "L1_STRUCTURE"]]) {
+    peer(p, more);
+    expect([how, (await p.gate("ok", m))[0] === "L1_STRUCTURE"]).toEqual([how, layer === "L1_STRUCTURE"]);
   }
 });
 

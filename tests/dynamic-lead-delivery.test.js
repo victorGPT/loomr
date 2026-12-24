@@ -72,7 +72,7 @@ test("(a) only a guarded Lead takes over: an unmarked agent in the repo's checko
   expect(to(s.hc)).toEqual(["t3"]);
 });
 
-test("(b) loomr lead --force: the newer Lead takes the notices while the old one still runs", async () => {
+test("(b) loomr lead --force adds a peer: the Lead that sent the thread keeps its notices while the newer one runs", async () => {
   const s = await setup({ t1: "idle", t2: "idle", w1: "working" });
   const cwd = mkdtempSync(join(tmpdir(), "lead-cwd-")), env = { FEED_FILE: s.file };
   const lead = (terminal, now, spawn) => startOrch(orchPlan({ agent: "claude", repo: "app", cwd, brief: "", guard: { session: terminal, terminal, own: false } }), { file: s.file, env, now, spawn });
@@ -85,7 +85,29 @@ test("(b) loomr lead --force: the newer Lead takes the notices while the old one
     });
     outs.push((await s.evidence("t2 gone")).out);
   });
-  expect(outs.map((o) => o.split("\n").find((l) => l.startsWith("notified")))).toEqual(["notified t1", "notified t2", "notified t2", "notified t1"]);
+  expect(outs.map((o) => o.split("\n").find((l) => l.startsWith("notified")))).toEqual(Array(4).fill("notified t1"));
+});
+
+test("T1/T3 peer Leads: each is told of the threads it sent, dispatched or only posted, whoever started last; once one exits its threads go to the other", async () => {
+  for (const newer of ["t1", "t2"]) {
+    const s = await setup({ t1: "idle", t2: "idle", w1: "working", w2: "working" });
+    for (const t of ["t1", "t2"]) mark(s.file, t, iso(t === newer ? FUTURE : PAST));
+    await s.as("t2")(["post", "--repo", "app", "--title", "U", "--thread", "U"]);
+    await s.as("t2")(["dispatch", "U", "--worker", "w", "--terminal", "w2", "--runtime", "hc", "--accept", "go"]);
+    for (const t of ["t1", "t2"]) await s.as(t)(["post", "--repo", "app", "--title", "P" + t, "--thread", "P" + t]);
+    const say = async (thread, terminal) => (await s.as(terminal)(["reply", thread, "--kind", "evidence", "--role", "worker", "--cmd", "x", "--exit", "0", "--head", "abc1234", "done"])).out.split("\n").find((l) => l.startsWith("notified"));
+    const all = async () => [await say("T", "w1"), await say("U", "w2"), await say("Pt1", "w1"), await say("Pt2", "w2")];
+    expect([newer, await all()]).toEqual([newer, ["notified t1", "notified t2", "notified t1", "notified t2"]]);
+    delete s.hc.terms.t1;
+    expect([newer, await all()]).toEqual([newer, Array(4).fill("notified t2")]);
+  }
+});
+
+test("T3: with the sender gone, its thread goes to the Lead that started last", async () => {
+  const s = await setup({ t1: "idle", t2: "idle", t3: "idle", w1: "working" });
+  mark(s.file, "t1", iso(FUTURE)); mark(s.file, "t2", iso(PAST + 1000)); mark(s.file, "t3", iso(PAST));
+  delete s.hc.terms.t1;
+  expect((await s.evidence()).out).toContain("notified t2");
 });
 
 test("(b) a guarded Lead that started before the dispatch does not take the dispatcher's notices", async () => {
@@ -170,7 +192,7 @@ test("liveSnapshot.lead: one hc ls per snapshot; preferred kept, superseded, or 
   expect(await snap.lead({ repo: "app", preferred: "t1", since: iso(PAST) })).toEqual({ to: "t3", runtime: "hc", status: "idle" });
   expect(await snap.lead({ repo: "app", preferred: "t1", since: iso(FUTURE) })).toEqual({ to: "t1", runtime: "hc", status: "working" });
   expect(await snap.lead({ repo: "app", preferred: "t1" })).toEqual({ to: "t1", runtime: "hc", status: "working" });
-  expect(await snap.lead({ repo: "app", preferred: "t2" })).toEqual({ to: "t3", runtime: "hc", status: "idle" });
+  expect(await snap.lead({ repo: "app", preferred: "t2" })).toEqual({ to: "t2", runtime: "hc", status: "idle" });
   expect(await snap.lead({ repo: "app", preferred: "t3" })).toEqual({ to: "t3", runtime: "hc", status: "idle" });
   expect(await snap.lead({ repo: "app", preferred: "gone" })).toEqual({ to: "t3", runtime: "hc", status: "idle" });
   expect(await snap.lead({ repo: "app" })).toEqual({ to: "t3", runtime: "hc", status: "idle" });

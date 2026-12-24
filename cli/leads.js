@@ -3,18 +3,18 @@ import { lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
 import { look, readThreads } from "./ledger.js";
 import { makeRuntime, selfArgv } from "./runtime.js";
 import { terminalMarkers } from "./registry.js";
-import { bare, gitRepoName, homeCheckouts, listLiveOrchestrators, SHELLS } from "./terminals.js";
+import { bare, gitRepoName, hcTerminals, homeCheckouts, listLiveOrchestrators, SHELLS } from "./terminals.js";
 import { readWorkspaceRoot } from "./config.js";
 import { initContract } from "./contract.js";
 import { kvAll, kvPut } from "./store.js";
 import { REPO_RE } from "./chat.js";
+import { nameOf } from "./launch.js";
 import { isDir } from "./skills.js";
 import { isValidWorkspaceSlug, WORKSPACE_SLUG_RE } from "../core/herd.js";
 
 const DIRS = "workspace_dir";
 const statOf = (p) => { try { return lstatSync(p); } catch { return null; } };
 const folder = (p) => typeof p === "string" && isAbsolute(p) && !p.includes("\0") && isDir(p);
-const leadName = (repo) => "lead-" + repo;
 const flag = (v) => v === undefined || typeof v === "boolean";
 const refuse = (code, error, more = {}) => ({ ok: false, code, error, ...more });
 const rememberDir = (file, repo, dir) => kvPut(file, DIRS, repo, { repo, dir, ts: new Date().toISOString() });
@@ -56,9 +56,32 @@ export async function workspaceList({ file, env, exec, terminals, leads = null }
   return out;
 }
 
-async function launchLead({ env, exec, repo, dir, resume, force }) {
-  const argv = [...selfArgv(), "lead", "--dir", dir, "--repo", repo, ...(force ? ["--force"] : []), ...(resume ? ["--resume"] : [])];
-  return makeRuntime("hc", { env, exec }).launch({ cwd: dir, argv, label: leadName(repo), name: leadName(repo) });
+function freeName(repo, terminals) {
+  const taken = liveIds(terminals), base = nameOf("lead-" + repo);
+  for (let n = 1; ; n++) {
+    const tail = n === 1 ? "" : "-" + n, name = base.slice(0, 32 - tail.length).replace(/-+$/, "") + tail;
+    if (!taken.has(name)) return name;
+  }
+}
+
+async function launchLead({ env, exec, terminals, repo, dir, vars = [], args }) {
+  const argv = [...(vars.length ? ["env", ...vars] : []), ...selfArgv(), "lead", "--dir", dir, "--repo", repo, ...args];
+  return makeRuntime("hc", { env, exec }).launch({ cwd: dir, argv, label: "lead-" + repo, name: freeName(repo, terminals) });
+}
+
+export async function launchPeer({ file, env, exec, repo, dir, agent, model = null, effort = null, name = null, brief = null }) {
+  const args = ["--force", "--agent", agent, ...(model ? ["--model", model] : []), ...(effort ? ["--effort", effort] : []), ...(name ? ["--name=" + name] : []), ...(brief ? ["--brief=" + brief] : [])];
+  const r = await launchLead({ env, exec, terminals: await hcTerminals(exec), repo, dir, vars: env.FEED_FILE ? ["FEED_FILE=" + resolve(file)] : [], args });
+  return r.ok ? { ok: true, repo, dir, terminal: r.id, name } : refuse(502, "the Lead of " + repo + " did not start: " + r.note);
+}
+
+export async function closeLead({ file, env, exec, terminal }) {
+  const id = bare(terminal), leads = (await listLiveOrchestrators({ file, env, exec })).filter((o) => o.guarded), own = leads.find((o) => o.terminal === id);
+  if (!own) return refuse(404, id + " is not a live Lead in hc: nothing was closed");
+  const r = await makeRuntime("hc", { env, exec }).close(id);
+  if (!r.ok) return refuse(502, "hc could not stop " + id + ": " + r.note);
+  if (own.repo && folder(own.cwd) && !leads.some((o) => o !== own && o.repo === own.repo)) rememberDir(file, own.repo, own.cwd);
+  return { ok: true, repo: own.repo, terminal: id, name: own.custom_name ?? null };
 }
 
 async function createDir({ env, exec, slug }) {
@@ -102,7 +125,7 @@ export async function openWorkspace({ file, env, exec, terminals, input }) {
     if (!made.ok) return made;
     dir = made.dir;
   }
-  const r = await launchLead({ env, exec, repo, dir, resume: resume === true, force: force === true });
+  const r = await launchLead({ env, exec, terminals, repo, dir, args: [...(force ? ["--force"] : []), ...(resume ? ["--resume"] : [])] });
   if (!r.ok) return refuse(502, "the Lead of " + repo + " did not start: " + r.note);
   rememberDir(file, repo, dir);
   return { ok: true, repo, dir, terminal: r.id, created: create === true, resumed: resume === true };

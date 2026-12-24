@@ -1,7 +1,8 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, writeFileSync, rmSync, readFileSync, renameSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { kvGet, kvPut, kvUpdate } from "./store.js";
-import { bare, isOrchestrator, markerOf, nameTerminal, readMarker, validSession, writeMarker } from "./registry.js";
+import { bare, isOrchestrator, markerOf, nameTerminal, readMarker, terminalMarkers, validSession, writeMarker } from "./registry.js";
+import { sendersOf } from "./notify-queue.js";
 import { readFeed, repoOfCwd } from "./ledger.js";
 import { decisionOf } from "./config.js";
 import { frontmatter } from "./skills.js";
@@ -458,21 +459,26 @@ export function recordBreaker(feedFile, key, cursor) {
   try { kvPut(feedFile, BREAKER, key, { cursor, ts: new Date().toISOString() }); return true; } catch { return false; }
 }
 
+const peerLeads = (feedFile, { repo, terminal }) =>
+  new Set(terminalMarkers(feedFile).filter((m) => repo && m.guard !== false && m.repo === repo && Number.isInteger(m.pid) && m.pid > 0 && bare(m.terminal) !== bare(terminal)).map((m) => bare(m.terminal)));
+
 export async function stopGate(text, feedFile, env, now, agent = null, { settings, fetch, timeoutMs } = {}) {
   const s = stopping(text, feedFile, env, agent);
   if (!s) return null;
   const said = typeof s.said === "string" ? s.said : "", allow = (layer) => ({ allow: true, layer, reason: null, agy: s.agy }), block = (layer, reason) => ({ allow: false, layer, reason, agy: s.agy });
   const { events, threads } = readFeed(feedFile);
   const lead = await leadOf(s, feedFile, env, new Set(threads.map((t) => t.repo)));
-  const owed = lead.repo ? owedEvidence(events, threads, lead.repo, now) : [];
+  const peers = peerLeads(feedFile, lead), senders = peers.size ? sendersOf(threads, events) : new Map();
+  const mine = (id) => !peers.has(senders.get(id));
+  const owed = lead.repo ? owedEvidence(events, threads, lead.repo, now).filter(mine) : [];
   if (owed.length) return block("L1_STRUCTURE", evidenceReason(owed));
   const fresh = new Set(events.filter((e) => e.kind === "blocked" && now - Date.parse(e.ts) <= STOP_WINDOW_MS).map((e) => e.thread));
-  if (threads.some((t) => fresh.has(t.thread) && t.blocked_kind && !t.retired)) return allow("INBOX_PRESENT");
+  if (threads.some((t) => fresh.has(t.thread) && t.blocked_kind && !t.retired && mine(t.thread))) return allow("INBOX_PRESENT");
   if (asksHuman(said)) return block("KEYWORD", STOP_REASON);
   if (!lead.repo) return allow("NO_REPO");
-  if (threads.some((t) => t.repo === lead.repo && !t.retired && t.blocked_kind)) return allow("INBOX_PRESENT");
+  if (threads.some((t) => t.repo === lead.repo && !t.retired && t.blocked_kind && mine(t.thread))) return allow("INBOX_PRESENT");
   const key = lead.repo + "@" + bare(lead.terminal || s.ids.find(Boolean) || ""), cursor = events.at(-1)?.id ?? "";
-  const ready = readyPhases(events, threads, lead.repo, now);
+  const ready = readyPhases(events, threads, lead.repo, now).filter(mine);
   if (ready.length) {
     const readyKey = "ready:" + key + ":" + ready.join(",");
     if (breakerAt(feedFile, readyKey) === cursor) return allow("CIRCUIT_BREAKER");

@@ -50,6 +50,14 @@ export function feedThreads(file) {
 }
 
 const bare = (t) => String(t ?? "").replace(/^hc:/, "");
+export function sendersOf(threads, events) {
+  const posted = new Map();
+  for (const e of events) if (e.kind === "intent" && !posted.has(e.thread)) posted.set(e.thread, e.terminal);
+  return new Map(threads.map((t) => [t.thread, bare(t.dispatcher_terminal ?? (t.dispatched_at ? null : posted.get(t.thread))) || null]));
+}
+function senderOf(file, id) {
+  try { return look(file, (feed) => { const t = feed.thread(id); return t ? sendersOf([t], feed.timeline(id)).get(id) : null; }); } catch { return null; }
+}
 const mtimeOf = (p) => { try { return statSync(p).mtimeMs; } catch { return Number.NaN; } };
 
 export function liveSnapshot({ file, env = process.env, exec = spawnExec } = {}) {
@@ -78,7 +86,15 @@ export function liveSnapshot({ file, env = process.env, exec = spawnExec } = {})
     }
     return starts.get(bare(id)) ?? null;
   };
-  async function lead({ repo = null, preferred = null, runtime = null, since = null } = {}) {
+  async function ownLead(id, repo) {
+    const marked = (await leadsOf(repo)).some((l) => l.guarded && bare(l.terminal) === bare(id)) || terminalMarkers(file).some((m) => m.guard !== false && m.repo === repo && bare(m.terminal) === bare(id));
+    if (!marked) return null;
+    const runtime = runtimeOf(id), map = await live(runtime), key = [id, bare(id)].find((k) => map.has(k));
+    return key === undefined ? null : { to: id, runtime, status: map.get(key) ?? null };
+  }
+  async function lead({ repo = null, thread = null, preferred = null, runtime = null, since = null } = {}) {
+    const sender = (thread && senderOf(file, thread)) ?? preferred, own = sender && repo ? await ownLead(sender, repo) : null;
+    if (own) return own;
     let newest = null, top = -Infinity;
     for (const l of await leadsOf(repo)) {
       if (!l.guarded) continue;
@@ -88,8 +104,8 @@ export function liveSnapshot({ file, env = process.env, exec = spawnExec } = {})
     if (preferred) {
       const rt = runtime ?? runtimeOf(preferred), map = await live(rt), key = [preferred, bare(preferred)].find((k) => map.has(k));
       if (key !== undefined) {
-        const own = (await startOf(preferred)) ?? (Date.parse(since ?? "") || Infinity);
-        if (!newest || bare(newest.terminal) === bare(preferred) || !(top > own)) return { to: preferred, runtime: rt, status: map.get(key) ?? null };
+        const began = (await startOf(preferred)) ?? (Date.parse(since ?? "") || Infinity);
+        if (!newest || !(top > began)) return { to: preferred, runtime: rt, status: map.get(key) ?? null };
       }
     }
     return newest ? { to: newest.terminal, runtime: "hc", status: newest.status ?? null } : null;
@@ -213,7 +229,7 @@ async function deliverBatch(rows, { file, env, exec, now, workingWaitMs, blocked
     try {
       snap ??= liveSnapshot({ file, env, exec });
       dest = toLead
-        ? await snap.lead({ repo: i.repo ?? t?.repo ?? null, preferred: i.to, runtime: i.runtime, since: t?.dispatched_at ?? null })
+        ? await snap.lead({ repo: i.repo ?? t?.repo ?? null, thread: i.thread, preferred: i.to, runtime: i.runtime, since: t?.dispatched_at ?? null })
         : (await snap.live(i.runtime)).has(i.to) ? { to: i.to, runtime: i.runtime, status: (await snap.live(i.runtime)).get(i.to) ?? null } : null;
     } catch (e) { keep.push(row); faults.add(String(e?.message ?? e)); continue; }
     if (!dest) {

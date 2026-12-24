@@ -49,7 +49,7 @@ const out = process.argv[2] ?? join(tmpdir(), "loomr-web-deliv-shots");
 mkdirSync(out, { recursive: true });
 
 // Every scene runs at once, in a process with a feed, servers and a browser of its own. LOOMR_SMOKE_SCENE=<name> runs one alone.
-const SCENES = ["desk", "scroll", "worker", "talk", "lead", "rename", "inbox", "threads", "sizes", "lanes", "exec", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "deckDismiss", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts", "workspaces", "settings", "keys", "update", "radial", "dock", "mermaid"];
+const SCENES = ["desk", "scroll", "worker", "talk", "lead", "rename", "inbox", "threads", "sizes", "lanes", "exec", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "deckDismiss", "cards", "sends", "outline", "outlinePeer", "outlinePhone", "copy", "slash", "prompts", "workspaces", "settings", "keys", "update", "radial", "dock", "mermaid"];
 const only = process.env.LOOMR_SMOKE_SCENE;
 const report = (checks) => {
   const failed = checks.filter(([, ok]) => !ok).length;
@@ -3741,18 +3741,19 @@ scenes.sends = async () => {
 
 // The Outline on a feed copy of its own (outlines/<repo>.md live beside it) with a #tmx thread blocked in alpha; its hc logs
 // every send, and the idle pull is off so a queued line stays queued.
+// noTerminal: terminals that end between the page's last look and the send, as hc reports them.
 const outlineDesk = async (name) => {
   const tdir = join(dir, name);
   mkdirSync(tdir);
-  const fileT = join(tdir, "loomr.db"), tEnv = { FEED_FILE: fileT }, outlineSends = [];
-  const execT = async (cmd) => { if (cmd[0] === "hc" && cmd[1] === "send") outlineSends.push([cmd[2], cmd[3]]); return exec(cmd); };
+  const fileT = join(tdir, "loomr.db"), tEnv = { FEED_FILE: fileT }, outlineSends = [], noTerminal = new Set();
+  const execT = async (cmd) => { if (cmd[0] === "hc" && cmd[1] === "send" && noTerminal.has(cmd[2])) return { code: 1, stdout: "", stderr: JSON.stringify({ error: { kind: "not_found", message: "no terminal " + cmd[2] } }) }; if (cmd[0] === "hc" && cmd[1] === "send") outlineSends.push([cmd[2], cmd[3]]); return exec(cmd); };
   copyLog(file, fileT);
   await feed(["post", "--repo", "alpha", "--thread", "tmxsmoke1", "--title", "Outline chip target"], "", tEnv, execT);
   await feed(["dispatch", "tmxsmoke1", "--worker", "chip", "--terminal", "t2qm", "--accept", "x"], "", tEnv, exec);
   await feed(["reply", "tmxsmoke1", "--kind", "blocked", "--blocked-kind", "needs_input", "-"], "Which name?", tEnv, execT);
   setRole(fileT, "S-guard", true, { terminal: "t1", agent: "antigravity", repo: "alpha" });
   const srv = serve({ port: 0, env: { ...serveEnv, FEED_FILE: fileT }, exec: execT, chat, outlineFlushMs: 0 });
-  return { srv, url: "http://127.0.0.1:" + srv.port, outlineSends };
+  return { srv, url: "http://127.0.0.1:" + srv.port, outlineSends, noTerminal, fileT };
 };
 // The rows on screen: two spaces per level, "~" before a sent (struck) line.
 const outlineRows = (page) => page.locator("[data-outline] [data-node]").evaluateAll((els) => els.map((e) => "  ".repeat(+e.dataset.depth) + (e.dataset.promoted !== undefined ? "~" : "") + e.querySelector("textarea").value));
@@ -4105,6 +4106,50 @@ scenes.outline = async () => {
       await T.locator('[data-outline-repo="' + chatRepo + '"]').waitFor();
       await eqRows(page, chatRepo === "alpha" ? alphaRows : ["Beta only"], chatRepo + " under All Workspaces");
       if (outlineSends.length !== 1) throw new Error("switching sent " + JSON.stringify(outlineSends));
+    });
+  } finally {
+    await page.context().close();
+    srv.stop(true);
+  }
+};
+
+scenes.outlinePeer = async () => {
+  const { srv, url, outlineSends, noTerminal, fileT } = await outlineDesk("outline-peer");
+  setRole(fileT, "S-peer", true, { terminal: "t2", agent: "claude", repo: "alpha" });
+  const page = await open({ url, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+  const rowOf = (text) => page.locator('[data-outline] [data-node]:has(> .otl-body > .otl-grow[data-value="' + text + '"])');
+  const view = async (t) => {
+    await page.locator('section[aria-label="Lead chat"] [data-orch-pick="' + t + '"]').click();
+    await page.locator('[data-chat-mode="herdr"][data-orch="' + t + '"]').waitFor();
+  };
+  const sendNow = async (text) => {
+    await rowOf(text).hover();
+    await rowOf(text).locator("[data-send-node]").click();
+    await page.locator("[data-send-panel] [data-send-now]").click();
+  };
+  try {
+    await step("Outline: with two Leads in alpha, Send now goes to the one the Chat is open on; if it has ended, the send says so and strikes nothing", async () => {
+      await page.getByLabel("Ask Lead").waitFor();
+      await outlineApi(page, "/api/outline/save", { repo: "alpha", nodes: ["For the first", "For the peer", "Too late"].map((text, i) => ({ id: "peer" + i, text, depth: 0 })) });
+      await page.locator('[role="tab"][data-tab="outline"]').click();
+      await eqRows(page, ["For the first", "For the peer", "Too late"], "seeded");
+      for (const [t, text] of [["t2", "For the peer"], ["t1", "For the first"]]) {
+        await view(t);
+        await sendNow(text);
+        await rowOf(text).locator("[data-sent-pill]").waitFor();
+      }
+      if (outlineSends.map(([t, text]) => t + ":" + text.split("\n").at(-1)).join() !== "t2:- For the peer,t1:- For the first") throw new Error("hc sends " + JSON.stringify(outlineSends));
+      await view("t2");
+      noTerminal.add("t2");
+      expectStatus = 409;
+      const answer = page.waitForResponse((r) => new URL(r.url()).pathname === "/api/outline/promote");
+      await sendNow("Too late");
+      const res = await answer;
+      if (res.status() !== 409 || res.request().postDataJSON().terminal !== "t2") throw new Error("a send to an ended Lead: HTTP " + res.status() + " " + res.request().postData());
+      await page.locator("[data-send-panel] [data-send-error]").waitFor();
+      await eqRows(page, ["~For the first", "~For the peer", "Too late"], "the refused line is not struck");
+      if (outlineSends.length !== 2) throw new Error("it went elsewhere: " + JSON.stringify(outlineSends));
+      expectStatus = 0;
     });
   } finally {
     await page.context().close();

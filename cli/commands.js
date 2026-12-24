@@ -177,7 +177,7 @@ export async function noticeOutboxPosts({ file, env, exec, posted }) {
 }
 async function noticeToLead({ file, env, exec, snap, target, note, sender, serving = serveAlive(file) }) {
   const { thread, repo, dispatcher_terminal: boss } = target, msg = `<loomr> ${thread} ${note.text} · loomr show ${thread}`;
-  const dest = await snap.lead({ repo, preferred: boss, since: target.dispatched_at });
+  const dest = await snap.lead({ repo, thread, preferred: boss, since: target.dispatched_at });
   const to = dest?.to ?? boss, runtime = dest?.runtime ?? (boss ? runtimeOf(boss) : "hc");
   let why = dest ? null : snap.silent.get(runtime) ?? snap.silent.get("hc");
   if ((!dest && !why) || (sender && bareId(to) === bareId(sender))) return null;
