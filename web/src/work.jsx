@@ -253,14 +253,16 @@ const FOLDED = [["verified", "Verified"], ["snoozed", "Snoozed"]];
 
 export function Deliverables(props) {
   const [limits, setLimits] = createSignal({});
-  createEffect(() => [props.repo, props.q], () => { setLimits({}); }, { defer: true });
+  createEffect(() => [props.repo, props.dispatcher, props.q], () => { setLimits({}); }, { defer: true });
   const searching = () => Boolean(props.q?.trim());
   const held = createMemo(() => props.threads.filter(isSettled));
   const pages = createThreadPages(props.feed, () => {
-    if (searching()) return { q: props.q.trim(), repo: props.repo, want: SEARCH_ROWS + (limits().verified ?? 0) };
+    if (searching()) return { q: props.q.trim(), repo: props.repo, dispatcher: props.dispatcher, want: SEARCH_ROWS + (limits().verified ?? 0) };
     const want = limits().verified ?? GROUP_ROWS;
+    if (props.dispatcher) return { group: "verified", repo: props.repo, dispatcher: props.dispatcher, want };
     return props.act.groups.has("verified") && Math.min(want, props.verified) > held().length ? { group: "verified", repo: props.repo, want } : null;
   });
+  const verified = () => (props.dispatcher ? pages.found()?.total ?? held().length : props.verified);
   const groups = createMemo(() => {
     const found = pages.found(), by = { now: Date.now(), snoozed: props.act.snoozed };
     if (searching()) return found ? deliverableGroups(found.rows, {}, by) : deliverableGroups(props.threads, {}, { ...by, query: props.q });
@@ -270,8 +272,9 @@ export function Deliverables(props) {
   const count = (key) => {
     const n = groups()[key].length, found = pages.found();
     if (key !== "verified") return n;
-    return searching() ? n + (found ? found.total - found.rows.length : 0) : Math.max(n, props.verified - held().filter((t) => threadState(t) !== "verified").length);
+    return searching() ? n + (found ? found.total - found.rows.length : 0) : Math.max(n, verified() - held().filter((t) => threadState(t) !== "verified").length);
   };
+  const unread = () => Boolean(props.dispatcher) && !pages.found(), failed = () => (unread() && !pages.busy() ? pages.error() : null);
   const rest = () => groups().unverified.length + FOLDED.reduce((n, [k]) => n + count(k), 0);
   const section = (key, title, fold = false, fresh = null) => (
     <Group key={key} title={title} folded={fold} items={groups()[key]} count={count(key)} busy={pages.busy()} error={pages.error()} searching={searching()} fresh={searching() ? null : fresh} limit={limits()[key] ?? fresh ?? GROUP_ROWS}
@@ -289,12 +292,15 @@ export function Deliverables(props) {
         <div class="flex min-w-0 flex-col gap-3">{SEARCH_ORDER.map(([k, title]) => section(k, title))}</div>
       </Show>
     }>
-      <Show when={groups().live.length || rest()} fallback={<Empty icon={ListTree} title="No threads yet" />}>
+      <Show when={groups().live.length || rest()} fallback={
+        <Empty icon={ListTree} title={failed() ? "Could not read threads" : unread() ? "Loading threads…" : "No threads yet"} hint={failed() || undefined} />
+      }>
         <div class="flex min-w-0 flex-col gap-3">
         {section("live", "Live")}
         <Show when={!groups().live.length}><p class="py-3 text-center text-[12.5px] text-ink-3">Nothing live</p></Show>
         {section("unverified", "Unverified", false, freshCount(groups().unverified, props.act.now))}
         <div class="flex min-w-0 flex-col gap-px">{FOLDED.map(([k, title]) => section(k, title, true))}</div>
+        <Show when={failed() && !count("verified")}><p class="px-3 text-[12px] break-words text-ink-3">Could not read verified threads · {failed()}</p></Show>
         </div>
       </Show>
     </Show>

@@ -445,12 +445,14 @@ export const isSettled = (t) => isVerified(t) && !isPending(t);
 export const askEventOf = (t, list) => list.findLast((e) => (t.blocked_event_id ? e.id === t.blocked_event_id : e.kind === "blocked" && e.role !== "system")) ?? null;
 export const engineLabel = (x) => [x?.model, x?.effort].filter(Boolean).join(" \u00b7 ");
 export const execRow = (m) => present({ started_ms: m.started_ms, last_line: m.last_line, last_output_ms: m.last_output_ms, url: hrefOf(m.url), ttl_s: m.ttl_s });
+export const bareTerminal = (id) => String(id ?? "").replace(/^hc:/, "") || null;
+export const senderTerminal = (t, list = []) => bareTerminal(t.dispatcher_terminal ?? (t.dispatched_at ? null : list.find((e) => e.kind === "intent")?.terminal));
 export function compactThread(t, list = [], hit = null, exec = null) {
   const by = list.findLast((e) => e.kind === "dispatch")?.assignee;
   const latest = compactEvent(latestEventOf(list)), shown = latest?.evidence && evidenceUrl(latest.evidence);
   const ask = isPending(t) ? askEventOf(t, list) : null;
   return present({
-    thread: t.thread, title: t.title, repo: t.repo, status: t.status, terminal: t.terminal, updated: t.updated, event_count: list.length || t.events || 0,
+    thread: t.thread, title: t.title, repo: t.repo, status: t.status, terminal: t.terminal, dispatcher_terminal: senderTerminal(t, list), updated: t.updated, event_count: list.length || t.events || 0,
     needs: t.needs, needs_open: t.needs_open, verified: isVerified(t) || null, observing: t.observing || null, verify: isVerified(t) && t.verify ? { ts: t.verify.ts, exit: t.verify.exit } : null,
     blocked_kind: t.blocked_kind, blocked_at: t.blocked_at, blocked_options: t.blocked_options, blocked_event_id: t.blocked_event_id, blocked_head: t.blocked_head, ask: ask && present({ id: ask.id, body: ask.body ?? eventBodyText(ask), body_ref: refOf(ask) }),
     artifacts: artifactsOf(t, list).filter((a) => a.url !== shown).slice(0, 2).map((a) => present({ url: a.url, label: a.label || null })), past_worker: t.terminal ? null : pastWorker(t, null, list), model: by?.model, effort: by?.effort, latest, hit: compactEvent(hit), exec,

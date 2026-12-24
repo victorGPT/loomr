@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { readFileSync, readdirSync } from "node:fs";
 import { LED_COLOR, leadState, taskStatus, terminalState } from "../core/view.js";
 import { bareName, byline, orchNames, roleName } from "../web/src/orch.js";
-import { countNeeds, currentRow, isLive, leadsOf, needKey, needsOf, orchOnly, pickSpace, placeOf, readOrchMode, readSide, rowLabel, spaceOpen, spacesOf, writeOrchMode, writeSide } from "../web/src/rail.js";
+import { countNeeds, currentRow, isLive, leadsOf, needKey, needsOf, orchOnly, ownedBy, ownerOf, pickSpace, placeOf, projectLead, readOrchMode, readSide, rowLabel, spaceOpen, spacesOf, writeOrchMode, writeSide } from "../web/src/rail.js";
 
 const T = [
   { address: "t237", agent: "antigravity" },
@@ -304,4 +304,27 @@ test("no web module keeps a copy of the LED colours or the status rules: every l
   expect(src["bits.jsx"]).toMatch(/export const Dot = .*data-led=\{props\.led\} class=\{cn\("dot", LED_COLOR\[props\.led\]/);
   for (const f of ["herd.jsx", "chat.jsx"]) expect(src[f]).toContain("leadState({ mode: ");
   expect(src["herd.jsx"].match(/terminalState\(/g)).toHaveLength(2);
+});
+
+test("a repo's threads by Lead: the live dispatcher owns one, the main Lead takes the rest, and the main Lead stays the same whoever is busy", () => {
+  const lead = (terminal, guarded = true) => ({ terminal, repo: "alpha", agent: "claude-code", guarded });
+  const leadsIn = (list) => spacesOf(list.map((o) => ({ address: o.terminal, agent: o.agent, repo: "alpha" })), list).get("alpha").orchs;
+  const leads = leadsIn([lead("t3b0"), lead("t9"), lead("t10")]);
+  expect(leads.map((o) => o.id)).toEqual(["t9", "t10", "t3b0"]);
+  expect(leadsIn([lead("t10"), lead("t3b0"), lead("t9")]).map((o) => o.id)).toEqual(["t9", "t10", "t3b0"]);
+  const mixed = [lead("t2", false), lead("t10"), lead("t9")], worked = [...mixed.map((o) => ({ address: o.terminal, agent: o.agent, repo: "alpha" })), { address: "w", agent: "codex", parent: "t2", repo: "alpha" }];
+  for (const list of [mixed, [...mixed].reverse()]) {
+    expect(leadsOf(list, worked).map((o) => [o.terminal, o.orch])).toEqual([["t9", true], ["t10", true], ["t2", true]]);
+    expect(spacesOf(worked, list).get("alpha").orchs.map((o) => o.id)).toEqual(["t9", "t10", "t2"]);
+  }
+  expect(leadsOf([{ ...lead("t30"), repo: "beta" }, lead("t10"), lead("t9"), { ...lead("t4"), repo: "beta" }]).map((o) => o.terminal)).toEqual(["t4", "t30", "t9", "t10"]);
+
+  const threads = [{ thread: "main", dispatcher_terminal: "t9" }, { thread: "topic", dispatcher_terminal: "t10" }, { thread: "gone", dispatcher_terminal: "t4" }, { thread: "none" }];
+  const of = (list, id) => ownedBy(threads, list, id).map((t) => t.thread);
+  expect(threads.map((t) => ownerOf(t, leads))).toEqual(["t9", "t10", "t9", "t9"]);
+  expect([of(leads, "t9"), of(leads, "t10"), of(leads, "t3b0")]).toEqual([["main", "gone", "none"], ["topic"], []]);
+  const left = leads.filter((o) => o.id !== "t10");
+  expect(of(left, "t9")).toEqual(["main", "topic", "gone", "none"]);
+  expect([of(leads, "plain"), of([], null), ownerOf(threads[0], [])]).toEqual([threads.map((t) => t.thread), threads.map((t) => t.thread), null]);
+  expect([projectLead(leads, "t9"), projectLead(leads, "t10"), projectLead(leads, "plain"), projectLead(leads.slice(0, 1), "t9"), projectLead([], null)]).toEqual([null, "t10", null, null, null]);
 });

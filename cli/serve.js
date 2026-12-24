@@ -17,7 +17,7 @@ import { readPrompts, writePrompts } from "./prompts.js";
 import { outlineView, saveOutline, promoteOutlineNode } from "./outline.js";
 import { startLoops } from "./serve-loop.js";
 import { VERSION } from "./update.js";
-import { firstLine, isPending, isSettled, byActivity, compactThread, execRow, execThread, streamCards } from "../core/view.js";
+import { bareTerminal, senderTerminal, firstLine, isPending, isSettled, byActivity, compactThread, execRow, execThread, streamCards } from "../core/view.js";
 import PAGE from "../web/dist/index.html" with { type: "text" };
 
 const BUILD_ID = Bun.hash(PAGE).toString(36);
@@ -96,10 +96,11 @@ export async function state(file, { repo = null, held = new Set() } = {}) {
 }
 
 export const PAGE_ROWS = 20, PAGE_MAX = 100;
-export async function threadsPage(file, { repo = null, group = null, q = "", offset = 0, limit = PAGE_ROWS, ids = null } = {}) {
+export async function threadsPage(file, { repo = null, group = null, dispatcher = null, q = "", offset = 0, limit = PAGE_ROWS, ids = null } = {}) {
   const ix = feedIndex(file);
   if (ids) { const threads = ids.slice(0, PAGE_MAX).map((id) => ix.byId.get(id)).filter(Boolean).map((t) => rowOf(file, ix, t)); return { threads, total: threads.length, offset: 0, limit: PAGE_MAX }; }
   let list = inRepo(group === "verified" ? ix.settled : group === "active" ? ix.open : [...ix.open, ...ix.settled], repo), hits = new Map();
+  if (dispatcher) { const id = bareTerminal(dispatcher); list = id ? list.filter((t) => senderTerminal(t, ix.eventsOf.get(t.thread)) === id) : []; }
   if (q.trim()) {
     hits = new Map(streamCards(list, ix.eventsOf, q).map((c) => [c.thread.thread, c.matchedHistory ? c.event : null]));
     list = list.filter((t) => hits.has(t.thread));
@@ -425,7 +426,7 @@ export function handler({ env = process.env, exec, sys, chat, modfeedTimeoutMs, 
         const offset = int("offset", 0), limit = int("limit", PAGE_ROWS);
         if (group && group !== "verified" && group !== "active") return bad(400, "group must be verified or active");
         if (offset === null || !limit) return bad(400, "offset and limit must be whole numbers, limit at least 1");
-        const page = await threadsPage(file, { repo: get("repo") || null, group, q: get("q") ?? "", offset, limit: Math.min(limit, PAGE_MAX), ids: get("ids")?.split(",").filter(Boolean) ?? null });
+        const page = await threadsPage(file, { repo: get("repo") || null, group, dispatcher: get("dispatcher") || null, q: get("q") ?? "", offset, limit: Math.min(limit, PAGE_MAX), ids: get("ids")?.split(",").filter(Boolean) ?? null });
         return tagged(req, packed({ ok: true, ...page }));
       }
       if (req.method === "GET" && path === "/api/state/stream") return states.response();

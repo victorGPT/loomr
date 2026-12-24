@@ -28,6 +28,8 @@
 // Exec: on a feed of its own, TRAIN is a real job of loomr post --exec: its card shows the newest output line, how long ago it came
 // and the job's link, and Stop is one click that leaves no process of the job. SCORE is a job whose file only this scene writes, so
 // it can fall silent for 15 minutes: its dot turns amber.
+// Peers: two guarded Leads in alpha. Each Lead's Chat holds its own cards; t1, the main one, keeps the whole repo in the panel, t2 sees
+// only what it sent, the Verified total and search included; when t2 ends, its card moves to t1's Chat.
 // Uses Playwright's cached chrome-headless-shell (never the user's Chrome, so no keychain prompt); CHROME_PATH overrides.
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { deflateSync } from "node:zlib";
@@ -49,7 +51,7 @@ const out = process.argv[2] ?? join(tmpdir(), "loomr-web-deliv-shots");
 mkdirSync(out, { recursive: true });
 
 // Every scene runs at once, in a process with a feed, servers and a browser of its own. LOOMR_SMOKE_SCENE=<name> runs one alone.
-const SCENES = ["desk", "scroll", "worker", "talk", "lead", "rename", "inbox", "threads", "sizes", "lanes", "exec", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "deckDismiss", "cards", "sends", "outline", "outlinePeer", "outlinePhone", "copy", "slash", "prompts", "workspaces", "settings", "keys", "update", "radial", "dock", "mermaid"];
+const SCENES = ["desk", "scroll", "worker", "talk", "lead", "rename", "inbox", "threads", "sizes", "lanes", "exec", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "deckDismiss", "cards", "sends", "outline", "outlinePeer", "peers", "outlinePhone", "copy", "slash", "prompts", "workspaces", "settings", "keys", "update", "radial", "dock", "mermaid"];
 const only = process.env.LOOMR_SMOKE_SCENE;
 const report = (checks) => {
   const failed = checks.filter(([, ok]) => !ok).length;
@@ -4174,6 +4176,151 @@ scenes.outlinePeer = async () => {
   }
 };
 
+scenes.peers = async () => {
+  const pdir = join(dir, "peers");
+  mkdirSync(pdir);
+  const fileP = join(pdir, "loomr.db"), ended = new Set(), asLead = (t) => ({ FEED_FILE: fileP, FEED_TERMINAL: t }), by = (t) => ({ FEED_FILE: fileP, ...worker(t) });
+  const execP = async (cmd) => (cmd[0] === "hc" && cmd[1] === "ls" ? { code: 0, stdout: JSON.stringify({ terminals: HC.terminals.filter((t) => !ended.has(t.address)) }), stderr: "" } : exec(cmd));
+  const post = async (lead, thread, title) => {
+    await feed(["post", "--repo", "alpha", "--thread", thread, "--title", title], "", asLead(lead), execP);
+    await feed(["dispatch", thread, "--worker", "w-" + thread, "--terminal", "gone-" + thread, "--accept", "x"], "", asLead(lead), execP);
+  };
+  const deliver = (thread, head) => feed(["reply", thread, "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", head, "--summary", "ok", "-"], "ok", by("gone-" + thread), execP);
+  // t2's verified thread is older than the 20 newest that /api/state carries: only a page read for t2 can hold it.
+  await post("t2", "P-OLD", "peerword topic, verified long ago");
+  await deliver("P-OLD", "aaaa11112222");
+  await post("t2qm", "Q-OLD", "peerword idle Lead, verified long ago");
+  await deliver("Q-OLD", "aaaa11112222");
+  receipt(fileP, "aaaa11112222");
+  for (let i = 1; i <= 21; i++) { await post("t1", "M-OLD-" + i, "peerword main, verified " + i); await deliver("M-OLD-" + i, "bbbb11112222"); }
+  receipt(fileP, "bbbb11112222");
+  for (const [lead, id] of [["t1", "M"], ["t2", "P"]]) {
+    await post(lead, id + "-ASK", "peerword question of " + lead);
+    await feed(["reply", id + "-ASK", "--kind", "blocked", "--blocked-kind", "needs_input", "-"], "Which one?", by("gone-" + id + "-ASK"), execP);
+    await post(lead, id + "-DONE", "peerword result of " + lead);
+    await deliver(id + "-DONE", id === "M" ? "cccc11112222" : "dddd11112222");
+  }
+  setRole(fileP, "S-main", true, { terminal: "t1", agent: "antigravity", repo: "alpha" });
+  setRole(fileP, "S-peer", true, { terminal: "t2", agent: "claude", repo: "alpha" });
+  const srv = serve({ port: 0, env: { ...serveEnv, FEED_FILE: fileP }, exec: execP, chat }), url = "http://127.0.0.1:" + srv.port;
+  const page = await open({ url, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+  const idsOf = (sel, key) => page.locator(sel).evaluateAll((els, k) => els.map((e) => e.dataset[k]).sort(), key);
+  const until = async (read, want, what, ms = 5000) => { const end = Date.now() + ms; let got = await read(); while (JSON.stringify(got) !== JSON.stringify(want) && Date.now() < end) { await page.waitForTimeout(50); got = await read(); } same(got, want, what); };
+  const chatCards = () => idsOf("[data-chat-card]", "chatCard"), inbox = () => idsOf("[data-pending-card]", "pendingCard"), rows = () => idsOf("[data-stream-card]", "streamCard");
+  const badge = () => page.locator('[role="tab"][data-tab="pending"] .seg-n').innerText().then((t) => t.trim());
+  const verified = () => page.locator('[data-group-toggle="verified"] .n').innerText();
+  const tab = (t) => page.locator('[role="tab"][data-tab="' + t + '"]').click();
+  const view = async (t) => {
+    await page.locator('[data-orch-row="' + t + '"] .srow-main').click();
+    await page.locator('[data-chat-mode="herdr"][data-orch="' + t + '"]').waitFor();
+  };
+  const search = page.getByLabel("Search threads"), railCount = () => page.locator('[data-space-row="alpha"] [data-alert]').innerText();
+  let whole = "";
+  try {
+    await step("Two Leads in alpha: the main Lead's Chat holds only its own card, and its panel the whole repo, though the other Lead is the busy one", async () => {
+      await page.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
+      await until(chatCards, ["M-ASK"], "cards in t1's Chat");
+      await tab("pending");
+      await until(inbox, ["M-ASK", "P-ASK"], "t1's Inbox");
+      same(await badge(), "2", "t1's Inbox count");
+      await tab("deliverables");
+      await until(rows, ["M-DONE", "P-DONE"], "t1's Threads");
+      same(await verified(), "(23)", "t1's Verified count");
+      whole = await railCount();
+      await page.screenshot({ path: join(out, "peers-main.png") });
+    });
+    await step("Two Leads in alpha: the project Lead's Chat, Inbox, count, Threads, Verified and search hold only the threads it sent", async () => {
+      await view("t2");
+      await until(chatCards, ["P-ASK"], "cards in t2's Chat");
+      await until(rows, ["P-DONE"], "t2's Threads");
+      await until(verified, "(1)", "t2's Verified count");
+      await page.locator('[data-group-toggle="verified"]').click();
+      await until(rows, ["P-DONE", "P-OLD"], "t2's Threads with Verified open");
+      await search.fill("peerword");
+      await until(rows, ["P-ASK", "P-DONE", "P-OLD"], "t2's search");
+      await search.fill("");
+      await tab("pending");
+      await until(inbox, ["P-ASK"], "t2's Inbox");
+      same(await badge(), "1", "t2's Inbox count");
+      same(await railCount(), whole, "the rail's count with t2 open");
+      await page.screenshot({ path: join(out, "peers-project.png") });
+      await view("t1");
+      await until(inbox, ["M-ASK", "P-ASK"], "back on t1, the whole Inbox");
+    });
+    await step("Two Leads in alpha: All shows every thread whichever Lead's Chat is open, and a Chat still looking for its Lead shows no card", async () => {
+      await view("t2");
+      await until(inbox, ["P-ASK"], "t2's Inbox");
+      await page.evaluate(() => localStorage.setItem("loomr.repo", ""));
+      let release;
+      const held = new Promise((r) => { release = r; }), list = /\/api\/orch\/list\?repo=/;
+      await page.route(list, async (r) => { await held; await r.continue().catch(() => {}); });
+      try {
+        await page.reload();
+        await page.getByText("Looking for a live lead…").waitFor();
+        await until(inbox, ["M-ASK", "P-ASK"], "Inbox under All, no Lead known");
+        await page.waitForTimeout(200);
+        same(await chatCards(), [], "cards before the Lead is known");
+      } finally { release(); await page.unroute(list); }
+      await page.locator('[data-chat-mode="herdr"][data-orch="t2"]').waitFor();
+      await until(inbox, ["M-ASK", "P-ASK"], "Inbox under All");
+      await until(chatCards, ["P-ASK"], "t2's Chat under All");
+    });
+    await step("Two Leads in alpha, desk and phone, from alpha and from beta: with the project Lead picked, an Outline chip of the main Lead's question opens the repo and that Lead", async () => {
+      await post("t1", "tmxpeerask", "asked from the Outline");
+      await feed(["reply", "tmxpeerask", "--kind", "blocked", "--blocked-kind", "needs_input", "-"], "Which one?", by("gone-tmxpeerask"), execP);
+      for (const repo of ["alpha", "beta"]) await outlineApi(page, "/api/outline/save", { repo, nodes: [{ id: "peer-" + repo, text: "See #tmxpeerask", depth: 0 }] });
+      for (const phone of [false, true]) for (const from of ["alpha", "beta"]) {
+        const at = (phone ? "phone" : "desk") + " from " + from + ": ";
+        const p = await open({ url, ...(phone ? { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true } : { viewport: { width: 1440, height: 900 } }), colorScheme: "light",
+          before: (x) => x.addInitScript((r) => { if (localStorage.getItem("loomr.orch.alpha")) return; for (const [key, v] of [["loomr.repo", r], ["loomr.chat.repo", r], ["loomr.orch.alpha", "t2"], ["loomr.tab", "pending"]]) localStorage.setItem(key, v); }, from) });
+        const cards = () => p.locator("[data-pending-card]").evaluateAll((els) => els.map((e) => e.dataset.pendingCard).sort());
+        try {
+          await until(cards, from === "alpha" ? ["P-ASK"] : [], at + "the Inbox before the jump");
+          await p.locator(phone ? "[data-outline-open]" : '[role="tab"][data-tab="outline"]').click();
+          await p.locator('[data-thread-chip="tmxpeerask"]').click();
+          if (!phone) {
+            await p.locator('section[aria-label="Worker view"][data-worker="gone-tmxpeerask"]').waitFor();
+            await p.getByLabel("Back to Chat").click();
+            await p.locator('[data-chat-mode="herdr"][data-orch="t1"]').waitFor();
+            await p.locator('[role="tab"][data-tab="pending"]').click();
+          }
+          await until(cards, ["M-ASK", "P-ASK", "tmxpeerask"], at + "the Inbox after the jump");
+          same(await p.evaluate(() => [localStorage.getItem("loomr.repo"), localStorage.getItem("loomr.orch.alpha")]), ["alpha", "t1"], at + "repo and Lead");
+        } finally { await p.context().close(); }
+      }
+    });
+    await step("A project Lead with only old Verified threads: Threads says it is loading, then why it could not, and never that there are none", async () => {
+      setRole(fileP, "S-idle", true, { terminal: "t2qm", agent: "antigravity", repo: "alpha" });
+      const reads = /\/api\/threads\?.*dispatcher=t2qm/;
+      let release;
+      const held = new Promise((r) => { release = r; });
+      await page.route(reads, async (r) => { await held; await r.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: false, error: "ledger is busy" }) }).catch(() => {}); });
+      try {
+        await page.evaluate(() => { localStorage.setItem("loomr.repo", "alpha"); localStorage.setItem("loomr.orch.alpha", "t2qm"); });
+        await page.reload();
+        await page.locator('[data-chat-mode="herdr"][data-orch="t2qm"]').waitFor();
+        await tab("deliverables");
+        await page.getByText("Loading threads…").waitFor();
+        same(await page.getByText("No threads yet").count(), 0, "empty notes while loading");
+        release();
+        await page.getByText("Could not read threads").waitFor();
+        await page.getByText("ledger is busy").waitFor();
+      } finally { release(); await page.unroute(reads); }
+      await page.reload();
+      await until(() => page.locator('[data-group-toggle="verified"] .n').allInnerTexts(), ["(1)"], "t2qm's Verified count");
+      await tab("pending");
+    });
+    await step("Two Leads in alpha: once the project Lead ends, its open card moves to the main Lead's Chat", async () => {
+      await view("t1");
+      await until(chatCards, ["M-ASK", "tmxpeerask"], "cards in t1's Chat");
+      ended.add("t2");
+      await until(chatCards, ["M-ASK", "P-ASK", "tmxpeerask"], "cards in t1's Chat after t2 ended", 30_000);
+    });
+  } finally {
+    await page.context().close();
+    srv.stop(true);
+  }
+};
 scenes.outlinePhone = async () => {
   // The phone Chat keeps its half-written message across a trip to the Outline (its view stays mounted, hidden).
   const { srv, url, outlineSends } = await outlineDesk("outline-phone");

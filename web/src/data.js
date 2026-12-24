@@ -247,7 +247,7 @@ const PAGE_ROWS = 100, TYPING_MS = 120;
 export function createThreadPages(feed, ask) {
   const [page, setPage] = createSignal(null), [error, setError] = createSignal(null), [busy, setBusy] = createSignal(false);
   const spec = createMemo(() => { const a = ask(); return a ? JSON.stringify(a) : ""; });
-  const kindOf = ({ q, repo }) => (q ? "search:" : "list:") + repo;
+  const kindOf = ({ q, repo, dispatcher }) => (q ? "search:" : "list:") + repo + ":" + (dispatcher ?? "");
   let turn = 0;
   createEffect(() => [spec(), feed.rows()], ([s, version]) => {
     const my = ++turn;

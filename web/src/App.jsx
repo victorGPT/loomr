@@ -7,7 +7,7 @@ import { Deliverables, Pending, TerminalSheet, livePending } from "./work.jsx";
 import { Brand, REPO_RE, Sidebar, WorkerView } from "./herd.jsx";
 import { api, write, writeKey, copyText, questionPin, createChat, createFeed, createMedia, createOrch, createOrchs, createOutline, createSnooze, createTheme, createThreadEvents, createThreadRows } from "./data.js";
 import { OUTLINE_KEYS, Outline } from "./outline.jsx";
-import { leadsOf, readSide, writeSide } from "./rail.js";
+import { leadsOf, ownedBy, ownerOf, projectLead, readSide, writeSide } from "./rail.js";
 import { createTree, without } from "./tree.js";
 import { threadRefs } from "../../core/outline.js";
 import { createScroller } from "./scroll.js";
@@ -15,7 +15,7 @@ import { SettingsSheet } from "./settings.jsx";
 import { RadialSwitcher } from "./radial.jsx";
 import { PhoneDock } from "./dock.jsx";
 import { awayAlert, radialShown, repoTone } from "./radial-model.js";
-import { chatMode, withPending } from "./orch.js";
+import { chatMode, orchKey, withPending } from "./orch.js";
 
 const TABS = ["chat", "pending", "deliverables"];
 const DESK_TABS = ["pending", "deliverables", "outline"];
@@ -219,13 +219,15 @@ export default function App() {
     copy: (text) => copyText(text).then(() => notify(true, "Copied " + text), (err) => notify(false, "Copy failed · " + err.message)),
   };
 
-  const threads = () => d()?.threads ?? [];
+  const chatLeads = createMemo(() => tree.directory().get(chat.repo)?.orchs ?? []);
+  const panelLead = createMemo(() => (chat.repo && feed.repo() === chat.repo ? projectLead(chatLeads(), orch.terminal) : null));
+  const threads = createMemo(() => { const all = d()?.threads ?? []; return panelLead() ? ownedBy(all, chatLeads(), panelLead()) : all; });
   const pending = createMemo(() => livePending(threads(), snz.map(), Date.now(), answered()).length);
   const away = () => (d()?.repos ?? []).filter((r) => r.repo !== feed.repo()).reduce((n, r) => n + r.blocked, 0);
   const rail = () => (tab() === "chat" || (tab() === "outline" && expanded()) ? "pending" : tab());
   const wtab = () => (tab() === "outline" || (wide() && tab() === "chat") ? "pending" : tab());
   const railOutline = () => wide() && rail() === "outline";
-  const board = createScroller(() => wtab() + ":" + (feed.repo() || ""));
+  const board = createScroller(() => wtab() + ":" + (feed.repo() || "") + ":" + (panelLead() ?? ""));
   const Trigger = (p) => (
     <TabsTrigger value={p.t} active={(p.desk ? rail() : wtab()) === p.t} onSelect={(t) => (t !== "outline" ? setTab(t) : expanded() ? expandOutline(false) : (setAutofocus(true), setTab(t)))} class={p.class}>
       <span class="whitespace-nowrap">{TAB_LABEL[p.t]}</span>
@@ -240,7 +242,7 @@ export default function App() {
   );
   const cols = () => (sideOpen() ? 3 : 2);
   const grid = () => (sideOpen() ? "grid-cols-[clamp(224px,17.5vw,252px)_minmax(0,1fr)_clamp(360px,30vw,428px)]" : "grid-cols-[minmax(0,1fr)_clamp(360px,36vw,420px)]");
-  const chatThreads = createMemo(() => (feed.all()?.threads ?? []).filter((t) => t.repo === chat.repo));
+  const chatThreads = createMemo(() => (orch.loaded ? ownedBy((feed.all()?.threads ?? []).filter((t) => t.repo === chat.repo), chatLeads(), orch.terminal) : []));
   const chatView = () => <Chat chat={chat} orch={orch} threads={chatThreads()} act={act} repos={d()?.repos ?? []} label={tree.label} quote={quote()} onQuoted={() => setQuote(null)} lead={expandBtn()} phone={!wide()} picker={wide() && !sideOpen()} focus={chatFocus()} onToggleFocus={() => setChatFocus((f) => !f)} onShowAll={() => setChatFocus(false)} />;
   const center = () => <Show when={focus()} keyed fallback={chatView()}>{(f) => <WorkerView id={f.id ?? f} thread={f.thread} data={feed.all()} onBack={() => setFocus(null)} act={act} lead={expandBtn()} />}</Show>;
   const here = () => { const r = (tab() === "chat" && !focus() && chat.repo) || feed.repo(); return r ? tree.label(r) : "All"; };
@@ -253,7 +255,15 @@ export default function App() {
     <button type="button" data-settings-open class="icon-btn max-lg:size-10" onClick={() => setSettings(true)} aria-label="Settings" title="Settings \u00b7 Lead, Workers and Decision model"><Settings /></button>
   );
   const sidebar = (extra) => <Sidebar data={feed.all()} scoped={d()} error={feed.error()} repo={feed.repo()} chat={chat} orch={orch} tree={tree} workspaces={orchs.workspaces()} onNotice={notify} onSettings={() => setSettings(true)} {...extra} />;
+  const showOwner = (t) => {
+    const here = feed.repo() === t.repo;
+    if (!feed.repo() || (here && !panelLead())) return;
+    const leads = tree.directory().get(t.repo)?.orchs ?? [], at = projectLead(leads, here ? panelLead() : localStorage.getItem(orchKey(t.repo))), owner = ownerOf(t, leads);
+    if (at && owner !== at) tree.pickOrch(t.repo, owner);
+    else if (!here) tree.scope(t.repo);
+  };
   const openThread = (t) => {
+    showOwner(t);
     if (!wide()) {
       closeOutline();
       if (isPending(t)) return act.toInbox(t);
@@ -261,7 +271,6 @@ export default function App() {
       return;
     }
     if (expanded()) expandOutline(false);
-    if (feed.repo() && feed.repo() !== t.repo) tree.scope(t.repo);
     const live = t.terminal && (feed.all()?.terminals ?? []).some((x) => x.address === t.terminal);
     setFocus(live ? t.terminal : { id: t.terminal || t.thread, thread: t.thread });
   };
@@ -326,7 +335,7 @@ export default function App() {
         <div ref={(el) => board.content(el)} role="tabpanel" data-panel={wtab()} class="mx-auto flex w-full max-w-3xl min-w-0 flex-col gap-3.5 px-3 pt-2.5 pb-[max(1.75rem,env(safe-area-inset-bottom))] max-lg:pb-7">
           <Show when={feed.error()}><div class="flex min-w-0 items-center gap-2 rounded-xl bg-sheet px-3.5 py-2.5 text-[12.5px] text-ink-2 shadow-[var(--shadow-card)]"><span class="dot red" /><span class="min-w-0 break-words">Feed read failed · {feed.error()}</span></div></Show>
           <Show when={d()} fallback={<For each={[0, 1, 2]}>{() => <div class="card gap-3"><div class="flex gap-2"><Skeleton class="h-4 w-16" /><Skeleton class="h-4 w-24" /></div><Skeleton class="h-4 w-3/4" /><Skeleton class="h-10 w-full" /></div>}</For>}>
-            <Show when={wtab() === "pending"} fallback={<Deliverables feed={feed} threads={threads()} verified={d().verified_total} repo={feed.repo()} q={q()} act={act} />}>
+            <Show when={wtab() === "pending"} fallback={<Deliverables feed={feed} threads={threads()} verified={d().verified_total} repo={feed.repo()} dispatcher={panelLead()} q={q()} act={act} />}>
               <Pending threads={threads()} act={act} away={away()} />
             </Show>
           </Show>

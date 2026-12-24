@@ -2,7 +2,7 @@ import { test, expect, afterAll, setSystemTime } from "bun:test";
 import { chmodSync, mkdtempSync, mkdirSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { makeEvent, readEvents } from "../cli/ledger.js";
+import { appendEvents, makeEvent, readEvents } from "../cli/ledger.js";
 import { machine, readMeta, writeMeta } from "../cli/exec.js";
 import { reduceThreads, foldThreads } from "../core/ledger.js";
 import { run } from "../cli/main.js";
@@ -764,6 +764,37 @@ test("terminalsView() carries hc terminal_status blocked: the thread leaves Live
   expect(isCompactGroup("unverified")).toBe(true);
   const html = readFileSync(join(import.meta.dir, "../web/dist/index.html"), "utf8");
   for (const s of ["data-compact-row", "data-row-time", "data-terminal-blocked", "Terminal blocked: @"]) expect(html).toContain(s);
+});
+
+test("a row names its dispatcher without hc:, and /api/threads?dispatcher= keeps one Lead's threads in the list, the total and the search", async () => {
+  const file = join(mkdtempSync(join(tmpdir(), "serve-dispatcher-")), "loomr.db"), exec = async () => ({ code: 0, stdout: "{}", stderr: "" });
+  for (const [thread, boss] of [["M1", "t1"], ["P1", "hc:t2"], ["P2", "t2"], ["N1", null], ["N2", "hc:t2"], ["X1", ""]]) {
+    const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: boss ?? "t1" };
+    await run(["post", "--repo", "r", "--title", "needle " + thread, "--thread", thread], { env });
+    if (boss && thread !== "N2") await run(["dispatch", thread, "--worker", "w", "--terminal", "w" + thread, "--accept", "x"], { env, exec });
+  }
+  const server = serve({ port: 0, env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" }, exec, chat: { watch() {}, close: async () => {} } });
+  servers.push(server);
+  const get = async (path) => (await fetch("http://127.0.0.1:" + server.port + path)).json();
+  const ids = async (query) => { const p = await get("/api/threads?repo=r" + query); return [p.total, p.threads.map((t) => t.thread).sort()]; };
+  const bosses = Object.fromEntries((await get("/api/state")).threads.map((t) => [t.thread, t.dispatcher_terminal ?? null]));
+  expect(bosses).toEqual({ M1: "t1", P1: "t2", P2: "t2", N1: "t1", N2: "t2", X1: null });
+  expect(await ids("")).toEqual([6, ["M1", "N1", "N2", "P1", "P2", "X1"]]);
+  expect(await ids("&dispatcher=t1")).toEqual([2, ["M1", "N1"]]);
+  expect(await ids("&dispatcher=t2")).toEqual([3, ["N2", "P1", "P2"]]);
+  expect(await ids("&dispatcher=hc:t2&q=needle")).toEqual([3, ["N2", "P1", "P2"]]);
+  expect(await ids("&dispatcher=hc:")).toEqual([0, []]);
+  expect(await ids("&dispatcher=t2&q=M1")).toEqual([0, []]);
+  const page = await get("/api/threads?repo=r&dispatcher=t2&limit=1");
+  expect([page.total, page.threads.length]).toEqual([3, 1]);
+  for (const [thread, head] of [["M1", "aaaa11112222"], ["P1", "bbbb11112222"]]) {
+    await run(["reply", thread, "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", head, "--summary", "ok", "ok"], { env: { FEED_FILE: file, FEED_AUTHOR: "w", FEED_TERMINAL: "w" + thread }, exec });
+    appendEvents(file, () => [makeEvent({ kind: "verify", role: "system", repo: "r", author: "orch", evidence: { cmd: "bun test", exit: 0, head, tree: head, summary: null } })]);
+  }
+  expect(await ids("&group=verified")).toEqual([2, ["M1", "P1"]]);
+  expect(await ids("&group=verified&dispatcher=t2")).toEqual([1, ["P1"]]);
+  expect(await ids("&group=active&dispatcher=t2")).toEqual([2, ["N2", "P2"]]);
+  expect(await ids("&group=verified&dispatcher=hc:")).toEqual([0, []]);
 });
 
 async function bigFeed() {

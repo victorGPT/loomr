@@ -8,8 +8,10 @@ export const agentOf = (a) => AGENT[a] ?? a;
 
 export function leadsOf(list = [], terms = []) {
   const busy = new Set(terms.filter((t) => t.parent && t.parent !== t.address && (t.thread || (t.agent && !SHELLS.has(t.agent)))).map((t) => t.parent));
-  const out = list.map((o) => ({ ...o, orch: o.guarded === true || busy.has(o.terminal) }));
-  return [...out.filter((o) => o.orch), ...out.filter((o) => !o.orch)];
+  const out = list.map((o) => ({ ...o, orch: o.guarded === true || busy.has(o.terminal) })), leads = out.filter((o) => o.orch);
+  const repos = [...new Set(leads.map((o) => o.repo))], age = (a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
+  leads.sort((a, b) => repos.indexOf(a.repo) - repos.indexOf(b.repo) || (b.guarded === true) - (a.guarded === true) || age(a.terminal, b.terminal));
+  return [...leads, ...out.filter((o) => !o.orch)];
 }
 
 export function treeOf(terms) {
@@ -53,6 +55,11 @@ export function spacesOf(terms, list = []) {
   }
   return out;
 }
+
+const leadIn = (leads, id) => leads.some((o) => o.id === id);
+export const ownerOf = (t, leads) => (leadIn(leads, t.dispatcher_terminal) ? t.dispatcher_terminal : leads[0]?.id ?? null);
+export const projectLead = (leads, id) => (leadIn(leads, id) && leads[0].id !== id ? id : null);
+export const ownedBy = (threads, leads, id) => (leadIn(leads, id) ? threads.filter((t) => ownerOf(t, leads) === id) : threads);
 
 export const orchOnly = (spaces) => new Map([...spaces].filter(([, s]) => s.orchs.length).map(([repo, s]) => [repo, { ...s, sessions: [], away: [] }]));
 
