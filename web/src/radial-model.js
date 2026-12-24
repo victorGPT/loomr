@@ -1,5 +1,5 @@
-import { terminalState } from "../../core/view.js";
-import { isLive } from "./rail.js";
+import { isPending, terminalState } from "../../core/view.js";
+import { isLive, ownedBy } from "./rail.js";
 
 export const FAN = Object.freeze({ radius: 170, step: 37.5, span: 105, cap: 112, capH: 38, gap: 6, lift: 24, rest: 15, at: 0.65, dead: 22, edge: 12, slop: 8, actionsH: 42, actionsGap: 18, bottomClear: 136 });
 
@@ -7,7 +7,7 @@ const rad = (d) => (d * Math.PI) / 180;
 
 export const radialShown = ({ phone, editing = false }) => Boolean(phone) && !editing;
 
-export const awayAlert = (repos, current, blocked) => repos.some((r) => r !== current && (blocked.get(r) ?? 0) > 0);
+export const awayAlert = (keys, current, blocked) => keys.some((k) => k !== current && (blocked.get(k) ?? 0) > 0);
 
 export function repoTone(blocked, space, threads = new Map()) {
   if (blocked > 0) return "blocked";
@@ -15,6 +15,23 @@ export function repoTone(blocked, space, threads = new Map()) {
   const terms = [...space.orchs.flatMap((o) => [o.t, ...o.workers.map((x) => x.t)]), ...space.sessions.map((x) => x.t)];
   if (terms.some((t) => terminalState(t, threads.get(t.thread)).tone === "working")) return "working";
   return isLive(space) ? "idle" : "offline";
+}
+
+export function radialItems({ repos, spaces, label, threads = [], here = "", lead = null }) {
+  const byId = new Map(threads.map((t) => [t.thread, t]));
+  const item = (rows, space, rest) => {
+    const blocked = rows.filter(isPending).length;
+    return { ...rest, blocked, tone: repoTone(blocked, space, byId) };
+  };
+  return repos.flatMap((repo) => {
+    const space = spaces.get(repo), leads = space?.orchs ?? [], rows = threads.filter((t) => t.repo === repo), name = label(repo);
+    if (leads.length < 2) return [item(rows, space, { key: repo, repo, terminal: null, label: name, tag: "", hint: name, current: repo === here })];
+    return leads.map((o, i) => {
+      const tag = o.name ? o.tag ?? "" : i ? "#" + (i + 1) : "", own = [o.name ?? name, tag].filter(Boolean).join(" ");
+      return item(ownedBy(rows, leads, o.id), { ...space, orchs: [o], sessions: i ? [] : space.sessions },
+        { key: repo + ":" + o.id, repo, terminal: o.id, label: o.name ?? name, tag, hint: o.name ? own + " \u00b7 " + name : own, current: repo === here && o.id === lead });
+    });
+  });
 }
 
 const fanEnd = (n) => (n <= 3 ? 180 : Math.min(210, 180 + (n - 3) * 15));

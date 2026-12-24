@@ -5193,9 +5193,10 @@ scenes.update = async () => {
   } finally { serverU.stop(true); }
 };
 // The phone's two-zone Liquid Glass radial hub: none on a desk; on a phone (even with one workspace), a droplet
-// half-docked on the right edge at 65% height, clear of the composer (a 6px red dot while another workspace holds a blocked card,
-// and an inner dot on .rs-glyph while Focus is on). A tap fans Zone 1 (upper workspace arc, when 2+ workspaces) and Zone 2
-// (lower [data-radial-actions]: Focus + Theme) with zero overflow and clear of composer/dock. Press-and-slide picks a workspace.
+// half-docked on the right edge at 65% height, clear of the composer (a 6px red dot while another capsule holds a blocked card,
+// and an inner dot on .rs-glyph while Focus is on). A tap fans Zone 1 (upper arc, when 2+ capsules: one per workspace, or one per
+// Lead in a workspace with 2+ Leads) and Zone 2 (lower [data-radial-actions]: Focus + Theme) with zero overflow and clear of
+// composer/dock. Press-and-slide picks a capsule.
 scenes.radial = async () => {
   const DOCK = "[data-radial-dock]", ACTIONS = "[data-radial-actions]", cap = (p, r) => p.locator('[data-radial-cap="' + r + '"]');
   const PHONE = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true };
@@ -5218,6 +5219,13 @@ scenes.radial = async () => {
     };
   });
   const serverLone = serve({ port: 0, env: serveEnv, exec: hcExec({ terminals: HC.terminals.filter((t) => !t.cwd.includes("/beta")) }), chat });
+  mkdirSync(join(dir, "radial-pair"));
+  const filePair = join(dir, "radial-pair", "loomr.db"), execPair = hcExec({ terminals: HC.terminals.filter((t) => ["t1", "t2"].includes(t.address)) });
+  for (const [lead, id] of [["t1", "PAIR-MAIN"], ["t2", "PAIR-SUB"], ["t2", "PAIR-ASK"]]) await feed(["post", "--repo", "alpha", "--thread", id, "--title", id + " of " + lead], "", { FEED_FILE: filePair, FEED_TERMINAL: lead }, execPair);
+  await feed(["reply", "PAIR-ASK", "--kind", "blocked", "--blocked-kind", "needs_input", "-"], "Which one?", { FEED_FILE: filePair, ...worker("gone-pair") }, execPair);
+  setRole(filePair, "S-main", true, { terminal: "t1", agent: "antigravity", repo: "alpha" });
+  setRole(filePair, "S-peer", true, { terminal: "t2", agent: "claude", repo: "alpha" });
+  const serverPair = serve({ port: 0, env: { ...serveEnv, FEED_FILE: filePair }, exec: execPair, chat });
   try {
     await step("desktop 1440px: no radial switcher", async () => {
       const page = await open({ viewport: { width: 1440, height: 900 }, colorScheme: "light" });
@@ -5353,7 +5361,58 @@ scenes.radial = async () => {
       await page.screenshot({ path: join(out, "phone-radial-open-dark.png") });
       await page.context().close();
     });
-  } finally { serverLone.stop(true); }
+    for (const width of [390, 375]) await step("phone " + width + "px: two Leads in the only workspace are two capsules; a tap or a slide opens that Lead's Chat, Inbox and Threads; the red dot tells of the other Lead's question", async () => {
+      const url = "http://127.0.0.1:" + serverPair.port;
+      const rename = async (name) => { const r = await fetch(url + "/api/orch/rename", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ terminal: "t2", name }) }); if (!r.ok) throw new Error("rename: " + (await r.text())); };
+      await rename("");
+      const page = await open({ url, ...PHONE, viewport: { width, height: width === 390 ? 844 : 667 }, colorScheme: "light", before: on("pending", "alpha") });
+      const chatOf = (t) => page.locator('[data-chat-mode="herdr"][data-orch="' + t + '"]').waitFor(), dot = page.locator("[data-radial-alert]");
+      const caps = () => page.locator("[data-radial-cap]").evaluateAll((els) => els.map((e) => [e.dataset.radialCap, [...e.querySelectorAll(".rs-name, [data-radial-tag]")].map((x) => x.textContent).join(" "), e.getAttribute("aria-current"), e.querySelector(".dot").classList.contains("red")]));
+      const idsAre = async (tab, sel, key, want) => {
+        await page.locator('[data-dock] [data-tab="' + tab + '"]').click();
+        const ids = () => page.locator(sel).evaluateAll((els, k) => els.map((e) => e.dataset[k]).sort().join(), key);
+        for (const end = Date.now() + 5000; (await ids()) !== want && Date.now() < end;) await page.waitForTimeout(50);
+        same(await ids(), want, tab);
+      };
+      const fan = async (want, what) => {
+        await page.locator(DOCK).click();
+        await fannedIs(page, true, what);
+        await page.waitForTimeout(500);
+        same(await caps(), want, what);
+        await assertNoOverflow(page);
+        same(await page.locator("[data-radial-cap]").evaluateAll((els) => els.every((e) => { const r = e.getBoundingClientRect(), tag = e.querySelector("[data-radial-tag]")?.getBoundingClientRect(); return getComputedStyle(e).visibility === "visible" && r.left >= 0 && r.right <= innerWidth && r.top >= 0 && (!tag || tag.right <= r.right); })), true, what + ": capsules inside the screen");
+        same(await actionsClear(page), { vis: true, inside: true, belowCaps: true, clearComposer: true, clearDock: true }, what + ": actions");
+      };
+      await dot.waitFor();
+      await fan([["alpha:t1", "Software factory", "true", false], ["alpha:t2", "Software factory #2", null, true]], "the fan on t1");
+      await assertInkOnly(page, width + " radial Leads");
+      await page.screenshot({ path: join(out, "phone-radial-leads-" + width + ".png") });
+      await cap(page, "alpha:t2").click();
+      await chatOf("t2");
+      await fannedIs(page, false, "fanned after the switch");
+      await dot.waitFor({ state: "detached" });
+      await assertNoOverflow(page);
+      await idsAre("pending", "[data-pending-card]", "pendingCard", "PAIR-ASK");
+      await idsAre("deliverables", "[data-stream-card]", "streamCard", "PAIR-SUB");
+      await rename("RAG");
+      await page.reload();
+      await cap(page, "alpha:t2").filter({ hasText: "RAG" }).waitFor({ state: "attached" });
+      await fan([["alpha:t1", "Software factory", null, false], ["alpha:t2", "RAG", "true", true]], "the fan on t2, named");
+      await page.screenshot({ path: join(out, "phone-radial-leads-named-" + width + ".png") });
+      await cap(page, "alpha:t1").click();
+      await chatOf("t1");
+      await dot.waitFor();
+      await idsAre("deliverables", "[data-stream-card]", "streamCard", "PAIR-MAIN,PAIR-SUB");
+      const d = await page.locator(DOCK).boundingBox(), x = d.x + d.width / 2, y = d.y + d.height / 2;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x - 130, y, { steps: 8 });
+      await page.mouse.up();
+      await chatOf("t2");
+      same(await page.evaluate(() => [localStorage.getItem("loomr.repo"), localStorage.getItem("loomr.orch.alpha")]), ["alpha", "t2"], "repo and Lead after the slide");
+      await page.context().close();
+    });
+  } finally { serverLone.stop(true); serverPair.stop(true); }
 };
 scenes.dock = async () => {
   const PHONE = { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true };

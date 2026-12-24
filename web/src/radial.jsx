@@ -45,7 +45,7 @@ export function RadialSwitcher(props) {
     setTarget(null);
     if (!moved) return;
     swallow = true;
-    if (hit != null && hit >= 0) return props.onPick(caps()[hit].repo);
+    if (hit != null && hit >= 0) return props.onPick(caps()[hit]);
     if (!was) props.onOpen(false);
   };
   const cancel = () => { start = null; setTarget(null); };
@@ -57,22 +57,23 @@ export function RadialSwitcher(props) {
       <Show when={props.open}><div data-radial-catch class="rs-catch" onPointerDown={() => props.onOpen(false)} /></Show>
       <button type="button" ref={(el) => (dock = el)} data-radial-dock data-focus-on={focusOn() ? "true" : undefined}
         aria-expanded={props.open ? "true" : "false"}
-        aria-label={(caps().length ? "Switch workspace and controls" : "Quick controls") + (props.alert ? ", another workspace is blocked" : "")}
+        aria-label={(caps().length ? "Switch workspace and controls" : "Quick controls") + (props.alert ? ", another workspace or Lead is blocked" : "")}
         title={caps().length ? "Workspaces & controls" : "Quick controls"}
         style={{ left: geo().pivot.x - 22 + "px", top: geo().pivot.y - 22 + "px" }} class="rs-dock"
         onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} onLostPointerCapture={cancel} onClick={click}>
         <span class="rs-glyph" />
         <Show when={props.alert}><span data-radial-alert class="dot red rs-alert" /></Show>
       </button>
-      <For each={caps()} keyed={(c) => c.repo}>{(c, i) => {
+      <For each={caps()} keyed={(c) => c.key}>{(c, i) => {
         const p = () => geo().points[i()] ?? { x: 0, y: 0 };
         return (
-          <button type="button" data-radial-cap={c().repo} data-target={target() === i() ? "" : undefined} aria-current={c().current ? "true" : undefined}
-            aria-label={"Switch to " + c().label} title={c().label} tabindex={props.open ? 0 : -1}
+          <button type="button" data-radial-cap={c().key} data-target={target() === i() ? "" : undefined} aria-current={c().current ? "true" : undefined}
+            aria-label={"Switch to " + c().hint} title={c().hint} tabindex={props.open ? 0 : -1}
             style={{ left: geo().pivot.x + "px", top: geo().pivot.y + "px", "--x": p().x + "px", "--y": p().y + "px", "--i": i() }}
-            class="rs-cap" onClick={() => props.onPick(c().repo)}>
+            class="rs-cap" onClick={() => props.onPick(c())}>
             <span class={cn("dot", LED_COLOR[c().tone])} />
             <span class="rs-name">{c().label}</span>
+            <Show when={c().tag}><span data-radial-tag class="-ml-1 shrink-0">{c().tag}</span></Show>
           </button>
         );
       }}</For>

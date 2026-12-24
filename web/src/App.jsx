@@ -14,7 +14,7 @@ import { createScroller } from "./scroll.js";
 import { SettingsSheet } from "./settings.jsx";
 import { RadialSwitcher } from "./radial.jsx";
 import { PhoneDock } from "./dock.jsx";
-import { awayAlert, radialShown, repoTone } from "./radial-model.js";
+import { awayAlert, radialItems, radialShown } from "./radial-model.js";
 import { chatMode, orchKey, withPending } from "./orch.js";
 
 const TABS = ["chat", "pending", "deliverables"];
@@ -298,18 +298,19 @@ export default function App() {
     const text = "Configure loomr with me: run loomr config --schema, show me my current setup and options, then apply what I ask with loomr config apply." + (j.path ? " Config file: " + j.path : "");
     requestAnimationFrame(() => setQuote({ text, at: Date.now() }));
   };
-  const blockedBy = createMemo(() => new Map((feed.all()?.repos ?? []).map((r) => [r.repo, r.blocked])));
-  const threadsById = createMemo(() => new Map((feed.all()?.threads ?? []).map((t) => [t.thread, t])));
   const hereRepo = () => feed.repo() || chat.repo || "";
   const chatHerdr = createMemo(() => chatMode(orch) === "herdr");
   const chatHiddenCount = createMemo(() => (chatFocus() && chatHerdr() ? withPending(orch.rows, orch.pending).filter((r) => r.bg).length : 0));
-  const radialItems = createMemo(() => (tree.repos().length >= 2
-    ? tree.repos().map((r) => ({ repo: r, label: tree.label(r), tone: repoTone(blockedBy().get(r) ?? 0, tree.spaces().get(r), threadsById()), current: r === hereRepo() }))
-    : []));
+  const ring = createMemo(() => radialItems({ repos: tree.repos(), spaces: tree.spaces(), label: tree.label, threads: feed.all()?.threads ?? [], here: hereRepo(), lead: hereRepo() === chat.repo ? orch.terminal : null }));
+  const ringAlert = () => awayAlert(ring().map((i) => i.key), ring().find((i) => i.current)?.key, new Map(ring().map((i) => [i.key, i.blocked])));
   const radialOn = () => radialShown({ phone: !wide(), repos: tree.repos(), editing: phoneOutline() });
   const radialFocusShown = () => tab() === "chat" && !focus() && chatHerdr();
   createEffect(() => drawer() || settings() || !radialOn(), (shut) => { if (shut) setRadial(false); });
-  const pickRadial = (r) => { setRadial(false); if (r !== feed.repo()) tree.scope(r); };
+  const pickRadial = (item) => {
+    setRadial(false);
+    if (item.terminal) openLead(item.repo, item.terminal);
+    else if (item.repo !== feed.repo()) tree.scope(item.repo);
+  };
   const outlineRepos = () => (feed.all()?.repos ?? []).map((r) => ({ value: r.repo, label: tree.label(r.repo) }));
   const outlineView = (mode, lead) => (
     <Outline store={outline} threads={refThreads()} repos={outlineRepos()} label={tree.label} mode={mode} onExpand={expandOutline} onClose={closeOutline}
@@ -394,7 +395,7 @@ export default function App() {
       </Show>
 
       <Show when={radialOn()}>
-        <RadialSwitcher items={radialItems()} alert={awayAlert(tree.repos(), hereRepo(), blockedBy())} open={radial()} onOpen={setRadial} onPick={pickRadial}
+        <RadialSwitcher items={ring()} alert={ringAlert()} open={radial()} onOpen={setRadial} onPick={pickRadial}
           showFocus={radialFocusShown()} focus={chatFocus()} hiddenCount={chatHiddenCount()} onToggleFocus={() => setChatFocus((f) => !f)}
           dark={theme.dark()} onToggleTheme={() => theme.toggle()} />
       </Show>
