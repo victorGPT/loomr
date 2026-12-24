@@ -49,7 +49,7 @@ const out = process.argv[2] ?? join(tmpdir(), "loomr-web-deliv-shots");
 mkdirSync(out, { recursive: true });
 
 // Every scene runs at once, in a process with a feed, servers and a browser of its own. LOOMR_SMOKE_SCENE=<name> runs one alone.
-const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "exec", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "deckDismiss", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts", "workspaces", "settings", "keys", "update", "radial", "dock", "mermaid"];
+const SCENES = ["desk", "scroll", "worker", "talk", "lead", "rename", "inbox", "threads", "sizes", "lanes", "exec", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "deckDismiss", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts", "workspaces", "settings", "keys", "update", "radial", "dock", "mermaid"];
 const only = process.env.LOOMR_SMOKE_SCENE;
 const report = (checks) => {
   const failed = checks.filter(([, ok]) => !ok).length;
@@ -138,6 +138,15 @@ const ORCH_ROWS = {
     { id: "b1", k: "assistant", text: "好的，t2 的独立会话：只看 **BETA-DOCS**。", ts: 2 },
     { id: "f-b1", k: "footer", text: "15:02 · Worked 8s" },
   ],
+  // Workers. t9's log is Pi's: it keeps the <loomr> note as a row, so the server marks the answer after it bg. t11 has said nothing yet.
+  t9: [
+    { id: "w9u", k: "user", text: "先把暗色边框调齐", ts: 1 },
+    { id: "w9a", k: "assistant", text: "t9 的回答：右侧那 1px 已经补上。", ts: 2 },
+    { id: "w9n", k: "user", text: "<loomr> WEB-UI decision · loomr show WEB-UI", ts: 3 },
+    { id: "w9b", k: "assistant", text: "t9 的后台回答：边框改用 **border** token。", ts: 4 },
+  ],
+  t7: [{ id: "w7a", k: "assistant", text: "t7 的回答：两种入库方式都试过了。", ts: 1 }],
+  t11: [],
 };
 const sends = [];
 const jsonl = (xs) => xs.map((x) => JSON.stringify(x)).join("\n") + "\n";
@@ -1730,6 +1739,112 @@ scenes.worker = async () => {
   });
 };
 
+// WorkerView's live conversation, on a desk and a 375px phone: every row in order (bg ones too), an empty log, a failing read,
+// a switch while the old worker's answer is still on its way, and no reads for a hidden page or a dead terminal.
+scenes.talk = async () => {
+  for (const [name, opts] of [["desktop", { viewport: { width: 1440, height: 900 } }], ["phone 375px", { viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true }]]) {
+    const wide = name === "desktop", p = await open({ url: baseOrch, colorScheme: "light", ...opts }), rail = p.locator(RAIL);
+    const view = (t) => p.locator('section[data-worker="' + t + '"]'), talk = (t) => view(t).locator("[data-conversation]");
+    const pick = async (t) => { if (!wide) await p.getByLabel("Open workspaces").click(); await rail.locator('[data-terminal="' + t + '"]').click(); await view(t).waitFor(); };
+    const reads = [], gates = new Map();
+    await p.route("**/api/orch/feed*", async (route) => {
+      const t = new URL(route.request().url()).searchParams.get("terminal");
+      reads.push(t);
+      await gates.get(t);
+      await route.continue().catch(() => {});
+    });
+    try {
+      await step(name + " WorkerView: the worker's conversation in its log's order, bg answers included, scrolled to its end, no hc read", async () => {
+        await pick("t9");
+        await talk("t9").getByText("t9 的后台回答").waitFor();
+        same(await talk("t9").locator("[data-row], [data-quiet]").evaluateAll((els) => els.slice(0, 4).map((e) => e.dataset.row ?? "quiet")), ["user", "assistant", "quiet", "assistant"], "t9's first rows (the seed's own notes follow)");
+        const feed = await p.evaluate(() => fetch("/api/orch/feed?terminal=t9").then((r) => r.json()));
+        same(feed.rows.find((r) => r.id === "w9b").bg, true, "the fixture's second answer is a bg row");
+        await view("t9").locator('ol[aria-label="Timeline"] [data-kind="evidence"]').waitFor();
+        await p.waitForFunction(() => { const v = document.querySelector('section[data-worker="t9"] [data-scroll-viewport]'); return v.scrollHeight - v.scrollTop - v.clientHeight < 4; });
+        if (await view("t9").locator("pre").count() || await view("t9").getByText("158 pass").count()) throw new Error("hc read text in the worker view");
+        if (await talk("t9").locator("[data-quote-row]").count()) throw new Error("a worker's row offers a Quote that has no composer to go to");
+        await assertNoOverflow(p);
+        await assertInkOnly(p, name + " worker conversation");
+        await p.screenshot({ path: join(out, (wide ? "desktop" : "phone") + "-worker-talk.png") });
+      });
+      await step(name + " WorkerView: a worker with no rows says so", async () => {
+        await pick("t11");
+        await talk("t11").getByText("No conversation yet", { exact: true }).waitFor();
+        await assertNoOverflow(p);
+      });
+      await step(name + " WorkerView: a switch drops the old worker's late answer", async () => {
+        let free;
+        gates.set("t9", new Promise((r) => { free = r; }));
+        const n = reads.length;
+        await pick("t9");
+        for (const end = Date.now() + 4000; !reads.slice(n).includes("t9") && Date.now() < end;) await p.waitForTimeout(25);
+        await talk("t9").locator("[data-reading]").waitFor();
+        await pick("t7");
+        await talk("t7").getByText("t7 的回答").waitFor();
+        const late = p.waitForResponse((r) => r.url().includes("terminal=t9"));
+        gates.delete("t9"); free();
+        await late;
+        await p.waitForTimeout(300);
+        same(await talk("t7").locator("[data-row]").allInnerTexts(), ["t7 的回答：两种入库方式都试过了。"], "t7's rows after t9's late answer");
+      });
+      await step(name + " WorkerView: an answer that names another terminal is dropped", async () => {
+        const wrong = (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, terminal: "t9", rows: [{ id: "x", k: "assistant", text: "串台" }] }) });
+        await p.route("**/api/orch/feed?terminal=t7*", wrong);
+        await p.waitForResponse((r) => r.url().includes("terminal=t7"));
+        await p.waitForTimeout(200);
+        await p.unroute("**/api/orch/feed?terminal=t7*", wrong);
+        same([await talk("t7").getByText("串台").count(), await talk("t7").getByText("t7 的回答").count()], [0, 1], "t7 after an answer for t9");
+      });
+      await step(name + " WorkerView: a failing read gives its reason and leaves the Timeline, the composer and Terminal working; the next good read clears it", async () => {
+        feedDown = "flockbook-modfeed timed out after 15000ms";
+        try {
+          await pick("t9");
+          await talk("t9").locator("[data-conversation-error]").getByText(feedDown).waitFor({ timeout: 8000 });
+          if (await talk("t9").getByText("No conversation yet").count()) throw new Error("a failed read reads as an empty conversation");
+          await view("t9").locator('ol[aria-label="Timeline"] [data-kind="evidence"]').waitFor();
+          if (await view("t9").getByLabel(/^Message /).isDisabled()) throw new Error("the composer is off");
+          await view("t9").getByRole("button", { name: "Terminal", exact: true }).click();
+          await p.getByRole("dialog").getByText("158 pass").waitFor();
+          await p.keyboard.press("Escape");
+          await p.getByRole("dialog").waitFor({ state: "detached" });
+          await assertNoOverflow(p);
+        } finally { feedDown = null; }
+        await talk("t9").getByText("t9 的回答").waitFor({ timeout: 8000 });
+        await talk("t9").locator("[data-conversation-error]").waitFor({ state: "detached" });
+      });
+      await step(name + " WorkerView: no reads while the page is hidden or the terminal is gone", async () => {
+        const quiet = async (when) => { await p.waitForTimeout(300); const n = reads.filter((t) => t === "t9").length; await p.waitForTimeout(4500); same(reads.filter((t) => t === "t9").length - n, 0, "t9 reads " + when); };
+        const hide = (on) => p.evaluate((h) => { Object.defineProperty(document, "hidden", { configurable: true, get: () => h }); document.dispatchEvent(new Event("visibilitychange")); }, on);
+        await hide(true);
+        await quiet("while hidden");
+        const n = reads.length;
+        await hide(false);
+        for (const end = Date.now() + 3000; !reads.slice(n).includes("t9") && Date.now() < end;) await p.waitForTimeout(25);
+        if (!reads.slice(n).includes("t9")) throw new Error("no read once the page shows again");
+        HC_ORCH.terminals = HC.terminals.filter((t) => t.address !== "t9");
+        try {
+          await view("t9").getByText("Offline", { exact: true }).waitFor({ timeout: 8000 });
+          await quiet("after it died");
+          if (!(await talk("t9").getByText("t9 的回答").count())) throw new Error("the conversation read so far is gone");
+        } finally { HC_ORCH.terminals = HC.terminals; }
+      });
+      if (!wide) await step(name + ": a terminal badge opens the WorkerView at the open question, the raw screen only from its Terminal button", async () => {
+        await p.getByRole("tab", { name: /Inbox/ }).click();
+        await p.locator('[data-pending-card="WEB-DIST"]').getByTitle("Peek terminal").click();
+        await talk("t7").getByText("t7 的回答").waitFor();
+        same(await p.getByRole("dialog").count(), 0, "sheets opened by the badge");
+        await view("t7").locator('[data-kind="blocked"][data-open]').waitFor();
+        await p.waitForFunction(() => { const q = document.querySelector('section[data-worker="t7"] [data-open]'), v = q?.closest("[data-scroll-viewport]"); if (!q) return false; const a = q.getBoundingClientRect(), b = v.getBoundingClientRect(); return a.top >= b.top - 1 && a.top < b.bottom - 60; });
+        await assertNoOverflow(p);
+        await p.screenshot({ path: join(out, "phone-worker-badge.png") });
+        await view("t7").getByRole("button", { name: "Terminal", exact: true }).click();
+        await p.getByRole("dialog").getByText("158 pass").waitFor();
+      });
+    } finally { feedDown = null; await p.unrouteAll({ behavior: "ignoreErrors" }).catch(() => {}); await p.context().close(); }
+  }
+};
+
 scenes.lead = async () => {
   const { om, omRail, omSwitch, railRows, inbox, inboxTab, pressed, modeKept, railBadge, fullRowsOpen } = await leadDesk();
   let fullRail, fullInbox, fullTab;
@@ -2681,10 +2796,17 @@ scenes.phone = async () => {
     await settle(phone);
     await phone.screenshot({ path: join(out, "phone-light.png") });
     await phone.screenshot({ path: join(out, "phone-inbox.png") });
-    await phone.getByTitle("Peek terminal").first().click();
+    await phone.getByTitle("Peek terminal").first().click(); // the badge opens the worker's view; the raw screen is one more click
+    const w = phone.locator('section[data-worker="t7"]');
+    await w.locator("[data-conversation]").getByText("t7 的回答").waitFor();
+    if (await phone.getByRole("dialog").count()) throw new Error("the badge opened the raw terminal");
+    await w.getByRole("button", { name: "Terminal", exact: true }).click();
     await phone.getByRole("dialog").getByText("158 pass").waitFor();
     await phone.keyboard.press("Escape");
     await phone.getByText("158 pass").waitFor({ state: "detached" });
+    await w.getByLabel("Back to Chat").click();
+    await phone.getByLabel("Ask Lead").waitFor();
+    await phone.getByRole("tab", { name: /Inbox/ }).click();
     await phone.locator('[data-pending-card="WEB-GPU"]').getByRole("radio", { name: /先不上常驻 GPU/ }).click();
     await phone.waitForTimeout(300);
     await phone.screenshot({ path: join(out, "phone-picked.png") });
@@ -2876,6 +2998,18 @@ scenes.offline = async () => {
     } finally { feedDown = null; }
     await pane.locator("[data-chat-status]", { hasText: /Idle|Working/ }).waitFor({ timeout: 8000 });
     await p.context().close();
+  });
+  await step("a poll that never reached the server leaves Retrying at the next 304: the conversation itself did not change", async () => {
+    const p = await open({ viewport: { width: 1440, height: 900 }, colorScheme: "light", restarts: true }), status = p.locator('section[aria-label="Lead chat"] [data-chat-status]');
+    try {
+      await p.getByText("收到：截图前最后确认一下？").waitFor();
+      await p.route("**/api/orch/feed*", (r) => r.abort());
+      await status.filter({ hasText: "Retrying" }).waitFor({ timeout: 8000 });
+      const same304 = p.waitForResponse((r) => r.url().includes("/api/orch/feed") && r.status() === 304, { timeout: 8000 });
+      await p.unroute("**/api/orch/feed*");
+      await same304;
+      await status.filter({ hasText: /Idle|Working/ }).waitFor({ timeout: 3000 });
+    } finally { await p.context().close(); }
   });
   await step("the active Lead's rail LED and the Chat header follow its status together; a viewed terminal that dies turns hollow and reads Offline", async () => {
     const p = await open({ url: baseOrch, viewport: { width: 1440, height: 900 }, colorScheme: "light" }), pane = p.locator('section[aria-label="Lead chat"]');

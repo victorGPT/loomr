@@ -436,7 +436,7 @@ export function createOrch(repo, terms) {
       const r = await fetch("/api/orch/feed?terminal=" + encodeURIComponent(t) + "&limit=" + ORCH_FEED_LIMIT, { headers: tag ? { "if-none-match": tag } : {} });
       if (terminal() !== t || my < pullLanded) return;
       pullLanded = my;
-      if (r.status === 304) return expire();
+      if (r.status === 304) { commit((o) => (o.terminal === t && o.error ? { ...o, error: null } : o)); return expire(); }
       const j = await r.json().catch(() => ({ ok: false, error: "HTTP " + r.status }));
       if (terminal() !== t || my < pullLanded) return;
       const nextTag = r.headers.get("etag");
@@ -591,6 +591,36 @@ export function createOrch(repo, terms) {
     get cardError() { return card().error; }, get cardSent() { return card().sent; }, get cardWanted() { return wanted(); },
     send, interrupt, retry, discard, select, reload: () => pull(terminal(), true), answerCard, approveCard, showAll, setDraft,
   };
+}
+
+const TALK_BLANK = { terminal: null, rows: [], error: null, fed: false };
+export function createConversation(id, live) {
+  const [s, setS] = createSignal(TALK_BLANK);
+  const view = createMemo(() => (s().terminal === id() ? s() : TALK_BLANK));
+  createEffect(() => (live() ? id() : null), (t) => {
+    if (!t) return;
+    let dead = false, turn = 0, landed = 0, tag = null;
+    const land = (my, next, p) => {
+      if (dead || my < landed) return;
+      landed = my; tag = next;
+      setS((o) => ({ ...(o.terminal === t ? o : TALK_BLANK), terminal: t, ...p }));
+    };
+    const pull = async () => {
+      const my = ++turn, sent = tag;
+      try {
+        const r = await fetch("/api/orch/feed?terminal=" + encodeURIComponent(t) + "&limit=" + ORCH_FEED_LIMIT, { headers: sent ? { "if-none-match": sent } : {} });
+        if (r.status === 304) return land(my, sent, { error: null });
+        const j = await r.json().catch(() => ({ ok: false, error: "HTTP " + r.status }));
+        if ((j.ok || j.terminal) && j.terminal !== t) return;
+        if (j.ok) land(my, r.headers.get("etag"), { rows: j.rows ?? [], error: null, fed: true });
+        else land(my, null, { error: j.error || "HTTP " + r.status });
+      } catch (err) { land(my, sent, { error: err.message }); }
+    };
+    if (!document.hidden) pull();
+    const stop = every(ORCH_POLL_MS, pull);
+    return () => { dead = true; stop(); };
+  });
+  return { get rows() { return view().rows; }, get error() { return view().error; }, get fed() { return view().fed; } };
 }
 
 const KEYS_SETTLE_MS = 250;

@@ -494,15 +494,16 @@ function LeadCard(props) {
 
 function CardRow(props) {
   const r = () => props.r, pending = () => isPending(r());
-  const sent = () => Boolean(props.orch.cardSent[rowRequest(r())]);
+  const sent = () => Boolean(props.orch?.cardSent[rowRequest(r())]);
+  const waits = () => (r().k === "question" ? "Waiting in the terminal · " + questionSummary(r()).map((x) => x.text).join(" · ") : "Running · " + permLine(r()).title);
   return (
     <Switch>
-      <Match when={pending() && Boolean(props.card || (r().k === "question" && !sent()))}>
+      <Match when={props.orch && pending() && Boolean(props.card || (r().k === "question" && !sent()))}>
         <div data-row={r().k} data-state="pending" class="min-w-0"><LeadCard orch={props.orch} card={props.card} row={r()} /></div>
       </Match>
       <Match when={pending()}>
         <div data-row={r().k} data-state={sent() ? "sent" : "pending"} class="flex min-w-0 items-center gap-2 text-[12.5px] text-ink-3">
-          <span class={cn("dot", !sent() && [LED_COLOR.working, "pulse"])} /><span class="min-w-0 truncate">{sent() ? "Answer sent · waiting for the agent" : "Running · " + permLine(r()).title}</span>
+          <span class={cn("dot", !sent() && [LED_COLOR.working, "pulse"])} /><span class="min-w-0 truncate">{sent() ? "Answer sent · waiting for the agent" : waits()}</span>
         </div>
       </Match>
       <Match when={r().k === "question"}>
@@ -531,16 +532,26 @@ function OrchRow(props) {
     <Switch fallback={<Show when={r().text}><div data-row={r().k} class="text-[12px] text-ink-3 break-words">{r().text}</div></Show>}>
       <Match when={r().k === "user"}>
         <Human text={r().text} pending={r().pending} failed={r().failed} unconfirmed={r().unconfirmed} error={r().error} synced={r().synced} row={r()} onOpen={props.onOpen} qid={r().id}
-          onQuote={(shown) => props.onQuote(messageQuote(shown, r().ts, imageCount(r())))} onRetry={() => props.onRetry(r().id)} onDiscard={() => props.onDiscard(r().id)} />
+          onQuote={props.onQuote && ((shown) => props.onQuote(messageQuote(shown, r().ts, imageCount(r()))))} onRetry={() => props.onRetry(r().id)} onDiscard={() => props.onDiscard(r().id)} />
       </Match>
       <Match when={r().k === "assistant"}>
-        <div data-row="assistant"><Assistant qid={r().id} onQuote={() => props.onQuote(messageQuote(r().text, r().ts, imageCount(r())))}><Markdown text={r().text} /><RowPics row={r()} onOpen={props.onOpen} class="mt-2.5 min-w-0" /></Assistant></div>
+        <div data-row="assistant"><Assistant qid={r().id} onQuote={props.onQuote && (() => props.onQuote(messageQuote(r().text, r().ts, imageCount(r()))))}><Markdown text={r().text} /><RowPics row={r()} onOpen={props.onOpen} class="mt-2.5 min-w-0" /></Assistant></div>
       </Match>
       <Match when={r().k === "quiet"}><Quiet q={r()} onOpen={props.onOpen} /></Match>
       <Match when={r().k === "footer"}><div data-row="footer" class="-mt-5 text-[12px] tabular-nums text-ink-3">{r().text}</div></Match>
       <Match when={r().k === "tools" || r().k === "tool" || r().k === "tool_group"}><RowPics row={r()} onOpen={props.onOpen} small class="min-w-0" /></Match>
       <Match when={isCardRow(r())}><CardRow r={r()} orch={props.orch} card={props.card} /></Match>
     </Switch>
+  );
+}
+
+export function Conversation(props) {
+  const [box, setBox] = createSignal(null);
+  return (
+    <div class="flex min-w-0 flex-col gap-7">
+      <For each={props.rows} keyed={(r) => r.id}>{(r) => <OrchRow r={r()} onOpen={(pics, i) => setBox({ pics, i })} />}</For>
+      <For each={box() ? [box()] : []}>{(b) => <Lightbox box={b} onClose={() => setBox(null)} />}</For>
+    </div>
   );
 }
 

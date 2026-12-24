@@ -4,10 +4,11 @@ import { plain, clip, isPending, taskStatus, terminalState, leadState, LED_COLOR
 import { isValidWorkspaceSlug } from "../../core/herd.js";
 import { Dialog, Input, ScrollArea, Skeleton, TabsList, TabsTrigger, cn } from "./ui.jsx";
 import { Bang, Body, ConfirmPick, DecisionOptions, Dot, createPick } from "./bits.jsx";
-import { Composer } from "./chat.jsx";
-import { closeWorkspace, openWorkspace, relistOrchs, renameOrch, stampOf } from "./data.js";
+import { Composer, Conversation } from "./chat.jsx";
+import { closeWorkspace, createConversation, openWorkspace, relistOrchs, renameOrch, stampOf } from "./data.js";
 import { chatMode, orchAgent, roleName } from "./orch.js";
 import { agentOf, closedWorkspaces, countNeeds, foldKey, isShell, needKey, needsOf, rowLabel } from "./rail.js";
+import { createScroller } from "./scroll.js";
 import { LOCAL } from "./tree.js";
 import { Engine, Evidence, VerifiedMark } from "./work.jsx";
 import { UpdateNotice } from "./update.jsx";
@@ -404,7 +405,7 @@ function Step(props) {
   const options = () => e().options ?? [];
   const pick = createPick(() => e().id, options, (label) => props.act.send(props.th.thread, label));
   return (
-    <li data-kind={e().kind}>
+    <li data-kind={e().kind} data-open={props.open ? "true" : undefined}>
       <span class={cn("tl-dot", e().kind === "blocked" && !props.open ? "" : TL_DOT[e().kind])} />
       <Switch fallback={
         <>
@@ -468,12 +469,9 @@ export function WorkerView(props) {
   const intent = createMemo(() => events().find((e) => e.kind === "intent"));
   const open = createMemo(() => (th() && isPending(th()) ? askEventOf(th(), events()) : null));
   const st = createMemo(() => terminalState(live(), th())), goal = createMemo(() => (th() ? taskStatus(th()) : null));
-  let seen = { id: null, n: 0 };
-  createEffect(() => [props.id, events().length], ([id, n]) => {
-    if (view && seen.id !== id) view.scrollTop = 0;
-    else if (view && seen.n && n > seen.n) view.scrollTo({ top: view.scrollHeight, behavior: "smooth" });
-    seen = { id, n };
-  });
+  const talk = createConversation(() => props.id, () => Boolean(live()));
+  const scroller = createScroller(() => "worker:" + props.id + ":" + (props.thread ?? ""), { bottom: !offline() });
+  createEffect(() => (offline() ? null : open()?.id), (asked) => { if (asked && !scroller.away()) scroller.toRow(view?.querySelector("[data-open]")); });
   const procRows = () => [["address", term().address], ["agent", agentOf(term().agent)], ["status", term().status], ["cwd", term().cwd], ["turn", term().turn], ["where", term().where]].filter(([, v]) => v != null && v !== "");
   const name = () => term().name || (offline() && th()?.thread) || props.id;
 
@@ -492,8 +490,8 @@ export function WorkerView(props) {
         <Show when={!offline()}><button type="button" onClick={() => props.act.term(props.id)} class="ghost h-8 max-lg:h-10"><SquareTerminal />Terminal</button></Show>
       </div>
 
-      <ScrollArea ref={(el) => (view = el)} class="fade-y min-h-0 flex-1">
-        <div class="mx-auto flex w-full max-w-[720px] min-w-0 flex-col gap-6 px-5 pt-4 pb-6 lg:px-8">
+      <ScrollArea ref={(el) => { view = el; scroller.viewport(el); }} class="fade-y min-h-0 flex-1">
+        <div ref={(el) => scroller.content(el)} class="mx-auto flex w-full max-w-[720px] min-w-0 flex-col gap-6 px-5 pt-4 pb-6 lg:px-8">
           <Show when={th()} fallback={
             <Show when={!reading()} fallback={<Waiting />}>
             <div data-process class="flex min-w-0 flex-col gap-4">
@@ -527,6 +525,15 @@ export function WorkerView(props) {
               <ol aria-label="Timeline" class="tl">
                 <For each={events().filter((e) => e !== intent())} keyed={(e) => e.id}>{(e) => <Step e={e()} th={th()} open={e() === open()} act={props.act} />}</For>
               </ol>
+            </section>
+          </Show>
+          <Show when={live() || talk.rows.length > 0}>
+            <section data-conversation aria-label="Conversation" class="flex min-w-0 flex-col gap-4">
+              <div class="text-[12px] font-[560] text-ink-3">Conversation</div>
+              <Show when={!talk.fed && !talk.error}><Waiting /></Show>
+              <Show when={talk.rows.length > 0}><Conversation rows={talk.rows} /></Show>
+              <Show when={talk.fed && !talk.error && !talk.rows.length}><p data-conversation-empty class="text-[12.5px] text-ink-3">No conversation yet</p></Show>
+              <Show when={talk.error}><p data-conversation-error class="text-[12.5px] break-words [overflow-wrap:anywhere] text-ink-3">Could not read the conversation · {talk.error}</p></Show>
             </section>
           </Show>
         </div>

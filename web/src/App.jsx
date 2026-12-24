@@ -145,7 +145,7 @@ export default function App() {
     clock: () => Date.now() + skew,
     history,
     get bodies() { return bodies(); }, drafts, sending: (to) => sending().has(to), get open() { return open(); },
-    peek: (id) => (wide() ? setFocus(id) : setPeek(id)), term: setPeek,
+    peek: (id) => { if (!wide()) { closeOutline(); setTab("chat"); } setFocus(id); }, term: setPeek,
     get wide() { return wide(); },
     past: (thread, id) => { if (wide()) setFocus({ id, thread }); },
     toggle: (id) => setOpen((s) => toggled(s, id)),
