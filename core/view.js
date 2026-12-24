@@ -94,14 +94,23 @@ export function cardStatus(c, group, now) {
   if (grp === "snoozed" && c.snoozedUntil) return { label: snoozeLeft(c.snoozedUntil, now), tone: "offline" };
   return taskStatus(c.thread);
 }
+const JOB = "exec:";
+export const execTerminal = (thread) => JOB + thread;
+export const execThread = (t) => Boolean(t?.thread && !t.retired && t.terminal === execTerminal(t.thread));
+const seatOf = (terminal) => (terminal?.startsWith(JOB) ? null : terminal);
+export const SILENT_MS = 5 * 60_000;
+export function heartbeat(job, now) {
+  const at = job.last_output_ms ?? job.started_ms, silent = now - at > SILENT_MS, since = age(new Date(at).toISOString(), now);
+  return { silent, text: silent ? "silent " + since : since + " ago" };
+}
 const SETTLED_RE = /^(VERIFIED|WITHDRAWN|SUPERSEDED)/;
 export function rowTerminal(t, e = null) {
-  const term = t?.terminal || (e?.role === "worker" ? e.terminal : null);
+  const term = seatOf(t?.terminal) || (e?.role === "worker" ? seatOf(e.terminal) : null);
   return term && !(SETTLED_RE.test(String(t?.status ?? "")) && !t?.terminal_status) ? term : null;
 }
 export function pastWorker(t, e = null, events = []) {
   if (!events.length && t?.past_worker) return t.past_worker;
-  const by = events.findLast((x) => x.role === "worker") ?? (e?.role === "worker" ? e : null), term = t?.terminal || by?.terminal;
+  const by = events.findLast((x) => x.role === "worker") ?? (e?.role === "worker" ? e : null), term = seatOf(t?.terminal) || seatOf(by?.terminal);
   if (term) return "@" + term;
   const name = t?.worker || (by ? handleOf(by) : null);
   return name && name !== "?" ? name : null;
@@ -434,7 +443,8 @@ export function compactEvent(e) {
 export const isSettled = (t) => isVerified(t) && !isPending(t);
 export const askEventOf = (t, list) => list.findLast((e) => (t.blocked_event_id ? e.id === t.blocked_event_id : e.kind === "blocked" && e.role !== "system")) ?? null;
 export const engineLabel = (x) => [x?.model, x?.effort].filter(Boolean).join(" \u00b7 ");
-export function compactThread(t, list = [], hit = null) {
+export const execRow = (m) => present({ started_ms: m.started_ms, last_line: m.last_line, last_output_ms: m.last_output_ms, url: hrefOf(m.url), ttl_s: m.ttl_s });
+export function compactThread(t, list = [], hit = null, exec = null) {
   const by = list.findLast((e) => e.kind === "dispatch")?.assignee;
   const latest = compactEvent(latestEventOf(list)), shown = latest?.evidence && evidenceUrl(latest.evidence);
   const ask = isPending(t) ? askEventOf(t, list) : null;
@@ -442,7 +452,7 @@ export function compactThread(t, list = [], hit = null) {
     thread: t.thread, title: t.title, repo: t.repo, status: t.status, terminal: t.terminal, updated: t.updated, event_count: list.length || t.events || 0,
     needs: t.needs, needs_open: t.needs_open, verified: isVerified(t) || null, observing: t.observing || null, verify: isVerified(t) && t.verify ? { ts: t.verify.ts, exit: t.verify.exit } : null,
     blocked_kind: t.blocked_kind, blocked_at: t.blocked_at, blocked_options: t.blocked_options, blocked_event_id: t.blocked_event_id, blocked_head: t.blocked_head, ask: ask && present({ id: ask.id, body: ask.body ?? eventBodyText(ask), body_ref: refOf(ask) }),
-    artifacts: artifactsOf(t, list).filter((a) => a.url !== shown).slice(0, 2).map((a) => present({ url: a.url, label: a.label || null })), past_worker: t.terminal ? null : pastWorker(t, null, list), model: by?.model, effort: by?.effort, latest, hit: compactEvent(hit),
+    artifacts: artifactsOf(t, list).filter((a) => a.url !== shown).slice(0, 2).map((a) => present({ url: a.url, label: a.label || null })), past_worker: t.terminal ? null : pastWorker(t, null, list), model: by?.model, effort: by?.effort, latest, hit: compactEvent(hit), exec,
   });
 }
 export const withLive = (threads, live) => threads.map((t) => (!t.terminal || !Object.hasOwn(live, t.terminal) ? t

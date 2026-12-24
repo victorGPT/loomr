@@ -25,6 +25,9 @@
 // the CLIs on PATH and their live models (/api/models), the raw JSON. A change written to the file or
 // through /api/config shows on Refresh or reopen. Edit with Lead posts /api/config/handoff: the sheet closes, the Chat
 // opens, and the live Lead t1 gets the <loomr> CONFIG: request.
+// Exec: on a feed of its own, TRAIN is a real job of loomr post --exec: its card shows the newest output line, how long ago it came
+// and the job's link, and Stop is one click that leaves no process of the job. SCORE is a job whose file only this scene writes, so
+// it can fall silent for 15 minutes: its dot turns amber.
 // Uses Playwright's cached chrome-headless-shell (never the user's Chrome, so no keychain prompt); CHROME_PATH overrides.
 import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, readdirSync, existsSync } from "node:fs";
 import { deflateSync } from "node:zlib";
@@ -36,6 +39,8 @@ import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 import { chatHub, spawnAgent } from "../cli/chat.js";
 import { setRole } from "../cli/guard.js";
+import { jobFiles, machine, readMeta, writeMeta } from "../cli/exec.js";
+import { execTerminal } from "../core/view.js";
 import { readPrompts, writePrompts } from "../cli/prompts.js";
 import { hhmm } from "./src/quote.js";
 import { PENDING_TTL_MS } from "./src/orch.js";
@@ -44,7 +49,7 @@ const out = process.argv[2] ?? join(tmpdir(), "loomr-web-deliv-shots");
 mkdirSync(out, { recursive: true });
 
 // Every scene runs at once, in a process with a feed, servers and a browser of its own. LOOMR_SMOKE_SCENE=<name> runs one alone.
-const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "deckDismiss", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts", "workspaces", "settings", "keys", "update", "radial", "dock", "mermaid"];
+const SCENES = ["desk", "scroll", "worker", "lead", "rename", "inbox", "threads", "sizes", "lanes", "exec", "build", "phone", "phoneBar", "offline", "deckPhone", "deck", "deckConfirm", "deckDismiss", "cards", "sends", "outline", "outlinePhone", "copy", "slash", "prompts", "workspaces", "settings", "keys", "update", "radial", "dock", "mermaid"];
 const only = process.env.LOOMR_SMOKE_SCENE;
 const report = (checks) => {
   const failed = checks.filter(([, ok]) => !ok).length;
@@ -2399,6 +2404,105 @@ scenes.lanes = async () => {
       await page.getByText("No matching threads").waitFor();
     });
   } finally { await page.context().close(); srv.stop(true); }
+};
+
+// Both jobs hold real processes, so both are ended whatever failed; they also end by themselves.
+scenes.exec = async () => {
+  mkdirSync(join(dir, "exec-rail"));
+  const fileX = join(dir, "exec-rail", "loomr.db"), envX = { ...serveEnv, PATH: process.env.PATH, FEED_FILE: fileX };
+  const cli = async (...args) => { const r = await run(args, { env: envX, exec, cwd: dir, stdin: () => "" }); if (r.code) throw new Error(args.slice(0, 2).join(" ") + ": " + r.err); return r; };
+  const until = async (look, what) => { for (const end = Date.now() + 30_000; Date.now() < end; await Bun.sleep(50)) { const got = await look(); if (got) return got; } throw new Error("never came: " + what); };
+  const RUN = "https://example.com/runs/reranker/2026-12-24/seed-7/a-path-that-is-longer-than-the-card";
+  const idle = Bun.spawn(["sleep", "600"], { detached: true, stdio: ["ignore", "ignore", "ignore"] }), pages = [];
+  let srv, url;
+  const at = async (width, height, theme) => {
+    const page = await open({ url, theme, viewport: { width, height }, colorScheme: "light", ...(width < 1024 ? { hasTouch: true, isMobile: true } : {}) });
+    pages.push(page);
+    await page.locator('[role="tab"][data-tab="deliverables"]').first().click();
+    await page.locator('[data-exec="SCORE"]').waitFor();
+    return page;
+  };
+  // One row per job: nothing wraps, overlaps or leaves the card, and a finger can hit Stop.
+  const assertExecRow = async (page) => {
+    const bad = await page.locator("[data-exec]").evaluateAll((els) => els.flatMap((el) => {
+      const card = el.closest("[data-stream-card]").getBoundingClientRect(), foot = [...el.querySelector("[data-exec-foot]").children].map((c) => [c, c.getBoundingClientRect()]), stop = el.querySelector("[data-exec-stop]").getBoundingClientRect();
+      const line = el.querySelector("[data-exec-line]").getBoundingClientRect(), id = el.dataset.exec + ": ", issues = [];
+      if (line.height > 34) issues.push(id + "the line wraps, " + Math.round(line.height) + "px");
+      for (const [c, r] of [...foot, [el, line]]) if (r.left < card.left - 1 || r.right > card.right + 1) issues.push(id + c.outerHTML.slice(0, 40) + " leaves the card");
+      foot.forEach(([, a], i) => { const b = foot[i + 1]?.[1]; if (b && a.right > b.left + 1) issues.push(id + "item " + i + " runs into the next"); if (Math.abs((a.top + a.bottom) / 2 - (stop.top + stop.bottom) / 2) > 3) issues.push(id + "item " + i + " is off the row"); });
+      if (stop.height < (innerWidth < 1024 ? 40 : 28)) issues.push(id + "Stop is " + stop.height + "px high");
+      return issues;
+    }));
+    if (bad.length) throw new Error(bad.join("; "));
+    await assertNoOverflow(page);
+    await assertCardFoot(page);
+  };
+  try {
+    await cli("post", "--repo", "alpha", "--thread", "TRAIN", "--title", "Train the reranker", "--url", RUN, "--ttl", "600", "--exec",
+      "sleep 600 & i=0; while :; do i=$((i+1)); echo \"epoch $i · loss 0.$((900 - i)) · lr 3e-4 · 1.2k tokens per second · eta 00:41:07 · checkpoint saved to out/reranker/latest.safetensors\"; sleep 0.4; done");
+    // A job's file has one writer. A live supervisor saves the whole of it whenever it learns something, over any edit made here,
+    // so SCORE has none: a plain process stands for the job, and this scene keeps the file.
+    const { born } = await until(async () => (await machine.table())?.get(idle.pid), "the process of SCORE"), by = { repo: "alpha", thread: "SCORE", author: env.FEED_AUTHOR, terminal: env.FEED_TERMINAL, role: "orchestrator" }, started_ms = Date.now() - 2 * 3600e3;
+    const score = (last_output_ms) => writeMeta(fileX, { thread: "SCORE", pid: idle.pid, pgid: idle.pid, start_token: born, started_ms, last_line: "scoring 412 of 5000", last_output_ms, log_path: jobFiles(fileX, "SCORE").log, url: null, ttl_s: null, state: "running", child: null });
+    appendEvents(fileX, () => [makeEvent({ ...by, kind: "intent", title: "Score the held-out set" }), makeEvent({ ...by, kind: "dispatch", body: "score --held-out", assignee: { worker: "exec", terminal: execTerminal("SCORE") } })]);
+    score(Date.now());
+    srv = serve({ port: 0, env: envX, exec, chat });
+    url = "http://127.0.0.1:" + srv.port;
+    const page = await at(1440, 900), train = page.locator('[data-deliverable-group="live"] [data-stream-card="TRAIN"]'), line = train.locator("[data-exec-line]"), epoch = async () => Number(/^epoch (\d+)/.exec(await line.innerText())?.[1]);
+    await step("exec: a running job's card shows its newest output line, how long ago it came and its link, and follows the job with no reload and no event", async () => {
+      await train.waitFor();
+      const first = await until(epoch, "an epoch"), loads = await page.evaluate(() => performance.timeOrigin);
+      await until(async () => (await epoch()) > first + 3, "a later epoch than " + first);
+      same([await page.evaluate(() => performance.timeOrigin) === loads, readEvents(fileX).filter((e) => e.thread === "TRAIN").map((e) => e.kind)], [true, ["intent", "dispatch"]], "same page, and the feed's events");
+      const look = await line.evaluate((el) => { const s = getComputedStyle(el); return [el.scrollWidth > el.clientWidth, s.textOverflow, s.whiteSpace, /mono/i.test(s.fontFamily), el.title === el.textContent, /^epoch \d+ · loss 0\.\d+ · lr 3e-4/.test(el.title)]; });
+      same(look, [true, "ellipsis", "nowrap", true, true, true], "the line: cut, one line, mono, whole in its title");
+      const beat = train.locator("[data-exec-beat]"), link = train.locator("[data-exec-url]");
+      if (!/^\d+s ago$/.test((await beat.innerText()).trim())) throw new Error("the heartbeat reads " + (await beat.innerText()));
+      same([await beat.getAttribute("data-exec-beat"), await beat.locator(".dot").count(), await train.locator("[data-exec-age]").innerText().then((s) => /up \d+[sm]/.test(s))], ["live", 0, true], "the heartbeat");
+      same([await link.getAttribute("href"), await link.getAttribute("target"), await link.getAttribute("rel"), await train.getByText("@exec").count()], [RUN, "_blank", "noopener noreferrer", 0], "the link, and no terminal to open");
+      await assertExecRow(page);
+    });
+    await step("exec: a job with no output for 15 minutes reads silent 15m behind an amber dot, in ink only", async () => {
+      const beat = page.locator('[data-exec="SCORE"] [data-exec-beat]');
+      score(Date.now() - 15 * 60e3);
+      await beat.filter({ hasText: /^silent 15m$/ }).waitFor();
+      same([await beat.getAttribute("data-exec-beat"), await page.locator('[data-exec="SCORE"] [data-exec-line]').innerText(), await page.locator('[data-exec="SCORE"] [data-exec-url]').count()], ["silent", "scoring 412 of 5000", 0], "the silent job");
+      const hue = await beat.locator(".dot").evaluate((el) => { const probe = document.body.appendChild(document.createElement("i")); probe.style.color = "var(--amber)"; const want = getComputedStyle(probe).color; probe.remove(); return getComputedStyle(el).backgroundColor === want; });
+      same(hue, true, "the dot is amber");
+      await assertInkOnly(page, "exec");
+      await page.screenshot({ path: join(out, "exec-desktop.png") });
+    });
+    for (const [width, theme] of [[390, "light"], [320, "dark"]]) await step("exec: " + width + "px " + theme + " keeps the line, the heartbeat and Stop on their rows inside the card", async () => {
+      const phone = await at(width, 844, theme);
+      await phone.locator('[data-exec="TRAIN"]').waitFor();
+      await assertExecRow(phone);
+      await assertInkOnly(phone, "exec " + width);
+      await phone.screenshot({ path: join(out, "exec-phone-" + width + ".png") });
+    });
+    await step("exec: one click on Stop ends the job and every process it started, says so, and leaves the other job alone", async () => {
+      // A killed process answers EPERM until its parent has collected it, so only ESRCH means that the group is gone.
+      const { pgid } = readMeta(fileX, "TRAIN"), gone = (group) => { try { process.kill(-group, 0); return false; } catch (e) { return e.code === "ESRCH"; } };
+      same([gone(pgid), gone(idle.pid)], [false, false], "both groups run");
+      // The note shows for 4 seconds, so the wait for it starts before the click.
+      await Promise.all([page.locator('[role="status"]').getByText(/^Stopped → Train the reranker · exec stopped by /).waitFor(), train.locator("[data-exec-stop]").click()]);
+      await page.locator('[data-exec="TRAIN"]').waitFor({ state: "detached" });
+      await until(() => gone(pgid), "the end of TRAIN's group");
+      same([gone(idle.pid), await page.locator('[data-exec="SCORE"]').count()], [false, 1], "SCORE after the Stop of TRAIN");
+      same(readEvents(fileX).filter((e) => e.thread === "TRAIN").map((e) => [e.kind, e.role]).at(-1), ["progress", "human"], "the ending");
+      await page.locator('[data-deliverable-group="unverified"] [data-compact-row="TRAIN"]').click();
+      await page.locator('[data-stream-card="TRAIN"] [data-stream-latest]').getByText(/exec stopped by .* · epoch \d+/).waitFor();
+      same(await page.locator('[data-stream-card="TRAIN"] [data-exec]').count(), 0, "a stopped job's card has no row left");
+    });
+    await step("exec: serve is healthy after it all: every loop ok, 0 5xx, 0 client errors", async () => {
+      const h = await (await fetch(url + "/api/health")).json();
+      same([h.ok, h.loops.exec.ok, h.errors_5xx, h.client_errors], [true, true, 0, 0], "/api/health");
+    });
+  } finally {
+    idle.kill("SIGKILL");
+    if (readMeta(fileX, "TRAIN")) await cli("stop", "TRAIN");
+    for (const p of pages) await p.context().close();
+    await srv?.stop(true);
+  }
 };
 
 // loomr serve restarts under open tabs: the same page stays quiet, a new one puts one Refresh button on top of every layout.

@@ -2,7 +2,8 @@ import { test, expect, afterAll, setSystemTime } from "bun:test";
 import { chmodSync, mkdtempSync, mkdirSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
-import { readEvents } from "../cli/ledger.js";
+import { makeEvent, readEvents } from "../cli/ledger.js";
+import { machine, readMeta, writeMeta } from "../cli/exec.js";
 import { reduceThreads, foldThreads } from "../core/ledger.js";
 import { run } from "../cli/main.js";
 import { serve, handler, hostOk, state, terminalsView, configHandoffText, DISMISS_TEXT } from "../cli/serve.js";
@@ -1181,7 +1182,7 @@ test("the page's write() keeps one key across its retries: a reply whose answer 
   expect(writeKey()).not.toBe(k);
 });
 
-const LOOPS = ["chat", "nudge", "outbox", "notices", "watchdog", "queue", "outline", "observe", "observe_launch", "update"];
+const LOOPS = ["chat", "nudge", "outbox", "notices", "exec", "watchdog", "queue", "outline", "observe", "observe_launch", "update"];
 const quietLoops = { notifyFlushMs: 5, nudgeEveryMs: 0, outlineFlushMs: 0, observeMs: 0, updateMs: 0 };
 const healthOf = async (base) => { const r = await fetch(base + "/api/health"); return { status: r.status, ...(await r.json()) }; };
 async function healthUntil(base, done) {
@@ -1273,6 +1274,68 @@ test("a loop that never comes back is red after three minutes, and the loops bes
     setSystemTime(new Date(Date.now() + 181_000));
     expect(await healthOf(base)).toMatchObject({ ok: false, loops: { watchdog: { ok: false, last_ok: null, running_since: expect.any(String) } } });
   } finally { setSystemTime(); }
+});
+
+const BORN = "Mon Jan 5 00:00:00 2026";
+function plantJob(file, over = {}) {
+  const by = { thread: "X1", repo: "alpha", author: "orch", terminal: "t1", role: "orchestrator" }, meta = { thread: "X1", pid: process.pid, pgid: process.pid, start_token: BORN, started_ms: Date.now() - 90_000, last_line: "epoch 1", last_output_ms: Date.now() - 6000, log_path: join(dirname(file), "exec/X1.log"), url: "https://example.com/run", ttl_s: 3600, state: "running", child: null, ...over };
+  seed(file, makeEvent({ ...by, kind: "intent", title: "Train" }), makeEvent({ ...by, kind: "dispatch", body: "python3 train.py", assignee: { worker: "exec", terminal: "exec:X1" } }));
+  writeMeta(file, meta);
+  return meta;
+}
+
+test("a running exec job is a live row that carries its newest line and when it came, read from its file: no event is written, the ETag moves only with it, and the row drops it once it ends", async () => {
+  const { base, file } = await setup({ ...quietLoops, reap: async () => {}, stateTickMs: 10 }), job = plantJob(file), wrote = readEvents(file).length;
+  const get = async (path, etag) => { const r = await fetch(base + path, etag ? { headers: { "if-none-match": etag } } : {}); return { status: r.status, etag: r.headers.get("etag"), body: r.status === 200 ? await r.json() : null }; };
+  const rowIn = (s) => s.body.threads.find((t) => t.thread === "X1"), first = await get("/api/state");
+  expect(rowIn(first)).toMatchObject({ terminal: "exec:X1", exec: { started_ms: job.started_ms, last_line: "epoch 1", last_output_ms: job.last_output_ms, url: "https://example.com/run", ttl_s: 3600 } });
+  expect((await get("/api/state", first.etag)).status).toBe(304);
+  expect((await get("/api/terminals")).body.live).toEqual({ "exec:X1": "working", t9: null });
+
+  const stream = (await fetch(base + "/api/state/stream")).body.getReader(), heard = [];
+  (async () => { for (;;) { const { done, value } = await stream.read(); if (done) return; heard.push(new TextDecoder().decode(value)); } })().catch(() => {});
+  await until(() => heard.join("").includes("data: "));
+  writeMeta(file, { ...job, last_line: "epoch 2", url: "javascript:alert(1)" });
+  const second = await get("/api/state", first.etag);
+  expect([second.status, second.etag === first.etag, rowIn(second).exec.last_line, rowIn(second).exec.url]).toEqual([200, false, "epoch 2", undefined]);
+  await until(() => heard.join("").includes(second.etag.replaceAll('"', "")));
+  await stream.cancel();
+  expect([(await get("/api/thread/X1")).body.thread.exec.last_line, (await get("/api/threads?ids=X1")).body.threads[0].exec.last_line]).toEqual(["epoch 2", "epoch 2"]);
+
+  writeMeta(file, { ...job, state: "exited", exit: 0 });
+  expect([rowIn(await get("/api/state")).exec, (await get("/api/terminals")).body.live, readEvents(file).length]).toEqual([undefined, { t9: null }, wrote]);
+});
+
+test("POST /api/exec/stop ends the job of a thread as the person, once; a bad request, a thread with no job and a ps with no answer are 4xx and signal nothing", async () => {
+  let clock = 0, table = null;
+  const sent = [], alive = new Map([[process.pid, { pgid: process.pid, born: BORN }]]), sys = { ...machine, clock: () => clock, sleep: async (ms) => { clock += ms; }, table: async () => table, signal: (...to) => { sent.push(to); table = new Map(); return true; } };
+  const { base, file } = await setup({ ...quietLoops, reap: async () => {}, sys });
+  plantJob(file);
+  const stop = async (body, headers = {}) => { const r = await fetch(base + "/api/exec/stop", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: typeof body === "string" ? body : JSON.stringify(body) }); return [r.status, await r.json()]; };
+  const wrote = readEvents(file).length, X1 = { thread: "X1" };
+  expect((await fetch(base + "/api/exec/stop")).status).toBe(405);
+  for (const [want, ...ask] of [[415, X1, { "content-type": "text/plain" }], [403, X1, { origin: "https://evil.example" }], [400, "{not json"], [400, {}], [400, { thread: 7 }], [400, { thread: "" }], [404, { thread: "NOPE" }], [400, { thread: "B1" }], [409, X1]])
+    expect([ask, (await stop(...ask))[0]]).toEqual([ask, want]);
+  expect((await stop(X1))[1].error).toStartWith("nothing was signalled: ps did not answer");
+  expect([sent, readEvents(file).length, readMeta(file, "X1").state]).toEqual([[], wrote, "running"]);
+
+  table = alive;
+  const [code, done] = await stop(X1), event = readEvents(file).at(-1);
+  expect([code, done]).toEqual([200, { ok: true, thread: "X1", event: event.id, said: event.body }]);
+  expect(event).toMatchObject({ kind: "progress", role: "human", idempotency_key: "exec-done:X1:" + BORN });
+  expect(event.body).toMatch(/^exec stopped by \S+ · after 1m · epoch 1$/);
+  expect([await stop(X1), sent, readEvents(file).length, readMeta(file, "X1").state]).toEqual([[200, { ...done, duplicate: true }], [[-process.pid, "SIGTERM"]], wrote + 1, "stopped"]);
+});
+
+test("a ps that does not answer turns the exec loop red, and one that finds the supervisor gone blocks the thread and turns it green", async () => {
+  let table = null;
+  const { base, file } = await setup({ ...quietLoops, sys: { ...machine, table: async () => table, signal() { throw new Error("signalled"); } } });
+  plantJob(file);
+  expect(await healthUntil(base, (h) => !h.ok)).toMatchObject({ loops: { exec: { ok: false, last_error: { message: "ps did not answer: exec jobs are unwatched" } } } });
+  expect(readEvents(file).at(-1).kind).toBe("dispatch");
+  table = new Map([[process.pid, { pgid: process.pid, born: "Tue Jan 6 00:00:00 2026" }]]);
+  await healthUntil(base, (h) => h.ok);
+  expect(readEvents(file).filter((e) => e.thread === "X1").at(-1)).toMatchObject({ kind: "blocked", blocked_kind: "needs_input", author: "exec", idempotency_key: "exec-done:X1:" + BORN });
 });
 
 test("I2_5XX_DRIFT: HTTP 5xx responses increment /api/health.errors_5xx and populate last_error", async () => {

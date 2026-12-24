@@ -290,7 +290,7 @@ test("momentum S5: fresh unanswered worker evidence on the lead's repo blocks at
   expect(v).toEqual({ reason: evidenceReason(["T1"]), agy: false, layer: "L1_STRUCTURE" });
   const r = await cli(p.b, ["guard", "stop"], stop(p.b, "Done."));
   expect([r.code, r.err]).toEqual([2, evidenceReason(["T1"])]);
-  expect(r.err).toContain("loomr verify");
+  for (const way of ["loomr verify --thread <T>", "loomr withdraw <T>"]) expect(r.err).toContain(way);
   expect(await stopGate(JSON.stringify({ conversationId: "S1", cwd: p.b.repo }), p.b.feed, p.env, Date.now(), "agy")).toMatchObject({ layer: "L1_STRUCTURE", agy: true });
   expect((await cli(p.b, ["guard", "stop"], stop(p.b, "Done.", { stop_hook_active: true }))).code).toBe(0);
   expect(await p.gate("Done.", m, Date.now() + EVIDENCE_WINDOW_MS + 60_000)).toEqual(["PURE_CHAT", true]);
@@ -1204,6 +1204,7 @@ const leadRows = [
 ];
 const leadFine = ["git status && git log", "git log 2>&1 | tail -5", "git log 2>&1", "git diff &> /tmp/x", "git log |& tail -5", "echo 'a & b'", 'loomr reply T "a & b"', "echo a \\& b", "curl 'http://x/?a=1&b=2'", "loomr reply T - <<'EOF'\nnohup node x.ts &\nEOF", "rg nohup cli", "echo setsid", "# bun test &\ngit status",
   "node -e 'x=>x'", "node --input-type=module -e 'console.log(1)'", "python3 -c 'print(1)'", "python3 -Ic 'print(1)'", "bun --version", "node /tmp/probe.mjs", "bun install", "npm view react", "pytest --version", "rg createServer cli",
+  "loomr post --repo R --title X --exec 'bun run eval.js'", 'loomr post --repo R --title X --ttl 3600 --url https://a.b/c --exec "cd evals && nohup python3 -m train &"', "loomr stop T",
   "loomr verify -- bun test", "loomr verify --thread T -- node evals/x.ts", "~/.local/bin/loomr verify --thread T -- sh -c 'bun test 2>&1 | tail -5'", "./scripts/harness.sh check", "scripts/harness.sh check", "cd web && loomr verify --thread T -- bun test"];
 
 test("C-LEAD-BG: every way to detach or to run repo code is refused by name; quoted text, redirects, probes and loomr verify pass", () => {
@@ -1214,7 +1215,7 @@ test("C-LEAD-BG: every way to detach or to run repo code is refused by name; quo
   for (const c of ["git status", "git fetch && loomr brief", "hc ls --json", "./scripts/harness.sh check", "scripts/harness.sh check", "loomr verify --thread T -- bun test"]) expect([c, leadExec(c, { ...at, background: true })]).toEqual([c, null]);
   for (const c of ["sleep 9", "", "loomr verify -- true; sleep 9", "/tmp/scripts/harness.sh check", "git log | tail"]) expect([c, leadExec(c, { ...at, background: true })]).toEqual([c, "lead_bg_flag"]);
   expect(leadExec("git status", { ...at, daemon: true })).toBe("lead_bg_daemon");
-  for (const [rule, reason] of Object.entries(LEAD_BG_REASONS)) for (const part of [rule + ":", "loomr post --launch for coding", "--launch --cmd", "loomr verify"]) expect(reason).toContain(part);
+  for (const [rule, reason] of Object.entries(LEAD_BG_REASONS)) for (const part of [rule + ":", "loomr post --launch for coding", "loomr post --exec \"<cmd>\" for a long non-coding job", "loomr verify"]) expect(reason).toContain(part);
 });
 
 test("C-LEAD-BG: Claude, Pi, Codex and AGY leads are held to it; workers and subagents are not", async () => {

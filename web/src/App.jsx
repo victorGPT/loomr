@@ -120,6 +120,8 @@ export default function App() {
     if (next.size !== held.size) setAnswered(next);
   });
 
+  let skew = 0;
+  createEffect(() => feed.now(), (at) => { skew = at - Date.now(); });
   const notify = (ok, text) => setToast({ ok, text, at: Date.now() });
   const hold = (to, on) => setSending((s) => { const n = new Set(s); if (on) n.add(to); else n.delete(to); return n; });
   const held = (to) => { if (!sending().has(to)) return false; notify(false, "Still sending the last message → " + to); return true; };
@@ -140,6 +142,7 @@ export default function App() {
   const history = createThreadEvents((id) => setOpen((s) => without(s, id)));
   const act = {
     get now() { return feed.now(); },
+    clock: () => Date.now() + skew,
     history,
     get bodies() { return bodies(); }, drafts, sending: (to) => sending().has(to), get open() { return open(); },
     peek: (id) => (wide() ? setFocus(id) : setPeek(id)), term: setPeek,
@@ -194,6 +197,14 @@ export default function App() {
         setDismissErr((m) => ({ ...m, [thread]: "Dismiss failed · " + (err.stale ? "the question changed, here is the new one" : err.message) }));
         return false;
       } finally { hold(thread, false); feed.reload(); }
+    },
+    async stopExec(t) {
+      const thread = t.thread;
+      if (held(thread)) return false;
+      hold(thread, true); notify(true, "Stopping → " + clip(t.title ?? thread, 24));
+      try { const j = await write("/api/exec/stop", { thread }); notify(true, (j.duplicate ? "Ended before → " : "Stopped → ") + clip(t.title ?? thread, 24) + " · " + j.said); return true; }
+      catch (err) { notify(false, "Not stopped → " + thread + " · " + err.message); return false; }
+      finally { hold(thread, false); feed.reload(); }
     },
     toInbox: (t) => {
       setFocus(null); setTab("pending");

@@ -1,6 +1,6 @@
 import { For, Show, createEffect, createMemo, createSignal, onSettled } from "solid-js";
 import { ArrowUpRight, Check, ChevronDown, ChevronLeft, ChevronRight, ChevronUp, Copy, Inbox, Link2, ListTree, Pencil, Quote, RotateCcw, RotateCw, SquareTerminal, X } from "./icons.jsx";
-import { LED_COLOR, engineLabel, terminalAlert, pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, isCompactGroup, compactRow, freshCount, rowTerminal, pastWorker, eventBodyText, eventSummary, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, isSettled, threadState, plain, ACTION, blockedTag, choicesOf, age, clip, hrefOf } from "../../core/view.js";
+import { LED_COLOR, engineLabel, terminalAlert, pendingOf, deliverableGroups, GROUP_ROWS, sliceGroup, SNOOZE_1D_MS, SNOOZE_3D_MS, cardStatus, isCompactGroup, compactRow, freshCount, rowTerminal, pastWorker, eventBodyText, eventSummary, evidenceUrl, historySlice, HISTORY_PAGE, HISTORY_STEP, isSettled, threadState, plain, ACTION, blockedTag, choicesOf, age, clip, heartbeat, hrefOf } from "../../core/view.js";
 import { Button, buttonVariants, ScrollArea, Sheet, Skeleton, cn } from "./ui.jsx";
 import { CopyButton } from "./copy.jsx";
 import { Body, ConfirmPick, DecisionOptions, Empty, ExpandToggle, Markdown, Mono, ReplyBox, TermBadge, createPick } from "./bits.jsx";
@@ -193,7 +193,7 @@ function PendingCard(props) {
       </div>
       <Show when={props.act.dismissErr?.[props.t.thread]}>{(why) => <p data-dismiss-error role="alert" class="min-w-0 text-[12.5px] text-ink-2 break-words [overflow-wrap:anywhere]">{why()}</p>}</Show>
       <div data-pending-actions class="foot mt-1">
-        <Show when={props.t.terminal}><TermBadge id={props.t.terminal} prefix="@" onPeek={props.act.peek} /></Show>
+        <Show when={rowTerminal(props.t)}>{(id) => <TermBadge id={id()} prefix="@" onPeek={props.act.peek} />}</Show>
         <Show when={props.t.blocked_head}><span data-pending-head class="font-mono text-[11.5px] text-ink-3" title={"Your answer approves this commit only: " + props.t.blocked_head}>{props.t.blocked_head.slice(0, 7)}</span></Show>
         <div class="ml-auto flex shrink-0 items-center gap-0.5">
           <QuoteButton t={props.t} act={props.act} />
@@ -370,6 +370,26 @@ function TaskCard(props) {
   );
 }
 
+const EXEC_TICK_MS = 1000;
+function ExecJob(props) {
+  const [now, setNow] = createSignal(props.act.clock());
+  onSettled(() => { const timer = setInterval(() => setNow(props.act.clock()), EXEC_TICK_MS); return () => clearInterval(timer); });
+  const job = createMemo((last) => props.t.exec ?? last), beat = createMemo(() => heartbeat(job(), now())), url = () => hrefOf(job().url);
+  return (
+    <div data-exec={props.t.thread} class="mt-3 flex min-w-0 flex-col gap-0.5">
+      <p data-exec-line title={job().last_line} class={cn("truncate rounded-[10px] bg-fill px-2.5 py-1.5 font-mono text-[11.5px]", job().last_line ? "text-ink-2" : "text-ink-3")}>{job().last_line ?? "No output yet"}</p>
+      <div data-exec-foot class="foot text-[12px] text-ink-3">
+        <span data-exec-beat={beat().silent ? "silent" : "live"} title="Time since its last output" class={cn("inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap tabular-nums", beat().silent && "font-[560] text-ink")}>
+          <Show when={beat().silent}><span class="dot amber" /></Show>{beat().text}
+        </span>
+        <span data-exec-age class="shrink-0 whitespace-nowrap tabular-nums"><span class="mr-2 text-ink-4">·</span>up {age(new Date(job().started_ms).toISOString(), now())}</span>
+        <Show when={url()}><a data-exec-url href={url()} target="_blank" rel="noopener noreferrer" title={url()} class="min-w-0 truncate font-mono text-[11.5px] hover:text-ink hover:underline">{url().replace(/^https?:\/\//, "")}</a></Show>
+        <button type="button" class="ghost ml-auto" data-exec-stop={props.t.thread} disabled={props.act.sending(props.t.thread)} title="Stop: end this job and every process it started" onClick={() => props.act.stopExec(props.t)}><X />Stop</button>
+      </div>
+    </div>
+  );
+}
+
 function FullCard(props) {
   const [histLimit, setHistLimit] = createSignal(HISTORY_PAGE);
   const t = () => props.c.thread, e = () => props.c.event;
@@ -426,6 +446,7 @@ function FullCard(props) {
         </div>
       </Show>
 
+      <Show when={Boolean(t().exec)}><ExecJob t={t()} act={props.act} /></Show>
       <Show when={e()?.evidence}><div class="mt-3 min-w-0"><Evidence ev={e().evidence} act={props.act} tools={false} /></div></Show>
       <Show when={extraArtifacts().length}><div class="mt-2 flex min-w-0 flex-col gap-1.5"><For each={extraArtifacts()}>{(a) => <Pin a={a} act={props.act} tools={false} />}</For></div></Show>
 

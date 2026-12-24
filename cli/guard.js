@@ -140,7 +140,7 @@ export function leadObserveOk(command) {
   });
 }
 
-const DISPATCH_IT = " A lead dispatches the work and keeps its own turn free: loomr post --launch for coding, loomr post --launch --cmd \"<command>\" for a long non-coding job. Acceptance runs in the foreground: loomr verify --thread <T> -- <command>.";
+const DISPATCH_IT = " A lead dispatches the work and keeps its own turn free: loomr post --launch for coding, loomr post --exec \"<cmd>\" for a long non-coding job. Acceptance runs in the foreground: loomr verify --thread <T> -- <command>.";
 export const LEAD_BG_REASONS = {
   lead_bg_daemon: "lead_bg_daemon: a lead does not start a daemon." + DISPATCH_IT,
   lead_bg_flag: "lead_bg_flag: a lead runs only loomr, git, hc and scripts/harness.sh in the background." + DISPATCH_IT,
@@ -402,7 +402,7 @@ function stopping(text, feedFile, env, agent) {
 }
 
 export const EVIDENCE_WINDOW_MS = 86_400_000;
-export const evidenceReason = (threads) => "Worker evidence on " + threads.join(", ") + " is still unaddressed. Before you stop, verify it (in a checkout that holds the commit: loomr verify --thread <T> -- <acceptance command>), reply with the rework it needs, or put the decision in the Inbox: loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\".";
+export const evidenceReason = (threads) => "Worker evidence on " + threads.join(", ") + " is still unaddressed. Before you stop, verify it (in a checkout that holds the commit: loomr verify --thread <T> -- <acceptance command>), reply with the rework it needs, put the decision in the Inbox: loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\", or, for a finished exec job, which has no commit to verify, use its result and run loomr withdraw <T>.";
 export const WAITING_REASON = "You are holding the work for a human, but nothing is in the Inbox. Make reversible decisions yourself and keep going. If the human must decide, run loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\" on the thread it concerns (none fits: loomr post a thread for it first), then stop.";
 const TRANSITIONS = new Set(["intent", "dispatch", "verify", "decision", "reply", "withdraw", "supersede", "reparent"]);
 const ANSWERS = new Set(["reply", "decision", "dispatch"]);

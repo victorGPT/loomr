@@ -1,17 +1,18 @@
-import { closeSync, existsSync, fstatSync, mkdtempSync, openSync, readSync, rmSync } from "node:fs";
+import { closeSync, existsSync, mkdtempSync, openSync, rmSync, statSync } from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { makeRuntime, runtimeOf, spawnExec, spawnGroup } from "./runtime.js";
 import { SAFE_GIT, drainOutbox, outboxFields, outboxRoot, readOutboxMeta, realPath, writeOutboxDraft } from "./confine.js";
-import { openDb } from "./db.js";
+import { openDb, tryLock, withLock } from "./db.js";
+import { doneKey, endGroup, endOf, jobFiles, jobNameProblem, jobNames, lastBytes, lastLines, launchJob, machine, readMeta, vitals, watchJob, writeMeta, PS_WAIT_MS } from "./exec.js";
 import { loadContract } from "./contract.js";
 import { kvClaim, kvDrop, kvKeys } from "./store.js";
-import { armWatchdog, deliverToLead, enqueueNotification, holds, liveSnapshot, serveAlive, workerNotice } from "./notify-queue.js";
+import { armWatchdog, deliverToLead, enqueueNotification, flushNotifyQueue, holds, liveSnapshot, serveAlive, workerNotice } from "./notify-queue.js";
 import { terminalMarkers } from "./registry.js";
 import { quoted } from "../core/herd.js";
-import { clip, firstLine } from "../core/view.js";
+import { age, clip, execTerminal, execThread, firstLine, hrefOf } from "../core/view.js";
 import { evaluateRatchet, reworkRoundsOf, breakerRefusal, WINDOW_DAYS } from "../core/ratchet.js";
-import { fail, usage, WITNESS_BYTES, OBSERVE_SUMMARY_CHARS, witnessProblem, appendEvents, LEAD_ROLE, storedRole, shownRole, IDLE_MS, Exit, look, makeEvent, readThread, readThreads, externalize, appendEvent, liveCandidates, selectThreads, sortThreads, relTime, repoOfCwd, staleApproval } from "./ledger.js";
+import { fail, usage, WITNESS_BYTES, OBSERVE_SUMMARY_CHARS, witnessProblem, appendEvents, LEAD_ROLE, storedRole, shownRole, IDLE_MS, Exit, look, makeEvent, readThread, readThreads, externalize, appendEvent, liveCandidates, selectThreads, sortThreads, relTime, fullBody, repoOfCwd, staleApproval } from "./ledger.js";
 import { askedHead, awaitsObservation, withStatus, saysApprove, sameHead, shortHead } from "../core/ledger.js";
 
 export const BRIEF_BYTES = 3072;
@@ -27,20 +28,27 @@ export const humanCaller = (env) => ({ author: callerOf(env).author, terminal: n
 export const appendAs = ({ file, caller, key = null, now = Date.now() }, build) =>
   appendEvent(file, key, (feed) => makeEvent({ author: caller.author, terminal: caller.terminal, idempotency_key: key, ...externalize(feed, build(feed)) }, now));
 
-export async function liveTerminals(snapshots, env, exec) {
-  if (env.FEED_LIVE !== undefined) return { live: new Map(env.FEED_LIVE.split(",").map((t) => t.trim()).filter(Boolean).map((id) => [id, null])), unknown: new Map() };
-  const names = [...new Set(liveCandidates(snapshots).filter((t) => !t.retired).map((t) => t.runtime))], seen = await Promise.all(names.map((n) => makeRuntime(n, { env, exec }).status()));
-  return { live: new Map(seen.flatMap((s) => [...s.live])), unknown: new Map(names.flatMap((n, i) => (seen[i].ok ? [] : [[n, seen[i].why]]))) };
+const holdsOut = (meta, table) => meta?.state === "running" && vitals(meta, table) !== "gone";
+export async function jobRuns(file, thread, { sys = machine } = {}) {
+  const meta = readMeta(file, thread);
+  return holdsOut(meta, meta && await sys.table()) ? meta : null;
 }
+export async function liveTerminals(snapshots, { file, env, exec, sys = machine }) {
+  if (env.FEED_LIVE !== undefined) return { live: new Map(env.FEED_LIVE.split(",").map((t) => t.trim()).filter(Boolean).map((id) => [id, null])), unknown: new Map() };
+  const open = liveCandidates(snapshots).filter((t) => !t.retired), jobs = open.filter(execThread), table = jobs.length ? await sys.table() : null;
+  const names = [...new Set(open.filter((t) => !execThread(t)).map((t) => t.runtime))], seen = await Promise.all(names.map((n) => makeRuntime(n, { env, exec }).status()));
+  return { live: new Map([...seen.flatMap((s) => [...s.live]), ...jobs.filter((t) => holdsOut(readMeta(file, t.thread), table)).map((t) => [t.terminal, "working"])]), unknown: new Map(names.flatMap((n, i) => (seen[i].ok ? [] : [[n, seen[i].why]]))) };
+}
+export const mayHold = (t, unknown) => Boolean(t.terminal && !execThread(t) && unknown.has(t.runtime));
 export function showStatus(snapshots, { live, unknown }) {
   withStatus(snapshots, live);
-  for (const t of snapshots) if (t.status === "STALE" && t.terminal && unknown.has(t.runtime)) t.status = "UNKNOWN:" + t.terminal;
+  for (const t of snapshots) if (t.status === "STALE" && mayHold(t, unknown)) t.status = "UNKNOWN:" + t.terminal;
   return snapshots;
 }
 export const unknownNote = (unknown) => (unknown?.size ? "terminals unknown (" + [...unknown].map(([name, why]) => name + ": " + why).join("; ") + ")" : null);
-export async function liveThreads({ file, env, exec }) {
+export async function liveThreads({ file, env, exec, sys }) {
   const { seq, threads } = look(file, (feed) => ({ seq: feed.seq(), threads: feed.threads() }));
-  const seen = await liveTerminals(threads, env, exec);
+  const seen = await liveTerminals(threads, { file, env, exec, sys });
   return { seq, threads: showStatus(threads, seen), unknown: seen.unknown };
 }
 function buildBriefView(snapshots, { repo = null, now = Date.now(), seq = 0, after = null, cursor, ratchet, unknown = null }) {
@@ -118,7 +126,7 @@ export function formatBrief(view, now = Date.now()) {
   }
   return out;
 }
-export async function executeBrief({ file, repo = null, cwd = undefined, after = null, env, exec, now = Date.now() }) {
+export async function executeBrief({ file, repo = null, cwd = undefined, after = null, env, exec, sys, now = Date.now() }) {
   const { seq, scope, rows, verifies, trails } = look(file, (feed) => {
     const scope = cwd === undefined ? repo : repoOfCwd(cwd, new Set(feed.repos()));
     const rows = feed.briefRows({ repo: scope, after });
@@ -131,7 +139,7 @@ export async function executeBrief({ file, repo = null, cwd = undefined, after =
   });
   const snapshots = rows.map((r) => r.snap);
   const cursor = new Map(rows.map((r) => [r.snap.thread, r.cursor]));
-  const seen = await liveTerminals(snapshots, env, exec);
+  const seen = await liveTerminals(snapshots, { file, env, exec, sys });
   showStatus(snapshots, seen);
   const since = now - WINDOW_DAYS * 864e5;
   const cands = snapshots.filter((t) => t.verified && !t.retired && (!scope || t.repo === scope) && Date.parse(t.verify?.ts ?? "") >= since);
@@ -195,17 +203,13 @@ export async function headOf(exec, dir) {
 
 export const VERIFY_LIMIT_MS = 900e3, VERIFY_FAILS = 2, VERIFY_TAIL_BYTES = 1200;
 const COMMIT = /^[0-9a-f]{7,64}$/, LOOMR_ENV = /^(?:FEED_|HC_|LOOMR_OUTBOX$)/;
+const plainEnv = (env) => Object.fromEntries(Object.entries(env).filter(([k]) => !LOOMR_ENV.test(k)));
 const askableHead = (head) => { if (head != null && !COMMIT.test(head)) usage("a card's --head is the sha it asks about, 7 to 64 hex digits, not " + head); };
-function lastBytes(fd, bytes) {
-  const size = fstatSync(fd).size, buf = Buffer.alloc(Math.min(size, bytes));
-  readSync(fd, buf, 0, buf.length, size - buf.length);
-  return Bun.stripANSI(buf.toString("utf8")).replaceAll("\uFFFD", "").trim();
-}
 export async function runCheck(argv, { cwd, env = process.env, limitMs = VERIFY_LIMIT_MS }) {
   const cmd = argv.map(quoted).join(" "), log = join(mkdtempSync(join(tmpdir(), "loomr-verify-")), "output.log"), fd = openSync(log, "w+");
   let group = null, timer = null, expired = false, exit = null;
   try {
-    try { group = spawnGroup(argv, { cwd, env: Object.fromEntries(Object.entries(env).filter(([k]) => !LOOMR_ENV.test(k))), stdio: ["ignore", fd, fd] }); }
+    try { group = spawnGroup(argv, { cwd, env: plainEnv(env), stdio: ["ignore", fd, fd] }); }
     catch (e) { fail("verify could not start " + cmd + ", nothing ran: " + firstLine(e.message) + ". -- takes the command as separate words; a shell line goes as -- sh -c '<line>'"); }
     const { child } = group;
     timer = setTimeout(() => { expired = true; group.kill(); }, limitMs);
@@ -277,7 +281,7 @@ export async function executeVerify({ file, caller, key = null, thread = null, r
   }
 }
 
-const ROLE_CHOICES = { post: ["lead", "human"], observe: ["lead", "human"], reply: ["worker", "lead", "human"], withdraw: ["lead", "human"], supersede: ["lead", "human"], reparent: ["lead", "human"] };
+const ROLE_CHOICES = { post: ["lead", "human"], observe: ["lead", "human"], reply: ["worker", "lead", "human"], withdraw: ["lead", "human"], supersede: ["lead", "human"], reparent: ["lead", "human"], stop: ["lead", "human"] };
 export const pickRole = (cmd, role, fb) => (role === undefined || role === null ? fb : ROLE_CHOICES[cmd].includes(shownRole(role)) ? storedRole(role) : usage(`--role for ${cmd} must be ${ROLE_CHOICES[cmd].join("|")}`));
 export const reworkGate = (events, id, rethink) => { if (rethink) return; const r = reworkRoundsOf(events, id); if (r.tripped) fail(breakerRefusal(id, r.rounds)); };
 
@@ -351,8 +355,8 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
       let note = routeReply({ kind, role, body, summary, blockedKind });
       if (role !== "worker" && (kind === "reply" || kind === "decision")) {
         const leadAsked = role === "human" && Boolean(target.blocked_kind) && target.blocked_role === LEAD_ROLE;
-        const wt = !leadAsked && target.terminal && bareId(target.terminal) !== bareId(caller.terminal) ? target.terminal : null;
-        let miss = null;
+        const job = execThread(target), wt = !leadAsked && !job && target.terminal && bareId(target.terminal) !== bareId(caller.terminal) ? target.terminal : null;
+        let miss = job && role === LEAD_ROLE ? "an exec job reads no replies" : null;
         if (wt) {
           const rt = makeRuntime(target.runtime ?? runtimeOf(wt), { env, exec }), live = await snap.live(rt.name), dark = snap.silent.get(rt.name);
           const key = [wt, bareId(wt)].find((k) => live.has(k)), status = key === undefined ? "offline" : live.get(key);
@@ -462,9 +466,9 @@ export function tickObserveTimeouts({ file, now = Date.now() }) {
 
 const LAUNCHED = "observe_launched";
 const observeKey = (t) => [t.thread, shortHead(t.evidence_head), t.verify?.id ?? ""].join(":");
+const offTerminal = ({ HC_TERMINAL_ID: _hc, REX_BLOCK: _rex, ...rest }) => rest;
 function observerEnv({ env, file, t }) {
-  const { HC_TERMINAL_ID: _hc, REX_BLOCK: _rex, ...rest } = env;
-  return { ...rest, FEED_FILE: resolve(file), LOOMR_THREAD: t.thread, LOOMR_HEAD: t.evidence_head, LOOMR_SETPOINT: t.setpoint, LOOMR_REPO: t.repo, ...(t.observe_window_s ? { LOOMR_OBSERVE_WINDOW_S: String(t.observe_window_s) } : {}) };
+  return { ...offTerminal(env), FEED_FILE: resolve(file), LOOMR_THREAD: t.thread, LOOMR_HEAD: t.evidence_head, LOOMR_SETPOINT: t.setpoint, LOOMR_REPO: t.repo, ...(t.observe_window_s ? { LOOMR_OBSERVE_WINDOW_S: String(t.observe_window_s) } : {}) };
 }
 function startObserver({ command, cwd, env, thread, spawn }) {
   const failed = (why) => console.error("loomr observe " + thread + ": the observer " + why);
@@ -508,4 +512,140 @@ export async function tickObserveLaunch({ file, repos, env = process.env, exec =
   }
   if (faults.size) throw new Error([...faults].join("; "));
   return launched;
+}
+
+export const START_GRACE_MS = 2 * PS_WAIT_MS, TTL_GRACE_MS = 10_000;
+const START_WAIT_MS = PS_WAIT_MS + 5000, START_POLL_MS = 20, TAIL_LINES = 10, CMD_CHARS = 200;
+const jobLock = (thread) => "exec:" + thread;
+const jobOf = (file, thread) => look(file, (feed) => {
+  const t = feed.thread(thread), events = t ? feed.timeline(thread) : [];
+  return { t, end: endOf(events), order: events.findLast((e) => e.assignee?.terminal === execTerminal(thread)) ?? null };
+});
+const lasted = (meta, now) => age(new Date(meta.started_ms).toISOString(), now);
+const failure = (why, log, lines = lastLines(log, TAIL_LINES)) => ({ kind: "blocked", blocked_kind: "needs_input", body: [why, ...lines, "log: " + log].join("\n") });
+function outcomeOf(meta, cmd, now) {
+  const took = lasted(meta, now);
+  if (meta.state === "expired") return failure("exec stopped at its ttl of " + meta.ttl_s + "s", meta.log_path);
+  if (meta.state !== "exited") return failure("exec lost after " + took + ": its supervisor, pid " + meta.pid + ", ended without a report", meta.log_path);
+  if (meta.exit !== 0) return failure("exec failed: exit " + meta.exit + " after " + took, meta.log_path);
+  return { kind: "evidence", body: "exec done after " + took + "\nlog: " + meta.log_path, evidence: { cmd: clip(cmd, CMD_CHARS), exit: 0, head: null, summary: meta.last_line ?? "no output", ...(meta.url ? { url: meta.url } : {}) } };
+}
+function writeEnd({ file, env, thread, token, now, by = {}, sender = null }, fields) {
+  let end = null;
+  const [event] = appendEvents(file, (feed) => {
+    end = endOf(feed.timeline(thread));
+    if (end) return [];
+    const t = feed.thread(thread), boss = t.dispatcher_terminal, summary = fields.evidence?.summary || firstLine(fields.body);
+    const note = routeReply({ kind: fields.kind, role: "worker", body: fields.body, summary, blockedKind: fields.blocked_kind }) ?? { kind: "stopped", summary: clip(summary, 80), text: clip(summary, 80) };
+    const made = makeEvent({ author: "exec", role: "worker", terminal: execTerminal(thread), ...by, thread, repo: t.repo, idempotency_key: doneKey(thread, token), ...externalize(feed, fields) }, now);
+    if (!t.retired && env.LOOM_NO_NOTIFY !== "1" && !(sender && bareId(sender) === bareId(boss)))
+      enqueueNotification(file, { to: boss, runtime: boss ? runtimeOf(boss) : "hc", thread, repo: t.repo, kind: note.kind, summary: note.summary, text: note.text, msg: `<loomr> ${thread} ${note.text} · loomr show ${thread}`, ts: new Date(now).toISOString() });
+    return [made];
+  });
+  return { event: end ?? event, duplicate: end !== null };
+}
+async function endJob({ file, thread, env, sys, by = null, sender = null, why = null, expired = false }) {
+  const { end, order } = jobOf(file, thread), meta = readMeta(file, thread);
+  if (end) return { event: end, duplicate: true };
+  const seen = meta ? vitals(meta, await sys.table()) : "gone", over = Boolean(meta) && meta.state !== "running";
+  if (seen === "unknown") throw new Exit(1, "nothing was signalled: ps did not answer, so pid " + meta.pid + " of " + thread + " cannot be told from another process");
+  if (seen === "alive" && !by && !expired) return null;
+  const left = seen === "gone" ? [] : await endGroup(meta.pgid, { sys });
+  if (left?.length) throw new Exit(1, thread + " still runs after SIGKILL: pid " + left.join(", "));
+  const now = sys.now(), at = { file, env, thread, token: meta?.start_token ?? "unstarted", now, ...(by && !over ? { by, sender } : {}) };
+  const last = meta && { ...(readMeta(file, thread) ?? meta), state: over ? meta.state : expired ? "expired" : !by ? "lost" : seen === "gone" ? "reaped" : "stopped" };
+  const stopped = ["exec " + (why ?? "stopped by " + by?.author), !meta ? "it had not started" : seen === "gone" ? "it was gone already, nothing was signalled" : "after " + lasted(meta, now), last?.last_line].filter(Boolean).join(" · ");
+  const done = writeEnd(at, by && !over ? { kind: "progress", body: stopped } : meta ? outcomeOf(last, order.body, now) : failure("exec did not start: " + (why ?? "no supervisor reported"), jobFiles(file, thread).log));
+  if (last) writeMeta(file, last);
+  return done;
+}
+async function tellOwed({ file, env, exec, sys }) {
+  if (serveAlive(file)) return [];
+  try { return (await flushNotifyQueue({ file, env, exec, now: sys.now() })).faults ?? []; } catch (e) { return [String(e?.message ?? e)]; }
+}
+
+export function execOrder({ exec: cmd, cwd, url, ttl }, base) {
+  const dir = resolve(base, cwd ?? "."), link = url === undefined ? null : hrefOf(url.trim());
+  if (!cmd.trim()) usage("--exec needs a command");
+  if (!statSync(dir, { throwIfNoEntry: false })?.isDirectory()) usage("--cwd is not a directory: " + dir);
+  if (ttl !== undefined && !/^[1-9]\d{0,8}$/.test(ttl)) usage("--ttl must be a whole number of seconds, 1 or more");
+  if (url !== undefined && !link) usage("--url must be an http(s) link: " + url);
+  return { cmd, cwd: dir, url: link, ttl_s: ttl === undefined ? null : Number(ttl) };
+}
+export async function executeExec({ file, caller, key = null, cmd, cwd, url = null, ttl_s = null, env, exec, sys = machine, now = Date.now() }, intentOf) {
+  let prior = null;
+  const [event] = appendEvents(file, (feed) => {
+    prior = key === null ? null : feed.keyed(key);
+    if (prior) return [];
+    const intent = intentOf(feed), { thread, repo } = intent, order = { kind: "dispatch", role: LEAD_ROLE, thread, repo, body: cmd, assignee: { worker: "exec", terminal: execTerminal(thread) } };
+    if (jobNameProblem(thread)) usage(jobNameProblem(thread));
+    if (existsSync(jobFiles(file, thread).meta)) usage("an exec job's files are there already: " + jobFiles(file, thread).meta);
+    return [[intent, key], [order, key && key + ":dispatch"]].map(([fields, k]) => makeEvent({ author: caller.author, terminal: caller.terminal, idempotency_key: k, ...externalize(feed, fields) }, now));
+  });
+  if (prior) return { event: prior, duplicate: true, pid: null };
+  const { thread } = event, at = { file, thread, env, sys };
+  const unstarted = async (why) => {
+    const { event: said } = await withLock(file, jobLock(thread), () => endJob({ ...at, why }));
+    await tellOwed({ file, env, exec, sys });
+    throw new Exit(1, thread + " is posted, and its command did not start: " + why + ". It is blocked (" + said.id + "); log: " + jobFiles(file, thread).log);
+  };
+  let child, code = null;
+  try { child = launchJob({ file, thread, cwd, env: { ...offTerminal(env), FEED_FILE: resolve(file) }, url, ttl_s, sys }); } catch (e) { return unstarted(firstLine(e?.message ?? e)); }
+  child.exited.then((c) => { code = c; });
+  for (const until = sys.clock() + START_WAIT_MS; sys.clock() < until; await sys.sleep(START_POLL_MS)) {
+    const left = code;
+    if (readMeta(file, thread)?.pid === child.pid) break;
+    if (left !== null) return unstarted(lastLines(jobFiles(file, thread).log, 1)[0] ?? "its supervisor exited " + left);
+  }
+  return { event, duplicate: false, pid: child.pid, log: jobFiles(file, thread).log };
+}
+export async function superviseExec({ file, thread, url = null, ttl_s = null, cwd, env, exec, sys = machine }) {
+  sys.shrug(["SIGTERM", "SIGINT", "SIGHUP"]);
+  const me = (await sys.table())?.get(sys.pid);
+  const { meta, order } = await withLock(file, jobLock(thread), () => {
+    const { t, end, order } = jobOf(file, thread), prior = readMeta(file, thread);
+    const no = !execThread(t) ? "is no open exec thread" : end ? "ended already (" + end.id + ")" : prior ? "was started already, pid " + prior.pid : !me ? "has no supervisor: ps gave no start time for pid " + sys.pid
+      : me.pgid !== sys.pid ? "is started by loomr post --exec, which gives it a process group of its own" : null;
+    if (no) throw new Exit(1, thread + " " + no);
+    const meta = { thread, pid: sys.pid, pgid: sys.pid, start_token: me.born, started_ms: sys.now(), last_line: null, last_output_ms: null, log_path: jobFiles(file, thread).log, url, ttl_s, state: "running", child: null };
+    writeMeta(file, meta);
+    return { meta, order };
+  });
+  let left = null, done = null;
+  try { await watchJob(meta, { file, cmd: fullBody(file, order), cwd, env: plainEnv(env), sys }); } finally { left = await endGroup(meta.pgid, { sys, spare: sys.pid }); }
+  const unlock = tryLock(file, jobLock(thread));
+  if (unlock) try { done = writeEnd({ file, env, thread, token: meta.start_token, now: sys.now() }, outcomeOf(meta, order.body, sys.now())); } finally { unlock(); }
+  if (done && !done.duplicate) await tellOwed({ file, env, exec, sys });
+  if (left?.length !== 0) sys.signal(-meta.pgid, "SIGKILL");
+  return done;
+}
+export async function stopExec({ file, thread, caller, role = LEAD_ROLE, why = null, env, exec, sys = machine }) {
+  const { t, order } = jobOf(file, thread);
+  if (!t) usage("unknown thread: " + thread);
+  if (!order) usage(thread + " runs no exec job: loomr stop ends what loomr post --exec started");
+  const done = await withLock(file, jobLock(thread), () => endJob({ file, thread, env, sys, why, by: { author: caller.author, role, terminal: caller.terminal }, sender: caller.terminal }));
+  if (!done.duplicate) await tellOwed({ file, env, exec, sys });
+  return done;
+}
+export async function reapExecs({ file, env, sys = machine, over = new Set() }) {
+  const threads = new Map(readThreads(file).map((t) => [t.thread, t])), now = sys.now(), ended = [], faults = new Set();
+  const jobs = [...new Set([...[...threads.values()].filter(execThread).map((t) => t.thread), ...jobNames(file).filter((id) => threads.has(id))])].filter((id) => !over.has(id));
+  let table;
+  for (const thread of jobs) {
+    const t = threads.get(thread), open = execThread(t), meta = readMeta(file, thread);
+    const { end, order } = jobOf(file, thread);
+    if (end || !order || (!open && !meta)) { over.add(thread); continue; }
+    if (meta) table ??= await sys.table();
+    const seen = meta ? vitals(meta, table) : now - Date.parse(t.dispatched_at) > START_GRACE_MS ? "gone" : "alive";
+    const expired = seen === "alive" && Boolean(meta?.ttl_s) && now - meta.started_ms > meta.ttl_s * 1000 + TTL_GRACE_MS;
+    if (seen === "unknown") { faults.add("ps did not answer: exec jobs are unwatched"); continue; }
+    if (seen === "alive" && open && !expired) continue;
+    const unlock = tryLock(file, jobLock(thread));
+    if (!unlock) continue;
+    try {
+      const done = await endJob({ file, thread, env, sys, expired, ...(open ? {} : { by: { author: "loomr", role: "system" }, why: "stopped: its thread moved on" }) });
+      if (done && !done.duplicate) ended.push(done.event);
+    } catch (e) { faults.add(String(e?.message ?? e)); } finally { unlock(); }
+  }
+  return { ended, faults: [...faults] };
 }

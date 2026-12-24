@@ -4,14 +4,15 @@ import { makeRuntime, NoAnswer, noAnswer, runtimeOf, spawnExec } from "./runtime
 import { armWatchdog, serveAlive } from "./notify-queue.js";
 import { isOrchestrator } from "./registry.js";
 import { quoted } from "../core/herd.js";
-import { clip, oneLine, viewedThreads } from "../core/view.js";
+import { clip, execTerminal, execThread, firstLine, heartbeat, oneLine, viewedThreads } from "../core/view.js";
+import { readMeta } from "./exec.js";
 import { formatRatchet, ratchetNotice, REWORK_LIMIT, RETHINK_MIN } from "../core/ratchet.js";
 import { fail, usage, setpointProblem, observeWindowProblem, KINDS, LEAD_ROLE, shownRole, DEFAULT_FILE, Exit, newEventId, look, readFeed, readThread, readThreads, sha256, preview, fullBody, bodyOrPreview, parseDuration, pruneCandidates, sortThreads, FILTERS, selectThreads, relTime, fmtElapsed } from "./ledger.js";
 import { withLock } from "./db.js";
 import { RETIRE_KINDS, shortHead, sameHead, expansions, threadStatus } from "../core/ledger.js";
 import { CONTRACT_PATH, approvedBy, matchesCritical, parseOwns, setpointTrigger } from "../core/contract.js";
 import { decisionOf } from "./config.js";
-import { callerOf, appendAs, liveTerminals, liveThreads, showStatus, unknownNote, executeBrief, executeReply, headOf, pickRole, reworkGate, announceUnlocked, executeObserve, executeVerify, VERIFY_FAILS, VERIFY_LIMIT_MS } from "./commands.js";
+import { callerOf, appendAs, execOrder, executeExec, superviseExec, stopExec, jobRuns, liveTerminals, liveThreads, mayHold, showStatus, unknownNote, executeBrief, executeReply, headOf, pickRole, reworkGate, announceUnlocked, executeObserve, executeVerify, VERIFY_FAILS, VERIFY_LIMIT_MS } from "./commands.js";
 
 export const SHOW_TAIL = 3, LS_DEFAULT_LIMIT = 30;
 const writtenLine = (event, duplicate) => `${duplicate ? "dup " : "ok "}${event.id} ${event.thread ?? event.repo}\n`;
@@ -50,13 +51,15 @@ function threadView(feed, id, since, kind = null) {
   const sliced = own.slice(at + 1);
   return { thread, events: kind ? sliced.filter((e) => e.kind === kind) : sliced, cursor: own.at(-1).id };
 }
+const jobLine = (job, runs, now) => "exec " + [runs ? "running " + fmtElapsed(now - job.started_ms) : job.state === "running" ? "lost" : job.state === "exited" ? "exited " + job.exit : job.state, runs && heartbeat(job, now).text, job.last_line, job.url && "🔗 " + job.url, "log: " + job.log_path, runs && "stop: loomr stop " + job.thread].filter(Boolean).join(" · ");
 const KEEP_KINDS = new Set(["intent", "dispatch", "decision", "evidence", "blocked", "verify", "observe_ok", "observe_drift"]);
-export function formatShow({ thread: t, events, cursor }, { since = null, now = Date.now(), full = false, kind = null, workerThread = null, dark = null } = {}) {
+export function formatShow({ thread: t, events, cursor }, { since = null, now = Date.now(), full = false, kind = null, workerThread = null, dark = null, job = null } = {}) {
   const lines = [
     [t.thread, t.status, t.repo, t.parent_thread && "^" + t.parent_thread, needsTag(t), t.children.length && "children:" + t.children.join(","), verifyTag(t), relTime(t.updated, now)].filter(Boolean).join(" "),
     "# " + (t.title ?? "(no intent)"),
   ];
   if (dark) lines.push(dark);
+  if (job) lines.push(job);
   if (t.owns?.length) lines.push("OWNS: " + t.owns.join(", "));
   if (t.setpoint) lines.push("Setpoint: " + oneLine(t.setpoint) + (t.observe_window_s ? " · window " + t.observe_window_s + "s" : "") + (t.observed_ok_head ? " · ok @" + shortHead(t.observed_ok_head) : "") + (t.observe_drift_heads.length ? " · drift @" + t.observe_drift_heads.join(", @") : ""));
   if (t.dead_ends.length) lines.push("Dead ends:", ...t.dead_ends.map((d) => "- " + (full ? oneLine(d.text) : clip(d.text, 200)) + " (" + d.author + " " + d.id + ")"));
@@ -100,7 +103,8 @@ export const USAGE = [
   "loomr lead [--dir <path>] [--agent agy|claude|codex|pi] [--model <m>] [--repo <r>] [--print-cmd] [--force] [--name <label>] [--effort <e>] [--resume [<session-id>]]   start the repo's lead here (agent and model: see loomr config; --name: what the web and Herdr call it, at most 32 characters): L0 brief warm-start, guard on; claude, agy and pi also deny file edits, codex by its hook; refused while the repo has another live lead, unless --force. --resume: continue the agent's most recent session, or that one, with no new brief or prompt",
   "loomr lead rename <terminal> --name <label>   name a live lead, --name \"\" for its default again",
   "loomr config [--json] | config --schema [--json] | config apply [--file <path>] [--json] | config set lead.agent|lead.model|lead.effort|worker.agent|worker.model|worker.effort|decision.provider|decision.light_model|decision.heavy_model <value>   show which agent and model the lead and the workers get and where each comes from, or save one (\"\" clears it). Order: --agent/--model, env, config file, first agent CLI on PATH (lead: agy, claude, codex, pi; worker: claude, codex, agy, pi); another vendor's model is refused, except on pi. Optional decision model (off by default, needs its API key): with both tiers set, post|dispatch --launch without --model asks it light or heavy and takes that tier's model; any failure keeps the usual model. --schema: every section, field and rule the file takes, with live models, an example and the current values, written from the checks themselves. apply: a JSON object on stdin (or --file) with any of lead, worker, workers, decision, each section whole; all of it holds or nothing is written (exit 2 names the refusal)",
-  "loomr post --repo <r> --title <t> [--thread <id>] [--parent <t>] [--needs <a,b>] [--body <t>|-] [--owns <p1,p2,...>] [--setpoint <1..500 chars> [--observe-window <60..86400>]] [--launch --model <m> ...]   --setpoint states what must hold in the running system: a passing verify then leaves the thread OBSERVING, not VERIFIED, and its dependents waiting, until loomr observe rules on that head; it is mandatory when .loomr/contract.json on main sets require_setpoint: true, or observe_fanin: true and the thread needs 2 or more others, or observe_paths and it owns one of them (read from --repo-dir, else from here when here is a checkout of --repo); --observe-window <seconds> has serve block the thread for a human when no ruling came in that time after the verify. --launch takes the flags of dispatch --launch: --worker <profile> takes a named profile's agent, model and effort from the config file's workers, each overridden by its own flag. --owns (or an \"OWNS:\" bullet list in the body) names the only paths its worker may change: dir/, an exact path, or a glob with *",
+  "loomr post --repo <r> --title <t> [--thread <id>] [--parent <t>] [--needs <a,b>] [--body <t>|-] [--owns <p1,p2,...>] [--setpoint <1..500 chars> [--observe-window <60..86400>]] [--launch --model <m> ... | --exec <cmd> [--cwd <d>] [--url <u>] [--ttl <s>]]   --setpoint states what must hold in the running system: a passing verify then leaves the thread OBSERVING, not VERIFIED, and its dependents waiting, until loomr observe rules on that head; it is mandatory when .loomr/contract.json on main sets require_setpoint: true, or observe_fanin: true and the thread needs 2 or more others, or observe_paths and it owns one of them (read from --repo-dir, else from here when here is a checkout of --repo); --observe-window <seconds> has serve block the thread for a human when no ruling came in that time after the verify. --launch takes the flags of dispatch --launch: --worker <profile> takes a named profile's agent, model and effort from the config file's workers, each overridden by its own flag. --owns (or an \"OWNS:\" bullet list in the body) names the only paths its worker may change: dir/, an exact path, or a glob with *",
+  "loomr stop <t> [--role lead] [--json]   end the job that loomr post --exec started: SIGTERM to its whole process group, SIGKILL after 3s, then one event on the thread. A pid that now belongs to another process is never signalled. withdraw, supersede and retire <t> end it too. post --exec runs <cmd> with sh -c, detached, in --cwd (default: here), for long work that is no code change: an eval, an audit, a build. It outlives this shell and loomr serve; loomr show <t> and the web page show its last output line and how long it has been silent, read from <feed dir>/exec/<t>.json and .log and never written to the feed. Exit 0 posts evidence, any other exit, or --ttl <s> seconds, posts a blocked card with the last 10 lines, and the Lead that posted it is told. --url is a link to show beside it. It has no commit, so loomr verify does not take it: withdraw the thread once its result is used",
   "loomr apply [<file>|-] [--repo <r>] [--dry-run] [--json] [--repo-dir <d>]   post an approved multi-step plan as threads, all of them or none. The plan is JSON, from a file or stdin: {\"repo\": \"app\", \"steps\": [{\"id\": \"a\", \"title\": \"...\", \"body\": \"...\", \"owns\": [\"src/a.js\"], \"needs\": [], \"setpoint\": \"...\"}, ...]}. id is local to the plan; needs names other ids of the plan or existing threads; owns is optional, and so is setpoint, unless the repo's contract demands one (require_setpoint, observe_fanin, observe_paths, read as for post). An unknown key or reference, a duplicate id or a cycle refuses the whole plan. --repo wins over the plan's repo; --dry-run checks the plan and prints its order, and writes nothing",
   "loomr init [--dir <path>] [--force] [--json]   write .loomr/contract.json for the git repo at --dir (default: here) from the stack found there: critical (a change to one of these paths ships only once a human approved that very commit), check (the acceptance command; loomr submit runs it in a repo with no scripts/harness.sh), deliver and probe (how whoever ships a branch merges it and, optionally, probes the result; loomr runs neither), and by hand require_setpoint (optional, default false; true makes post and apply refuse a thread without a setpoint), observe_fanin (optional, default false; true makes them refuse one that needs 2 or more others without a setpoint), observe_paths (optional paths, matched like critical; they refuse a thread that owns one without a setpoint, and verify refuses a commit that touches one) and observe (optional; serve starts it once per verified head of a thread that enters OBSERVING, in the main checkout, to rule with loomr observe). observe gets LOOMR_THREAD, LOOMR_HEAD, LOOMR_SETPOINT, LOOMR_REPO and, with a window, LOOMR_OBSERVE_WINDOW_S. Review it and commit it to main, the only place it is read from; an existing one is kept unless --force",
   "loomr dispatch <t> (--worker <w> --terminal <id> --accept <t>|- | --launch [--worker <profile>] [--agent claude|agy|codex|pi] [--model <m>] [--effort <e>] [--repo-dir <d>] [--cmd <c>] [--sandbox|--no-sandbox]) [--runtime auto|hc|rex] [--force] [--rethink <reason>]   without --launch --worker names the worker; with it a profile from the config file's workers (loomr config lists them). --launch confines the worker to its worktree with sandbox-exec when macOS has it (its own branch only, no host secrets, replies through an outbox that serve posts within 2s); --no-sandbox or LOOMR_NO_SANDBOX=1 runs it unconfined, --sandbox refuses to launch without it. --rethink: see reply",
@@ -120,7 +124,7 @@ export const USAGE = [
 ].join("\n");
 
 const FLAGS = new Set(["json", "force", "help", "full", "all", "launch", "dry-run", "retire", "ready", "stale", "raw", "print-cmd", "queue", "schema", "sandbox", "no-sandbox", "allow-skip-bad"]);
-const VALUES = new Set(["repo", "filter", "since", "after", "title", "thread", "parent", "needs", "role", "idempotency-key", "body", "worker", "terminal", "accept", "runtime", "kind", "blocked-kind", "cmd", "exit", "head", "summary", "file", "by", "repo-dir", "agent", "model", "limit", "option", "recommend", "dead-end", "session", "settings", "host", "port", "url", "message", "pre", "older-than", "cwd", "dir", "name", "files", "threads", "owns", "effort", "rethink", "setpoint", "observe-window", "witness", "from", "to", "rollback"]);
+const VALUES = new Set(["repo", "filter", "since", "after", "title", "thread", "parent", "needs", "role", "idempotency-key", "body", "worker", "terminal", "accept", "runtime", "kind", "blocked-kind", "cmd", "exit", "head", "summary", "file", "by", "repo-dir", "agent", "model", "limit", "option", "recommend", "dead-end", "session", "settings", "host", "port", "url", "message", "pre", "older-than", "cwd", "dir", "name", "files", "threads", "owns", "effort", "rethink", "setpoint", "observe-window", "witness", "from", "to", "rollback", "exec", "ttl"]);
 export function parseArgv(args, short = {}) {
   const values = {}, positionals = [];
   for (let i = 0; i < args.length; i++) {
@@ -241,7 +245,7 @@ async function runDecide(rest, { env, stdin, fetch }) {
 }
 
 export async function run(argv, deps = {}) {
-  const env = deps.env ?? process.env, stdin = deps.stdin ?? (() => Bun.stdin.text()), now = deps.now ?? Date.now(), exec = deps.exec ?? spawnExec;
+  const env = deps.env ?? process.env, stdin = deps.stdin ?? (() => Bun.stdin.text()), now = deps.now ?? Date.now(), exec = deps.exec ?? spawnExec, { sys } = deps;
   const fetchFn = deps.fetch ?? globalThis.fetch;
   const [command, ...rest] = argv;
   if (!command || command === "help" || command === "--help" || command === "-h") return { code: 0, out: USAGE + "\n" };
@@ -307,7 +311,9 @@ export async function run(argv, deps = {}) {
   const claim = (id, k, act) => withLock(file, "claim:" + (id || usage(command + " needs <thread>")), async () => {
     const { prior, t } = look(file, (feed) => { const prior = k === null ? null : feed.keyed(k); return { prior, t: prior ? null : openIn(feed, id) }; });
     if (prior) return written(prior, true);
-    if (t.terminal && !v.force) {
+    const job = execThread(t) ? await jobRuns(file, t.thread, { sys }) : null;
+    if (job && !v.force) throw new Exit(1, `busy: ${t.thread} runs an exec job, pid ${job.pid}; loomr stop ${t.thread} ends it, --force ends it and takes the thread over`);
+    if (t.terminal && !v.force && !execThread(t)) {
       const { ok, live, why } = await makeRuntime(t.runtime, { env, exec }).status();
       if (!ok) throw new Exit(1, `busy: ${t.runtime} terminal ${t.terminal} (worker ${t.worker}) may still hold ${t.thread}: ${noAnswer(t.runtime, why)}; --force takes it over`);
       if (live.has(t.terminal)) throw new Exit(1, `busy: ${t.thread} is held by live ${t.runtime} terminal ${t.terminal} (worker ${t.worker}); --force takes it over`);
@@ -317,6 +323,7 @@ export async function run(argv, deps = {}) {
       reworkGate(feed.trail(id), id, rethink);
     };
     look(file, allowed);
+    if (execThread(t)) await stopExec({ file, thread: t.thread, caller, why: "stopped: the thread goes to a worker", env, exec, sys });
     return act(t, (fields) => write((feed) => { allowed(feed); return { kind: "dispatch", role: LEAD_ROLE, thread: t.thread, repo: t.repo, rethink, ...fields }; }, k));
   });
   const launchAgent = async (task) => {
@@ -395,10 +402,20 @@ export async function run(argv, deps = {}) {
       armWatchdog(file, { thread: done.event.thread, repo: done.event.repo, terminal: started.id, eventId: done.event.id, headAtSend: await headOf(exec, started.worktree), turnAtSend: 0, sentAt: now });
     return started ? { code: 0, out: done.out + profileLine(picked) + routedLine(picked) + `launched ${runtime} ${started.id} in ${started.worktree}${sandbox ? " · confined by " + sandbox + ", replies post through its outbox" + (serveAlive(file) ? "" : " (serve is not running: they wait there until loomr serve drains them)") : ""}\n` } : done;
   };
+  const reclaimJob = async (t, { dry, open }) => {
+    const base = { thread: t.thread, terminal: t.terminal, worktree: null };
+    if (open) return { ...base, action: "skip", note: "not finished: " + t.status };
+    if (dry) { const job = await jobRuns(file, t.thread, { sys }); return { ...base, action: job ? "would" : "nothing", note: job && "stop pid " + job.pid }; }
+    try {
+      const { event, duplicate } = await stopExec({ file, thread: t.thread, caller, env, exec, sys });
+      return { ...base, action: duplicate ? "nothing" : "retired", note: duplicate ? null : firstLine(event.body) };
+    } catch (e) { if (!(e instanceof Exit)) throw e; return { ...base, action: "kept", note: e.message }; }
+  };
   const dark = new Map();
-  const reclaim = async (targets, opts = {}) => {
+  const reclaim = async (targets, { named = false, ...opts } = {}) => {
     const { retireOne, retireLine, retirable } = await import("./retire.js"), results = [], record = (x, body) => write(() => ({ kind: "progress", role: "system", thread: x.thread, repo: x.repo, body }), null);
     for (const t of targets) {
+      if (t.terminal === execTerminal(t.thread)) { results.push(await reclaimJob(t, { dry: opts.dry, open: !named && !retirable(t) })); continue; }
       const kept = () => ({ thread: t.thread, terminal: t.terminal, worktree: t.worktree, action: "kept", note: dark.get(t.runtime) });
       if (t.terminal && retirable(t) && dark.has(t.runtime)) { results.push(kept()); continue; }
       try { results.push(await retireOne(t, { exec, env, ...opts, record })); }
@@ -462,7 +479,7 @@ export async function run(argv, deps = {}) {
     const limit = v.limit === undefined ? 5 : /^[1-9]\d*$/.test(v.limit) ? Number(v.limit) : usage("--limit must be a positive integer");
     const { hits, total } = look(file, (feed) => feed.search(query, { repo: v.repo ?? null, all: Boolean(v.all), limit }));
     const snaps = hits.map((h) => h.thread);
-    const seen = await liveTerminals(snaps, env, exec), note = unknownNote(seen.unknown);
+    const seen = await liveTerminals(snaps, { file, env, exec, sys }), note = unknownNote(seen.unknown);
     showStatus(snaps, seen);
     const ranked = hits.map((h) => ({ ...h.thread, score: h.score, event_id: h.event_id, snippet: h.snippet }));
     return emit(ranked, ranked.length ? [...ranked.map((t) => formatSearchHit(t, now)), ...(note ? [note] : [])].join("\n") + "\n" : `no hits for "${query}" in ${total} threads (--all includes retired)\n`);
@@ -473,8 +490,8 @@ export async function run(argv, deps = {}) {
     if (!FILTERS[filter]) usage("filter must be one of " + Object.keys(FILTERS).join("|"));
     const limit = v.limit === undefined ? (v.json ? 0 : LS_DEFAULT_LIMIT) : /^\d+$/.test(v.limit) ? Number(v.limit) : usage("--limit must be a non-negative integer");
     const candidates = look(file, (feed) => feed.lsLiveCandidates(repo));
-    const seen = await liveTerminals(candidates, env, exec);
-    const maybe = filter === "live" || filter === "stale" ? candidates.filter((t) => seen.unknown.has(t.runtime)).map((t) => t.terminal) : [];
+    const seen = await liveTerminals(candidates, { file, env, exec, sys });
+    const maybe = filter === "live" || filter === "stale" ? candidates.filter((t) => mayHold(t, seen.unknown)).map((t) => t.terminal) : [];
     const { rows: shown, total, retiredHidden } = look(file, (feed) => feed.ls({ filter, repo, liveIds: [...new Set([...seen.live.keys(), ...maybe])], limit }));
     showStatus(shown, seen);
     const clipped = Math.max(0, total - shown.length);
@@ -482,7 +499,7 @@ export async function run(argv, deps = {}) {
   }
   if (command === "view") {
     if (positionals.length) usage("view takes no positional arguments: --threads <a,b> names threads");
-    const { seq, threads: snapshots, unknown } = await liveThreads({ file, env, exec }), note = unknownNote(unknown), threads = selectThreads(snapshots, { filter: lsFilter(), repo: v.repo ?? null });
+    const { seq, threads: snapshots, unknown } = await liveThreads({ file, env, exec, sys }), note = unknownNote(unknown), threads = selectThreads(snapshots, { filter: lsFilter(), repo: v.repo ?? null });
     const named = (v.threads ?? "").split(",").map((t) => t.trim()).filter(Boolean), own = look(file, (feed) => new Map(viewedThreads(threads, named).map((t) => [t.thread, feed.timeline(t.thread, 0, seq)])));
     return emit({ threads, events: Object.fromEntries(own), ...(note ? { unknown: note } : {}) }, formatLs(threads, now, 0, 0, note) + `events of ${own.size} threads: --json prints them\n`);
   }
@@ -491,14 +508,15 @@ export async function run(argv, deps = {}) {
     const kind = v.kind ?? null;
     if (kind !== null && !KINDS.includes(kind)) usage("--kind must be one of " + KINDS.join("|"));
     const view = look(file, (feed) => threadView(feed, id, v.since ?? null, kind));
-    const seen = await liveTerminals([view.thread], env, exec);
+    const seen = await liveTerminals([view.thread], { file, env, exec, sys }), job = view.thread.terminal === execTerminal(id) ? readMeta(file, id) : null;
     showStatus([view.thread], seen);
+    if (job) view.exec = job;
     if (v.full) view.events = view.events.map((e) => (e.body_ref ? { ...e, body: fullBody(file, e) } : e));
-    return emit(view, formatShow(view, { since: v.since ?? null, now, full: Boolean(v.full), kind, workerThread: env.FEED_THREAD ?? null, dark: unknownNote(seen.unknown) }));
+    return emit(view, formatShow(view, { since: v.since ?? null, now, full: Boolean(v.full), kind, workerThread: env.FEED_THREAD ?? null, dark: unknownNote(seen.unknown), job: job && jobLine(job, seen.live.has(view.thread.terminal), now) }));
   }
   if (command === "brief") {
     const after = v.after === undefined ? null : /^\d+$/.test(v.after) ? Number(v.after) : usage("--after must be a non-negative integer");
-    const { view, text } = await executeBrief({ file, repo: v.repo ?? null, after, env, exec, now });
+    const { view, text } = await executeBrief({ file, repo: v.repo ?? null, after, env, exec, sys, now });
     return emit(view, text);
   }
   if (command === "lead" || command === "orch") {
@@ -517,12 +535,12 @@ export async function run(argv, deps = {}) {
     if (!statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) usage("--dir is not a directory: " + cwd);
     let name = null;
     if (v.name !== undefined) try { name = cleanName(v.name) || null; } catch (e) { usage("--name: " + e.message); }
-    const repo = v.repo ?? basename(cwd), { text: brief } = await executeBrief({ file, repo, env, exec, now });
+    const repo = v.repo ?? basename(cwd), { text: brief } = await executeBrief({ file, repo, env, exec, sys, now });
     const plan = orchPlan({ agent, model, effort, repo, cwd, brief, guard: guardKey(agent, env, undefined, v.resume), resume: v.resume, name, instructions: agent === "codex" ? codexInstructions(env) : "" });
     if (v["print-cmd"]) return { code: 0, out: JSON.stringify(plan) + "\n" };
     const others = v.force ? [] : otherOrchs(file, { repo, env });
     if (others.length) {
-      const up = await liveTerminals(others.map((o) => ({ terminal: o.terminal, runtime: runtimeOf(o.terminal) })), env, exec), live = others.filter((o) => up.live.has(o.terminal));
+      const up = await liveTerminals(others.map((o) => ({ terminal: o.terminal, runtime: runtimeOf(o.terminal) })), { file, env, exec, sys }), live = others.filter((o) => up.live.has(o.terminal));
       if (live.length) throw new Exit(1, refusal(repo, live));
       if (up.unknown.size) throw new Exit(1, `${repo} may already have a live lead (${others.map((o) => o.terminal).join(", ")}), ${unknownNote(up.unknown)}; pass --force to start another`);
     }
@@ -535,6 +553,8 @@ export async function run(argv, deps = {}) {
   if (command === "post") {
     if (positionals.length) usage(`post takes no positional arguments — pass --thread <id> (got: ${positionals.join(" ")})`);
     if (!v.repo || !v.title) usage("post needs --repo and --title");
+    const job = v.exec === undefined ? null : execOrder(v, deps.cwd ?? process.cwd()), odd = (job ? ["launch", "cmd", "worker", "agent", "model", "effort", "accept"] : ["cwd", "url", "ttl"]).find((k) => v[k] !== undefined);
+    if (odd) usage(job ? "--exec runs a command and no agent: drop --" + odd : "--" + odd + " goes with --exec");
     const list = (s) => [...new Set((s ?? "").split(",").map((t) => t.trim()).filter(Boolean))];
     const needs = list(v.needs), owns = v.owns === undefined ? null : list(v.owns), body = await textArg(v.body, stdin);
     if ([env.CLAUDE_CODE_SESSION_ID, env.ANTIGRAVITY_CONVERSATION_ID, env.HC_TERMINAL_ID, env.REX_BLOCK].some((k) => isOrchestrator(file, k))) {
@@ -551,14 +571,28 @@ export async function run(argv, deps = {}) {
     if (observeWindow !== null && setpoint === null) usage("--observe-window goes with --setpoint");
     if (observeWindow !== null && observeWindowProblem(observeWindow)) usage("--observe-window: " + observeWindowProblem(observeWindow));
     const thread = v.thread ?? "t" + newEventId(now).slice(1, 11);
-    const posted = write((feed) => {
+    const intentOf = (feed) => {
       for (const ref of [v.parent, ...needs].filter(Boolean)) if (!feed.thread(ref)) usage("unknown thread: " + ref);
       if (feed.thread(thread)) usage("thread exists: " + thread);
       return { kind: "intent", role: pickRole("post", v.role, LEAD_ROLE), thread, repo: v.repo, title: v.title, parent_thread: v.parent ?? null, needs, body, owns, setpoint, observe_window_s: observeWindow };
-    });
+    };
+    if (job) {
+      const { event, duplicate, pid, log } = await executeExec({ file, caller, key, ...job, env, exec, sys, now }, intentOf), done = written(event, duplicate);
+      return duplicate ? done : { ...done, out: done.out + `exec pid ${pid} · log: ${log} · stop: loomr stop ${thread}\n` };
+    }
+    const posted = write(intentOf);
     if (!v.launch) return posted;
     const launched = await launchThread(posted.event.thread, v.accept && v.accept !== "-" ? v.accept : null, picked, key ? key + ":dispatch" : null);
     return { code: 0, out: posted.out + launched.out };
+  }
+  if (command === "_exec") {
+    await superviseExec({ file, thread: positionals[0] || usage("_exec needs <thread>"), url: v.url ?? null, ttl_s: v.ttl === undefined ? null : Number(v.ttl), cwd: process.cwd(), env, exec, sys });
+    return { code: 0, out: "" };
+  }
+  if (command === "stop") {
+    if (positionals.length !== 1) usage("stop needs one <thread>");
+    const { event, duplicate } = await stopExec({ file, thread: positionals[0], caller, role: pickRole(command, v.role, LEAD_ROLE), env, exec, sys }), said = firstLine(event.body);
+    return emit({ id: event.id, duplicate, thread: event.thread, kind: event.kind, body: event.body }, writtenLine(event, duplicate) + (duplicate ? "it had ended before: " : "") + said + "\n");
   }
   if (command === "apply") {
     if (positionals.length > 1) usage("apply takes one plan file, or - for stdin");
@@ -569,6 +603,7 @@ export async function run(argv, deps = {}) {
   if (command === "dispatch") {
     if (v.launch) { const accept = await textArg(v.accept, stdin), picked = await launchAgent(threadTask(positionals[0], accept)); return launchThread(positionals[0], accept, picked); }
     if (!v.worker || !v.terminal || !v.accept) usage("dispatch needs --worker, --terminal and --accept");
+    if (v.terminal.startsWith(execTerminal(""))) usage("exec: names the job of loomr post --exec, not a terminal: " + v.terminal);
     const runtime = pickRuntime(v.terminal, v.runtime), body = await textArg(v.accept, stdin);
     return claim(positionals[0], key, (_, commit) => commit({ assignee: { worker: v.worker, terminal: v.terminal, runtime }, body }));
   }
@@ -691,7 +726,7 @@ export async function run(argv, deps = {}) {
   }
   if (command === "prune") {
     const dur = v["older-than"] ?? "48h", olderThan = parseDuration(dur) ?? usage("--older-than must be <N>m|<N>h|<N>d, e.g. 48h");
-    const { threads: snapshots, unknown } = await liveThreads({ file, env, exec }), stale = pruneCandidates(snapshots, { repo: v.repo ?? null, olderThan, now }), note = unknownNote(unknown) ? unknownNote(unknown) + ": their threads are kept\n" : "";
+    const { threads: snapshots, unknown } = await liveThreads({ file, env, exec, sys }), stale = pruneCandidates(snapshots, { repo: v.repo ?? null, olderThan, now }), note = unknownNote(unknown) ? unknownNote(unknown) + ": their threads are kept\n" : "";
     if (!stale.length) return { code: 0, out: `nothing to prune: no OPEN/STALE thread idle > ${dur}\n${note}` };
     const rows = stale.map((t) => formatLsLine(t, now)).join("\n") + "\n" + note;
     if (v["dry-run"]) return { code: 0, out: `would prune ${stale.length} threads idle > ${dur} (dry run, nothing written)\n${rows}` };
@@ -703,8 +738,8 @@ export async function run(argv, deps = {}) {
   if (command === "retire") {
     const all = v.all !== undefined;
     if (all === Boolean(positionals[0])) usage(all ? "retire takes <thread> or --all, not both" : "retire needs <thread> or --all");
-    const { threads: snapshots } = await liveThreads({ file, env, exec }), named = all ? null : snapshots.find((t) => t.thread === positionals[0]) ?? usage("unknown thread: " + positionals[0]);
-    const { results, retireLine, text } = await reclaim(named ? [named] : snapshots, { dry: Boolean(v["dry-run"]), force: Boolean(v.force) });
+    const { threads: snapshots } = await liveThreads({ file, env, exec, sys }), named = all ? null : snapshots.find((t) => t.thread === positionals[0]) ?? usage("unknown thread: " + positionals[0]);
+    const { results, retireLine, text } = await reclaim(named ? [named] : snapshots, { named: Boolean(named), dry: Boolean(v["dry-run"]), force: Boolean(v.force) });
     return named ? { code: ["skip", "kept", "partial"].includes(results[0].action) ? 1 : 0, out: retireLine(results[0]) + "\n" } : { code: 0, out: text ? text + "\n" : "no finished threads to retire\n" };
   }
   if (command === "outline") {
