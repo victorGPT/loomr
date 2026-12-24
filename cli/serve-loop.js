@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import { feedSeq, look, readEvents, readThreads, relTime } from "./ledger.js";
 import { clip } from "../core/view.js";
-import { drainOutboxes, liveTerminals, noticeOutboxPosts, reapExecs, showStatus, tickObserveLaunch, tickObserveTimeouts } from "./commands.js";
+import { drainOutboxes, liveTerminals, noticeOutboxPosts, reapExecs, showStatus, tickAutoReview, tickObserveLaunch, tickObserveTimeouts } from "./commands.js";
 import { makeRuntime, noAnswer, spawnExec } from "./runtime.js";
 import { flushNotifyQueue, tickWorkerWatchdog } from "./notify-queue.js";
 import { guardedTerminals } from "./registry.js";
@@ -97,7 +97,7 @@ function tracked(job) {
 }
 
 export function startLoops({ file, env = process.env, exec, sys, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, outbox = postOutboxes, notices = noticePosts, reap = reapExecs, watchdog = tickWorkerWatchdog, flush = flushNotifyQueue,
-  outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, observeMs = OBSERVE_TICK_MS, observeTick = tickObserveTimeouts, observeLaunch = tickObserveLaunch, liveHead = null, updateMs = UPDATE_REFRESH_MS, updateCheck = checkUpdate }) {
+  outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, observeMs = OBSERVE_TICK_MS, observeTick = tickObserveTimeouts, observeLaunch = tickObserveLaunch, autoReview = tickAutoReview, liveHead = null, updateMs = UPDATE_REFRESH_MS, updateCheck = checkUpdate }) {
   const loops = new Map(), timers = [], nudgedMap = new Map(), over = new Set(), state = {};
   let update = null, telling = Promise.resolve();
   const inTurn = (tell) => (telling = telling.then(tell, tell));
@@ -117,7 +117,11 @@ export function startLoops({ file, env = process.env, exec, sys, chat, nudgeEver
   every("queue", notifyFlushMs, () => inTurn(() => flush({ file, env, exec, now: Date.now() })));
   every("outline", outlineFlushMs, async () => ({ faults: ((await outlineFlush({ file, env, exec, now: Date.now() }))?.waiting ?? []).filter((w) => !w.repo).map((w) => w.reason) }));
   every("observe", observeMs, () => observeTick({ file, now: Date.now() }));
-  every("observe_launch", observeMs, () => observeLaunch({ file, repos: (repo) => checkoutOf({ file, repo, env, exec }), env, exec, liveHead, now: Date.now() }));
+  every("observe_launch", observeMs, async () => {
+    const at = { file, repos: (repo) => checkoutOf({ file, repo, env, exec }), env, exec, now: Date.now() };
+    const ran = await Promise.allSettled([observeLaunch({ ...at, liveHead }), autoReview(at)]);
+    return { faults: ran.flatMap((r) => (r.status === "rejected" ? [String(r.reason?.message ?? r.reason)] : r.value?.faults ?? [])) };
+  });
   every("update", updateMs, async () => { const r = await updateCheck({ file, env, now: Date.now() }); update = r ? updateNotice(r) : null; })();
   for (const t of timers) t.unref?.();
   return { update: () => update, health: () => Object.fromEntries([...loops].map(([name, loop]) => [name, loop.view()])), stop: () => { for (const t of timers) clearInterval(t); } };

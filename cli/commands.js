@@ -1,12 +1,14 @@
 import { closeSync, existsSync, mkdtempSync, openSync, rmSync, statSync } from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { makeRuntime, runtimeOf, spawnExec, spawnGroup } from "./runtime.js";
+import { makeRuntime, runtimeOf, selfArgv, spawnExec, spawnGroup } from "./runtime.js";
 import { SAFE_GIT, drainOutbox, outboxFields, outboxRoot, readOutboxMeta, realPath, writeOutboxDraft } from "./confine.js";
 import { openDb, tryLock, withLock } from "./db.js";
 import { doneKey, endGroup, endOf, jobFiles, jobNameProblem, jobNames, lastBytes, lastLines, launchJob, machine, readMeta, vitals, watchJob, writeMeta, PS_WAIT_MS } from "./exec.js";
 import { loadContract } from "./contract.js";
-import { kvClaim, kvDrop, kvGet, kvKeys, kvUpdate } from "./store.js";
+import { configPath, profileSkills, readConfig, workerProfiles } from "./config.js";
+import { classifyFiles } from "../core/policy.js";
+import { kvAll, kvClaim, kvDrop, kvGet, kvKeys, kvUpdate } from "./store.js";
 import { armWatchdog, deliverToLead, enqueueNotification, flushNotifyQueue, holds, liveSnapshot, serveAlive, undeliveredKey, workerNotice } from "./notify-queue.js";
 import { terminalMarkers } from "./registry.js";
 import { quoted } from "../core/herd.js";
@@ -536,6 +538,67 @@ export async function tickObserveLaunch({ file, repos, env = process.env, exec =
   }
   if (faults.size) throw new Error([...faults].join("; "));
   return launched;
+}
+
+const AUTO_REVIEW = "auto_review", REVIEWER = "reviewer";
+export const REVIEW_RETRY_MS = 300_000, REVIEW_FRESH_MS = 24 * 3600e3, REVIEW_LIMIT_MS = 120_000;
+const reviewBrief = (t, { root, head }) => [
+  "Read-only review of thread " + t.thread + " (" + t.repo + "): " + (t.title ?? t.thread),
+  "Checkout: " + root + (t.worktree ? " · author's worktree: " + t.worktree : ""),
+  "Head: " + head,
+  "Intent: loomr show " + t.thread + " --full",
+  "Diff: git diff --merge-base main " + head,
+  "",
+  "Review that diff against the intent. Change no file, commit nothing, and do not run loomr submit.",
+  "Finish with exactly one report, and no --head on it, because a review delivers no commit:",
+  "loomr reply " + reviewId(t) + ' --kind evidence --summary "<PASS|BLOCKED: the finding that decides it>" "<each finding with file:line>"',
+].join("\n");
+const reviewId = (t) => t.thread + "-review-" + shortHead(t.evidence_head);
+async function runLoomr(args, { env, cwd }) {
+  const child = Bun.spawn([...selfArgv(), ...args], { env, cwd, stdin: "ignore", stdout: "pipe", stderr: "pipe", timeout: REVIEW_LIMIT_MS, killSignal: "SIGKILL" });
+  const [stdout, stderr] = await Promise.all([new Response(child.stdout).text(), new Response(child.stderr).text(), child.exited]);
+  return { code: child.exitCode, stdout, stderr };
+}
+async function startReview(t, { file, repos, env, exec }) {
+  const cwd = t.worktree && existsSync(t.worktree) ? t.worktree : await repos(t.repo);
+  if (!cwd) return { done: false, skipped: "no checkout here" };
+  const git = (...args) => exec(["git", ...SAFE_GIT, "-C", cwd, ...args]);
+  const read = async (...args) => { const r = await git(...args); if (r.code !== 0) throw new Error("git " + args[0] + " failed in " + cwd + ": " + (firstLine(r.stderr) || "exited " + r.code)); return String(r.stdout); };
+  const common = (await read("rev-parse", "--path-format=absolute", "--git-common-dir")).trim();
+  const known = await git("rev-parse", "--verify", "--quiet", "--end-of-options", t.evidence_head + "^{commit}");
+  if (known.code !== 0) return { skipped: "no commit" };
+  const root = common.endsWith("/.git") ? dirname(common) : cwd, head = String(known.stdout).trim(), base = (await read("merge-base", "main", head)).trim();
+  const files = (await read("diff", "--name-only", "--no-renames", "-z", base, head)).split("\0").filter(Boolean);
+  if (!files.length) return { skipped: "no change against main" };
+  if (classifyFiles(files) === "docs") return { skipped: "docs" };
+  const { contract } = await loadContract(root, { exec }), id = reviewId(t);
+  const r = await runLoomr(["post", "--repo", t.repo, "--thread", id, "--parent", t.thread, "--title", "Review " + shortHead(head) + ": " + clip(t.title ?? t.thread, 120), "--body", reviewBrief(t, { root, head }),
+    ...(contract?.require_setpoint ? ["--setpoint", "The review verdict on " + shortHead(head) + " is filed"] : []),
+    "--launch", "--worker", REVIEWER, "--repo-dir", root, "--idempotency-key", AUTO_REVIEW + ":" + id],
+  { cwd: root, env: { ...offTerminal(env), FEED_FILE: resolve(file), FEED_AUTHOR: "loomr", FEED_TERMINAL: t.dispatcher_terminal ?? "" } });
+  if (r.code !== 0) throw new Error(firstLine(r.stderr || r.stdout) || "loomr post " + (r.code === null ? "timed out" : "exited " + r.code));
+  return { launched: true };
+}
+export async function tickAutoReview({ file, repos = async () => null, env = process.env, exec = spawnExec, now = Date.now() }) {
+  const launched = [], faults = [], profile = workerProfiles(readConfig(configPath(env))).find((w) => w.name.toLowerCase() === REVIEWER);
+  if (!profile?.auto) return { launched, faults };
+  const reviews = new Set(kvAll(file, AUTO_REVIEW).map((mark) => mark.review));
+  const keyOf = (t) => t.thread + ":" + t.evidence_head, due = (mark) => !mark || (!mark.done && now - mark.at >= REVIEW_RETRY_MS);
+  const waiting = readThreads(file).filter((t) => !t.retired && !t.verified && COMMIT.test(t.evidence_head ?? "") && !reviews.has(t.thread) && now - Date.parse(t.delivered_at ?? t.updated) < REVIEW_FRESH_MS && due(kvGet(file, AUTO_REVIEW, keyOf(t))));
+  if (!waiting.length) return { launched, faults };
+  try { profileSkills(profile, env); } catch (e) { return { launched, faults: ["auto review: " + e.message] }; }
+  for (const t of waiting) {
+    const key = keyOf(t), mark = { at: now, review: reviewId(t) };
+    let mine = false;
+    kvUpdate(file, AUTO_REVIEW, key, (held) => ((mine = due(held)) ? mark : undefined));
+    if (!mine) continue;
+    let end;
+    try { end = { done: true, ...(await startReview(t, { file, repos, env, exec })) }; }
+    catch (e) { end = { error: clip(e?.message ?? e, 200) }; faults.push("auto review of " + t.thread + ": " + end.error); }
+    kvUpdate(file, AUTO_REVIEW, key, () => ({ ...mark, ...end }));
+    if (end.launched) launched.push({ thread: t.thread, head: t.evidence_head, review: mark.review });
+  }
+  return { launched, faults };
 }
 
 export const START_GRACE_MS = 2 * PS_WAIT_MS, TTL_GRACE_MS = 10_000;

@@ -322,6 +322,32 @@ test("workers[].skills shows in every view and survives a save: left out keeps t
   expect(r.saved().workers).toEqual([{ name: "reviewer", agent: "agy" }]);
 });
 
+test("workers[].auto: true or false only; it shows in every view, a save that leaves it out keeps it, and false turns it off", async () => {
+  const of = (auto) => workerProfiles({ workers: [{ name: "x", agent: "agy", auto }] })[0], bare = workerProfiles({ workers: [{ name: "x", agent: "agy" }] })[0];
+  expect(of(true).auto).toBe(true);
+  for (const off of [undefined, null, false]) expect(of(off)).toStrictEqual(bare);
+  for (const wrong of ["true", "", 1, 0, [], {}]) {
+    let got = null;
+    try { of(wrong); } catch (e) { got = [e.exit, e.message]; }
+    expect([wrong, got]).toEqual([wrong, [2, "workers.x.auto must be true or false, got " + JSON.stringify(wrong)]]);
+  }
+  const reviewer = { name: "reviewer", agent: "agy", skills: ["/opt/a.md"], auto: true }, r = rig({ clis: ["agy"], config: { workers: [reviewer] } });
+  expect((await r.loomr("config")).out).toContain("profile reviewer · agy · skills /opt/a.md · auto\n");
+  const schema = JSON.parse((await r.loomr("config", "--schema", "--json")).out);
+  expect([schema.current.workers, schema.sections.workers.shape[0].auto]).toEqual([[reviewer], "boolean"]);
+  expect((await r.loomr("config", "--schema")).out).toContain("auto: true on the profile named reviewer");
+  saveWebConfig(r.env, { workers: readWebConfig(r.env).workers });
+  expect(r.saved().workers).toEqual([reviewer]);
+  saveWebConfig(r.env, { workers: [{ name: "other", agent: "agy" }, { name: "Reviewer", agent: "agy" }] });
+  expect(r.saved().workers).toEqual([{ name: "other", agent: "agy" }, { ...reviewer, name: "Reviewer" }]);
+  const apply = (auto) => run(["config", "apply"], { env: r.env, stdin: () => JSON.stringify({ workers: [{ name: "reviewer", agent: "agy", auto }] }) });
+  await expect(apply("yes")).rejects.toThrow('workers.reviewer.auto must be true or false, got "yes"');
+  await apply(false);
+  expect(r.saved().workers).toEqual([{ name: "reviewer", agent: "agy", skills: ["/opt/a.md"] }]);
+  await apply(true);
+  expect(r.saved().workers).toEqual([reviewer]);
+});
+
 test("post|dispatch --launch --worker puts the profile's skills, ~ expanded, last in the prompt; a missing one exits 2 with nothing written or started", async () => {
   const r = rig({ clis: ["agy"], config: { workers: [{ name: "reviewer", agent: "agy", skills: ["~/one.md", "/nowhere/two.md"] }, { name: "plain", agent: "agy" }] }, env: { LOOMR_NO_SANDBOX: "1" } });
   const at = ["--runtime", "hc", "--repo-dir", r.repo], post = (id, ...more) => r.loomr("post", "--repo", "app", "--title", id, "--thread", id, ...more), prompt = () => r.runs.at(-1).at(-1);
@@ -381,7 +407,7 @@ test("loomr config --schema names every agent, effort level, decision provider a
 test("the fleet and bot sections of an older config file are never read: whatever they hold, the file works, no view shows them, a save keeps them and apply refuses them", async () => {
   const old = { auto: { wip: "two", l0: "claude" }, bots: [{ id: "Grok!", token: "s3cret" }] }, r = rig({ clis: ["claude"], config: { ...old, lead: { agent: "claude", model: "opus" } } });
   const shown = (await r.loomr("config")).out + (await r.loomr("config", "--json")).out + (await r.loomr("config", "--schema", "--json")).out + JSON.stringify(readWebConfig(r.env));
-  expect(shown).not.toMatch(/s3cret|Grok|"auto"|"bots"|^auto /m);
+  expect(shown).not.toMatch(/s3cret|Grok|"wip"|"l0"|"bots"|^auto /m);
   await r.loomr("config", "set", "lead.model", "sonnet");
   saveWebConfig(r.env, { worker: { agent: "agy" } });
   expect(r.saved()).toEqual({ ...old, lead: { agent: "claude", model: "sonnet" }, worker: { agent: "agy" } });
