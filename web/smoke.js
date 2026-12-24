@@ -1134,6 +1134,103 @@ scenes.scroll = async () => {
     ORCH_ROWS.t1.splice(n0);
     await chatPane.getByText("滚动填充第 0 段").waitFor({ state: "detached" });
   });
+  await step("message index: a list button above the pill opens Messages (newest first, yours bold, the Lead's indented); a pick puts the row 16px from the top and it stays there while rows arrive below and the oldest leave; a row that leaves the window leaves the list; nothing is stored", async () => {
+    const vp = chatPane.locator("[data-scroll-viewport]"), button = chatPane.locator("[data-jump-index]"), pill = chatPane.locator("[data-jump-bottom]");
+    const sheet = page.getByRole("dialog", { name: "Messages", exact: true }), line = (id) => sheet.locator('[data-index-row="' + id + '"]');
+    const at = (h, m) => new Date(2026, 11, 11, h, m).getTime();
+    const rows = ORCH_ROWS.t1, before = [...rows], stored = () => page.evaluate(() => JSON.stringify(Object.entries(localStorage).sort()));
+    const atEnd = () => page.waitForFunction(() => { const v = document.querySelector('section[aria-label="Lead chat"] [data-scroll-viewport]'); return v.scrollHeight - v.scrollTop - v.clientHeight < 4; });
+    const topOf = (id) => vp.evaluate((v, id) => v.querySelector('[data-quote-row="' + id + '"]').closest("[data-row]").getBoundingClientRect().top - v.getBoundingClientRect().top, id);
+    const near = (got, want, what) => { if (!(Math.abs(got - want) <= 2)) throw new Error(what + ": " + want + " → " + got); };
+    const up = async () => { await vp.hover(); await page.mouse.wheel(0, -900); await button.waitFor(); await page.waitForTimeout(250); };
+    const writes = [], onRequest = (r) => { if (r.method() !== "GET") writes.push(r.method() + " " + r.url()); };
+    try {
+      for (let i = 0; i < 16; i++) rows.push({ id: "ix" + i, k: i % 2 ? "assistant" : "user", text: "索引第 " + i + " 条。" + "正文只为让对话足够长。".repeat(24), ts: at(16, 10 + i) });
+      await chatPane.getByText("索引第 15 条").waitFor();
+      await atEnd();
+      if (await button.count()) throw new Error("index button shown at the bottom");
+      const kept = await stored();
+      page.on("request", onRequest);
+      await up();
+      const b = await button.boundingBox(), p = await pill.boundingBox();
+      if (b.x !== p.x || b.width !== p.width || b.y + b.height > p.y) throw new Error("the index button is not right above the pill: " + JSON.stringify([b, p]));
+      await button.click();
+      await sheet.waitFor();
+      const got = await sheet.locator("[data-index-row]").evaluateAll((els) => els.map((e) => { const s = getComputedStyle(e); return { id: e.dataset.indexRow, mine: e.dataset.mine === "true", text: e.innerText.replace(/\s+/g, " ").trim(), anchor: e.querySelector("[data-index-anchor]").textContent, weight: Number(s.fontWeight), pad: parseFloat(s.paddingLeft) }; }));
+      same(got.slice(0, 3).map((l) => [l.id, l.text]), [["ix15", "16:25 索引第 15 条"], ["ix14", "16:24 索引第 14 条"], ["ix13", "16:23 索引第 13 条"]], "the newest lines");
+      same(got.map((l) => l.id), await chatPane.locator("[data-quote-row]").evaluateAll((els) => els.map((e) => e.dataset.quoteRow).reverse()), "the lines against the messages shown");
+      const mine = got.filter((l) => l.mine), lead = got.filter((l) => !l.mine);
+      if (!mine.length || !lead.length || Math.min(...mine.map((l) => l.weight)) <= Math.max(...lead.map((l) => l.weight)) || Math.max(...mine.map((l) => l.pad)) >= Math.min(...lead.map((l) => l.pad))) throw new Error("yours are not bold, or the Lead's not indented");
+      if (got.some((l) => Array.from(l.anchor).length > 40)) throw new Error("an anchor is over 40 characters");
+      await page.waitForTimeout(300);
+      await page.screenshot({ path: join(out, "chat-message-index.png") });
+
+      await line("ix4").click();
+      await sheet.waitFor({ state: "detached" });
+      await page.waitForTimeout(200);
+      const top = await topOf("ix4");
+      near(top, 16, "the picked row's top");
+      for (let i = 16; i < 19; i++) rows.push({ id: "ix" + i, k: "assistant", text: "索引第 " + i + " 条，跳转后到达", ts: at(16, 10 + i) });
+      await chatPane.getByText("索引第 18 条").waitFor();
+      await page.waitForTimeout(400);
+      near(await topOf("ix4"), top, "new rows moved the picked row");
+      const oldest = rows.filter((r) => r.k === "user" || r.k === "assistant")[0].id;
+      const tall = (await chatGeo(page)).top;
+      rows.splice(0, rows.findIndex((r) => r.id === "ix1"));
+      await chatPane.locator('[data-quote-row="' + oldest + '"]').waitFor({ state: "detached" });
+      await page.waitForTimeout(400);
+      if (tall - (await chatGeo(page)).top < 100) throw new Error("the oldest rows left without changing the height above");
+      near(await topOf("ix4"), top, "the oldest rows leaving moved the picked row");
+
+      await button.click();
+      await line("ix1").waitFor();
+      rows.shift();
+      await line("ix1").waitFor({ state: "detached" });
+      if (!(await sheet.isVisible()) || !(await line("ix2").count())) throw new Error("a row leaving the window took more than its own line");
+      // The page patches the list and the chat in one render, so a pick of a lost row is staged: its message can no longer be found.
+      await chatPane.locator('[data-quote-row="ix9"]').evaluate((e) => { e.dataset.quoteRow = "gone"; });
+      const still = (await chatGeo(page)).top;
+      await line("ix9").click();
+      await sheet.waitFor({ state: "detached" });
+      await page.waitForTimeout(200);
+      near((await chatGeo(page)).top, still, "picking a lost row scrolled the chat");
+
+      // The newest row cannot reach the top; it still holds its place, and the chat does not go back to following.
+      await button.click();
+      await line("ix18").click();
+      await sheet.waitFor({ state: "detached" });
+      await page.waitForTimeout(200);
+      const low = await topOf("ix18");
+      for (let i = 19; i < 22; i++) rows.push({ id: "ix" + i, k: "assistant", text: "索引第 " + i + " 条。" + "再来一段。".repeat(60), ts: at(16, 10 + i) });
+      await chatPane.getByText("索引第 21 条").waitFor();
+      await page.waitForTimeout(400);
+      near(await topOf("ix18"), low, "new rows moved the newest picked row");
+      await up();
+      await pill.click();
+      await pill.waitFor({ state: "detached" });
+      await button.waitFor({ state: "detached" });
+      await atEnd();
+      rows.push({ id: "ix22", k: "assistant", text: "回到底部后继续跟随。" + "再来一段。".repeat(60), ts: at(16, 40) });
+      await chatPane.getByText("回到底部后继续跟随").waitFor();
+      await atEnd();
+      same(await stored(), kept, "localStorage after using the index");
+      same(writes, [], "requests that write, sent by the index");
+
+      rows.splice(0, rows.length, ...Array.from({ length: 80 }, (_, i) => ({ id: "ft" + i, k: "footer", text: "16:22 · Worked " + i + "s" })));
+      await chatPane.getByText("Worked 79s").waitFor();
+      await vp.hover();
+      await page.mouse.wheel(0, -900);
+      await pill.waitFor();
+      await page.waitForTimeout(200);
+      if (await button.count()) throw new Error("index button shown with no message to list");
+    } finally {
+      page.off("request", onRequest);
+      rows.splice(0, rows.length, ...before);
+    }
+    await chatPane.locator('[data-quote-row="a1"]').waitFor();
+    if (await pill.count()) await pill.click();
+    await atEnd();
+  });
   await step("optimistic send: the bubble shows at once; a failed send stays with an inline Retry that delivers it", async () => {
     failNextSend = true; expectStatus = 502;
     const text = "这条第一次会发送失败";

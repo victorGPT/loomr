@@ -1,17 +1,17 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, onSettled, untrack } from "solid-js";
-import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, CircleAlert, ImagePlus, MessagesSquare, Quote, RotateCw, SquarePen, X } from "./icons.jsx";
-import { Button, Dialog, Modal, ScrollArea, Select, cn } from "./ui.jsx";
+import { ArrowDown, ArrowUp, Check, ChevronLeft, ChevronRight, CircleAlert, ImagePlus, List, MessagesSquare, Quote, RotateCw, SquarePen, X } from "./icons.jsx";
+import { Button, Dialog, Modal, ScrollArea, Select, Sheet, cn } from "./ui.jsx";
 import { Markdown } from "./bits.jsx";
 import { CopyButton } from "./copy.jsx";
 import { ChatPending, Engine } from "./work.jsx";
 import { LED_COLOR, leadState } from "../../core/view.js";
 import { mergeQuoteTextKeepTail } from "../../core/herd.js";
-import { ATTACH_MAX, PICS_SHOWN, attachError, bareName, chatMode, composing, imageCount, imagesLabel, orchAgent, orchKind, orchNames, orchNote, orchStale, picsOf, quietDetail, quietText, sharedKind, splitDeltaDigest, withPending, withoutPaths } from "./orch.js";
+import { ATTACH_MAX, PICS_SHOWN, attachError, bareName, chatMode, composing, imageCount, imagesLabel, orchAgent, orchKind, orchNames, orchNote, orchStale, picsOf, quietDetail, quietText, sharedKind, splitDeltaDigest, withPending } from "./orch.js";
 import { createPrompts, loadSkills, uploadImage } from "./data.js";
 import { appendPrompt, applySlashCompletion, expandPrompt, fuzzyMatchSkills, promptItem, slashToken } from "../../core/slash.js";
 import { PinnedPrompts, PromptsIcon, PromptsManager } from "./prompts.jsx";
 import { answeredAt, answersFor, cardRowId, draftFor, isCardRow, isPending, permLine, pickIn, questionSummary, rowRequest, rowState } from "./leadcard.js";
-import { createScroller } from "./scroll.js";
+import { createScroller, indexLines, shownText } from "./scroll.js";
 import { formatQuotePayload, hhmm, messageQuote, selectionQuote } from "./quote.js";
 
 const AGENTS = ["claude", "agy"];
@@ -344,10 +344,7 @@ function Synced(props) {
 function Human(props) {
   const turn = createMemo(() => splitDeltaDigest(props.text));
   const items = () => (turn().items.length ? turn().items : (props.synced ?? []).map((u) => [u.thread, u.kind, u.sha?.slice(0, 7)].filter(Boolean).join(" ")));
-  const shown = createMemo(() => {
-    const pics = props.row ? picsOf(props.row) : [], body = turn().body;
-    return pics.some((p) => p.paste) ? withoutPaths(body, pics.filter((p) => p.paste).map((p) => p.file)) : body;
-  });
+  const shown = createMemo(() => shownText(props.text, props.row));
   const quotable = () => Boolean(props.onQuote && !props.pending);
   return (
     <div data-row="user" data-pending={props.pending ? "true" : undefined} data-failed={props.failed ? "true" : undefined}
@@ -555,6 +552,24 @@ const Hello = (props) => (
   </div>
 );
 
+const MessageIndex = (props) => (
+  <Sheet open={props.open} onClose={props.onClose} title="Messages">
+    <div class="flex h-13 shrink-0 items-center gap-2 px-4">
+      <List class="size-4 shrink-0 text-ink-3" /><span class="whitespace-nowrap text-[13.5px] font-[620]">Messages</span>
+      <button type="button" class="icon-btn ml-auto" aria-label="Close" onClick={() => props.onClose()}><X /></button>
+    </div>
+    <ScrollArea class="flex-1 px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
+      <For each={props.lines} keyed={(l) => l.id}>{(l) => (
+        <button type="button" data-index-row={l().id} data-mine={l().mine ? "true" : undefined} onClick={() => props.onPick(l().id)}
+          class={cn("flex w-full min-w-0 cursor-pointer items-baseline gap-2 rounded-lg px-2 py-1.5 text-left text-[13px] outline-none transition-colors hover:bg-soft focus-visible:bg-soft max-lg:py-2.5", l().mine ? "font-[620] text-ink" : "pl-6 text-ink-3")}>
+          <span class="w-9 shrink-0 font-mono text-[11px] font-normal tabular-nums text-dim">{hhmm(l().ts)}</span>
+          <span data-index-anchor class="min-w-0 truncate">{l().anchor}</span>
+        </button>
+      )}</For>
+    </ScrollArea>
+  </Sheet>
+);
+
 const PILL_W = 84, PILL_H = 28;
 function pillFor(section, viewport) {
   const sel = document.getSelection(), text = sel?.toString() ?? "";
@@ -583,8 +598,13 @@ export function Chat(props) {
   const kind = createMemo(() => (herdr() ? sharedKind(orch.list) : "Lead"));
   const plain = () => herdr() && Boolean(orch.live) && !orch.live.orch, title = () => orchName()[orch.terminal] ?? orchKind(orch.live);
   const scroller = createScroller(() => "chat:" + (chat.repo || "") + ":" + (herdr() ? orch.terminal : mode()), { bottom: true });
+  const [index, setIndex] = createSignal(false);
+  const jump = (id) => {
+    setIndex(false);
+    scroller.toRow([...section.querySelectorAll("[data-quote-row]")].find((b) => b.dataset.quoteRow === id)?.closest("[data-row]"));
+  };
   const cite = (q) => { if (!q) return; setAnchor(q); setPill(null); composer?.focus(); };
-  createEffect(() => [mode(), orch.terminal, chat.repo], () => { setAnchor(null); setPill(null); }, { defer: true });
+  createEffect(() => [mode(), orch.terminal, chat.repo], () => { setAnchor(null); setPill(null); setIndex(false); }, { defer: true });
   onSettled(() => {
     let raf = 0;
     const measure = () => { cancelAnimationFrame(raf); raf = requestAnimationFrame(() => setPill(pillFor(section, viewEl))); };
@@ -596,6 +616,7 @@ export function Chat(props) {
   const names = createMemo(() => [...new Set([...props.repos.map((r) => r.repo), chat.repo].filter(Boolean))]);
   const rows = createMemo(() => (herdr() ? withPending(orch.rows, orch.pending) : []));
   const visibleRows = createMemo(() => (props.focus ? rows().filter((r) => !r.bg) : rows()));
+  const lines = createMemo(() => indexLines(visibleRows()));
   const hiddenCount = createMemo(() => rows().length - visibleRows().length);
   const cardRow = createMemo(() => cardRowId(visibleRows(), orch.card));
   const cardHost = createMemo(() => cardRow() ?? (orch.card ? null : visibleRows().filter((r) => r.k === "question" && isPending(r)).at(-1)?.id ?? null));
@@ -730,6 +751,12 @@ export function Chat(props) {
             <Show when={chat.repo} keyed>{(_) => <ChatPending threads={props.threads} act={props.act} />}</Show>
           </div>
         </ScrollArea>
+        <Show when={scroller.away() && lines().length > 0}>
+          <button type="button" data-jump-index aria-label="Messages" title="Messages in this chat" onClick={() => setIndex(true)}
+            class="absolute right-4 bottom-14 z-20 flex size-9 cursor-pointer items-center justify-center rounded-full bg-sheet text-ink shadow-[var(--shadow-pop),0_0_0_1px_var(--hair)] transition-colors animate-in fade-in-0 zoom-in-90 duration-150 hover:bg-fill lg:right-8">
+            <List class="size-4" />
+          </button>
+        </Show>
         <Show when={scroller.away()}>
           <button type="button" data-jump-bottom aria-label="Jump to latest" title="Jump to latest" onClick={() => scroller.toBottom(true)}
             class="absolute right-4 bottom-3 z-20 flex size-9 cursor-pointer items-center justify-center rounded-full bg-sheet text-ink shadow-[var(--shadow-pop),0_0_0_1px_var(--hair)] transition-colors animate-in fade-in-0 zoom-in-90 duration-150 hover:bg-fill lg:right-8">
@@ -753,6 +780,8 @@ export function Chat(props) {
           <Quote class="size-3.5 shrink-0" />Quote
         </button>
       )}</Show>
+
+      <MessageIndex open={index() && lines().length > 0} lines={lines()} onClose={() => setIndex(false)} onPick={jump} />
 
       <PromptsManager open={library()} store={prompts} onClose={() => setLibrary(false)} />
 

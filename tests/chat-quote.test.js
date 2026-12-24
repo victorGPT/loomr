@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
 import { extractAnchor, formatQuotePayload, hhmm, messageQuote, selectionQuote, truncate } from "../web/src/quote.js";
+import { indexLines } from "../web/src/scroll.js";
 import { orchNames, pendingOf, settled, sharedKind, splitDeltaDigest } from "../web/src/orch.js";
 
 const at = (h, m) => new Date(2026, 11, 11, h, m, 30).getTime();
@@ -68,6 +69,29 @@ test("messageQuote / selectionQuote build the composer chip's quote", () => {
   expect(messageQuote("", 1, 0)).toBe(null);
   expect(selectionQuote("  右侧差\n 1px ")).toEqual({ anchor: "右侧差 1px", ts: null, selected: true });
   expect(selectionQuote("   ")).toBe(null);
+});
+
+test("indexLines: one line per user or assistant row with an anchor, newest first; pending, other kinds and anchorless rows are left out", () => {
+  const rows = [
+    { id: "u1", k: "user", text: "[since last turn: t1 shipped a]\n第一件事。细节", ts: 1 },
+    { id: "g1", k: "tools", text: "ran 3 tools", ts: 2 },
+    { id: "a1", k: "assistant", text: "## Done\n\nbody", ts: 3 },
+    { id: "q1", k: "quiet", text: "background", ts: 4 },
+    { id: "f1", k: "footer", text: "12s", ts: 5 },
+    { id: "a2", k: "assistant", text: "```\nonly code\n```", ts: 6 },
+    { id: "u2", k: "user", text: "", ts: 7 },
+    { id: "u3", k: "user", text: "[since last turn: t1 shipped a]\n", ts: 8 },
+    { id: "a3", k: "assistant", text: "y".repeat(90) },
+    { id: "p1", k: "user", text: "still sending", ts: 10, pending: true },
+  ];
+  const kept = JSON.stringify(rows);
+  expect(indexLines(rows)).toEqual([
+    { id: "a3", mine: false, ts: null, anchor: "y".repeat(39) + "…" },
+    { id: "a1", mine: false, ts: 3, anchor: "Done" },
+    { id: "u1", mine: true, ts: 1, anchor: "第一件事" },
+  ]);
+  expect(JSON.stringify(rows)).toBe(kept);
+  expect(indexLines([])).toEqual([]);
 });
 
 test("orchNames: Chat capsules read Lead · <engine>, #1/#2 only when engines repeat, never the raw terminal id", () => {
