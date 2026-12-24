@@ -1,7 +1,7 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, writeFileSync, rmSync, readFileSync, renameSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, resolve } from "node:path";
 import { kvGet, kvPut, kvUpdate } from "./store.js";
-import { bare, isOrchestrator, markerOf, nameTerminal, readMarker, terminalMarkers, validSession, writeMarker } from "./registry.js";
+import { bare, isOrchestrator, markerOf, nameTerminal, readMarker, scopeAfter, terminalMarkers, validSession, writeMarker } from "./registry.js";
 import { sendersOf } from "./notify-queue.js";
 import { readFeed, repoOfCwd } from "./ledger.js";
 import { decisionOf } from "./config.js";
@@ -358,11 +358,14 @@ export function preToolUse(text, feedFile, home, env = {}, agent = null, shared 
   return reason && { reason, agy };
 }
 
-async function leadOf({ ids, cwd }, feedFile, env, known) {
+function markedLead(ids, feedFile, env) {
   const own = [...ids, env.HC_TERMINAL_ID, env.REX_BLOCK].filter(validSession).map((k) => readMarker(markerOf(feedFile, k))).filter((m) => m && m.guard !== false);
   const terminal = env.FEED_TERMINAL || env.HC_TERMINAL_ID || env.REX_BLOCK || own.find((m) => typeof m.terminal === "string" && m.terminal)?.terminal || null;
-  const named = own.find((m) => typeof m.repo === "string" && m.repo);
-  if (named) return { repo: named.repo, terminal };
+  return { own, terminal, repo: own.find((m) => typeof m.repo === "string" && m.repo)?.repo ?? null };
+}
+async function leadOf({ ids, cwd }, feedFile, env, known) {
+  const { own, terminal, repo: named } = markedLead(ids, feedFile, env);
+  if (named) return { repo: named, terminal };
   for (const dir of [...own.map((m) => m.cwd), cwd]) { const repo = typeof dir === "string" && repoOfCwd(dir, known); if (repo) return { repo, terminal }; }
   return { repo: typeof cwd === "string" && cwd ? (await import("./outline.js")).cwdRepo(cwd) : null, terminal };
 }
@@ -514,11 +517,14 @@ function inherit(text, feedFile, env) {
   return null;
 }
 
-const reloaded = async (build, cwd) => "loomr L0 brief (reloaded after compact/clear; drill down: L1 show --since, L2 body)\n" + (await build(cwd));
+async function reloaded(build, cwd, ids, feedFile, env) {
+  const { repo, terminal } = markedLead(ids, feedFile, env);
+  return "loomr L0 brief (reloaded after compact/clear; drill down: L1 show --since, L2 body)\n" + (await build(cwd, { repo, terminal }));
+}
 export async function briefHook(text, feedFile, env, build) {
   const input = armed(text, feedFile, env) ?? inherit(text, feedFile, env);
   if (!input) return null;
-  return JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: await reloaded(build, input.cwd) } });
+  return JSON.stringify({ hookSpecificOutput: { hookEventName: "SessionStart", additionalContext: await reloaded(build, input.cwd, [input.session_id], feedFile, env) } });
 }
 
 export const NO_INJECTION = "{}";
@@ -561,7 +567,7 @@ export async function preInvocation(text, feedFile, env, build) {
   const { conversationId: id, rootConversationId: root, transcriptPath: path } = input;
   if (!validSession(id) || (root && root !== id) || ![id, env.HC_TERMINAL_ID, env.REX_BLOCK].some((k) => isOrchestrator(feedFile, k))) return NO_INJECTION;
   if (typeof path !== "string" || !path || !compacted(feedFile, id, resolve(input.cwd || "/", path))) return NO_INJECTION;
-  return JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: await reloaded(build, input.cwd) } }] });
+  return JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: await reloaded(build, input.cwd, [id], feedFile, env) } }] });
 }
 
 export function setRole(feedFile, session, on, meta = {}) {
@@ -573,8 +579,8 @@ export function setRole(feedFile, session, on, meta = {}) {
     if (old?.name && old.terminal) nameTerminal(feedFile, old.terminal, old.name);
     return true;
   }
-  const name = meta.name || old?.name, pid = meta.pid ?? old?.pid;
-  writeMarker(path, { ...meta, ...(pid ? { pid } : {}), ...(name ? { name } : {}) });
+  const name = meta.name || old?.name, pid = meta.pid ?? old?.pid, repo = meta.repo || old?.repo, scope = scopeAfter(old, meta), { scope: _, ...rest } = meta;
+  writeMarker(path, { ...rest, ...(repo ? { repo } : {}), ...(pid ? { pid } : {}), ...(name ? { name } : {}), ...(scope ? { scope } : {}) });
   if (meta.name && meta.terminal) nameTerminal(feedFile, meta.terminal, meta.name);
   return true;
 }

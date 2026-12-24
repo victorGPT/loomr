@@ -2,7 +2,7 @@ import { basename, isAbsolute, join, resolve } from "node:path";
 import { lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
 import { look, readThreads } from "./ledger.js";
 import { makeRuntime, selfArgv } from "./runtime.js";
-import { terminalMarkers } from "./registry.js";
+import { cleanScope, scopeTerminal, terminalMarkers, validSession } from "./registry.js";
 import { bare, gitRepoName, hcTerminals, homeCheckouts, listLiveOrchestrators, SHELLS } from "./terminals.js";
 import { readWorkspaceRoot } from "./config.js";
 import { initContract } from "./contract.js";
@@ -69,10 +69,20 @@ async function launchLead({ env, exec, terminals, repo, dir, vars = [], args }) 
   return makeRuntime("hc", { env, exec }).launch({ cwd: dir, argv, label: "lead-" + repo, name: freeName(repo, terminals) });
 }
 
-export async function launchPeer({ file, env, exec, repo, dir, agent, model = null, effort = null, name = null, brief = null }) {
-  const args = ["--force", "--agent", agent, ...(model ? ["--model", model] : []), ...(effort ? ["--effort", effort] : []), ...(name ? ["--name=" + name] : []), ...(brief ? ["--brief=" + brief] : [])];
+export async function launchPeer({ file, env, exec, repo, dir, agent, model = null, effort = null, name = null, scope = null, brief = null }) {
+  const args = ["--force", "--agent", agent, ...(model ? ["--model", model] : []), ...(effort ? ["--effort", effort] : []), ...(name ? ["--name=" + name] : []), ...(scope ? ["--scope=" + scope] : []), ...(brief ? ["--brief=" + brief] : [])];
   const r = await launchLead({ env, exec, terminals: await hcTerminals(exec), repo, dir, vars: env.FEED_FILE ? ["FEED_FILE=" + resolve(file)] : [], args });
-  return r.ok ? { ok: true, repo, dir, terminal: r.id, name } : refuse(502, "the Lead of " + repo + " did not start: " + r.note);
+  return r.ok ? { ok: true, repo, dir, terminal: r.id, name, scope } : refuse(502, "the Lead of " + repo + " did not start: " + r.note);
+}
+
+export async function scopeLead({ file, env, exec, terminal, scope }) {
+  const id = bare(terminal);
+  if (!validSession(id)) return refuse(400, "not a terminal id: " + terminal);
+  let text;
+  try { text = cleanScope(scope); } catch (e) { return refuse(400, e.message); }
+  const live = (await listLiveOrchestrators({ file, env, exec })).some((o) => o.guarded && o.terminal === id);
+  if (!live || !scopeTerminal(file, id, text)) return refuse(404, "no live guarded lead in hc: " + id);
+  return { ok: true, terminal: id, scope: text || null };
 }
 
 export async function closeLead({ file, env, exec, terminal }) {

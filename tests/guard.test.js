@@ -6,7 +6,8 @@ import { readEvents } from "../cli/ledger.js";
 import { foldThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
 import { installPi, piExtension, hook, verdict, bashTargets, bareHcSend, install, asksHuman, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, STOP_REASON, preToolUse, stopGate, evidenceReason, WAITING_REASON, EVIDENCE_WINDOW_MS, breakerAt, owedEvidence, ASK_QUESTION_REASON, brainBulkCopy, BRAIN_WATCH_REASON, installAgent, uninstall, homeBin, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER, LEAD_READ_REASON, LEAD_READ_SLICE_MAX, LEAD_OBSERVE_OK_REASON, leadObserveOk, LEAD_BG_REASONS, leadExec, checkpointAt, skillPathProblem, readyPhases, readyReason, READY_WINDOW_MS } from "../cli/guard.js";
-import { isOrchestrator, customNames, guardedTerminals, markerOf, nameTerminal, writeMarker } from "../cli/registry.js";
+import { isOrchestrator, customNames, guardedTerminals, markerOf, nameTerminal, scopeTerminal, writeMarker } from "../cli/registry.js";
+import { BRIEF_BYTES } from "../cli/commands.js";
 import { checkWaitingForHuman, WAITING_QUESTION } from "../cli/decide.js";
 import { kvKeys } from "../cli/store.js";
 import { human } from "./human.js";
@@ -1304,6 +1305,83 @@ test("AGY PreInvocation: each compaction gives an armed lead the brief once, the
   expect((await turn()).out).toContain("injectSteps");
   expect(await turn()).toEqual(NONE);
   expect(checkpointAt(b.feed, "A1").step).toBe(7);
+});
+
+const seat = (b, terminal, more = {}) => writeMarker(markerOf(b.feed, terminal), { terminal, repo: "proj", agent: "agy", ts: new Date().toISOString(), pid: process.pid, ...more });
+const leadsIn = (text) => /^LEADS .*\n(?:- .*\n| {2}\+\d+ more\n)*/m.exec(text)?.[0] ?? null;
+
+test("LEADS: loomr brief, the Claude reload and the AGY reload list the repo's live Leads from the markers, the caller marked, a rename at once, an exited peer gone", async () => {
+  const b = box(), { at, turn, append } = agyTurn(b), p = Bun.spawn(["sleep", "60"]);
+  seat(b, "t42");
+  seat(b, "t100", { pid: p.pid });
+  seat(b, "t9", { repo: "other" });
+  seat(b, "t8", { pid: undefined });
+  seat(b, "t7", { guard: false });
+  nameTerminal(b.feed, "t100", "Search");
+  scopeTerminal(b.feed, "t100", "ranking and recall");
+  let at_step = 0;
+  const views = async (env = at) => {
+    append(ckpt(++at_step));
+    return [
+      (await cli(b, ["brief"], "", { FEED_TERMINAL: "", ...env })).out,
+      (await cli(b, ["brief", "--repo", "proj"], "", { FEED_TERMINAL: "", ...env })).out,
+      JSON.parse((await cli(b, ["guard", "brief"], start(b), { FEED_TERMINAL: "", ...env })).out).hookSpecificOutput.additionalContext,
+      JSON.parse((await turn({}, { FEED_TERMINAL: "", ...env })).out).injectSteps[0].systemMessage.systemMessage,
+    ].map(leadsIn);
+  };
+  const all = (text) => Array(4).fill(text);
+  expect(await views()).toEqual(all("LEADS (proj):\n- t42 [main] (you)\n- t100 [Search] · ranking and recall\n"));
+  expect(await turn()).toEqual(NONE);
+  expect(await views({ HC_TERMINAL_ID: "t100" })).toEqual(all("LEADS (proj):\n- t42 [main]\n- t100 [Search] (you) · ranking and recall\n"));
+  nameTerminal(b.feed, "t100", "Recall");
+  expect(await views()).toEqual(all("LEADS (proj):\n- t42 [main] (you)\n- t100 [Recall] · ranking and recall\n"));
+  expect(JSON.parse((await cli(b, ["brief", "--json"], "", { FEED_TERMINAL: "t42" })).out).leads).toEqual({ repo: "proj", rows: [{ terminal: "t42", name: null, agent: "agy", scope: null, you: true }, { terminal: "t100", name: "Recall", agent: "agy", scope: "ranking and recall" }] });
+  p.kill(); await p.exited;
+  expect(await views()).toEqual(all(null));
+  scopeTerminal(b.feed, "t42", "everything");
+  expect(await views()).toEqual(all("LEADS (proj):\n- t42 [main] (you) · everything\n"));
+});
+
+test("LEADS runs from the oldest terminal: only the first unnamed Lead reads main, an unnamed peer goes by its agent", async () => {
+  const b = box(), read = async () => leadsIn((await cli(b, ["brief", "--repo", "proj"], "", { FEED_TERMINAL: "" })).out);
+  seat(b, "t100", { agent: "claude" });
+  seat(b, "t42");
+  expect(await read()).toBe("LEADS (proj):\n- t42 [main]\n- t100 [claude]\n");
+  nameTerminal(b.feed, "t42", "Atlas");
+  expect(await read()).toBe("LEADS (proj):\n- t42 [Atlas]\n- t100 [claude]\n");
+  seat(b, "t101", { agent: undefined });
+  expect(await read()).toBe("LEADS (proj):\n- t42 [Atlas]\n- t100 [claude]\n- t101 [lead]\n");
+});
+
+test("the reloaded brief is of the Lead's own repo, with no thread there yet and from any cwd", async () => {
+  const b = box(), { at, turn, append } = agyTurn(b);
+  seat(b, "t42", { scope: "all of it" });
+  await cli(b, ["post", "--repo", "elsewhere", "--title", "Theirs", "--thread", "E1"]);
+  at.FEED_TERMINAL = "";
+  for (const [i, cwd] of [b.repo, b.home].entries()) {
+    append(ckpt(i + 1));
+    const claude = JSON.parse((await cli(b, ["guard", "brief"], start(b, { cwd }), at)).out).hookSpecificOutput.additionalContext;
+    const agyText = JSON.parse((await turn({ cwd })).out).injectSteps[0].systemMessage.systemMessage;
+    for (const text of [claude, agyText]) {
+      expect(text.split("\n").slice(1, 4)).toEqual(["L0 brief · proj", "LEADS (proj):", "- t42 [main] (you) · all of it"]);
+      expect(text).not.toContain("E1");
+    }
+  }
+});
+
+test("LEADS stays inside the brief's budget: scopes shorten first, then rows fold with a count, and the caller's own row is always there", async () => {
+  const b = box();
+  for (let i = 0; i < 40; i++) await cli(b, ["post", "--repo", "proj", "--title", "\u4e2d".repeat(60), "--thread", "LONG-THREAD-" + i]);
+  const read = async () => (await cli(b, ["brief", "--repo", "proj"], "", { FEED_TERMINAL: "t99" })).out;
+  for (const n of [2, 8, 80]) {
+    for (let i = 0; i < n - 1; i++) { seat(b, "t" + (10 + i), { name: "\u540d".repeat(32), scope: "\u4e2d".repeat(160) }); }
+    seat(b, "t99", { name: "Me", scope: "\u4e2d".repeat(160) });
+    const out = await read(), rows = leadsIn(out).trimEnd().split("\n").slice(1), more = Number(/\+(\d+) more/.exec(rows.at(-1))?.[1] ?? 0);
+    expect(Buffer.byteLength(out)).toBeLessThanOrEqual(BRIEF_BYTES);
+    expect(rows.filter((r) => r.startsWith("- ")).length + more).toBe(n);
+    expect(rows.filter((r) => r.startsWith("- t99 [Me] (you)"))).toHaveLength(1);
+    expect(out).toMatch(/seq \d+\n$/);
+  }
 });
 
 test("AGY PreInvocation: a worker, a subagent, a later invocation and junk get {} and leave no state behind", async () => {

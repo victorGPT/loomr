@@ -7,7 +7,8 @@ import { migrate } from "../cli/migrate.js";
 import { logText, rows } from "./store-fixture.js";
 import { run } from "../cli/feed.js";
 import { setRole } from "../cli/guard.js";
-import { customNames, guardedTerminals, isOrchestrator, markerOf } from "../cli/registry.js";
+import { cleanScope, customNames, guardedTerminals, isOrchestrator, leadRoster, markerOf, SCOPE_MAX } from "../cli/registry.js";
+import { listLiveOrchestrators } from "../cli/terminals.js";
 import { goalTurn, startOrch } from "../cli/orch.js";
 
 const ROOT = join(import.meta.dir, ".."), tmp = () => mkdtempSync(join(tmpdir(), "lead-"));
@@ -40,7 +41,7 @@ test("LOOMR_LEAD_AGENT picks the agent, LOOMR_ORCH_AGENT only while it is unset 
 
 test("--help speaks of the lead only", async () => {
   const { out } = await run(["--help"], { env: {} });
-  for (const s of ["loomr lead [--dir", "loomr lead rename <terminal> --name <label>", "loomr lead close <terminal>", "[--brief <text>|-]", "[--launch", "LOOMR_LEAD_AGENT", "--role worker|lead]"]) expect(out).toContain(s);
+  for (const s of ["loomr lead [--dir", "loomr lead rename <terminal> --name <label>", "loomr lead close <terminal>", "loomr lead scope <terminal> <text>", "[--scope <text>]", "[--brief <text>|-]", "[--launch", "LOOMR_LEAD_AGENT", "--role worker|lead]"]) expect(out).toContain(s);
   expect(out).not.toMatch(/orchestrator|LOOMR_ORCH|loomr orch/i);
 });
 
@@ -102,7 +103,7 @@ test("loomr lead --launch starts a peer in its own hc terminal while the caller'
   setRole(d.file, "t10", true, { terminal: "t10", agent: "agy", repo: "alpha", pid: process.pid });
   const flags = ["lead", "--launch", "--dir", d.dir, "--repo", "alpha", "--agent", "claude", "--name", "Search desk"];
   const r = await d.loomr([...flags, "--brief", GOAL, "--json"]);
-  expect(JSON.parse(r.out)).toEqual({ ok: true, repo: "alpha", dir: d.dir, terminal: "t12", name: "Search desk" });
+  expect(JSON.parse(r.out)).toEqual({ ok: true, repo: "alpha", dir: d.dir, terminal: "t12", name: "Search desk", scope: null });
   expect((await d.loomr([...flags, "--brief", "-"], GOAL + "\n")).out).toBe("t12\n");
   const [one, two] = d.of("run"), argv = one.slice(one.indexOf("--") + 1);
   expect(two).toEqual(one);
@@ -114,6 +115,82 @@ test("loomr lead --launch starts a peer in its own hc terminal while the caller'
   expect(child.args.at(-1)).toEndWith("\n\n" + GOAL);
   expect([...guardedTerminals(d.file)]).toEqual(["t10"]);
   expect(d.of("kill")).toEqual([]);
+});
+
+test("cleanScope: one trimmed line of at most 160 characters; blank text clears, NUL and longer text are refused", () => {
+  expect([cleanScope("  Search\n and\tranking "), cleanScope(""), cleanScope(" \n ")]).toEqual(["Search and ranking", "", ""]);
+  expect(cleanScope("\u4e2d".repeat(SCOPE_MAX))).toHaveLength(160);
+  for (const bad of ["x".repeat(161), "a\0b", null]) expect(() => cleanScope(bad)).toThrow(/^scope must/);
+});
+
+test("loomr lead --launch --scope: the peer's own command carries it, its marker holds it while it runs, and its first brief lists both Leads", async () => {
+  const d = hcDesk(), flags = ["lead", "--launch", "--dir", d.dir, "--repo", "alpha", "--agent", "claude", "--name", "Search desk", "--scope", " - ranking \n --force "];
+  setRole(d.file, "t10", true, { terminal: "t10", agent: "agy", repo: "alpha", pid: process.pid });
+  expect(JSON.parse((await d.loomr([...flags, "--json"])).out)).toEqual({ ok: true, repo: "alpha", dir: d.dir, terminal: "t12", name: "Search desk", scope: "- ranking --force" });
+  const argv = d.of("run")[0], args = argv.slice(argv.indexOf("lead")), env = { FEED_FILE: d.file, FEED_LIVE: "", HOME: d.dir, HC_TERMINAL_ID: "t12" };
+  const plan = JSON.parse((await run([...args, "--print-cmd"], { env })).out);
+  expect(plan).toMatchObject({ name: "Search desk", scope: "- ranking --force" });
+  expect(plan.args.at(-1)).toContain("LEADS (alpha):\n- t10 [main]\n- t12 [Search desk] (you) · - ranking --force\n");
+  let during = null;
+  await startOrch(plan, { file: d.file, env, spawn: async () => { during = leadRoster(d.file, { repo: "alpha" }); return 0; } });
+  expect(during).toEqual([{ terminal: "t10", name: null, agent: "agy", scope: null }, { terminal: "t12", name: "Search desk", agent: "claude", scope: "- ranking --force" }]);
+  expect(leadRoster(d.file, { repo: "alpha" }).map((l) => l.terminal)).toEqual(["t10"]);
+  const runs = d.of("run").length;
+  for (const bad of ["x".repeat(161), "a\0b"]) await expect(d.loomr(["lead", "--launch", "--dir", d.dir, "--scope", bad])).rejects.toMatchObject({ exit: 2, message: expect.stringMatching(/^--scope: scope must/) });
+  expect(d.of("run").length).toBe(runs);
+});
+
+test("loomr lead scope sets and clears a live guarded Lead's scope; a rename and guard on keep it and its terminal; anyone else is refused", async () => {
+  const { file, loomr } = desk({ HC_TERMINAL_ID: "t10" }), mark = () => JSON.parse(readFileSync(markerOf(file, "t10"), "utf8"));
+  const listed = async () => (await listLiveOrchestrators({ file, env: {}, terminals: TERMS })).find((o) => o.terminal === "t10").scope ?? null;
+  for (const t of ["t10", "t77"]) setRole(file, t, true, { terminal: t, agent: "agy", repo: "alpha", pid: process.pid });
+  expect((await loomr("lead", "scope", "hc:t10", " Search  and ranking ")).out).toBe("scoped t10 Search and ranking\n");
+  await loomr("lead", "rename", "t10", "--name", "Atlas");
+  await loomr("guard", "on", "--session", "t10");
+  await loomr("guard", "on", "--session", "S1");
+  expect(mark()).toMatchObject({ terminal: "t10", repo: "alpha", name: "Atlas", scope: "Search and ranking" });
+  expect(await listed()).toBe("Search and ranking");
+  expect(leadRoster(file, { repo: "alpha" })).toContainEqual({ terminal: "t10", name: "Atlas", agent: null, scope: "Search and ranking" });
+  for (const t of ["t11", "t77", "t78"]) await expect(loomr("lead", "scope", t, "x")).rejects.toMatchObject({ exit: 1, message: "no live guarded lead in hc: " + t });
+  expect(existsSync(markerOf(file, "t11"))).toBe(false);
+  for (const bad of [[], ["t10"], ["t10", "a", "b"], ["t10", "x".repeat(161)], ["t10", "a\0b"], ["../t10", "x"]]) await expect(loomr("lead", "scope", ...bad)).rejects.toMatchObject({ exit: 2 });
+  expect(mark().scope).toBe("Search and ranking");
+  expect(JSON.parse((await loomr("lead", "scope", "t10", "", "--json")).out)).toEqual({ ok: true, terminal: "t10", scope: null });
+  expect([mark().scope, mark().name, await listed()]).toEqual([undefined, "Atlas", null]);
+});
+
+test("a Lead started over guard on is in LEADS while it runs, and the marker it found comes back after it", async () => {
+  const env = { HC_TERMINAL_ID: "t10" }, { dir, file, loomr } = desk(env), read = () => JSON.parse(readFileSync(markerOf(file, "t10"), "utf8"));
+  await loomr("guard", "on", "--session", "t10");
+  const before = read(), seen = [];
+  expect([before.pid, leadRoster(file, { repo: "alpha" })]).toEqual([undefined, []]);
+  const plan = JSON.parse((await loomr("lead", "--dir", dir, "--repo", "alpha", "--agent", "claude", "--scope", "search", "--print-cmd")).out);
+  const during = async () => { seen.push(read().pid, ...leadRoster(file, { repo: "alpha" })); await loomr("lead", "rename", "t10", "--name", "Atlas"); return 0; };
+  await startOrch(plan, { file, env, spawn: during });
+  expect(seen).toEqual([process.pid, { terminal: "t10", name: null, agent: "claude", scope: "search" }]);
+  expect(read()).toEqual({ ...before, name: "Atlas" });
+  await startOrch(plan, { file, env, spawn: async () => { setRole(file, "t10", false); return 0; } });
+  expect(isOrchestrator(file, "t10")).toBe(false);
+});
+
+test("a Lead's scope never comes from another session or repo in its terminal, and --scope \"\" clears the one its marker holds", async () => {
+  const env = { HC_TERMINAL_ID: "t10" }, { dir, file, loomr } = desk(env), args = ["lead", "--force", "--dir", dir, "--agent", "claude", "--print-cmd"];
+  const scopeOf = async (repo, ...more) => {
+    const plan = JSON.parse((await loomr(...args, "--repo", repo, ...more)).out), told = /^- t10 .*? · (.*)$/m.exec(plan.args.at(-1))?.[1] ?? null;
+    let live;
+    await startOrch(plan, { file, env, spawn: async () => { live = [leadRoster(file, { repo })[0].scope, (await listLiveOrchestrators({ file, env: {}, terminals: TERMS })).find((o) => o.terminal === "t10").scope ?? null]; return 0; } });
+    expect(live).toEqual([told, told]);
+    return told;
+  };
+  setRole(file, "OLD", true, { ts: "2026-01-01T00:00:00.000Z", terminal: "t10", repo: "alpha", scope: "stale" });
+  expect([await scopeOf("alpha"), await scopeOf("beta"), await scopeOf("beta", "--scope", "new")]).toEqual([null, null, "new"]);
+  setRole(file, "OLD", false);
+  setRole(file, "t10", true, { ts: "2026-01-01T00:00:00.000Z", terminal: "t10", repo: "alpha", scope: "mine" });
+  expect([await scopeOf("alpha"), await scopeOf("beta"), await scopeOf("alpha", "--scope", "")]).toEqual(["mine", null, null]);
+  setRole(file, "t10", true, { terminal: "t10", repo: "alpha", pid: process.pid });
+  setRole(file, "S1", true, { terminal: "t10" });
+  await loomr("lead", "scope", "t10", "now");
+  expect(["t10", "S1"].map((k) => JSON.parse(readFileSync(markerOf(file, k), "utf8")).scope)).toEqual(["now", undefined]);
 });
 
 test("loomr lead --launch: each peer gets a free hc name; a failed start or a bad flag starts nothing", async () => {

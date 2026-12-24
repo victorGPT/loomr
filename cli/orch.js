@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { basename } from "node:path";
 import { Exit } from "./ledger.js";
 import { setRole } from "./guard.js";
-import { isOrchestrator, nameTerminal, terminalMarkers } from "./registry.js";
+import { isOrchestrator, markerOf, nameTerminal, readMarker, terminalMarkers, writeMarker } from "./registry.js";
 import { effortArgs } from "./config.js";
 
 export const DENIED = "Edit,Write,NotebookEdit";
@@ -28,10 +28,10 @@ export function codexInstructions(env) {
   try { const own = Bun.TOML.parse(readFileSync((env.CODEX_HOME || env.HOME + "/.codex") + "/config.toml", "utf8")).developer_instructions; return typeof own === "string" ? own.trim() : ""; } catch { return ""; }
 }
 
-export function orchPlan({ agent = "agy", model = null, effort = null, repo, cwd, brief, guard = null, name = null, instructions = "", resume = null, goal = null }) {
+export function orchPlan({ agent = "agy", model = null, effort = null, repo, cwd, brief, guard = null, name = null, scope, instructions = "", resume = null, goal = null }) {
   const role = ORCH_ROLE(repo), prompt = resume ? role : role + "\n\n" + brief.trim();
   const [cmd, ...args] = ORCH_AGENTS[agent]({ model, effort, prompt, role: (instructions ? instructions + "\n\n" : "") + role, session: guard?.own ? guard.session : null, resume, first: goal ? [goalTurn(goal)] : [] });
-  return { agent, cwd, repo, cmd, args, briefChars: resume ? 0 : brief.length, guard: guard && { session: guard.session, terminal: guard.terminal, ...(guard.resumed ? { resumed: guard.resumed } : {}) }, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(resume ? { resume } : {}), ...(name ? { name } : {}) };
+  return { agent, cwd, repo, cmd, args, briefChars: resume ? 0 : brief.length, guard: guard && { session: guard.session, terminal: guard.terminal, ...(guard.resumed ? { resumed: guard.resumed } : {}) }, ...(model ? { model } : {}), ...(effort ? { effort } : {}), ...(resume ? { resume } : {}), ...(name ? { name } : {}), ...(scope !== undefined ? { scope } : {}) };
 }
 
 export function otherOrchs(file, { repo, env }) {
@@ -58,10 +58,10 @@ function execTty([cmd, ...args], { cwd, env }) {
 const startTty = process.platform !== "win32" && typeof process.execve === "function" ? execTty : spawnTty;
 
 export async function startOrch(plan, { file, env, now = Date.now(), spawn = startTty }) {
-  const g = plan.guard, made = [];
+  const g = plan.guard, made = [], held = new Map();
   for (const key of g ? new Set([g.session, g.resumed ?? g.session]) : []) {
-    const fresh = !isOrchestrator(file, key);
-    if (setRole(file, key, true, { ts: new Date(now).toISOString(), terminal: g.terminal, cwd: plan.cwd, agent: plan.agent, repo: plan.repo, ...(plan.model ? { model: plan.model } : {}), ...(plan.effort ? { effort: plan.effort } : {}), ...(fresh ? { pid: process.pid } : {}), ...(plan.name ? { name: plan.name } : {}) }) && fresh) made.push(key);
+    const fresh = !isOrchestrator(file, key), old = fresh ? null : readMarker(markerOf(file, key));
+    if (setRole(file, key, true, { ts: new Date(now).toISOString(), terminal: g.terminal, cwd: plan.cwd, agent: plan.agent, repo: plan.repo, ...(plan.model ? { model: plan.model } : {}), ...(plan.effort ? { effort: plan.effort } : {}), pid: process.pid, ...(plan.name ? { name: plan.name } : {}), ...(plan.scope !== undefined ? { scope: plan.scope } : {}) })) fresh ? made.push(key) : held.set(key, old);
   }
   process.on("SIGINT", ignore);
   try { return await spawn([plan.cmd, ...plan.args], { cwd: plan.cwd, env }); }
@@ -70,5 +70,9 @@ export async function startOrch(plan, { file, env, now = Date.now(), spawn = sta
     process.off("SIGINT", ignore);
     if (made.length) nameTerminal(file, g.terminal ?? g.session, "");
     for (const key of made) setRole(file, key, false);
+    for (const [key, { name: _, ...old }] of held) {
+      const now = readMarker(markerOf(file, key));
+      if (now && now.guard !== false) writeMarker(markerOf(file, key), { ...old, ...(now.name ? { name: now.name } : {}) });
+    }
   }
 }

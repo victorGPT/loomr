@@ -10,7 +10,8 @@ import { configPath, profileSkills, readConfig, workerProfiles } from "./config.
 import { classifyFiles } from "../core/policy.js";
 import { kvAll, kvClaim, kvDrop, kvGet, kvKeys, kvUpdate } from "./store.js";
 import { armWatchdog, deliverToLead, enqueueNotification, flushNotifyQueue, holds, liveSnapshot, serveAlive, undeliveredKey, workerNotice } from "./notify-queue.js";
-import { terminalMarkers } from "./registry.js";
+import { leadRepo, leadRoster, SCOPE_MAX, terminalMarkers } from "./registry.js";
+import { gitRepoName } from "./terminals.js";
 import { quoted } from "../core/herd.js";
 import { age, clip, execTerminal, execThread, firstLine, hrefOf } from "../core/view.js";
 import { evaluateRatchet, reworkRoundsOf, breakerRefusal, WINDOW_DAYS } from "../core/ratchet.js";
@@ -109,8 +110,20 @@ function ratchetRowsTargeted({ cands, verifies, trails, now, cursor }) {
   }
   return rows;
 }
+export const LEADS_BYTES = 1536;
+function leadLines({ repo, rows: leads }) {
+  const rows = leads.map((l, i) => ({ ...l, label: l.name ?? (i ? l.agent ?? "lead" : "main") }));
+  const fits = (lines) => Buffer.byteLength(lines.join("\n")) <= LEADS_BYTES, head = `LEADS (${repo}):`;
+  const line = (max) => (l) => `- ${l.terminal} [${l.label}]` + (l.you ? " (you)" : "") + (l.scope && max ? " · " + clip(l.scope, max) : "");
+  for (const max of [SCOPE_MAX, 80, 40, 20, 0]) { const lines = [head, ...rows.map(line(max))]; if (fits(lines)) return lines; }
+  const me = rows.findIndex((l) => l.you);
+  for (let n = rows.length - 1; ; n--) {
+    const kept = me < n ? rows.slice(0, n) : [...rows.slice(0, n - 1), rows[me]], lines = [head, ...kept.map(line(0)), `  +${rows.length - n} more`];
+    if (n <= 1 || fits(lines)) return lines;
+  }
+}
 export function formatBrief(view, now = Date.now()) {
-  const head = `L0 brief · ${view.repo ?? "all repos"}`;
+  const head = [`L0 brief · ${view.repo ?? "all repos"}`, ...(view.leads ? leadLines(view.leads) : [])].join("\n");
   const tLine = (st) => (t) => "  " + [t.thread, st && t.status, !view.repo && t.repo, "cursor:" + t.cursor, relTime(t.updated, now), clip(t.title ?? "(no intent)", 28)].filter(Boolean).join(" ");
   const obsLine = (t) => {
     const sh = t.head ? shortHead(t.head) : null;
@@ -128,9 +141,13 @@ export function formatBrief(view, now = Date.now()) {
   }
   return out;
 }
-export async function executeBrief({ file, repo = null, cwd = undefined, after = null, env, exec, sys, now = Date.now() }) {
+function leadsOnline(file, { repo, scope, dir, self }) {
+  const at = repo ?? self.repo ?? leadRepo(file, self.terminal) ?? scope ?? gitRepoName(dir), rows = at ? leadRoster(file, { repo: at, self }) : [];
+  return rows.length > 1 || rows.some((l) => l.scope) ? { repo: at, rows } : null;
+}
+export async function executeBrief({ file, repo = null, cwd = undefined, dir = cwd, lead = null, after = null, env, exec, sys, now = Date.now() }) {
   const { seq, scope, rows, verifies, trails } = look(file, (feed) => {
-    const scope = cwd === undefined ? repo : repoOfCwd(cwd, new Set(feed.repos()));
+    const scope = cwd === undefined ? repo : lead?.repo ?? repoOfCwd(cwd, new Set(feed.repos()));
     const rows = feed.briefRows({ repo: scope, after });
     const since = now - WINDOW_DAYS * 864e5;
     const cands = rows.filter(({ snap: t }) => t.verified && !t.retired && Date.parse(t.verify?.ts ?? "") >= since);
@@ -146,7 +163,8 @@ export async function executeBrief({ file, repo = null, cwd = undefined, after =
   const since = now - WINDOW_DAYS * 864e5;
   const cands = snapshots.filter((t) => t.verified && !t.retired && (!scope || t.repo === scope) && Date.parse(t.verify?.ts ?? "") >= since);
   const ratchet = ratchetRowsTargeted({ cands, verifies, trails, now, cursor });
-  const view = buildBriefView(snapshots, { repo: scope, now, seq, after, cursor, ratchet, unknown: seen.unknown });
+  const leads = leadsOnline(file, { repo, scope, dir, self: lead ?? { terminal: callerOf(env).terminal } });
+  const view = { ...buildBriefView(snapshots, { repo: scope, now, seq, after, cursor, ratchet, unknown: seen.unknown }), ...(leads ? { leads } : {}) };
   return { view, text: formatBrief(view, now) };
 }
 
