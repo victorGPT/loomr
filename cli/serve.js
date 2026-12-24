@@ -3,10 +3,10 @@ import { homedir } from "node:os";
 import { statSync } from "node:fs";
 import { look, readThreads, feedSeq, sortThreads, liveCandidates, fullBody, DEFAULT_FILE, Exit } from "./ledger.js";
 import { closeDb, openDb } from "./db.js";
-import { executeBrief, executeReply, humanCaller, stopExec } from "./commands.js";
+import { executeBrief, executeReply, executeTalk, humanCaller, stopExec } from "./commands.js";
 import { isRunning, readMeta } from "./exec.js";
 import { configPath, discoverModels, readWebConfig, saveWebConfig } from "./config.js";
-import { bounded, makeRuntime, NoAnswer, noAnswer, runtimeOf, spawnExec } from "./runtime.js";
+import { bounded, makeRuntime, NoAnswer, noAnswer, spawnExec } from "./runtime.js";
 import { writeServePid, clearServePid } from "./notify-queue.js";
 import { chatHub, REPO_RE } from "./chat.js";
 import { readOrchFeed, sendToOrch, interruptOrch, sendKeysOrch, sendCode, liveTerminal, renameOrch, readOrchCard, answerOrch, approveOrch, modfeedBin, ORCH_TERMINAL_RE, FEED_LIMIT, PicRegistry, attachPics, helperCommands, readPicture, saveUpload, pasteFile, typeOfPath, IMAGE_TYPES, UPLOAD_MAX } from "./orch-bridge.js";
@@ -291,7 +291,6 @@ export function handler({ env = process.env, exec, sys, chat, modfeedTimeoutMs, 
     }
     return hit;
   };
-  const sendRaw = (id, text, runtime = runtimeOf(id)) => makeRuntime(runtime, { env, exec: runExec }).send(id, text);
   const states = stateHub({ file, build: buildId, etagsOf: async () => ({ etag: (await stateOf(null)).etag, termEtag: (await terminalsOf()).etag }), onFeed: () => { hcAt = 0; }, tickMs: stateTickMs, stampMs: stateStampMs });
   const orchFeeds = new Map(), modfeedRuns = new Map();
   const feedExec = (cmd) => {
@@ -481,9 +480,16 @@ export function handler({ env = process.env, exec, sys, chat, modfeedTimeoutMs, 
         const { input, error } = await jsonPost(req); if (error) return error;
         const id = str(input, "id"), text = str(input, "text", true);
         if (!TERMINAL_RE.test(id)) return bad(400, "terminal id must match " + TERMINAL_RE.source);
-        if (!text) return bad(400, "send needs JSON {id, text} with a non-empty text");
-        const r = await sendRaw(id, text);
-        return r.ok ? json({ ok: true, id }) : json({ ok: false, id, ...(r.kind ? { kind: r.kind } : {}), error: r.note }, sendCode(r.kind));
+        if (!text) return bad(400, "send needs JSON {id, text, key} with a non-empty text");
+        const idem = idempotencyKey(req, { idempotency_key: input.key }, "@" + id); if (idem.error) return bad(400, idem.error);
+        let r;
+        try { r = await executeTalk({ file, caller: humanCaller(env), terminal: id, text, key: idem.key, env, exec: runExec }); }
+        catch (e) { if (!e?.stale) throw e; return json({ ok: false, step: "send", stale: true, error: e.message }, 409); }
+        const on = r.thread ? { thread: r.thread } : {};
+        if (r.thread) states.poke();
+        if (!r.ok) return json({ ok: false, step: "send", ...on, ...(r.kind ? { kind: r.kind } : {}), error: r.error }, sendCode(r.kind));
+        if (r.sent) dropFeed(id);
+        return json({ ok: true, ...on, sent: r.sent, ...(r.duplicate ? { duplicate: true } : {}) });
       }
       if (req.method === "GET" && path === "/api/orch/list") {
         const repo = url.searchParams.get("repo") || null, hc = await getHc(), dark = hc.ok ? null : noAnswer("hc", hc.why);

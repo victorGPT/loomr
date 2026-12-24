@@ -275,7 +275,8 @@ const baseLocal = "http://127.0.0.1:" + serverLocal.port;
 // Lead mode's desk: a copy of the feed with beta blocked on the human, and an hc that swallows sends (the main one logs them).
 mkdirSync(join(dir, "orch-mode"));
 const fileOrch = join(dir, "orch-mode", "loomr.db"), HC_ORCH = { terminals: HC.terminals }, readOrch = hcExec(HC_ORCH);
-const execOrch = async (cmd) => (cmd[0] === "hc" && cmd[1] === "send" ? { code: 0, stdout: "", stderr: "" } : readOrch(cmd));
+let refuseOrch = false; // set: hc refuses every send there, as it does over a half-typed line
+const execOrch = async (cmd) => (cmd[0] === "hc" && cmd[1] === "send" ? refuseOrch ? { code: 1, stdout: JSON.stringify({ error: { kind: "box_not_empty", message: "text in the box" } }), stderr: "" } : { code: 0, stdout: "", stderr: "" } : readOrch(cmd));
 copyLog(file, fileOrch);
 await feed(["post", "--repo", "beta", "--thread", "BETA-ASK", "--title", "beta 没有 Lead 的待决"], "", { FEED_FILE: fileOrch }, execOrch);
 await feed(["reply", "BETA-ASK", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "发", "--option", "不发", "--recommend", "发", "-"], "要不要发？", { FEED_FILE: fileOrch }, execOrch);
@@ -1329,12 +1330,12 @@ scenes.worker = async () => {
     const w = page.locator('section[data-worker="t9"]');
     for (const at of ["[data-goal]", '[data-kind="dispatch"]']) await assertEngine(w.locator(at + " [data-engine]"), "opus · max");
   });
-  await step("the worker composer replies into the thread: delivered to t9 and shown as a human bubble", async () => {
+  await step("the worker composer talks to t9 as typed, logged on its thread and shown as a human bubble", async () => {
     const w = page.locator('section[data-worker="t9"]');
     await w.getByLabel("Message claude-web-ui").fill("边框改完先截一张暗色图");
     await page.keyboard.press("Enter");
-    await page.getByText(/Delivered → t9/).waitFor();
-    await w.locator('[data-kind="reply"]').getByText("边框改完先截一张暗色图").waitFor();
+    await page.getByText("Delivered → t9 · logged on WEB-UI").waitFor();
+    await w.locator('[data-kind="progress"]').filter({ hasText: "You" }).getByText("边框改完先截一张暗色图").waitFor();
     await page.mouse.move(0, 0);
     await page.waitForTimeout(400);
     await page.screenshot({ path: join(out, "desktop-dark-worker-gui.png") });
@@ -1828,6 +1829,41 @@ scenes.talk = async () => {
           await quiet("after it died");
           if (!(await talk("t9").getByText("t9 的回答").count())) throw new Error("the conversation read so far is gone");
         } finally { HC_ORCH.terminals = HC.terminals; }
+      });
+      await step(name + " WorkerView: talk goes out as typed with a key and is logged; a refusal keeps the draft and says why; a repeat is not called delivered; an open question turns the composer into its answer", async () => {
+        await pick("t9");
+        const box = view("t9").getByLabel(/^Message /), text = "talk from " + name, mine = (t) => view("t9").locator('[data-kind="progress"]').filter({ hasText: "You" }).getByText(t, { exact: true });
+        const post = async (t, enter) => { await t.fill(enter); const got = p.waitForResponse((r) => /\/api\/(reply|terminal\/send)$/.test(new URL(r.url()).pathname)); await t.press("Enter"); const r = await got; return [new URL(r.url()).pathname, r.status(), r.request().postDataJSON(), r.request().headers()["idempotency-key"]]; };
+        same(await box.getAttribute("placeholder"), "Message @t9 · sent as typed and logged", "the composer with nothing asked");
+        const [path, status, { key, ...body }, header] = await post(box, text);
+        same([path, status, body, header === key && key.length], ["/api/terminal/send", 200, { id: "t9", text }, 26], "the talk");
+        await p.getByText("Delivered → t9 · logged on WEB-UI").waitFor();
+        await mine(text).waitFor();
+        await valueOf(box, "");
+        const held = "refused on " + name;
+        refuseOrch = true; expectStatus = 409;
+        try { same((await post(box, held))[1], 409, "a refused talk"); } finally { refuseOrch = false; }
+        await p.getByText("Failed send → t9 · t9 already has text in its input box").waitFor();
+        await valueOf(box, held);
+        await view("t9").locator('[data-kind="progress"]').getByText("not delivered to t9: t9 already has text in its input box").last().waitFor();
+        await assertNoOverflow(p);
+        await p.screenshot({ path: join(out, (wide ? "desktop" : "phone") + "-worker-send.png") });
+        const repeat = (route) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, duplicate: true, sent: null }) });
+        await p.route("**/api/terminal/send", repeat);
+        await post(box, held);
+        await p.getByText("Received before → t9 · not sent again, look at its terminal").waitFor();
+        await p.unroute("**/api/terminal/send", repeat);
+        await pick("t7");
+        const answer = view("t7").getByLabel(/^Message /), dist = (await (await fetch(baseOrch + "/api/state")).json()).threads.find((t) => t.thread === "WEB-DIST");
+        same(await answer.getAttribute("placeholder"), "Answer WEB-DIST · closes its open question", "the composer while t7 asks");
+        const hold = (route) => route.fulfill({ status: 200, contentType: "application/json", body: '{"ok":false,"step":"reply","error":"held by the test"}' });
+        await p.route("**/api/reply", hold);
+        const [to, , said] = await post(answer, "Approve");
+        same([to, said.thread, said.expected_event_id], ["/api/reply", "WEB-DIST", dist.blocked_event_id], "the answer");
+        await valueOf(answer, "Approve");
+        await p.unroute("**/api/reply", hold);
+        await answer.fill("");
+        await assertNoOverflow(p);
       });
       if (!wide) await step(name + ": a terminal badge opens the WorkerView at the open question, the raw screen only from its Terminal button", async () => {
         await p.getByRole("tab", { name: /Inbox/ }).click();
@@ -3302,7 +3338,7 @@ scenes.deckConfirm = async () => {
     const p = await open({ url: baseDeck, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
     await p.locator('[data-terminal="t7"]').click();
     const w = p.locator('section[data-worker="t7"]'), box = w.getByLabel(/^Message /), question = "Which folder goes first?", text = "web/ first";
-    const send = async () => { const sent = p.waitForResponse((r) => new URL(r.url()).pathname === "/api/reply"); await box.press("Enter"); const r = await sent; return [r.status(), r.request().postDataJSON()]; };
+    const send = async (path) => { const sent = p.waitForResponse((r) => new URL(r.url()).pathname === path); await box.press("Enter"); const r = await sent; return [r.status(), r.request().postDataJSON()]; };
     await box.fill(text);
     let letGo;
     const held = new Promise((r) => (letGo = r));
@@ -3310,13 +3346,14 @@ scenes.deckConfirm = async () => {
     await feed(["reply", "WEB-DIST", "--kind", "blocked", "--blocked-kind", "needs_input", "-"], question, { ...deckEnv, ...worker("t7") }, execDeck);
     const card = (await readEvents(fileDeck)).at(-1);
     expectStatus = 409;
-    same(await send(), [409, { thread: "WEB-DIST", text, expected_event_id: null }], "what a page showing no question sent");
-    await p.getByText("Not sent → WEB-DIST · the question changed").waitFor();
+    const [status, { key, ...talk }] = await send("/api/terminal/send");
+    same([status, talk, key.length], [409, { id: "t7", text }, 26], "what a page showing no question sent");
+    await p.getByText("Not sent → t7 · the question changed").waitFor();
     await valueOf(box, text);
     same((await readEvents(fileDeck)).at(-1).id, card.id, "the last event in the log");
     letGo();
     await w.locator('[data-kind="blocked"]').filter({ hasText: question }).waitFor();
-    same(await send(), [200, { thread: "WEB-DIST", text, expected_event_id: card.id }], "what the next Enter sent");
+    same(await send("/api/reply"), [200, { thread: "WEB-DIST", text, expected_event_id: card.id }], "what the next Enter sent");
     await p.getByText("logged as your reply").waitFor();
     await p.context().close();
   });
@@ -3499,12 +3536,12 @@ scenes.sends = async () => {
   });
   await step("a send held on one thread leaves another thread's reply box and Enter free; the same thread again says it is still sending", async () => {
     let letGo;
-    const held = new Promise((r) => (letGo = r)), posted = [], SLOW = "这条先卡在路上";
-    await page.route("**/api/reply", async (route) => {
-      const { thread, text } = route.request().postDataJSON();
-      posted.push([thread, text]);
+    const held = new Promise((r) => (letGo = r)), posted = [], SLOW = "这条先卡在路上", paths = /\/api\/(reply|terminal\/send)$/;
+    await page.route(paths, async (route) => {
+      const { thread, id, text } = route.request().postDataJSON();
+      posted.push([thread ?? id, text]);
       if (text === SLOW) await held;
-      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ ok: true, thread, sent: null }) });
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(id ? { ok: true, thread: "WEB-UI", sent: id } : { ok: true, thread, sent: null }) });
     });
     await page.locator('[data-terminal="t9"]').click();
     const w = page.locator('section[data-worker="t9"]'), composer = w.getByLabel("Message claude-web-ui");
@@ -3525,8 +3562,8 @@ scenes.sends = async () => {
     await page.getByText("Still sending the last message → " + slow).waitFor();
     if (posted.length !== 2) throw new Error("a second send to " + slow + " went out while the first was on its way");
     letGo();
-    await page.getByText("Delivered → " + slow + " · logged as your reply").waitFor();
-    await page.unroute("**/api/reply");
+    await page.getByText("Delivered → " + slow + " · logged on WEB-UI").waitFor();
+    await page.unroute(paths);
     await page.getByLabel("Back to Chat").click();
     await page.getByLabel("Ask Lead").waitFor();
   });

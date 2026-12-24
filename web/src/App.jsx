@@ -5,7 +5,7 @@ import { Drawer, ScrollArea, Select, Skeleton, TabsList, TabsTrigger, cn } from 
 import { Chat } from "./chat.jsx";
 import { Deliverables, Pending, TerminalSheet, livePending } from "./work.jsx";
 import { Brand, REPO_RE, Sidebar, WorkerView } from "./herd.jsx";
-import { api, write, copyText, questionPin, createChat, createFeed, createMedia, createOrch, createOrchs, createOutline, createSnooze, createTheme, createThreadEvents, createThreadRows } from "./data.js";
+import { api, write, writeKey, copyText, questionPin, createChat, createFeed, createMedia, createOrch, createOrchs, createOutline, createSnooze, createTheme, createThreadEvents, createThreadRows } from "./data.js";
 import { OUTLINE_KEYS, Outline } from "./outline.jsx";
 import { leadsOf, readSide, writeSide } from "./rail.js";
 import { createTree, without } from "./tree.js";
@@ -214,7 +214,7 @@ export default function App() {
         el?.focus?.({ preventScroll: true });
       }, 80);
     },
-    sendTerm: (id, text) => deliver(id, (b) => api("/api/terminal/send", b), { id, text }, () => "Delivered → " + id),
+    talk: (id, text) => deliver(id, (b) => write("/api/terminal/send", b, { key: b.key }), { id, text, key: writeKey() }, (j) => (j.duplicate ? "Received before → " + id + " · not sent again, look at its terminal" : "Delivered → " + j.sent + (j.thread ? " · logged on " + j.thread : ""))),
     copy: (text) => copyText(text).then(() => notify(true, "Copied " + text), (err) => notify(false, "Copy failed · " + err.message)),
   };
 

@@ -421,8 +421,8 @@ function Step(props) {
             <Show when={e().body}><span class="text-ink-3" title={plain(e().body)}> · accept {clip(plain(e().body), 120)}</span></Show>
           </div>
         </Match>
-        <Match when={e().kind === "reply" && e().role === "human"}>
-          <Top e={e()} act={props.act} by="You" action="Reply" />
+        <Match when={(e().kind === "reply" || e().kind === "progress") && e().role === "human"}>
+          <Top e={e()} act={props.act} by="You" action={e().kind === "reply" ? "Reply" : "Message"} />
           <div class="mt-1.5 w-fit max-w-[88%] min-w-0 rounded-[18px_18px_18px_6px] bg-bubble px-3.5 py-2 text-[13.5px] leading-relaxed break-words text-ink"><Body e={e()} shown={e().body ?? ""} act={props.act} mdClass="md-sm" /></div>
         </Match>
         <Match when={e().kind === "blocked"}>
@@ -468,6 +468,7 @@ export function WorkerView(props) {
   const events = createMemo(() => record()?.events ?? []);
   const intent = createMemo(() => events().find((e) => e.kind === "intent"));
   const open = createMemo(() => (th() && isPending(th()) ? askEventOf(th(), events()) : null));
+  const asked = () => Boolean(th()?.blocked_event_id);
   const st = createMemo(() => terminalState(live(), th())), goal = createMemo(() => (th() ? taskStatus(th()) : null));
   const talk = createConversation(() => props.id, () => Boolean(live()));
   const scroller = createScroller(() => "worker:" + props.id + ":" + (props.thread ?? ""), { bottom: !offline() });
@@ -542,8 +543,8 @@ export function WorkerView(props) {
       <div class="shrink-0 px-3 pt-1.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:px-8 lg:pb-[18px]">
         <div class="mx-auto w-full max-w-[720px]">
           <Show when={!offline()} fallback={<p data-offline-note class="py-2 text-center text-[12.5px] text-ink-3">@{props.id} is no longer live · read-only record</p>}>
-            <Composer label={"Message " + name()} placeholder={th() ? "Reply to " + th().thread + " · sent to the terminal and logged" : "Send to terminal " + props.id}
-              onSend={(text) => (th() ? props.act.send(th().thread, text) : props.act.sendTerm(props.id, text))} />
+            <Composer label={"Message " + name()} placeholder={asked() ? "Answer " + th().thread + " · closes its open question" : th() ? "Message @" + props.id + " · sent as typed and logged" : "Send to terminal " + props.id}
+              onSend={(text) => (asked() ? props.act.send(th().thread, text) : props.act.talk(props.id, text))} />
           </Show>
         </div>
       </div>

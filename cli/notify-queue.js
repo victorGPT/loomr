@@ -107,10 +107,12 @@ export const commitLeadCursor = (file, key, cursor) => validCursor(cursor) && kv
 
 const oneLineOf = (s, n = 120) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "\u2026" : t; };
 const byteLen = (s) => Buffer.byteLength(s, "utf8");
+const SAID_CHARS = 40;
+export const undeliveredKey = (talkId) => "undelivered:" + talkId;
 const MORE = (n) => "+" + n + " more (loomr ls)";
 export function formatDigest(items, maxBytes = 400) {
   if (!items.length) return "";
-  const part = (i) => i.thread + " " + i.kind + (i.sha ? " " + i.sha : "");
+  const part = (i) => i.thread + " " + i.kind + (i.sha ? " " + i.sha : "") + (i.said ? ' "' + i.said + '"' : "");
   const line = (shown, rest) => "[since last turn: " + [...shown.map(part), ...(rest ? [MORE(rest)] : [])].join(" \u00b7 ") + "]";
   const all = line(items, 0);
   if (byteLen(all) <= maxBytes) return all;
@@ -129,7 +131,7 @@ function newsFor(file, { repo, terminal, key }) {
 export function buildDeltaDigest(file, { repo, terminal, maxBytes = 400 } = {}) {
   const none = (nextCursor) => ({ text: "", items: [], nextCursor });
   if (!repo || !terminal) return none(null);
-  const key = leadKey(repo, terminal), latest = new Map();
+  const key = leadKey(repo, terminal), latest = new Map(), talks = new Map();
   let news;
   try { news = newsFor(file, { repo, terminal, key }); } catch { return none(null); }
   const { tail, lost, fresh, snaps } = news;
@@ -140,9 +142,13 @@ export function buildDeltaDigest(file, { repo, terminal, maxBytes = 400 } = {}) 
     if (e.kind === "verify" && e.evidence?.exit === 0 && e.evidence.head) {
       for (const t of snaps.values()) if (t.repo === repo && (!e.thread || t.thread === e.thread) && !t.retired && t.verified && sameHead(t.evidence_head, e.evidence.head))
         latest.set(t.thread, { thread: t.thread, kind: "verified", summary: oneLineOf(e.evidence.summary ?? e.evidence.cmd), sha: sha7(e.evidence.head) });
+    } else if (e.kind === "progress" && e.thread && e.role === "human") {
+      talks.set(e.thread, { thread: e.thread, kind: "human said", summary: oneLineOf(e.body), sha: null, said: oneLineOf(e.body, SAID_CHARS).replaceAll(" \u00b7 ", " ") });
+    } else if (e.kind === "progress" && e.thread && e.role === "system" && e.idempotency_key?.startsWith(undeliveredKey(""))) {
+      talks.set(e.thread, { thread: e.thread, summary: oneLineOf(e.body), sha: null, ...talks.get(e.thread), kind: "human said, undelivered" });
     } else if ((e.kind === "withdraw" || e.kind === "supersede") && e.thread) latest.set(e.thread, { thread: e.thread, kind: "retired", summary: oneLineOf(e.body ?? e.kind), sha: null });
   }
-  const items = [...latest.values()].sort((a, b) => (a.thread < b.thread ? -1 : a.thread > b.thread ? 1 : 0));
+  const items = [talks, latest].flatMap((found) => [...found.values()].sort((a, b) => (a.thread < b.thread ? -1 : a.thread > b.thread ? 1 : 0)));
   return { text: formatDigest(items, maxBytes), items, nextCursor: tail };
 }
 

@@ -194,3 +194,24 @@ test("lead cursors: one row per (repo, terminal), monotonic, its version the eve
   expect([readLeadCursor(file, "app@t1"), readLeadCursor(file, "other@t1")]).toEqual([{ id: "e-new", n: 3 }, { id: "o", n: 1 }]);
   expect(readdirSync(dir).filter((f) => !f.startsWith("loomr.db"))).toEqual([]);
 });
+
+test("T6 what the human said to a worker wakes no Lead and rides the Lead's next message once, beside the same thread's verified and ahead of routine news", async () => {
+  const r = rig(), send = r.api(), say = async (id, text) => (await fetch(servers.at(-1).url + "api/terminal/send", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ id, text }) })).status;
+  await send("start");
+  await r.verified("A1", "a1a1a1a1a1");
+  for (const [id, term] of [["T1", "w1"], ["T2", "w2"]]) { await r.cli(["post", "--repo", "app", "--title", "Goal " + id, "--thread", id]); await r.cli(["dispatch", id, "--worker", term, "--terminal", term, "--accept", "go"], { LOOM_NO_NOTIFY: "1" }); }
+  r.hc.sent.length = 0;
+  expect(await say("w1", "use the old\nschema · for now")).toBe(200);
+  r.hc.fail = true;
+  expect(await say("w2", "stop")).toBe(502);
+  r.hc.fail = false;
+  await r.cli(["reply", "T1", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "1212121212", "--summary", "green", "done"], { FEED_AUTHOR: "w", FEED_TERMINAL: "w1", LOOM_NO_NOTIFY: "1" });
+  await r.cli(["verify", "--repo", "app", "--head", "1212121212", "--", "true"], { FEED_TERMINAL: "ci" });
+  expect(rows(r.file, "SELECT id FROM notify_queue")).toEqual([]);
+  await flushNotifyQueue({ file: r.file, exec: r.exec });
+  expect(r.toLead()).toEqual([]);
+  const { body } = await send("status?");
+  expect(body.synced.map((i) => [i.thread, i.kind])).toEqual([["T1", "human said"], ["T2", "human said, undelivered"], ["A1", "verified"], ["T1", "verified"]]);
+  expect(r.toLead()).toEqual([["lead1", '[since last turn: T1 human said "use the old schema for now" · T2 human said, undelivered "stop" · A1 verified a1a1a1a · T1 verified 1212121]\nstatus?']]);
+  expect((await send("ok")).body.synced).toEqual([]);
+}, 60_000);

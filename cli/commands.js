@@ -6,8 +6,8 @@ import { SAFE_GIT, drainOutbox, outboxFields, outboxRoot, readOutboxMeta, realPa
 import { openDb, tryLock, withLock } from "./db.js";
 import { doneKey, endGroup, endOf, jobFiles, jobNameProblem, jobNames, lastBytes, lastLines, launchJob, machine, readMeta, vitals, watchJob, writeMeta, PS_WAIT_MS } from "./exec.js";
 import { loadContract } from "./contract.js";
-import { kvClaim, kvDrop, kvKeys } from "./store.js";
-import { armWatchdog, deliverToLead, enqueueNotification, flushNotifyQueue, holds, liveSnapshot, serveAlive, workerNotice } from "./notify-queue.js";
+import { kvClaim, kvDrop, kvGet, kvKeys, kvUpdate } from "./store.js";
+import { armWatchdog, deliverToLead, enqueueNotification, flushNotifyQueue, holds, liveSnapshot, serveAlive, undeliveredKey, workerNotice } from "./notify-queue.js";
 import { terminalMarkers } from "./registry.js";
 import { quoted } from "../core/herd.js";
 import { age, clip, execTerminal, execThread, firstLine, hrefOf } from "../core/view.js";
@@ -384,6 +384,30 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
     } catch (e) { notes.push("notice failed: " + clip(e?.message ?? e, 160)); }
   }
   return { event: written.event, duplicate: written.duplicate, thread: target, prevUpdated, delivered, notes };
+}
+
+const RAW_SENT = "raw_sent", RAW_KEPT = 50;
+const boundTo = (threads, terminal) => threads.reduce((top, t) => (t.retired || !t.terminal || bareId(t.terminal) !== bareId(terminal) || (top && String(top.updated) > String(t.updated)) ? top : t), null);
+export async function executeTalk({ file, caller, terminal, text, key = null, env, exec, now = Date.now() }) {
+  let duplicate = false, target = null;
+  const [talk] = appendEvents(file, (feed) => {
+    duplicate = key !== null && Boolean(feed.keyed(key) || kvGet(file, RAW_SENT, terminal)?.includes(key));
+    if (duplicate) return [];
+    target = boundTo(feed.threads(), terminal);
+    if (!target) {
+      if (key !== null) kvUpdate(file, RAW_SENT, terminal, (kept) => [...(kept ?? []), key].slice(-RAW_KEPT));
+      return [];
+    }
+    if (target.blocked_event_id) throw new Stale(target.thread + " now asks " + target.blocked_event_id + ": answer it first, nothing was sent");
+    return [makeEvent({ author: caller.author, terminal: caller.terminal, idempotency_key: key, ...externalize(feed, { kind: "progress", role: "human", thread: target.thread, repo: target.repo, body: text }) }, now)];
+  });
+  if (duplicate) return { ok: true, duplicate, thread: null, sent: null };
+  const thread = target?.thread ?? null;
+  let r;
+  try { r = await makeRuntime(target?.runtime ?? runtimeOf(terminal), { env, exec }).send(terminal, text); } catch (e) { r = { ok: false, note: String(e?.message ?? e) }; }
+  if (r.ok) return { ok: true, duplicate, thread, sent: terminal };
+  if (talk) appendAs({ file, caller: { author: "loomr", terminal: null }, key: undeliveredKey(talk.id) }, () => ({ kind: "progress", role: "system", thread, repo: target.repo, body: "not delivered to " + terminal + ": " + r.note }));
+  return { ok: false, duplicate, thread, sent: null, kind: r.kind ?? null, error: r.note };
 }
 const threadIn = (feed, id) => { if (!id) usage("reply needs <thread>"); return feed.thread(id) ?? usage("unknown thread: " + id); };
 

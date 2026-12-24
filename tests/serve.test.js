@@ -19,7 +19,7 @@ import { API_FORMATS } from "../cli/decide.js";
 import { VERSION } from "../cli/update.js";
 import { closeDb } from "../cli/db.js";
 import { outboxRoot, prepareOutbox, writeOutboxDraft } from "../cli/confine.js";
-import { refuse, seed } from "./store-fixture.js";
+import { refuse, rows, seed } from "./store-fixture.js";
 import { stand } from "./verify-fixture.js";
 
 function fakeHc() {
@@ -363,7 +363,7 @@ test("POST /api/terminal/send sends raw text to an unbound live terminal and wri
   hc.calls.length = 0;
   const r = await send({ id: "t5", text: "  -h  " });
   expect(r.status).toBe(200);
-  expect(await r.json()).toEqual({ ok: true, id: "t5" });
+  expect(await r.json()).toEqual({ ok: true, sent: "t5" });
   expect(hc.calls.filter((c) => c[1] === "send")).toEqual([["hc", "send", "t5", "-h"]]);
   expect((await readEvents(file)).length).toBe(before);
 
@@ -376,15 +376,100 @@ test("POST /api/terminal/send sends raw text to an unbound live terminal and wri
   expect(hc.calls.some((c) => c[1] === "send")).toBe(false);
 
   hc.sendFails = true;
-  const failed = await send({ id: "t9", text: "hi" });
+  const failed = await send({ id: "t5", text: "hi" });
   expect(failed.status).toBe(502);
   expect((await failed.json()).error).toContain("no such terminal t9");
 
   hc.sendFails = false;
   hc.sendAnswer = HC_BLOCKED;
-  const blocked = await send({ id: "t9", text: "hi" });
+  const blocked = await send({ id: "t5", text: "hi" });
   expect(blocked.status).toBe(409);
-  expect(await blocked.json()).toEqual({ ok: false, id: "t9", kind: "blocked", error: SEND_NOTE.blocked("t9") });
+  expect(await blocked.json()).toEqual({ ok: false, step: "send", kind: "blocked", error: SEND_NOTE.blocked("t5") });
+  expect((await readEvents(file)).length).toBe(before);
+});
+
+async function talkSetup() {
+  const at = await setup(), feed = (args) => run(args, { env: { FEED_FILE: at.file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" }, exec: at.hc.exec, stdin: () => "" });
+  for (const thread of ["C0", "C1"]) {
+    await feed(["post", "--repo", "alpha", "--title", "Talk " + thread, "--thread", thread]);
+    await feed(["dispatch", thread, "--worker", "w7", "--terminal", "t7", "--accept", "go"]);
+    await Bun.sleep(3);
+  }
+  at.hc.calls.length = 0;
+  const say = async (body, headers = {}) => { const r = await fetch(at.base + "/api/terminal/send", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }); return [r.status, await r.json()]; };
+  const sent = () => at.hc.calls.filter((c) => c[1] === "send").map((c) => c.slice(2));
+  const threadOf = (id) => foldThreads(readEvents(at.file)).find((t) => t.thread === id);
+  return { ...at, feed, say, sent, threadOf, arms: () => rows(at.file, "SELECT key FROM kv WHERE ns = 'watchdog'") };
+}
+
+test("T1 T2 talk to a bound worker is logged as the human's progress on its newest live thread, sent once as typed, and moves no question, approval, delivery or watchdog", async () => {
+  const s = await talkSetup();
+  await s.feed(["reply", "C1", "--kind", "evidence", "--role", "worker", "--cmd", "bun test", "--exit", "0", "--head", "abc1234", "--summary", "ok", "done"]);
+  s.hc.calls.length = 0;
+  const pick = ({ blocked_kind, blocked_event_id, approval, delivered_at }) => ({ blocked_kind, blocked_event_id, approval, delivered_at });
+  const was = pick(s.threadOf("C1")), armed = s.arms(), text = "first line\n<b>second</b> $(x)";
+  expect(was.delivered_at).not.toBeNull();
+  expect(await s.say({ id: "t7", text, key: "talk-key-1" })).toEqual([200, { ok: true, thread: "C1", sent: "t7" }]);
+  expect(readEvents(s.file).at(-1)).toMatchObject({ kind: "progress", role: "human", thread: "C1", repo: "alpha", terminal: null, body: text });
+  expect(s.sent()).toEqual([["t7", text]]);
+  expect(pick(s.threadOf("C1"))).toEqual(was);
+  expect(s.arms()).toEqual(armed);
+  expect(rows(s.file, "SELECT id FROM notify_queue")).toEqual([]);
+  const long = "y".repeat(3000);
+  expect((await s.say({ id: "t7", text: long }))[0]).toBe(200);
+  expect(s.sent().at(-1)).toEqual(["t7", long]);
+  expect((await (await fetch(s.base + "/api/body?id=" + readEvents(s.file).at(-1).id)).json()).body).toBe(long);
+  await s.feed(["withdraw", "C1"]);
+  expect(await s.say({ id: "t7", text: "and now?" })).toEqual([200, { ok: true, thread: "C0", sent: "t7" }]);
+});
+
+test("T3 while the bound thread asks, talk writes nothing and reaches no terminal, not even Approve", async () => {
+  const s = await talkSetup(), before = readEvents(s.file).length;
+  for (const text of ["Approve", "A", "hello"]) {
+    const [status, body] = await s.say({ id: "t9", text, key: "asked-key-" + text });
+    expect([status, body.ok, body.stale, body.step]).toEqual([409, false, true, "send"]);
+    expect(body.error).toContain("B1 now asks");
+  }
+  expect(readEvents(s.file).length).toBe(before);
+  expect(s.sent()).toEqual([]);
+  expect(s.threadOf("B1")).toMatchObject({ blocked_kind: "awaiting_approval", approval: null });
+});
+
+test("T4 one key is one talk and one send: at once, again later, after a refusal, and on an unbound terminal", async () => {
+  const s = await talkSetup(), again = [200, { ok: true, duplicate: true, sent: null }];
+  const talks = () => readEvents(s.file).filter((e) => e.kind === "progress" && e.role === "human").length;
+  for (const [id, first, logged] of [["t7", { ok: true, thread: "C1", sent: "t7" }, 1], ["t5", { ok: true, sent: "t5" }, 1]]) {
+    s.hc.calls.length = 0;
+    const all = await Promise.all(Array.from({ length: 6 }, () => s.say({ id, text: "once", key: "same-key-1" })));
+    expect(all.filter(([, b]) => !b.duplicate)).toEqual([[200, first]]);
+    expect(all.filter(([, b]) => b.duplicate)).toEqual(Array(5).fill(again));
+    expect(await s.say({ id, text: "once" }, { "idempotency-key": "same-key-1" })).toEqual(again);
+    expect(s.sent()).toEqual([[id, "once"]]);
+    expect(talks()).toBe(logged);
+  }
+  s.hc.calls.length = 0; s.hc.sendFails = true;
+  expect((await s.say({ id: "t7", text: "refused", key: "same-key-2" }))[0]).toBe(502);
+  s.hc.sendFails = false;
+  expect(await s.say({ id: "t7", text: "refused", key: "same-key-2" })).toEqual(again);
+  expect(s.sent()).toHaveLength(1);
+  await s.feed(["reply", "C1", "--kind", "blocked", "--blocked-kind", "needs_input", "--role", "worker", "which?"]);
+  expect(await s.say({ id: "t7", text: "once", key: "same-key-1" })).toEqual(again);
+  for (const [key, header] of [["short", null], [7, null], ["one-key-of-two", "another-key-1"]]) expect((await s.say({ id: "t7", text: "x", key }, header ? { "idempotency-key": header } : {}))[0]).toBe(400);
+});
+
+test("T5 a talk the terminal refuses leaves a not-delivered system note with the reason, and the page gets the error", async () => {
+  const s = await talkSetup();
+  const gone = { code: 1, stdout: JSON.stringify({ error: { kind: "not_found", message: "gone" } }), stderr: "" }, full = { code: 1, stdout: JSON.stringify({ error: { kind: "box_not_empty", message: "full" } }), stderr: "" };
+  for (const [answer, status, kind] of [[HC_BLOCKED, 409, "blocked"], [full, 409, "box_not_empty"], [gone, 404, "not_found"], [HC_UNSTARTED, 409, "not_started"]]) {
+    s.hc.sendAnswer = answer;
+    expect(await s.say({ id: "t7", text: "hi " + kind })).toEqual([status, { ok: false, step: "send", thread: "C1", kind, error: SEND_NOTE[kind]("t7") }]);
+    const [talk, note] = readEvents(s.file).slice(-2);
+    expect(talk).toMatchObject({ kind: "progress", role: "human", body: "hi " + kind });
+    expect(note).toMatchObject({ kind: "progress", role: "system", thread: "C1", body: "not delivered to t7: " + SEND_NOTE[kind]("t7") });
+  }
+  s.hc.sendAnswer = null; s.hc.onSend = () => { throw new Error("hc is not installed"); };
+  expect((await s.say({ id: "t7", text: "hi" }))[0]).toBe(502);
+  expect(readEvents(s.file).at(-1).body).toBe("not delivered to t7: hc is not installed");
 });
 
 test("chat over HTTP: send streams over SSE and persists; ipc reaches stdin but never /api/chat/history; reset clears", async () => {
