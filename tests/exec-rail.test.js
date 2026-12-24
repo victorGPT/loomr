@@ -121,6 +121,16 @@ test("exit 0 posts one evidence with the last output line and the link, and tell
   expect(queued(w.file)).toMatchObject([{ to: "t1", runtime: "hc", thread: T, repo: "app", role: "lead", kind: "evidence", summary: "score 0.93", msg: "<loomr> J evidence ready (score 0.93) · loomr show J" }]);
 });
 
+test("slot I3: the evidence of an exec job names no head, so verify refuses it and records nothing", async () => {
+  const w = world();
+  writeServePid(w.file);
+  await w.post("echo READY");
+  expect((await w.ended()).evidence).toMatchObject({ exit: 0, head: null, summary: "READY" });
+  const r = await w.feed(["verify", "--thread", T, "--retire", "--", "true"]);
+  expect([r.code, r.err]).toEqual([2, "thread J has no evidence head to verify"]);
+  expect([w.events().some((e) => e.kind === "verify"), readThread(w.file, T).verified, readThread(w.file, T).retired]).toEqual([false, false, null]);
+});
+
 test("a non-zero exit and a signal each post one blocked card with the last 10 lines", async () => {
   const [w, killed] = [world(), world()];
   writeServePid(w.file);

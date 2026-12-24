@@ -57,13 +57,15 @@ export const relatedLines = (related) => {
   return doors.length ? ["Related threads (loomr show <ID> as needed):", ...doors.map((r) => "- [" + r.rel + "] " + r.thread + ": " + r.title)] : [];
 };
 export const deadEndLines = (deadEnds, recalled = []) => deadEnds.length || recalled.length ? ["Dead ends (do NOT retry these failed paths):", ...deadEnds.slice(-5).map((d) => "- " + clip(d.text, 500)), ...recalled.map(recallLine)] : [];
-export const firstPrompt = (thread, accept, related = [], deadEnds = [], owns = null) => [
+export const skillLines = (skills) => (skills.length ? ["Skills of your worker profile: read each file in full before you start, then follow it.", ...skills.map((f) => "- " + f)] : []);
+export const firstPrompt = (thread, accept, related = [], deadEnds = [], owns = null, skills = []) => [
   WORKER_PROTOCOL,
   "You are the worker for thread " + thread + "." + (accept && accept !== DEFAULT_ACCEPT ? " Note: " + accept : ""),
   "Run loomr show " + thread + " first. Non-blocking environment or tool fault: log it with harness-friction --tool <name> \"<symptom>\" and keep going.",
   ...ownsLines(owns),
   ...relatedLines(related),
   ...deadEndLines(deadEnds, related.filter((r) => r.rel === "dead_end")),
+  ...skillLines(skills),
 ].join("\n");
 
 const git = (dir, args) => spawnExec(["git", "-C", dir, ...args]);

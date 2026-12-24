@@ -329,12 +329,12 @@ export async function run(argv, deps = {}) {
   });
   const launchAgent = async (task) => {
     if (v.terminal) usage("--launch starts its own terminal; drop --terminal");
-    const [{ AGENTS }, { resolveAgent, resolveWorkerProfile, checkModel, modelMismatch, effortProblem }] = await Promise.all([import("./launch.js"), import("./config.js")]);
+    const [{ AGENTS }, { resolveAgent, resolveWorkerProfile, profileSkills, checkModel, modelMismatch, effortProblem }] = await Promise.all([import("./launch.js"), import("./config.js")]);
     const fromProfile = (p) => {
       const same = v.agent === undefined || v.agent === p.agent, from = "worker profile " + p.name;
       const model = v.model !== undefined ? { model: v.model || null, modelFrom: "--model" } : same ? { model: p.model, modelFrom: p.model ? from : null } : { model: null, modelFrom: null };
       const effort = v.effort !== undefined ? { effort: v.effort || null, effortFrom: "--effort" } : same ? { effort: p.effort, effortFrom: p.effort ? from : null } : { effort: null, effortFrom: null };
-      return { agent: v.agent ?? p.agent, agentFrom: v.agent !== undefined ? "--agent" : from, ...model, ...effort, profile: p.name };
+      return { agent: v.agent ?? p.agent, agentFrom: v.agent !== undefined ? "--agent" : from, ...model, ...effort, profile: p.name, skills: profileSkills(p, env) };
     };
     if (v.cmd && (v.worker !== undefined || v.effort !== undefined)) usage("--cmd runs no agent: drop --worker and --effort");
     let picked = v.cmd ? { agent: v.agent ?? "claude", agentFrom: "--agent", model: null } : v.worker !== undefined ? fromProfile(resolveWorkerProfile(v.worker, { env })) : resolveAgent("worker", { flags: v, env });
@@ -357,7 +357,7 @@ export async function run(argv, deps = {}) {
     return { title: t?.title ?? id, body: [intent ? fullBody(file, intent) : null, accept].filter(Boolean).join("\n\n") };
   };
   const routedLine = ({ routed }) => (routed ? `model ${routed.model}: ${routed.provider} routed it ${routed.tier} (confidence ${routed.confidence.toFixed(2)})\n` : "");
-  const profileLine = ({ profile, agent, model, effort }) => (profile ? `worker profile ${profile}: ${[agent, model, effort].filter(Boolean).join(" · ")}\n` : "");
+  const profileLine = ({ profile, agent, model, effort, skills }) => (profile ? `worker profile ${profile}: ${[agent, model, effort, skills.length && "skills " + skills.join(", ")].filter(Boolean).join(" · ")}\n` : "");
   const launchSandbox = async () => {
     if (v.sandbox && v["no-sandbox"]) usage("--sandbox and --no-sandbox contradict each other");
     if (v["no-sandbox"] || (!v.sandbox && env.LOOMR_NO_SANDBOX === "1")) return null;
@@ -374,7 +374,7 @@ export async function run(argv, deps = {}) {
       mode: "worktree", commonDir: common.stdout.trim(), branch: tree.branch, sandbox }).argv;
   };
   const launchThread = async (threadId, acceptText, picked, k = key) => {
-    const { agent, model, effort = null, profile = null } = picked, sandbox = await launchSandbox();
+    const { agent, model, effort = null, profile = null, skills = [] } = picked, sandbox = await launchSandbox();
     const [{ AGENTS, DEFAULT_ACCEPT, slugOf, nameOf, firstPrompt, relatedThreads, recallDeadEnds, gitRoot, ensureWorktree, dropWorktree }, { resolve }] = await Promise.all([import("./launch.js"), import("node:path")]);
     const runtime = (v.runtime ?? "auto") === "auto" ? (Bun.which("hc") ? "hc" : "rex") : pickRuntime("", v.runtime);
     const repo = await gitRoot(v["repo-dir"] ?? process.cwd()) ?? usage("--repo-dir is not inside a git repo: " + (v["repo-dir"] ?? process.cwd()));
@@ -388,7 +388,7 @@ export async function run(argv, deps = {}) {
           ...relatedThreads(t, feed.repoThreads(t.repo), 3, now, { includeDeadEnds: false }),
           ...recallDeadEnds(t, feed.repoDeadEndCandidates(t.repo), now),
         ]);
-        const inner = ["env", "FEED_FILE=" + resolve(file), "FEED_THREAD=" + t.thread, "FEED_AUTHOR=" + worker, ...(v.cmd ? ["sh", "-c", v.cmd] : AGENTS[agent](model, firstPrompt(t.thread, body, promptRelated, t.dead_ends, t.owns), tree.worktree, effort))];
+        const inner = ["env", "FEED_FILE=" + resolve(file), "FEED_THREAD=" + t.thread, "FEED_AUTHOR=" + worker, ...(v.cmd ? ["sh", "-c", v.cmd] : AGENTS[agent](model, firstPrompt(t.thread, body, promptRelated, t.dead_ends, t.owns, skills), tree.worktree, effort))];
         const argv = sandbox ? await confineLaunch({ sandbox, inner, tree, thread: t.thread, slug, worker, agent, repo: t.repo }).catch((e) => { throw new Exit(1, "cannot confine " + t.thread + ": " + e.message); }) : inner;
         seat = await rt.launch({ cwd: tree.worktree, argv, label: t.thread, name: nameOf(t.thread), parent: env.HC_TERMINAL_ID || null });
         if (!seat.ok) throw new Exit(1, `launch on ${runtime} failed: ${seat.note}`);

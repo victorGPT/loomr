@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { accessSync, constants, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import { Exit } from "./ledger.js";
 import { API_FORMATS, HTTP_URL, PROVIDERS, PROVIDER_NAMES, decisionSettings } from "./decide.js";
@@ -55,6 +55,7 @@ export function readConfig(path) {
   return data;
 }
 
+const underHome = (p, env) => (p === "~" || p.startsWith("~/") ? (env.HOME ?? "") + p.slice(1) : p);
 export const WORKSPACE_ROOT_DEFAULT = "~/Developer";
 export function workspaceRootOf(data, env, no = bad) {
   const raw = data?.workspace_root ?? WORKSPACE_ROOT_DEFAULT;
@@ -63,7 +64,7 @@ export function workspaceRootOf(data, env, no = bad) {
   if (!(p.startsWith("/") || p === "~" || p.startsWith("~/"))) no("workspace_root must be absolute or start with ~/, got " + JSON.stringify(raw));
   if (p.split("/").includes("..")) no("workspace_root must not hold .., got " + JSON.stringify(raw));
   if (p === "/" || p === "~") no("workspace_root must be a folder below / or ~, got " + JSON.stringify(raw));
-  return p.startsWith("~") ? (env.HOME ?? "") + p.slice(1) : p;
+  return underHome(p, env);
 }
 export const readWorkspaceRoot = (env) => workspaceRootOf(readConfig(configPath(env)), env, (m) => bad(`config ${configPath(env)}: ${m}`));
 
@@ -74,8 +75,19 @@ export function decisionOf(env) {
 
 export const WORKER_NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,31}$/;
 export const WHEN_MAX = 160;
-export const PROFILE_FIELDS = ["name", "agent", "model", "effort", "when"];
+export const SKILLS_MAX = 10;
+export const PROFILE_FIELDS = ["name", "agent", "model", "effort", "when", "skills"];
 const PROFILE_SAMPLE = { name: "docs", agent: "claude", model: "sonnet", when: "docs and small fixes" }, PROFILE_EXAMPLE = JSON.stringify(PROFILE_SAMPLE);
+function skillPaths(raw, at, no) {
+  if (raw === null || raw === undefined) return [];
+  if (!Array.isArray(raw)) no(`${at} must be an array of file paths`);
+  if (raw.length > SKILLS_MAX) no(`${at} takes at most ${SKILLS_MAX} paths, got ${raw.length}`);
+  return raw.map((s, i) => {
+    const p = typeof s === "string" ? s.trim() : "";
+    if (!p || /[\0\r\n]/.test(p) || !(p.startsWith("/") || p.startsWith("~/"))) no(`${at}[${i}] must be a file path, absolute or starting with ~/, got ${JSON.stringify(s ?? null)}`);
+    return p;
+  });
+}
 export function workerProfiles(data, no = bad) {
   const list = data?.workers ?? [], seen = new Set();
   if (!Array.isArray(list)) no("workers must be an array like [" + PROFILE_EXAMPLE + "]");
@@ -94,7 +106,8 @@ export function workerProfiles(data, no = bad) {
     const effortBad = effortProblem(w.agent, effort);
     if (effortBad) no(`${at}.${effortBad}`);
     if (when && when.length > WHEN_MAX) no(`${at}.when must be at most ${WHEN_MAX} characters, got ${when.length}`);
-    return { name, agent: w.agent, model, effort, when };
+    const skills = skillPaths(w.skills, at + ".skills", no);
+    return { name, agent: w.agent, model, effort, when, ...(skills.length ? { skills } : {}) };
   });
 }
 export function resolveWorkerProfile(name, { env, config = null }) {
@@ -102,6 +115,13 @@ export function resolveWorkerProfile(name, { env, config = null }) {
   const want = String(name ?? "").trim().toLowerCase(), hit = list.find((w) => w.name.toLowerCase() === want);
   if (!hit) bad(`unknown worker profile "${name}": ${list.length ? "config " + path + " has " + list.map((w) => w.name).join(", ") : "config " + path + " has none; add one under workers, or in Settings"}`);
   return hit;
+}
+
+export function profileSkills({ name, skills = [] }, env) {
+  const files = skills.map((p) => underHome(p, env));
+  const unreadable = files.filter((f) => { try { accessSync(f, constants.R_OK); return !statSync(f).isFile(); } catch { return true; } });
+  if (unreadable.length) bad(`worker profile ${name}: no readable file at ${unreadable.join(", ")}; fix workers.${name}.skills in ${configPath(env)}`);
+  return files;
 }
 
 export const onPath = (env, names = AGENTS) => names.filter((a) => Bun.which(a, { PATH: env.PATH ?? "" }));
@@ -157,7 +177,7 @@ export function formatConfig(view) {
   const d = view.decision, tiers = `light ${d.light_model ?? "unset"} · heavy ${d.heavy_model ?? "unset"}`;
   const decision = !d.provider && !d.light_model && !d.heavy_model ? ""
     : `decision ${d.provider ? `${d.provider} (${d.from})` : "unset"} · ${d.active ? "on" : "off, the agent decides itself"} · ${tiers}${d.routes ? " · --launch without --model routes by task" : ""}\n` + d.problems.map((p) => `  ! ${p}\n`).join("");
-  const profiles = view.workers.map((w) => `profile ${w.name} · ${entryName(w)}${w.when ? " · " + w.when : ""}\n`).join("");
+  const profiles = view.workers.map((w) => `profile ${w.name} · ${entryName(w)}${w.when ? " · " + w.when : ""}${w.skills ? " · skills " + w.skills.join(", ") : ""}\n`).join("");
   return Object.keys(ROLES).map((role) => line(role, view[role])).join("") + profiles + decision + `file   ${view.path}\nPATH   ${view.installed.join(", ") || "no agent CLI found"}\n`;
 }
 
@@ -258,7 +278,9 @@ export function saveWebConfig(env, input) {
   }
   if ("workers" in input) {
     if (Array.isArray(input.workers)) input.workers.forEach((w, i) => { if (isObj(w)) onlyKeys(w, PROFILE_FIELDS, `workers[${i}]`); });
-    const workers = workerProfiles({ workers: input.workers ?? [] }).map((w) => Object.fromEntries(Object.entries(w).filter(([, x]) => x !== null)));
+    const held = new Map(workerProfiles(data).map((w) => [w.name.toLowerCase(), w.skills ?? null]));
+    const sent = workerProfiles({ workers: input.workers ?? [] }).map((w, i) => (blank(input.workers[i].skills) ? { ...w, skills: held.get(w.name.toLowerCase()) ?? null } : w));
+    const workers = sent.map((w) => Object.fromEntries(Object.entries(w).filter(([, x]) => x !== null)));
     if (workers.length) next.workers = workers; else delete next.workers;
   }
   if ("decision" in input) {
@@ -346,8 +368,9 @@ export function configSchema({ env, models = null } = {}) {
     lead: role("lead"),
     worker: role("worker"),
     workers: {
-      shape: [Object.fromEntries(PROFILE_FIELDS.map((k) => [k, k === "agent" ? AGENTS : k === "name" ? WORKER_NAME.source : k === "when" ? "string, at most " + WHEN_MAX + " characters" : k === "effort" ? "one of the agent's efforts" : "string"]))],
-      rules: ["the whole roster: send every profile to keep, [] removes them all", "name: unique whatever its case; a launch picks one with --worker <name>", "agent required; model and effort follow the worker's rules (claude needs a model)"],
+      shape: [Object.fromEntries(PROFILE_FIELDS.map((k) => [k, k === "agent" ? AGENTS : k === "name" ? WORKER_NAME.source : k === "when" ? "string, at most " + WHEN_MAX + " characters" : k === "effort" ? "one of the agent's efforts" : k === "skills" ? ["path"] : "string"]))],
+      rules: ["the whole roster: send every profile to keep, [] removes them all", "name: unique whatever its case; a launch picks one with --worker <name>", "agent required; model and effort follow the worker's rules (claude needs a model)",
+        "skills: at most " + SKILLS_MAX + " files, absolute or ~/ paths, that a worker launched with this profile reads before it starts; a missing file refuses the launch; left out keeps the profile's own, [] clears them"],
       example: [PROFILE_SAMPLE],
     },
     decision: {

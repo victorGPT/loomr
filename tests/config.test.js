@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../cli/feed.js";
 import { API_FORMATS, PROVIDER_NAMES } from "../cli/decide.js";
-import { CLAUDE_MODELS, CODEX_FALLBACK, EFFORT_LEVELS, ROLES, discoverModels, effortArgs, effortProblem, modelMismatch, parseModelList, configSchema, formatSchema, readConfig, readWebConfig, resolveWorkerProfile, saveWebConfig, workerProfiles } from "../cli/config.js";
+import { CLAUDE_MODELS, CODEX_FALLBACK, EFFORT_LEVELS, ROLES, discoverModels, effortArgs, effortProblem, modelMismatch, parseModelList, configSchema, formatSchema, readConfig, readWebConfig, resolveWorkerProfile, profileSkills, saveWebConfig, workerProfiles } from "../cli/config.js";
 import { AGENTS as LAUNCH } from "../cli/launch.js";
 import { orchPlan } from "../cli/orch.js";
 import { logText } from "./store-fixture.js";
@@ -287,6 +287,65 @@ test("readWebConfig and saveWebConfig: workers round-trip whole, in order, besid
   expect(r.saved().workers).toHaveLength(2);
   saveWebConfig(r.env, { workers: null });
   expect(r.saved()).toEqual({ lead: { agent: "agy" }, auto: { wip: 3 }, decision: { provider: "off" }, extra: { kept: true } });
+});
+
+test("workers[].skills: up to 10 absolute or ~/ paths; anything else is refused by name, and none is the same as no field", () => {
+  const of = (skills) => workerProfiles({ workers: [{ name: "x", agent: "agy", skills }] })[0], bare = workerProfiles({ workers: [{ name: "x", agent: "agy" }] })[0];
+  expect(of([" /opt/a.md ", "~/b c.md"]).skills).toEqual(["/opt/a.md", "~/b c.md"]);
+  expect(of(Array(10).fill("/a")).skills).toHaveLength(10);
+  for (const none of [undefined, null, []]) expect(of(none)).toStrictEqual(bare);
+  const shape = "must be a file path, absolute or starting with ~/";
+  for (const [skills, message] of [["/a", "workers.x.skills must be an array"], [{}, "workers.x.skills must be an array"], [Array(11).fill("/a"), "workers.x.skills takes at most 10 paths, got 11"],
+    [["/a", ""], "workers.x.skills[1] " + shape], [["  "], shape], [[7], shape], [[null], shape], [["a/b.md"], shape], [["~"], shape], [["~other/a.md"], shape], [["/a\0b"], shape], [["/a\nb"], shape]]) {
+    let got = null;
+    try { of(skills); } catch (e) { got = [e.exit, e.message]; }
+    expect([skills, got]).toEqual([skills, [2, expect.stringContaining(message)]]);
+  }
+});
+
+test("workers[].skills shows in every view and survives a save: left out keeps them, [] clears them", async () => {
+  const skills = ["~/s/one.md", "/opt/two.md"], reviewer = { name: "reviewer", agent: "agy", skills }, r = rig({ clis: ["agy"], config: { workers: [reviewer] } });
+  expect((await r.loomr("config")).out).toContain("profile reviewer · agy · skills ~/s/one.md, /opt/two.md\n");
+  const schema = JSON.parse((await r.loomr("config", "--schema", "--json")).out);
+  expect([schema.current.workers, schema.sections.workers.shape[0].skills]).toEqual([[reviewer], ["path"]]);
+  expect((await r.loomr("config", "--schema")).out).toContain("skills: at most 10 files");
+  saveWebConfig(r.env, { workers: readWebConfig(r.env).workers });
+  expect(r.saved().workers).toEqual([reviewer]);
+  saveWebConfig(r.env, { lead: { agent: "agy" } });
+  expect(r.saved().workers).toEqual([reviewer]);
+  saveWebConfig(r.env, { workers: [{ name: "other", agent: "agy" }, { name: "Reviewer", agent: "agy", when: "reviews" }] });
+  expect(r.saved().workers).toEqual([{ name: "other", agent: "agy" }, { name: "Reviewer", agent: "agy", when: "reviews", skills }]);
+  const applied = await run(["config", "apply"], { env: r.env, stdin: () => JSON.stringify({ workers: [{ name: "reviewer", agent: "agy", skills: ["/opt/new.md"] }] }) });
+  expect([applied.code, r.saved().workers[0].skills]).toEqual([0, ["/opt/new.md"]]);
+  expect(() => saveWebConfig(r.env, { workers: [{ name: "reviewer", agent: "agy", skills: ["new.md"] }] })).toThrow("workers.reviewer.skills[0] must be a file path");
+  saveWebConfig(r.env, { workers: [{ name: "reviewer", agent: "agy", skills: [] }] });
+  expect(r.saved().workers).toEqual([{ name: "reviewer", agent: "agy" }]);
+});
+
+test("post|dispatch --launch --worker puts the profile's skills, ~ expanded, last in the prompt; a missing one exits 2 with nothing written or started", async () => {
+  const r = rig({ clis: ["agy"], config: { workers: [{ name: "reviewer", agent: "agy", skills: ["~/one.md", "/nowhere/two.md"] }, { name: "plain", agent: "agy" }] }, env: { LOOMR_NO_SANDBOX: "1" } });
+  const at = ["--runtime", "hc", "--repo-dir", r.repo], post = (id, ...more) => r.loomr("post", "--repo", "app", "--title", id, "--thread", id, ...more), prompt = () => r.runs.at(-1).at(-1);
+  const one = join(r.home, "one.md"), two = join(r.home, "two.md");
+  await post("OLD");
+  const before = logText(r.feed);
+  const refused = async (go, ...paths) => { const e = await go.then(() => null, (x) => x); expect([e?.exit, e?.message]).toEqual([2, expect.stringContaining("worker profile reviewer: no readable file at " + paths.join(", ") + ";")]); };
+  await refused(post("NEW", "--launch", "--worker", "reviewer", ...at), one, "/nowhere/two.md");
+  await refused(r.loomr("dispatch", "OLD", "--launch", "--worker", "reviewer", ...at), one, "/nowhere/two.md");
+  writeFileSync(one, "one");
+  mkdirSync(two);
+  writeFileSync(r.path, JSON.stringify({ workers: [{ name: "reviewer", agent: "agy", skills: ["~/one.md", "~/two.md"] }, { name: "plain", agent: "agy" }] }));
+  await refused(post("NEW", "--launch", "--worker", "reviewer", ...at), two);
+  expect([logText(r.feed), r.runs.length, existsSync(r.repo + "-new"), existsSync(r.repo + "-old")]).toEqual([before, 0, false, false]);
+  rmSync(two, { recursive: true });
+  writeFileSync(two, "two");
+  expect(profileSkills({ name: "x" }, r.env)).toEqual([]);
+  const tail = "\nSkills of your worker profile: read each file in full before you start, then follow it.\n- " + one + "\n- " + two;
+  expect((await post("NEW", "--launch", "--worker", "reviewer", ...at)).out).toContain("worker profile reviewer: agy · skills " + one + ", " + two + "\n");
+  expect(prompt().endsWith(tail)).toBe(true);
+  await r.loomr("dispatch", "OLD", "--launch", "--worker", "reviewer", ...at);
+  expect(prompt().endsWith(tail)).toBe(true);
+  await post("PLAIN", "--launch", "--worker", "plain", ...at);
+  expect(prompt()).not.toContain("Skills of your worker profile");
 });
 
 test("loomr config lists the worker profiles, one line each", async () => {
