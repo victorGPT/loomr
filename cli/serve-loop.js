@@ -1,13 +1,12 @@
 import { basename } from "node:path";
 import { feedSeq, look, readEvents, readThreads, relTime } from "./ledger.js";
 import { clip } from "../core/view.js";
-import { drainOutboxes, liveTerminals, noticeOutboxPosts, reapExecs, showStatus, tickAutoReview, tickObserveLaunch, tickObserveTimeouts } from "./commands.js";
+import { drainOutboxes, liveTerminals, noticeOutboxPosts, reapExecs, showStatus, tickObserveLaunch, tickObserveTimeouts } from "./commands.js";
 import { bounded, makeRuntime, noAnswer, spawnExec } from "./runtime.js";
-import { flushNotifyQueue, patience, steadyStamp, storeStamp, tickWorkerWatchdog } from "./notify-queue.js";
+import { flushNotifyQueue, patience, storeStamp, tickWorkerWatchdog } from "./notify-queue.js";
 import { guardedTerminals } from "./registry.js";
 import { bare, checkoutOf, hcTerminals, mapTerminals, queryHc, terminalRepos } from "./terminals.js";
 import { jobNames } from "./exec.js";
-import { configPath } from "./config.js";
 import { flushOutlineQueue, OUTLINE_FLUSH_MS } from "./outline.js";
 import { checkUpdate } from "./update.js";
 import { updateNotice } from "../core/version.js";
@@ -142,7 +141,7 @@ function resting(file, job, key = () => "") {
 }
 
 export function startLoops({ file, env = process.env, exec, sys, chat, nudgeEveryMs = NUDGE_EVERY_MS, nudge = nudgeIdle, notifyFlushMs = NOTIFY_FLUSH_MS, outbox = postOutboxes, notices = noticePosts, reap = reapExecs, watchdog = tickWorkerWatchdog, flush = flushNotifyQueue,
-  outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, observeMs = OBSERVE_TICK_MS, observeTick = tickObserveTimeouts, observeLaunch = tickObserveLaunch, autoReview = tickAutoReview, liveHead = null, updateMs = UPDATE_REFRESH_MS, updateCheck = checkUpdate }) {
+  outlineFlushMs = OUTLINE_FLUSH_MS, outlineFlush = flushOutlineQueue, observeMs = OBSERVE_TICK_MS, observeTick = tickObserveTimeouts, observeLaunch = tickObserveLaunch, liveHead = null, updateMs = UPDATE_REFRESH_MS, updateCheck = checkUpdate }) {
   const loops = new Map(), timers = [], nudgedMap = new Map(), over = new Set(), state = {}, held = {};
   let update = null, telling = Promise.resolve();
   const inTurn = (tell) => (telling = telling.then(tell, tell));
@@ -162,12 +161,7 @@ export function startLoops({ file, env = process.env, exec, sys, chat, nudgeEver
   every("queue", notifyFlushMs, resting(file, (rest) => inTurn(() => flush({ file, env, exec, now: Date.now(), held, rest }))));
   every("outline", outlineFlushMs, async () => ({ faults: ((await outlineFlush({ file, env, exec, now: Date.now() }))?.waiting ?? []).filter((w) => !w.repo).map((w) => w.reason) }));
   every("observe", observeMs, resting(file, (rest) => observeTick({ file, now: Date.now(), rest })));
-  const seat = () => ({ file, repos: (repo) => checkoutOf({ file, repo, env, exec }), env, exec, now: Date.now() });
-  const launch = resting(file, (rest) => observeLaunch({ ...seat(), liveHead, rest })), review = resting(file, (rest) => autoReview(seat(), rest), () => steadyStamp([configPath(env)]));
-  every("observe_launch", observeMs, async () => {
-    const ran = await Promise.allSettled([launch(), review()]);
-    return { faults: ran.flatMap((r) => (r.status === "rejected" ? [String(r.reason?.message ?? r.reason)] : r.value?.faults ?? [])) };
-  });
+  every("observe_launch", observeMs, resting(file, (rest) => observeLaunch({ file, repos: (repo) => checkoutOf({ file, repo, env, exec }), env, exec, liveHead, now: Date.now(), rest })));
   every("update", updateMs, async () => { const r = await updateCheck({ file, env, now: Date.now() }); update = r ? updateNotice(r) : null; })();
   for (const t of timers) t.unref?.();
   return { update: () => update, health: () => Object.fromEntries([...loops].map(([name, loop]) => [name, loop.view()])), stop: () => { for (const t of timers) clearInterval(t); } };

@@ -721,15 +721,15 @@ test("compiled binary: the non-lead pass path lets the call through, its median 
 
 const start = (b, extra = {}) => JSON.stringify({ session_id: "S1", cwd: b.repo, hook_event_name: "SessionStart", source: "compact", ...extra });
 
-test("a store that cannot be read, such as one not migrated yet, never blocks a session: the tool guard needs no store, and stop and brief exit 1, not 2", async () => {
-  const b = box(), legacy = join(dirname(b.feed), "feed-v2.jsonl"), [tool, input] = edits(b)[0];
+test("a store that cannot be read never blocks a session: the tool guard needs no store, and stop and brief exit 1, not 2", async () => {
+  const b = box(), [tool, input] = edits(b)[0], junk = "not a database\n".repeat(400);
   await cli(b, ["guard", "on", "--session", "S1"]);
   for (const tail of ["", "-wal", "-shm"]) rmSync(b.feed + tail, { force: true });
-  writeFileSync(legacy, "{}\n");
+  writeFileSync(b.feed, junk);
   expect((await cli(b, ["guard"], call(b, "Bash", { command: "git status" }))).code).toBe(0);
   expect((await cli(b, ["guard"], call(b, tool, input))).err).toContain("loomr post");
-  for (const [sub, text] of [["stop", stop(b, asks[0])], ["brief", start(b)]]) expect(await cli(b, ["guard", sub], text)).toEqual({ code: 1, out: "", err: expect.stringMatching(new RegExp("^guard " + sub + ": .* still holds feed-v2\\.jsonl and no loomr\\.db: stop loomr serve, then run loomr migrate$")) });
-  expect(existsSync(b.feed)).toBe(false);
+  for (const [sub, text] of [["stop", stop(b, asks[0])], ["brief", start(b)]]) expect(await cli(b, ["guard", sub], text)).toEqual({ code: 1, out: "", err: expect.stringMatching(new RegExp("^guard " + sub + ": .*not a database")) });
+  expect(readFileSync(b.feed, "utf8")).toBe(junk);
 });
 
 test("brief hook: non-lead, worker, subagent and junk input print nothing and exit 0", async () => {

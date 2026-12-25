@@ -18,7 +18,7 @@ const FIELD_SET = new Set([...FIELDS, ...OPTIONAL_FIELDS]);
 const ISO_FAST = /^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d{1,6})?Z$/;
 const SHA64 = /^[0-9a-f]{64}$/;
 
-export const newEventId = (now = Date.now()) => "e" + now.toString(36) + [...crypto.getRandomValues(new Uint8Array(3))].map((b) => b.toString(16).padStart(2, "0")).join("");
+export const newEventId = (now = Date.now()) => "e" + now.toString(36) + [...crypto.getRandomValues(new Uint8Array(6))].map((b) => b.toString(16).padStart(2, "0")).join("");
 const isText = (v) => typeof v === "string" && v.length > 0;
 const isTextOrNull = (v) => v === null || typeof v === "string";
 const isIntOrNull = (v) => v === null || Number.isInteger(v);

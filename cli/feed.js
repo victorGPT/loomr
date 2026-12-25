@@ -122,13 +122,12 @@ export const USAGE = [
   "loomr decide --input <text>|- (--q <question> [--choice <a,b,...>|--score <low,...,high>] ... | --questions-json <json>|-) [--json]   ask the optional decision model closed questions; with none configured, or on any failure, it prints a fallback (exit 0, --json: {ok: false, fallback: true, reason}) and you decide yourself",
   "loomr outline [read] [--repo <r>] [--json] | outline add <text>|- [--repo <r>] [--queue] [--json]   one outline per workspace, <feed dir>/outlines/<repo>.md (--repo defaults to the current git repo, a worktree's own repo, else the cwd's name); add appends a draft line, --queue marks it for the idle pull: serve hands it to the repo's lead once the repo has no BLOCKED thread, no working worker and an idle lead. Only that delivery strikes a line through (sent)",
   "loomr --version|-v | update [--json]   --version prints the version (package.json), and a second line when the last check found a newer release; it never goes online. update asks GitHub for the latest release now and caches it for 24h, which loomr serve also refreshes in the background and shows on the web page. Upgrade: git pull && ./install.sh, then restart loomr serve. LOOMR_NO_UPDATE_CHECK=1 turns every check off",
-  "loomr migrate [--from <dir|jsonl>] [--to <db>] [--allow-skip-bad] [--json] | migrate --rollback <backupDir> [--json]   move a feed-v2.jsonl store (blobs/ and the JSON files beside it) into one SQLite loomr.db, once, with loomr serve stopped. It builds and checks a staging copy, swaps it in, then moves every old file into <dir>/backup-pre-sqlite-<time> with a MANIFEST.json; any failure leaves the old store as it was. Defaults: --from is the directory of FEED_FILE, --to is loomr.db in it. An unreadable feed line, a damaged blob or a damaged JSON file refuses the migration and is named; --allow-skip-bad drops them, and the manifest lists each. --rollback puts every old file back byte for byte and keeps the database beside them as loomr.db.rolled-back-<time>, with whatever was written since",
   "loomr send <terminal> [--runtime auto|hc|rex] [--raw] [--rethink <reason>] <text>|- | serve [--host 127.0.0.1] [--port 4200] | guard [on|off|status|install|uninstall [--dry-run]|check [--agent agy|codex|pi]|stop [--agent agy]|brief|delta|pre-invocation --agent agy]",
   "env: FEED_FILE, FEED_AUTHOR, FEED_TERMINAL, FEED_LIVE, LOOMR_OUTBOX (a confined worker's outbox dir: reply writes a draft there, posted within 2s by serve), LOOMR_NO_SANDBOX=1 (run --launch workers unconfined), REX_BIN, LOOM_NO_NOTIFY=1, LOOMR_LEAD_AGENT, LOOMR_LEAD_MODEL, LOOMR_WORKER_AGENT, LOOMR_WORKER_MODEL, LOOMR_CONFIG (config file, ~/.config/loomr/config.json), LOOMR_DECISION_PROVIDER (gemini-decision-2|off), GEMINI_API_KEY, GEMINI_BASE_URL",
 ].join("\n");
 
-const FLAGS = new Set(["json", "force", "help", "full", "all", "launch", "dry-run", "retire", "ready", "stale", "raw", "print-cmd", "queue", "schema", "sandbox", "no-sandbox", "worktree", "no-worktree", "allow-skip-bad"]);
-const VALUES = new Set(["repo", "filter", "since", "after", "title", "thread", "parent", "needs", "role", "idempotency-key", "body", "worker", "terminal", "accept", "runtime", "kind", "blocked-kind", "cmd", "exit", "head", "summary", "file", "by", "repo-dir", "agent", "model", "limit", "option", "recommend", "dead-end", "session", "settings", "host", "port", "url", "message", "pre", "older-than", "cwd", "dir", "name", "files", "threads", "owns", "effort", "rethink", "setpoint", "observe-window", "witness", "brief", "from", "to", "rollback", "exec", "ttl", "scope"]);
+export const FLAGS = new Set(["json", "force", "help", "full", "all", "launch", "dry-run", "retire", "ready", "stale", "raw", "print-cmd", "queue", "schema", "sandbox", "no-sandbox", "worktree", "no-worktree"]);
+export const VALUES = new Set(["repo", "filter", "since", "after", "title", "thread", "parent", "needs", "role", "idempotency-key", "body", "worker", "terminal", "accept", "runtime", "kind", "blocked-kind", "cmd", "exit", "head", "summary", "file", "by", "repo-dir", "agent", "model", "limit", "option", "recommend", "dead-end", "session", "settings", "host", "port", "url", "message", "pre", "older-than", "cwd", "dir", "name", "files", "threads", "owns", "effort", "rethink", "setpoint", "observe-window", "witness", "brief", "to", "exec", "ttl", "scope"]);
 export function parseArgv(args, short = {}) {
   const values = {}, positionals = [];
   for (let i = 0; i < args.length; i++) {
@@ -292,14 +291,6 @@ export async function run(argv, deps = {}) {
       ...(unchecked ? ["! no check command found: set one, until then loomr submit needs --cmd"] : []), "next: review it, then commit it to main, the only place loomr reads it from"].join("\n") + "\n" };
   }
   const emit = (val, text) => ({ code: 0, out: v.json ? JSON.stringify(val) + "\n" : text });
-  if (command === "migrate") {
-    if (positionals.length) usage("migrate takes no positional arguments: --from, --to and --rollback name the paths");
-    if (v.rollback !== undefined && (v.from !== undefined || v.to !== undefined || v["allow-skip-bad"])) usage("--rollback takes its paths from the backup's MANIFEST.json: drop --from, --to and --allow-skip-bad");
-    const { migrate, rollback, formatMigration, formatRollback } = await import("./migrate.js");
-    if (v.rollback !== undefined) { const r = rollback({ backup: v.rollback, now }); return emit(r, formatRollback(r)); }
-    const r = migrate({ from: v.from, to: v.to, feed: env.FEED_FILE || DEFAULT_FILE, allowSkipBad: Boolean(v["allow-skip-bad"]), now });
-    return emit(r, formatMigration(r));
-  }
   const file = env.FEED_FILE || DEFAULT_FILE, caller = callerOf(env), { author, terminal } = caller, key = v["idempotency-key"] ?? null;
   const threadIn = (feed, id) => { if (!id) usage(command + " needs <thread>"); return feed.thread(id) ?? usage("unknown thread: " + id); };
   const openIn = (feed, id) => {
@@ -750,7 +741,7 @@ export async function run(argv, deps = {}) {
     const [why, first] = asks ? [asks.thread + " asks and waits for the answer", "a human answers " + asks.blocked_event_id + " on the web page. Only to ask anew: "]
       : !t ? ["no open thread has its evidence at this full sha", "file that evidence on its thread and verify it, then: "]
       : !t.verified ? [t.thread + " is not verified there", "verify " + t.thread + " first, since a passing verify closes a card filed before it, then: "] : [t.thread + " holds no approval of it", ""];
-    const card = ["loomr", "reply", t?.thread ?? "<thread>", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--head", v.head, "--option", "Approve", "--option", "Hold", "--recommend", "Approve", v.summary ?? "<what changes, and why>"];
+    const card = ["loomr", "reply", t?.thread ?? "<thread>", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--head", v.head, "--option", "Approve", "--option", "Hold", "--recommend", "Approve", v.summary ?? "<what changes, and why>", "--role", "lead"];
     return { code: 2, out: `approval_missing: no human approved ${short}: ${why}\nnext: ${first}${card.map(quoted).join(" ")}\n` };
   }
   if (command === "reviewed") {

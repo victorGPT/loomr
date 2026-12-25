@@ -5,9 +5,10 @@ import { dirname, join } from "node:path";
 import { makeEvent, appendEvent, readEvents, readThread, readThreads, INLINE_BYTES } from "../cli/ledger.js";
 import { reduceThreads, foldThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
-import { briefView, formatBrief, unlockedBy, BRIEF_BYTES } from "../cli/commands.js";
+import { formatBrief, unlockedBy, BRIEF_BYTES } from "../cli/commands.js";
 import { pidPath, buildDeltaDigest } from "../cli/notify-queue.js";
 import { closeDb } from "../cli/db.js";
+import { startLoops } from "../cli/serve-loop.js";
 import { kvAll } from "../cli/store.js";
 import { markerOf, nameTerminal, writeMarker } from "../cli/registry.js";
 import { human, postReply } from "./human.js";
@@ -15,7 +16,6 @@ import { change, queued, rows, seed as put } from "./store-fixture.js";
 import { stand } from "./verify-fixture.js";
 import { makeRuntime, runtimeOf, spawnExec } from "../cli/runtime.js";
 import { worktreeGuard } from "../cli/retire.js";
-import { convertBoard } from "../cli/import-sample.js";
 import * as panel from "../core/view.js";
 
 const SRC = join(import.meta.dir, "../cli/main.js");
@@ -297,44 +297,6 @@ test("ls stays one line per thread and under 5KB for 25 long-titled threads, 5 o
   const out = (await feed(file, ["ls"], { live: "" })).out;
   expect(out.trim().split("\n")).toHaveLength(26);
   expect(Buffer.byteLength(out)).toBeLessThan(5120);
-});
-
-test("board import maps roles and kinds from explicit board signals; a completed ticket is a decision, not a state", () => {
-  const at = (s) => "2026-12-06T10:00:" + String(s).padStart(2, "0") + ".000Z";
-  const by = (profile) => ({ actor: profile ? "local:user:v+" + profile : "local:user:v", principal: "local:user:v", profile });
-  const reply = (id, s, text, profile = null) => ({ id, re: 1, createdAt: at(s), text, by: by(profile) });
-  const fence = (name, payload) => "```json#nawaban-" + name + "@1\n" + JSON.stringify(payload) + "\n```";
-  const events = convertBoard({
-    tickets: [{ id: 1, channel: "roubao", createdAt: at(0), text: "# Fix it\nbody", labels: { key: "FIX", parent: "EPIC" }, task: { needs: [9], owner: "local:user:v" }, by: by(null) }],
-    replies: [
-      reply(2, 1, fence("dispatch", { worker: "fix", terminal: "t5", orchestrator: "t0", accept: "green" }), "agy-1"),
-      reply(3, 3, "进展：half"),
-      reply(4, 4, fence("decision", { question: "q", verdict: "v", rejected: ["r"], by: "user" })),
-      reply(5, 5, fence("link", { kind: "commit", ref: "/Users/v/herdr-spec01@abc1234" })),
-      reply(6, 6, fence("ask", { decision: "A?", options: [{ choice: "a", tradeoff: "t", door: "two-way" }] })),
-      reply(8, 8, "retire: 收了 t5", "victor"),
-      { id: 10, re: 1, createdAt: at(9), text: "PR merged", by: { actor: "github:user:1", principal: "github:user:1", profile: null } },
-    ],
-    taskEvents: [
-      { idx: 20, event_type: "task.claimed", created_at: Date.parse(at(2)), payload: { id: 1, by: by("cc-77") } },
-      { idx: 21, event_type: "task.blocked", created_at: Date.parse(at(6)), payload: { id: 1, kind: "awaiting_approval", reason: "A?", by: by(null) } },
-      { idx: 22, event_type: "task.completed", created_at: Date.parse(at(7)), payload: { id: 1, result: "merged", by: by("cc-77") } },
-    ],
-    keysById: new Map([[9, "DEP"]]),
-    verify: { id: "v1", ts: at(10), thread: null, repo: "roubao", role: "system", kind: "verify", author: "ci", evidence: { cmd: "check", exit: 0, head: "fff0000", summary: "PASS" } },
-  });
-  expect(events.map((e) => e.id + ":" + e.role + "/" + e.kind)).toEqual([
-    "b1:orchestrator/intent", "b2:orchestrator/dispatch", "b3:worker/progress", "b4:human/decision", "b5:worker/evidence",
-    "b6:worker/blocked", "a22:worker/decision", "b8:system/progress", "b10:system/reply", "v1:system/verify",
-  ]);
-  const [intent, dispatch, , , link, ask, done] = events;
-  expect([intent.title, intent.parent_thread, intent.needs]).toEqual(["Fix it", "EPIC", ["DEP"]]);
-  expect(dispatch.assignee).toEqual({ worker: "fix", terminal: "t5" });
-  expect(dispatch.terminal).toBe("t0");
-  expect([link.repo, link.evidence.head]).toEqual(["herdr-spec01", "abc1234"]);
-  expect(ask.blocked_kind).toBe("awaiting_approval");
-  expect(done.body).toBe("Completed: merged");
-  expect(reduceThreads(events).find((t) => t.thread === "FIX").status).toBe("BLOCKED:awaiting_approval");
 });
 
 const sha = (data) => new Bun.CryptoHasher("sha256").update(data).digest("hex");
@@ -1660,7 +1622,6 @@ test("incremental cache matches a full parse/fold across steady reads, appends h
     expect(cached).toEqual(cold);
     expect(readThreads(file)).toEqual(foldThreads(cold));
     expect(reduceThreads(cached, live)).toEqual(reduceThreads(cold, live));
-    expect(briefView(cached, reduceThreads(cached, live), { now })).toEqual(briefView(cold, reduceThreads(cold, live), { now }));
     return cached;
   };
   await feed(file, ["post", "--repo", "r", "--title", "O1", "--thread", "O1"], { now });
@@ -2077,9 +2038,9 @@ test("loomr approved: exit 0 names the approval of that very commit; anything el
   const missing = async (why, first, { head = H, thread = "C" } = {}) => {
     const r = await asked(head, "--summary", "Ship it's $HOME?");
     expect([r.code, r.lines]).toEqual([2, ["approval_missing: no human approved " + head.slice(0, 7) + ": " + why,
-      "next: " + first + "loomr reply " + thread + " --kind blocked --blocked-kind awaiting_approval --head " + head + " --option Approve --option Hold --recommend Approve 'Ship it'\\''s $HOME?'"]]);
+      "next: " + first + "loomr reply " + thread + " --kind blocked --blocked-kind awaiting_approval --head " + head + " --option Approve --option Hold --recommend Approve 'Ship it'\\''s $HOME?' --role lead"]]);
     const argv = Bun.spawnSync(["sh", "-c", "printf '%s\\0' " + r.lines[1].slice(r.lines[1].indexOf("loomr reply") + 6)]).stdout.toString().split("\0").slice(0, -1);
-    expect(argv.at(-1)).toBe("Ship it's $HOME?");
+    expect(argv.slice(-3)).toEqual(["Ship it's $HOME?", "--role", "lead"]);
     return argv;
   };
   const say = (...args) => feed(file, ["reply", "C", ...args], { author: "w1", terminal: "t9" }), evidence = (head) => say("--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", head, "done");
@@ -2131,7 +2092,7 @@ test("loomr config apply: invalid JSON, unknown keys, another vendor's model, a 
     ["{}", "config apply needs a non-empty JSON object with any of lead, worker, workers, decision"],
     ['{"leed": {"agent": "claude"}}', "settings take lead, worker, workers, decision, not leed"],
     ['{"lead": {"agent": "claude", "efort": "high"}}', "lead takes agent, model, effort, not efort"],
-    ['{"workers": [{"name": "docs", "agent": "claude", "model": "sonnet", "whne": "docs"}]}', "workers[0] takes name, agent, model, effort, when, skills, auto, worktree, not whne"],
+    ['{"workers": [{"name": "docs", "agent": "claude", "model": "sonnet", "whne": "docs"}]}', "workers[0] takes name, agent, model, effort, when, skills, worktree, not whne"],
     ['{"decision": {"provider": "custom", "api_key": "sk-x"}}', "decision takes provider, model, base_url, api_format, api_key_env, light_model, heavy_model, not api_key"],
     ['{"worker": {"agent": "claude", "model": "gpt-5"}}', 'worker: model "gpt-5" belongs to codex, not claude'],
     ['{"workers": [{"name": "deep", "agent": "agy", "model": "opus"}]}', 'workers.deep: model "opus" belongs to claude, not agy'],
@@ -2219,14 +2180,14 @@ test("brief sums up verified threads whose rework breaker tripped, newest first,
   await post("N");
   await ev("N", "b1b1b1b1b1"); await ev("N", "b2b2b2b2b2");
   await verify("b1b1b1b1b1"); await verify("b2b2b2b2b2"); await verify("a0a0a0a0a0");
-  const events = await readEvents(file), now = Date.now();
-  const view = briefView(events, reduceThreads(events), { now });
+  const now = Date.now(), brief = async (args = [], at = Date.now()) => JSON.parse((await quiet(["brief", ...args, "--json"], { now: at })).out);
+  const view = await brief();
   expect(view.ratchet.map((r) => [r.thread, r.reasons])).toEqual([["R", ["rework breaker tripped (>=3 rounds)"]]]);
   expect(view.ratchet[0].cursor).toMatch(/^e\w+/);
   const text = (await feed(file, ["brief"])).out;
   expect(text).toContain("\nRATCHET 1: R(rework breaker tripped (>=3 rounds)) · loomr ratchet <T>\n");
-  expect(briefView(events, reduceThreads(events), { now: now + 15 * 864e5 }).ratchet).toEqual([]);
-  expect(briefView(events, reduceThreads(events), { now, repo: "other" }).ratchet).toEqual([]);
+  expect((await brief([], now + 15 * 864e5)).ratchet).toEqual([]);
+  expect((await brief(["--repo", "other"])).ratchet).toEqual([]);
   const rows = (n, len) => Array.from({ length: n }, (_, i) => ({ thread: "T" + i, status: "BLOCKED:needs_input", repo: "app", cursor: "e" + "x".repeat(20), updated: new Date(now - i * 7200e3).toISOString(), title: "t".repeat(len) }));
   const big = { repo: null, idle: rows(40, 10), blocked: rows(40, 80), live: rows(40, 80), ready: { count: 40, top: rows(5, 80) }, stale: { count: 40, top: rows(5, 80) },
     ratchet: rows(5, 10).map((r) => ({ ...r, reasons: ["rework breaker tripped (>=3 rounds)", "2 dead ends", "3 lead rejections"] })) };
@@ -2238,8 +2199,7 @@ test("brief sums up verified threads whose rework breaker tripped, newest first,
     for (let i = 0; i < 3; i++) { await ev("M" + k, "c" + k + "c".repeat(9)); await redo("M" + k); }
     await ev("M" + k, "c" + k + "c".repeat(9)); await verify("c" + k + "c".repeat(9));
   }
-  const many = await readEvents(file);
-  expect(briefView(many, foldThreads(many), { now: Date.now() }).ratchet.map((r) => r.thread)).toEqual(["M1", "M2", "M3", "M4", "M5"]);
+  expect((await brief()).ratchet.map((r) => r.thread)).toEqual(["M1", "M2", "M3", "M4", "M5"]);
 });
 
 test("view: the threads ls prints for the same flags, and the events show prints for each streamed or named thread", async () => {
@@ -2369,6 +2329,21 @@ test("brief names the owning Lead on each thread row once the repo has more than
   const out = await brief();
   for (const row of ["  LV [Atlas] ", "  BK [Search] BLOCKED", "  ST [Search] "]) expect(out).toContain(row);
   const row = { thread: "OB", title: "Watch it", lead: "Search", head: "1234567abc", status: "OBSERVING", cursor: "e1", updated: new Date().toISOString() };
-  const view = { ...briefView([], [], { repo: "app" }), repo: "app", observing: [row] };
+  const view = { ...JSON.parse((await feed(tempFile(), ["brief", "--repo", "app", "--json"])).out), observing: [row] };
   expect(formatBrief(view)).toContain("  OB [Search] @1234567 ");
+});
+
+test("serve keeps its observer launch going past a fault: health shows what failed, and the next tick runs it again and clears it", async () => {
+  const file = tempFile(), jobs = [], real = globalThis.setInterval;
+  await feed(file, ["post", "--repo", "app", "--title", "T", "--thread", "T"]);
+  let loops, down = true, ran = 0;
+  try {
+    globalThis.setInterval = (job, ms) => { if (ms === 7777) jobs.push(job); return {}; };
+    loops = startLoops({ file, env: { FEED_FILE: file }, exec: fakeRuntimes().exec, chat: { watch() {} }, nudgeEveryMs: 0, notifyFlushMs: 0, outlineFlushMs: 0, updateMs: 0, observeMs: 7777, observeTick: () => [],
+      observeLaunch: async () => { ran++; if (down) throw new Error("no checkout"); return { faults: [] }; } });
+  } finally { globalThis.setInterval = real; }
+  const tick = async () => { for (const job of jobs) await job(); return loops.health().observe_launch; };
+  expect((await tick()).last_error.message).toBe("no checkout");
+  down = false;
+  expect([(await tick()).ok, ran]).toEqual([true, 2]);
 });

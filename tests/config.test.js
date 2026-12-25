@@ -323,29 +323,14 @@ test("workers[].skills shows in every view and survives a save: left out keeps t
   expect(r.saved().workers).toEqual([{ name: "reviewer", agent: "agy" }]);
 });
 
-test("workers[].auto: true or false only; it shows in every view, a save that leaves it out keeps it, and false turns it off", async () => {
-  const of = (auto) => workerProfiles({ workers: [{ name: "x", agent: "agy", auto }] })[0], bare = workerProfiles({ workers: [{ name: "x", agent: "agy" }] })[0];
-  expect(of(true).auto).toBe(true);
-  for (const off of [undefined, null, false]) expect(of(off)).toStrictEqual(bare);
-  for (const wrong of ["true", "", 1, 0, [], {}]) {
-    let got = null;
-    try { of(wrong); } catch (e) { got = [e.exit, e.message]; }
-    expect([wrong, got]).toEqual([wrong, [2, "workers.x.auto must be true or false, got " + JSON.stringify(wrong)]]);
-  }
-  const reviewer = { name: "reviewer", agent: "agy", skills: ["/opt/a.md"], auto: true }, r = rig({ clis: ["agy"], config: { workers: [reviewer] } });
-  expect((await r.loomr("config")).out).toContain("profile reviewer · agy · skills /opt/a.md · auto\n");
+test("workers[].auto is gone: a profile an older file wrote with it still loads, no view shows it, a save drops it and apply refuses it", async () => {
+  const reviewer = { name: "reviewer", agent: "agy", skills: ["/opt/a.md"] }, r = rig({ clis: ["agy"], config: { workers: [{ ...reviewer, auto: true }] } });
+  expect((await r.loomr("config")).out).toContain("profile reviewer · agy · skills /opt/a.md\n");
   const schema = JSON.parse((await r.loomr("config", "--schema", "--json")).out);
-  expect([schema.current.workers, schema.sections.workers.shape[0].auto]).toEqual([[reviewer], "boolean"]);
-  expect((await r.loomr("config", "--schema")).out).toContain("auto: true on the profile named reviewer");
+  expect([schema.current.workers, Object.hasOwn(schema.sections.workers.shape[0], "auto")]).toEqual([[reviewer], false]);
   saveWebConfig(r.env, { workers: readWebConfig(r.env).workers });
   expect(r.saved().workers).toEqual([reviewer]);
-  saveWebConfig(r.env, { workers: [{ name: "other", agent: "agy" }, { name: "Reviewer", agent: "agy" }] });
-  expect(r.saved().workers).toEqual([{ name: "other", agent: "agy" }, { ...reviewer, name: "Reviewer" }]);
-  const apply = (auto) => run(["config", "apply"], { env: r.env, stdin: () => JSON.stringify({ workers: [{ name: "reviewer", agent: "agy", auto }] }) });
-  await expect(apply("yes")).rejects.toThrow('workers.reviewer.auto must be true or false, got "yes"');
-  await apply(false);
-  expect(r.saved().workers).toEqual([{ name: "reviewer", agent: "agy", skills: ["/opt/a.md"] }]);
-  await apply(true);
+  await expect(run(["config", "apply"], { env: r.env, stdin: () => JSON.stringify({ workers: [{ ...reviewer, auto: true }] }) })).rejects.toThrow("auto");
   expect(r.saved().workers).toEqual([reviewer]);
 });
 

@@ -103,7 +103,7 @@ export function reworkRoundsOf(events = [], threadId) {
 export const reworkTrippedEver = (events = [], threadId) => foldRework(events, threadId).peak >= REWORK_LIMIT;
 
 export const breakerRefusal = (id, rounds) => `rework circuit breaker tripped on ${id} (${rounds} rounds of evidence -> rework without human ruling). ` +
-  `Stop patching symptoms: file a blocked card for the human (loomr reply ${id} --kind blocked --blocked-kind awaiting_approval ...), ` +
+  `Stop patching symptoms: file a blocked card for the human (loomr reply ${id} --kind blocked --blocked-kind awaiting_approval --role lead ...), ` +
   `withdraw/supersede the thread, or pass --rethink "<architectural root cause and new approach (>=${RETHINK_MIN} chars)>" to reset the breaker.`;
 
 export const ratchetNotice = (id, r) => `ratchet: 2-strike triggered (${r.reasons.join("; ")}) — run: loomr ratchet ${id}`;

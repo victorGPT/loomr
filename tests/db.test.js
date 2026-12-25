@@ -1,6 +1,6 @@
 import { test, expect, afterAll, spyOn } from "bun:test";
 import { Database } from "bun:sqlite";
-import { chmodSync, copyFileSync, existsSync, mkdtempSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { closeDb, openDb, rebuild, recordEvents, stageStore, tryLock, withLock, writeTx } from "../cli/db.js";
@@ -119,21 +119,20 @@ test("laidDown reads meta and sqlite_master in one snapshot so a concurrent layD
   expect(readEvents(readerFile).map((e) => e.thread)).toEqual(["RACE"]);
 });
 
-test("a store is one .db file: a .jsonl or .json path, and a directory whose feed was never migrated, are refused with exit 2 and left alone", async () => {
-  const { dir, file, env } = home(), legacy = join(dir, "feed-v2.jsonl");
+test("a store is one .db file: any other path is refused with exit 2 and left alone, by every read, write and lock and by the command line", async () => {
+  const { dir, env } = home(), log = join(dir, "feed-v2.jsonl");
   const acts = (path) => [() => openDb(path), () => readEvents(path), () => feedSeq(path), () => seed(path, goal("T")), () => kvGet(path, "meta", "prompts"), () => kvPut(path, "meta", "prompts", []), () => tryLock(path, "outline"), () => serving(path)];
-  for (const path of [legacy, join(dir, "feed.json"), join(dir, "loomr")]) for (const act of acts(path)) expect(refusal(act)).toEqual([2, expect.stringMatching(/named \*\.db.*loomr migrate/)]);
+  const refused = () => { for (const path of [log, join(dir, "feed.json"), join(dir, "loomr")]) for (const act of acts(path)) expect(refusal(act)).toEqual([2, "the store is one SQLite file named *.db, *.sqlite or *.sqlite3, not " + path]); };
+  refused();
   expect(readdirSync(dir)).toEqual([]);
-  writeFileSync(legacy, JSON.stringify(goal("OLD")) + "\n");
-  for (const act of acts(file)) expect(refusal(act)).toEqual([2, expect.stringMatching(/still holds feed-v2\.jsonl and no loomr\.db: stop loomr serve, then run loomr migrate/)]);
+  writeFileSync(log, JSON.stringify(goal("OLD")) + "\n");
+  const before = readFileSync(log, "utf8");
+  refused();
   for (const args of [["ls"], ["post", "--repo", "app", "--title", "T"]]) {
-    const p = Bun.spawnSync(["bun", join(CLI, "main.js"), ...args], { env: { ...process.env, ...env } });
-    expect([p.exitCode, p.stdout.toString(), p.stderr.toString()]).toEqual([2, "", expect.stringContaining("run loomr migrate")]);
+    const p = Bun.spawnSync(["bun", join(CLI, "main.js"), ...args], { env: { ...process.env, ...env, FEED_FILE: log } });
+    expect([p.exitCode, p.stdout.toString(), p.stderr.toString()]).toEqual([2, "", expect.stringContaining("the store is one SQLite file named *.db")]);
   }
-  expect(readdirSync(dir)).toEqual(["feed-v2.jsonl"]);
-  rmSync(legacy);
-  seed(file, goal("T"));
-  expect(refusal(() => readEvents(legacy))).toEqual([2, expect.stringContaining("that feed was migrated, set FEED_FILE=" + file)]);
+  expect([readdirSync(dir), readFileSync(log, "utf8")]).toEqual([["feed-v2.jsonl"], before]);
 });
 
 test("the write-ahead log is folded back as it grows, and a stopped server leaves it at 0 bytes even while another process has the store open", () => {

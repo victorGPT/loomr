@@ -9,8 +9,8 @@ import {
   loadFeed, viewedThreads, pendingOf, streamOf, streamCards, taskStatus, eventBodyText, evidenceUrl, isNoiseEvent, latestEventOf, historySlice, HISTORY_PAGE, HISTORY_STEP,
   deliverableGroups, GROUP_ROWS, FRESH_WINDOW_MS, freshCount, STATES, threadState, isWorking, isVerified, SNOOZE_1D_MS, SNOOZE_3D_MS, QUOTE_SHARED_KEY,
   feedBin, stateDir, snoozeFile, parseSnooze, pruneSnooze, setSnoozeEntry, nextSnoozeExpiry, snoozeLeft, quoteTextFor, sliceGroup,
-  plain, calmText, summaryOf, fullPostText, SUMMARY_CHARS, postsOf, handleOf, postByline, evidenceLine, foldHint, matches, deliverReply, approvalNote, focusCommand,
-  ROLE_NAME, ROLE_TAG, scopeRepo, shownRepo, inScope, offScopeBlocked, choicesOf,
+  plain, calmText, summaryOf, SUMMARY_CHARS, postByline, evidenceLine, foldHint, matches, deliverReply, approvalNote, focusCommand,
+  ROLE_NAME, scopeRepo, inScope, offScopeBlocked, choicesOf,
   pinArtifacts, hrefOf, openTarget,
   threadRepos, defaultScope, scopeChips, RECEIPT_MS, receiptOf, liveReceipt, blockedTag,
   cardStatus, isCompactGroup, compactRow, COMPACT_GROUPS, terminalBlocked, terminalAlert, rowTerminal, pastWorker,
@@ -40,31 +40,9 @@ test("card text drops markdown syntax: headings, emphasis, code ticks, quotes, l
   assert.equal(plain(null), "");
 });
 
-test("动态 is one timeline of posts across threads, newest first, each reply quoting its intent", () => {
-  const at = (m) => `2026-12-07T00:0${m}:00Z`;
-  const a = snap("A", "LIVE:t2", { title: "**做** A" });
-  const b = snap("B", "OPEN", { title: "做 B" });
-  const events = new Map([
-    ["A", { events: [
-      ev("a1", "orchestrator", "intent", { ts: at(0), title: "做 A", body: "## What to build\n细节" }),
-      ev("a2", "orchestrator", "dispatch", { ts: at(1), terminal: "t1", body: "照票验收", assignee: { worker: "w", terminal: "t2" } }),
-      ev("a3", "system", "progress", { ts: at(2), body: "retire: 收了 t2" }),
-      ev("a4", "worker", "evidence", { ts: at(3), terminal: "t2", body: "", evidence: { cmd: "bun test", exit: 0, head: "abcdef123", summary: "**9 pass**" } }),
-      ev("a5", "worker", "decision", { ts: at(4), terminal: "t2", body: "完成" }),
-      ev("a6", "worker", "decision", { ts: at(5), terminal: "t2", body: "**完成**" }),
-      ev("a7", "worker", "progress", { ts: at(6), body: "" }),
-    ] }],
-    ["B", { events: [ev("b1", "human", "reply", { ts: "2026-12-07T00:03:30Z", author: "local:user:victor", body: "选 B" })] }],
-  ]);
-  const posts = postsOf([a, b], events);
-  assert.deepEqual(posts.map((p) => p.event.id), ["a5", "b1", "a4", "a2", "a1"]);
-  assert.deepEqual(posts.map((p) => p.text), ["完成", "选 B", "", "→ w · 照票验收", "做 A · 细节"]);
-  assert.deepEqual(posts.map((p) => p.quote?.title ?? null), ["做 A", "做 B", "做 A", "做 A", null]);
-  assert.equal(posts[1].quote.thread, "B");
-  assert.deepEqual(posts.map((p) => handleOf(p.event)), ["t2", "victor", "t2", "t1", "?"]);
-  assert.equal(evidenceLine(posts[2].event.evidence), "⊢ $ bun test · exit 0 · @abcdef1 · 9 pass");
-  assert.deepEqual(postsOf([a, b], events, 2).map((p) => p.event.id), ["a5", "b1"]);
-  assert.deepEqual(postsOf([snap("C", "OPEN")], events), []);
+test("evidenceLine reads command, exit, short head and plain summary in one line, and leaves out what is missing", () => {
+  assert.equal(evidenceLine({ cmd: "bun test", exit: 0, head: "abcdef123", summary: "**9 pass**" }), "⊢ $ bun test · exit 0 · @abcdef1 · 9 pass");
+  assert.equal(evidenceLine({ cmd: null, exit: null, head: null, summary: "done" }), "⊢ done");
 });
 
 test("foldHint points at the full body of a long event", () => {
@@ -164,9 +142,6 @@ test("project scope maps the active space to its repo: name, folder basename, or
   assert.equal(scopeRepo({ name: "~", folder: "/Users/victor" }, repos), null);
   assert.equal(scopeRepo({ name: "api", folder: "/a/api" }, repos), null);
   assert.equal(scopeRepo(undefined, repos), null);
-  assert.equal(shownRepo("project", { name: "roubao", folder: "" }, repos), "roubao");
-  assert.equal(shownRepo("project", { name: "~", folder: "" }, repos), null);
-  assert.equal(shownRepo("all", { name: "roubao", folder: "" }, repos), null);
 });
 
 test("switching the active space re-scopes 待决 and 动态; 全部 shows every repo and counts blocked threads elsewhere", () => {
@@ -176,8 +151,8 @@ test("switching the active space re-scopes 待决 and 动态; 全部 shows every
     snap("r2", "LIVE:t5", { repo: "roubao", updated: "2026-12-07T03:00:00Z" }),
   ];
   const repos = [...new Set(threads.map((t) => t.repo))];
-  const nawaban = shownRepo("project", { name: "nawaban", folder: "" }, repos);
-  const roubao = shownRepo("project", { name: "roubao", folder: "" }, repos);
+  const nawaban = scopeRepo({ name: "nawaban", folder: "" }, repos);
+  const roubao = scopeRepo({ name: "roubao", folder: "" }, repos);
   assert.deepEqual(pendingOf(inScope(threads, nawaban)).map((t) => t.thread), ["n1"]);
   assert.deepEqual(pendingOf(inScope(threads, roubao)).map((t) => t.thread), ["r1"]);
   assert.deepEqual(streamOf(inScope(threads, roubao)).map((t) => t.thread), ["r2", "r1"]);
@@ -450,7 +425,7 @@ test("the Lead is called Lead: bylines, names and tags, with no ORCH left in the
   assert.equal(postByline(ev("3", "orchestrator", "intent")), "Lead");
   assert.equal(postByline(ev("4", "human", "reply", { author: "local:user:victor" })), "You");
   assert.equal(postByline(ev("5", "system", "progress")), "System");
-  assert.deepEqual([ROLE_NAME.orchestrator, ROLE_TAG.orchestrator], ["Lead", "LEAD"]);
+  assert.equal(ROLE_NAME.orchestrator, "Lead");
   for (const dir of ["mods/spec01-panel", "core"]) for (const f of readdirSync(new URL(`../${dir}/`, import.meta.url)).filter((x) => x.endsWith(".js"))) {
     const src = readFileSync(new URL(`../${dir}/${f}`, import.meta.url), "utf8");
     assert.doesNotMatch(src, /["'`> ]ORCH\b|["'`]Orch\b|\bOrch mode\b/, `${dir}/${f}`);
@@ -475,7 +450,7 @@ test("minimal clean panel regressions: no half-line body clip, no avatar/quote b
   assert.doesNotMatch(src, /okr/i);
 });
 
-test("Flockbook-native calmText, summaryOf and fullPostText: quiet summaries with zero path noise and clean boundaries", () => {
+test("Flockbook-native calmText and summaryOf: quiet summaries with zero path noise and clean boundaries", () => {
   assert.equal(SUMMARY_CHARS, 130);
   const sample = "设计稿 ?skin=plum：播放页二改（#2771 已合）、标签统一成一种小标签 kit.tag（16 处，#2778 合并中）、全 App 墨紫夜底 + 玫红 #ff3d8e 主色 + 错误色改 #FF7A45（对比度全过 4.5:1）。截图：/private/tmp/claude-501/s/040143925104/scratchpad/shots/{tags-combo,tag-pages,skin-6pages}.png。定了以后 apps/web 跟进，跟上后设计稿默认切新外观。";
   assert.ok(!calmText(sample).includes("/private/tmp/claude-501"));
@@ -503,9 +478,7 @@ test("Flockbook-native calmText, summaryOf and fullPostText: quiet summaries wit
   assert.equal(withPath.clipped, true);
 
   const longBody = "这是一段很长的进展说明。".repeat(30);
-  const full = fullPostText(ev("e", "worker", "progress", { body: longBody }));
-  assert.equal(full.length, longBody.length);
-  assert.ok(summaryOf(full).clipped && [...summaryOf(full).text].length <= SUMMARY_CHARS);
+  assert.ok(summaryOf(longBody).clipped && [...summaryOf(longBody).text].length <= SUMMARY_CHARS);
 });
 
 test("Flockbook-native geometry regressions: 56px borderless bar, capsule tabs, borderless rounded choices/inputs, INK.chrome symmetry", () => {

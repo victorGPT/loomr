@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { makeEvent, readThread } from "../cli/ledger.js";
+import { makeEvent, newEventId, readThread } from "../cli/ledger.js";
 import { foldThreads } from "../core/ledger.js";
 import { seed } from "./store-fixture.js";
 
@@ -45,4 +45,11 @@ test("evidence.base is a verify's own finding: no worker's evidence can say wher
   const said = (kind, base) => makeEvent({ kind, role: kind === "verify" ? "system" : "worker", author: "w", repo: "app", thread: "T", body: "x", evidence: { cmd: "c", exit: 0, head: "a".repeat(40), summary: null, base } });
   expect(said("verify", "b".repeat(40)).evidence.base).toBe("b".repeat(40));
   for (const [kind, base] of [["evidence", "b".repeat(40)], ["verify", ""], ["verify", 7]]) expect(() => said(kind, base)).toThrow("evidence.base is the commit");
+});
+
+test("event ids made within one millisecond never meet: 48 random bits after the clock, so 200,000 of them are 200,000", () => {
+  const now = Date.parse("2026-12-25T00:00:00Z"), ids = Array.from({ length: 200_000 }, () => newEventId(now));
+  expect(new Set(ids).size).toBe(ids.length);
+  expect(new Set(ids.map((id) => id.length)).size).toBe(1);
+  for (const id of ids.slice(0, 100)) expect(id).toMatch(/^e[0-9a-z]{8}[0-9a-f]{12}$/);
 });

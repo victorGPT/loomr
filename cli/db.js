@@ -1,14 +1,14 @@
 import { Database, constants } from "bun:sqlite";
-import { existsSync, mkdirSync, statSync } from "node:fs";
+import { mkdirSync, statSync } from "node:fs";
 import { uptime } from "node:os";
-import { basename, dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { advance, foldLedger, shortHead, FOLD_VERSION } from "../core/ledger.js";
 
 export class Exit extends Error { constructor(code, message, usage = false) { super(message); this.exit = code; this.usage = usage; } }
 export const fail = (m) => { throw new Exit(2, m); };
 export const usage = (m) => { throw new Exit(2, m, true); };
 
-export const STORE_FILE = "loomr.db", DEFAULT_FILE = process.env.HOME + "/loomr/.state/" + STORE_FILE, LEGACY_FEED = "feed-v2.jsonl", SCHEMA_VERSION = "2";
+export const DEFAULT_FILE = process.env.HOME + "/loomr/.state/loomr.db", SCHEMA_VERSION = "2";
 const STORE_NAME = /\.(db|sqlite|sqlite3)$/, OPEN_MAX = 16, WAL_TRIES = 10, WAL_WAIT_MS = 50;
 const READ_ONLY = constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI, NO_INDEX = /^SQLITE_(CANTOPEN|READONLY)/;
 
@@ -62,12 +62,9 @@ export const hasEventsFts = (db) => Boolean(db.query("SELECT 1 FROM sqlite_maste
 
 export function storePath(path) {
   const file = resolve(path);
-  if (STORE_NAME.test(file)) return file;
-  const moved = join(dirname(file), STORE_FILE);
-  return fail("the store is one SQLite file named *.db, *.sqlite or *.sqlite3, not " + path + ": " + (existsSync(moved) ? "that feed was migrated, set FEED_FILE=" + moved : "move a JSONL feed over once with loomr migrate"));
+  return STORE_NAME.test(file) ? file : fail("the store is one SQLite file named *.db, *.sqlite or *.sqlite3, not " + path);
 }
 const inode = (path) => { const st = statSync(path, { throwIfNoEntry: false }); return st ? st.dev + ":" + st.ino : null; };
-const refuseUnmigrated = (file) => { if (existsSync(join(dirname(file), LEGACY_FEED))) fail(dirname(file) + " still holds " + LEGACY_FEED + " and no " + basename(file) + ": stop loomr serve, then run loomr migrate"); };
 
 const settled = (out) => {
   if (typeof out?.then !== "function") return out;
@@ -111,7 +108,6 @@ function laidDown(db, file) {
   };
   const { meta, empty } = db.inTransaction ? check() : db.transaction(check).deferred();
   if (!meta) {
-    refuseUnmigrated(file);
     if (!empty) fail(file + " is a SQLite file, but not a loomr store");
     return false;
   }
@@ -167,7 +163,7 @@ const hold = (slot, role, db) => { MEMOS.set(db, slot.memo); return (slot[role] 
 function slotOf(file) {
   const at = inode(file);
   if (OPEN.has(file) && OPEN.get(file).at !== at) shut(file);
-  if (at === null) { refuseUnmigrated(file); return null; }
+  if (at === null) return null;
   const slot = OPEN.get(file) ?? { at, reader: null, writer: null, frozen: false, memo: {} };
   OPEN.delete(file);
   if (OPEN.size >= OPEN_MAX) shut(OPEN.keys().next().value);
@@ -275,7 +271,7 @@ export function rebuild(db) {
   for (const { seq, event } of entries) indexEventFts(db, seq, event);
   setMeta(db, "fold_version", FOLD_VERSION);
 }
-export const insertEvent = (db, e) => Number(db.query("INSERT INTO events(id, ts, thread, repo, kind, role, idempotency_key, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(e.id, e.ts, e.thread, e.repo, e.kind, e.role, e.idempotency_key || null, JSON.stringify(e)).lastInsertRowid);
+const insertEvent = (db, e) => Number(db.query("INSERT INTO events(id, ts, thread, repo, kind, role, idempotency_key, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?)").run(e.id, e.ts, e.thread, e.repo, e.kind, e.role, e.idempotency_key || null, JSON.stringify(e)).lastInsertRowid);
 export function recordEvents(db, events) {
   if (!foldCurrent(db)) rebuild(db);
   return advance(sqlStore(db), events.map((event) => {

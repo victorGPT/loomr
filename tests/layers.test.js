@@ -1,5 +1,6 @@
 import { test, expect } from "bun:test";
-import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 
 const ROOT = join(import.meta.dir, "..");
@@ -133,7 +134,7 @@ test("no product module but cli/main.js imports cli/feed.js, and cli/commands.js
 const verifyExits = (files, readFile) => files.flatMap((f) => [...readFile(f).matchAll(/\bkind: "verify",[^\n]*?\bevidence\b(?:: \{[^}\n]*?\bexit: ([^,}\n]+))?/g)].map((m) => f + ": " + (m[1]?.trim() ?? "evidence")));
 test("I2: a verify event takes its exit from the command loomr ran; no module writes a zero of its own", () => {
   expect(files.reduce((n, f) => n + read(f).split('kind: "verify"').length - 1, 0)).toBe(verifyExits(files, read).length);
-  expect(verifyExits(files, read).sort()).toEqual(["cli/commands.js: ran.exit", "cli/commands.js: v.exit", "cli/feed.js: evidence", "cli/import-sample.js: r.code"]);
+  expect(verifyExits(files, read).sort()).toEqual(["cli/commands.js: ran.exit", "cli/commands.js: v.exit", "cli/feed.js: evidence"]);
   const commands = read("cli/commands.js"), feed = read("cli/feed.js");
   expect(commands).toMatch(/const ran = await runCheck\(argv, /);
   expect(commands).toContain('evidence: { cmd: ran.cmd, exit: ran.exit, head, tree, ');
@@ -151,11 +152,11 @@ test("a child's end is awaited as Bun.spawn(...).exited, which cannot be missed:
 
 const REPLACED = { "Atomics.wait": /\bAtomics\.wait/, "bun:ffi": /\bbun:ffi\b/, dlopen: /\bdlopen\b/, flock: /\bflock\b/i, "prev.concat": /\bprev\.concat\b/, DELTA_PARENT: /\bDELTA_PARENT\b/, FOLD_CACHE: /\bFOLD_CACHE\b/, FEED_CACHE: /\bFEED_CACHE\b/, ".flushing": /\.flushing\b/ };
 const replaced = (files, readFile) => files.flatMap((f) => Object.entries(REPLACED).filter(([, re]) => re.test(readFile(f))).map(([name]) => f + ": " + name));
-test("cli/ and core/ hold none of the locks, caches and claim files the database replaced, and only the store, the migration and the sample import open SQLite", () => {
+test("cli/ and core/ hold none of the locks, caches and claim files the database replaced, and only the store opens SQLite", () => {
   const owned = files.filter((f) => /^(?:cli|core)\//.test(f));
   expect(owned.length).toBeGreaterThan(40);
   expect(replaced(owned, read)).toEqual([]);
-  expect(files.filter((f) => importsOf(f, read(f)).some(([, spec]) => spec === "bun:sqlite"))).toEqual(["cli/db.js", "cli/import-sample.js", "cli/migrate.js"]);
+  expect(files.filter((f) => importsOf(f, read(f)).some(([, spec]) => spec === "bun:sqlite"))).toEqual(["cli/db.js"]);
   const fake = { "cli/a.js": 'import { dlopen } from "bun:ffi";\nAtomics.wait(cell, 0, 0, 5);', "cli/b.js": 'const FOLD_CACHE = new WeakMap(), FEED_CACHE = {}, DELTA_PARENT = 1;\nconst next = prev.concat(events);', "cli/c.js": 'libc.symbols.flock(fd, 2); const claim = file + "." + pid + ".flushing";', "core/d.js": 'import { flockbook } from "./herd.js"; const all = previous.concat(flushing);' };
   expect(replaced(Object.keys(fake), (f) => fake[f])).toEqual(["cli/a.js: Atomics.wait", "cli/a.js: bun:ffi", "cli/a.js: dlopen", "cli/b.js: prev.concat", "cli/b.js: DELTA_PARENT", "cli/b.js: FOLD_CACHE", "cli/b.js: FEED_CACHE", "cli/c.js: flock", "cli/c.js: .flushing"]);
 });
@@ -204,4 +205,10 @@ test("the copy scan finds same-named, same-bodied top-level symbols and nothing 
     "mods/m/d.js": "export const View = () => { const s = `${1}}`; return s + \"long enough to be counted\"; };",
   };
   expect(verbatimCopies(Object.keys(fake), (f) => fake[f])).toEqual(["isObj @ cli/a.js cli/b.js web/src/c.jsx"]);
+});
+
+test("cli/commands.js bundles as bytecode, as install.sh builds it: no module it loads awaits at its top level", () => {
+  const out = mkdtempSync(join(tmpdir(), "commands-build-"));
+  const built = Bun.spawnSync(["bun", "build", "--compile", "--minify", "--bytecode", join(ROOT, "cli/commands.js"), "--outfile", join(out, "commands")], { cwd: out });
+  expect([built.exitCode, built.stderr.toString()]).toEqual([0, expect.not.stringContaining("error:")]);
 });

@@ -72,7 +72,7 @@
     {
       "id": "core",
       "type": "backend",
-      "label": "Pure Kernel (core/ · 1,617 LOC)",
+      "label": "Pure Kernel (core/ · 1,631 LOC)",
       "sublabel": "ledger · view · herd · contract · policy · ratchet",
       "tag": "Zero I/O & clock · 10 pure modules · FOLD v4",
       "pos": [40, 184],
@@ -93,15 +93,14 @@
       "size": [410, 94],
       "sources": [
         { "path": "cli/db.js", "line": 15, "end_line": 36, "label": "SQLite WAL schema & events_fts" },
-        { "path": "cli/ledger.js", "line": 1, "end_line": 35, "label": "Event schema & idempotency" },
-        { "path": "cli/migrate.js", "line": 1, "end_line": 45, "label": "One-time JSONL migration" }
+        { "path": "cli/ledger.js", "line": 1, "end_line": 35, "label": "Event schema & idempotency" }
       ]
     },
     {
       "id": "cli",
       "type": "security",
-      "label": "CLI Shell & Gates (cli/ · 7,145 LOC)",
-      "sublabel": "serve · guard · commands · policy · db · migrate",
+      "label": "CLI Shell & Gates (cli/ · 8,317 LOC)",
+      "sublabel": "serve · guard · commands · policy · db",
       "tag": "8 critical files · 409 approval pin · role_is_channel",
       "pos": [1078, 184],
       "size": [388, 94],

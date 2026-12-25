@@ -3,8 +3,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, realpath
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { readEvents } from "../cli/ledger.js";
-import { migrate } from "../cli/migrate.js";
-import { logText, rows } from "./store-fixture.js";
+import { rows } from "./store-fixture.js";
 import { run } from "../cli/feed.js";
 import { setRole } from "../cli/guard.js";
 import { cleanScope, customNames, guardedTerminals, isOrchestrator, leadRoster, markerOf, SCOPE_MAX } from "../cli/registry.js";
@@ -54,19 +53,6 @@ test("--role lead and --role orchestrator store the same event; show reads lead"
   const { out } = await loomr("show", "L1", "--full");
   expect(out.match(/\[lead\/(intent|decision)\]/g)).toEqual(["[lead/intent]", "[lead/decision]", "[lead/decision]"]);
   expect(out).not.toContain("orchestrator");
-});
-
-test("a JSONL log with either role word migrates to the same store, no line dropped", async () => {
-  const { file, loomr } = desk();
-  await loomr("post", "--repo", "alpha", "--title", "Old", "--thread", "L1");
-  await loomr("reply", "L1", "--kind", "decision", "--role", "orchestrator", "kept");
-  const old = logText(file), lead = old.replaceAll('"role":"orchestrator"', '"role":"lead"');
-  expect(lead).not.toBe(old);
-  const moved = (text) => { const dir = tmp(); writeFileSync(join(dir, "feed-v2.jsonl"), text); migrate({ from: dir, feed: join(dir, "loomr.db") }); return join(dir, "loomr.db"); };
-  const [a, b] = [moved(old), moved(lead)];
-  expect(readEvents(b)).toEqual(readEvents(a));
-  expect(readEvents(b)).toHaveLength(2);
-  expect((await run(["show", "L1"], { env: { FEED_FILE: b, FEED_LIVE: "", HOME: dirname(b) } })).out).toContain("[lead/decision]");
 });
 
 test("loomr lead rename names a live Lead on its marker, clears it with an empty name, and never arms a guard", async () => {

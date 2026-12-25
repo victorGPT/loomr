@@ -6,7 +6,7 @@
 
 <p align="center"><img src="assets/readme-hero.png" width="960" alt="Loomr workbench: workspaces and live workers left, Lead chat with a pending decision center, threads right"></p>
 
-<p align="center">Loomr turns <strong>Lauren Tan (<code>@poteto</code>)</strong>'s <strong><code>pstack</code></strong> discipline — <em>encode lessons in structure, not prose; go deep before going parallel</em> — into 8,762 lines of plain JavaScript on your machine. No server cluster, no Docker stack, no supervisor LLM guessing whether the line ahead is clear. Every worker stays locked to its own OS-sandboxed worktree lane, while one embedded SQLite WAL file (<code>loomr.db</code>) interlocks every task with its commit SHA, measured exit code, and channel-bound human ruling.</p>
+<p align="center">Loomr turns <strong>Lauren Tan (<code>@poteto</code>)</strong>'s <strong><code>pstack</code></strong> discipline — <em>encode lessons in structure, not prose; go deep before going parallel</em> — into 9,948 lines of plain JavaScript on your machine. No server cluster, no Docker stack, no supervisor LLM guessing whether the line ahead is clear. Every worker stays locked to its own OS-sandboxed worktree lane, while one embedded SQLite WAL file (<code>loomr.db</code>) interlocks every task with its commit SHA, measured exit code, and channel-bound human ruling.</p>
 
 <p align="center">Built on <a href="https://herdr.dev">Herdr</a> (<a href="https://github.com/herdrdev/herdr-core"><code>hc</code></a>) · Desktop mod forked from <a href="https://github.com/minchenlee/flockbook">Flockbook</a> (MIT) · Inline Mermaid via <a href="https://github.com/obsidianmd/pele">Pele</a></p>
 
@@ -117,7 +117,7 @@ Loomr turns Lauren Tan (`@poteto`)'s `pstack` rules into code that refuses short
 | **3. Measured `verify` & channel-bound approval** | `loomr submit` commits, runs the repo check, and undoes the commit on red. `loomr verify --thread <T> -- <argv>` runs the acceptance command itself in a clean checkout containing `head`, refuses `--cmd`/`--exit` self-reports, records `head`, `tree`, and measured `exit`, and stops after 2 failures until the worker posts new evidence. For approvals, `loomr reply --role human` exits 2 (`role_is_channel`): only `POST /api/reply` (web page or Herdr panel) approves an `awaiting_approval` card, binding `approval_of` and `approved_head` to that exact card and commit (only the card's single `Approve` option or that word alone approves; stale or unbound calls return HTTP 409). [`scripts/harness.sh`](scripts/harness.sh) `ship` classifies from `main` via [`cli/policy.js`](cli/policy.js) and requires `loomr approved --head <tip>` before merging any of the 8 critical files. |
 | **4. OS sandbox & Lead guardrails** | [`cli/confine.js`](cli/confine.js) runs workers inside private clones under macOS `sandbox-exec` or Linux `bwrap` (for engine-less clones), reading `.state` read-only and dropping replies into a host-drained outbox ([`cli/serve-loop.js`](cli/serve-loop.js) flushes every 2 s). [`cli/guard.js`](cli/guard.js) blocks Lead file edits via `PreToolUse` / `Stop` hooks, caps Lead source reads at 80 lines, refuses bare `hc send`, and blocks self-certifying `loomr observe ok`. The rework breaker halts after 3 evidence → rework rounds unless reset with `--rethink` (≥ 20 chars). |
 | **5. Live `OBSERVING` & 2-strike Auto-Ratchet** | [`.loomr/contract.json`](.loomr/contract.json) (`observe`, `observe_fanin`, `observe_paths`) holds verified threads in `OBSERVING`, and `loomr verify` re-checks `observe_paths` against the real git diff. `loomr serve` launches [`scripts/observe.sh`](scripts/observe.sh) once per verified head on its 10 s loop: **Boot Gate** waits until `/api/health` runs that commit (or a descendant); **L1** checks HTTP endpoints, rejects spoofed `Host` headers, runs SQLite `PRAGMA quick_check` and FTS5, reads live SSE frames, and runs CLI queries; **L2** runs headless Playwright when `web/src/` changed; a **30s soak** checks `errors_5xx` and browser `client_errors` beacons before filing `loomr observe ok` or `drift` (a second drifted head trips `observe_breaker` into Inbox). Repeat struggles trip [`core/ratchet.js`](core/ratchet.js) into red-before-green regression tests. |
-| **6. One pure core & two cockpits** | Zero-I/O [`core/`](core) (1,617 LOC, 10 files) drives the CLI, native Herdr desktop mods ([`mods/loomr`](mods/loomr), [`mods/spec01-panel`](mods/spec01-panel)), and Tailscale web/mobile cockpit (host check + foreign-`Origin` 403, two-zone Radial Ring, Focus mode, `obsidianmd/pele` inline Mermaid SVGs, `Edit with Lead` config). |
+| **6. One pure core & two cockpits** | Zero-I/O [`core/`](core) (1,631 LOC, 10 files) drives the CLI, native Herdr desktop mods ([`mods/loomr`](mods/loomr), [`mods/spec01-panel`](mods/spec01-panel)), and Tailscale web/mobile cockpit (host check + foreign-`Origin` 403, two-zone Radial Ring, Focus mode, `obsidianmd/pele` inline Mermaid SVGs, `Edit with Lead` config). |
 
 <details>
 <summary><b>Repo contract (<code>.loomr/contract.json</code> — 9 fields, 8 critical paths, 6 observe paths)</b></summary>
@@ -161,7 +161,7 @@ Loomr turns Lauren Tan (`@poteto`)'s `pstack` rules into code that refuses short
 
 | Number | What it measures | Checked by |
 | --- | --- | --- |
-| **8,762 LOC pure JS** | `core/` (1,617 LOC, 10 files, zero I/O/clock/random) + `cli/` (7,145 LOC, 35 files); all state lives in one embedded SQLite WAL file (`loomr.db`, `FOLD_VERSION = "5"`) | [`tests/purity.test.js`](tests/purity.test.js), [`cli/db.js`](cli/db.js) |
+| **9,948 LOC pure JS** | `core/` (1,631 LOC, 10 files, zero I/O/clock/random) + `cli/` (8,317 LOC, 35 files); all state lives in one embedded SQLite WAL file (`loomr.db`, `FOLD_VERSION = "5"`) | [`tests/purity.test.js`](tests/purity.test.js), [`cli/db.js`](cli/db.js) |
 | **4 engines, 1 harness** | Claude Code, Codex, AGY, and Pi share Lead edit guards, 80-line source read slices, and `dispatch --launch` worker profiles | [`cli/guard.js`](cli/guard.js), [`cli/launch.js`](cli/launch.js) |
 | **1,675 pass · 189/189 smoke** | Full test suite (105 files, 21 env-gated skips, 17,833 assertions), deterministic `web/dist/index.html` build, and 189/189 browser smoke checks via `./scripts/harness.sh check` | [`scripts/harness.sh`](scripts/harness.sh) |
 | **100 × 80 DST rounds** | Default seeded simulation of the real Lead, worker, human, and `serve` paths (`3,830` events, 14 injected-fault detectors, 0 violations, settles within 5 ticks; reverse replay across 8 seeds) | [`tests/dst.test.js`](tests/dst.test.js) |
@@ -193,7 +193,7 @@ Loomr turns Lauren Tan (`@poteto`)'s `pstack` rules into code that refuses short
 | `loomr config [--schema]` · `config set <k> <v>` · `config apply` | Inspect or atomically update agent, model, and profile config |
 | `loomr serve [--host 127.0.0.1] [--port 4200]` | Run web/mobile cockpit, 2 s outbox drain/watchdog/notify flush, outline idle pull, and 10 s `OBSERVING` probe/timeout loop |
 
-Run `loomr --help` for the rest (`retire`, `ratchet`, `decide`, `withdraw`, `supersede`, `reparent`, `prune`, `update`, `migrate`, env vars).
+Run `loomr --help` for the rest (`retire`, `ratchet`, `decide`, `withdraw`, `supersede`, `reparent`, `prune`, `update`, env vars).
 
 <a id="uninstall"></a>
 ## Upgrade & Uninstall
@@ -202,12 +202,6 @@ Run `loomr --help` for the rest (`retire`, `ratchet`, `decide`, `withdraw`, `sup
 # Upgrade (LOOMR_NO_UPDATE_CHECK=1 disables background release checks)
 cd ~/loomr && git pull && ./install.sh && loomr --version
 launchctl kickstart -k gui/$(id -u)/com.local.loomr-serve     # reload web cockpit (if using launchd)
-
-# One-time migration if .state still holds feed-v2.jsonl (Loomr now reads only loomr.db)
-launchctl bootout gui/$(id -u)/com.local.loomr-serve          # stop loomr serve first
-loomr migrate                                                 # copy, verify, swap in loomr.db; old files move to a backup folder
-launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.local.loomr-serve.plist
-loomr migrate --rollback <backupDir>                          # undo: restore every old file byte for byte
 
 # Zero-residue uninstall (keeps stock Herdr mods & ~/.config/loomr/config.json intact)
 ./uninstall.sh --dry-run       # preview every removal and restore; touches nothing

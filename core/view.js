@@ -1,9 +1,7 @@
 export const isObj = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
 
-export const STREAM_LIMIT = 40, POST_LIMIT = 120, POST_CHARS = 240, SUMMARY_CHARS = 130, RECEIPT_MS = 3000, HISTORY_PAGE = 10, HISTORY_STEP = 20;
-export const ACTOR = { orchestrator: "O", worker: "W", human: "Y", system: "S" };
+export const STREAM_LIMIT = 40, SUMMARY_CHARS = 130, RECEIPT_MS = 3000, HISTORY_PAGE = 10, HISTORY_STEP = 20;
 export const ROLE_NAME = { orchestrator: "Lead", worker: "worker", human: "You", system: "System" };
-export const ROLE_TAG = { orchestrator: "LEAD", worker: "WORKER", human: "YOU", system: "SYS" };
 export const ACTION = { intent: "intent", dispatch: "dispatched", progress: "progress", evidence: "evidence", decision: "decided", blocked: "blocked", reply: "replied", verify: "verified", reparent: "moved", handoff: "handed off", observe_ok: "observed ok", observe_drift: "observed drift" };
 
 export const feedBin = (h) => `${h}/.local/bin/loomr`;
@@ -43,7 +41,6 @@ export function scopeRepo(space, repos = []) {
   for (const n of names) { const hits = known.filter((r) => lowKey(r).startsWith(n + "-")); if (hits.length === 1) return hits[0]; }
   return null;
 }
-export const shownRepo = (mode, space, repos) => (mode === "project" ? scopeRepo(space, repos) : null);
 export const inScope = (threads, repo) => (repo ? threads.filter((t) => t.repo === repo) : threads);
 export const offScopeBlocked = (threads, repo) => (repo ? threads.reduce((n, t) => n + (t.repo !== repo && isPending(t) ? 1 : 0), 0) : 0);
 export const threadRepos = (threads) => [...new Set(threads.map((t) => t.repo).filter(Boolean))].sort();
@@ -217,36 +214,8 @@ export function summaryOf(text, max = SUMMARY_CHARS) {
   return res;
 }
 
-export const fullPostText = (e) => (e.kind === "dispatch" ? ["→ " + (e.assignee?.worker ?? "?"), plain(e.body)] : e.kind === "intent" ? [plain(e.title), plain(e.body)] : [plain(e.body)]).filter(Boolean).join(" · ");
-export const postText = (e) => clip(fullPostText(e), POST_CHARS);
 export const handleOf = (e) => (e.kind !== "handoff" && e.terminal) || String(e.author ?? "?").split(":").at(-1);
 export const postByline = (e) => (e.role === "human" ? "You" : e.role === "system" ? "System" : e.role === "orchestrator" ? (handleOf(e) === "?" ? "Lead" : `Lead ${handleOf(e)}`) : handleOf(e));
-
-const THREAD_POSTS_CACHE = new WeakMap();
-export function postsOf(threads, events, limit = POST_LIMIT) {
-  const posts = [];
-  for (const t of threads) {
-    const list = events.get(t.thread)?.events;
-    if (!list?.length) continue;
-    let cached = THREAD_POSTS_CACHE.get(list);
-    if (!cached || cached.len !== list.length || cached.title !== t.title || cached.threadId !== t.thread) {
-      const quote = { thread: t.thread, title: plain(t.title) || t.thread }, items = [];
-      let last = null;
-      for (const e of list) {
-        if (e.role === "system" && e.kind === "progress") continue;
-        const text = postText(e);
-        if (!text && !e.evidence) continue;
-        const said = text + "|" + (e.evidence?.summary ?? "");
-        if (said === last) continue;
-        last = said;
-        items.push({ event: e, text, quote: e.kind === "intent" ? null : quote });
-      }
-      THREAD_POSTS_CACHE.set(list, (cached = { len: list.length, title: t.title, threadId: t.thread, items }));
-    }
-    for (const item of cached.items) posts.push({ event: item.event, thread: t, text: item.text, quote: item.quote });
-  }
-  return posts.sort((a, b) => (a.event.ts < b.event.ts ? 1 : a.event.ts > b.event.ts ? -1 : 0)).slice(0, limit);
-}
 
 export const evidenceLine = (ev) => "⊢ " + [ev.cmd && "$ " + ev.cmd, ev.exit != null && "exit " + ev.exit, ev.head && "@" + ev.head.slice(0, 7), ev.summary && plain(ev.summary)].filter(Boolean).join(" · ");
 const EV_LINK = /https?:\/\/[^\s"'<>)\]}]+/i;
