@@ -2349,3 +2349,15 @@ test("serve keeps its observer launch going past a fault: health shows what fail
   down = false;
   expect([(await tick()).ok, ran]).toEqual([true, 2]);
 });
+
+test("a new worktree is cut from origin/main when local main is behind it, with no upstream, and from local main when origin/main is a squashed mirror", async () => {
+  for (const mirror of [false, true]) {
+    const ctx = await repoWithThread(), g = async (...args) => (await git(["-C", ctx.repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args])).stdout.trim();
+    const main = await g("rev-parse", "main"), origin = await g("commit-tree", "main^{tree}", ...(mirror ? [] : ["-p", "main"]), "-m", "public");
+    await g("remote", "add", "origin", ctx.repo);
+    await g("update-ref", "refs/remotes/origin/main", origin);
+    await ctx.r(["post", "--repo", "app", "--title", "T2", "--thread", "T2"]);
+    expect((await ctx.r(["dispatch", "T2", "--launch", "--runtime", "hc", "--repo-dir", ctx.repo, "--cmd", "true"])).code).toBe(0);
+    expect([await headOf(ctx.repo + "-t2"), await g("for-each-ref", "--format=%(upstream)", "refs/heads/wt/t2")]).toEqual([mirror ? main : origin, ""]);
+  }
+});

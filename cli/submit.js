@@ -4,6 +4,7 @@ import { constants as osConstants, tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { executeReply, outboxMeta, ownsBreach, ownsOf } from "./commands.js";
 import { loadContract } from "./contract.js";
+import { MAIN, UNFINISHED, trunkRefSync } from "./launch.js";
 import { Exit, readThread, usage } from "./ledger.js";
 
 const HARNESS = "scripts/harness.sh";
@@ -60,10 +61,8 @@ export async function executeSubmit({ file, caller, thread = null, message = nul
   const must = (...args) => { const r = git(...args); if (r.code !== 0) throw new Exit(1, "submit: git " + args[0] + " failed: " + r.err.slice(-1500)); return r.out; };
   const headNow = () => { const r = git("rev-parse", "--verify", "--quiet", "HEAD"); return r.code === 0 ? r.out : null; };
   const gitDir = must("rev-parse", "--absolute-git-dir");
-  for (const state of ["MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply"]) {
-    try { accessSync(join(gitDir, state)); } catch { continue; }
-    usage("submit: finish the merge, rebase, cherry-pick or revert in progress first (" + state + ")");
-  }
+  const state = UNFINISHED.find((name) => existsSync(join(gitDir, name)));
+  if (state) usage("submit: finish the merge, rebase, cherry-pick or revert in progress first (" + state + ")");
   const dirty = () => must("status", "--porcelain", "--ignore-submodules=dirty") !== "";
   if (dirty() && !message?.trim()) usage("submit needs -m <commit message>: the worktree has uncommitted changes");
   if (!dirty() && !headNow()) usage("submit: nothing to commit and no commit to check");
@@ -74,7 +73,7 @@ export async function executeSubmit({ file, caller, thread = null, message = nul
       const real = resolve(root, must("rev-parse", "--git-path", "index"));
       if (existsSync(real)) { const { atime, mtimeMs } = statSync(real); copyFileSync(real, index); utimesSync(index, atime, Math.floor(mtimeMs / 1000)); }
       ask("add", "-A");
-      const list = headNow() ? ["diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", ask("merge-base", "refs/heads/main", "HEAD").out] : ["ls-files", "--cached", "-z"];
+      const list = headNow() ? ["diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", ask("merge-base", trunkRefSync(root, { env, commit: "HEAD" }) ?? MAIN, "HEAD").out] : ["ls-files", "--cached", "-z"];
       return ask(...list).raw.split("\0").filter(Boolean);
     } finally { rmSync(dir, { recursive: true, force: true }); }
   };

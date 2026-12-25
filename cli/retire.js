@@ -6,7 +6,7 @@ import { execTerminal, firstLine } from "../core/view.js";
 import { terminalRuntime } from "../core/ledger.js";
 import { DEFAULT_FILE, look } from "./ledger.js";
 import { removeTree } from "./confine.js";
-import { branchOf, hostGit, nameOf, slugOf } from "./launch.js";
+import { MAIN, branchOf, hostGit, nameOf, slugOf, trunkRef } from "./launch.js";
 
 export const retirable = (t) => (t.retired ? true : Boolean(t.verified) && !t.blocked_kind);
 const real = (p) => (existsSync(p) ? realpathSync(p) : p);
@@ -56,7 +56,7 @@ export async function giveMainBack(exec, main, branch, force = false) {
 async function dropBranch(exec, main, branch, force) {
   const tip = await exec(hostGit(main, ["rev-parse", "--verify", "--quiet", "refs/heads/" + branch])), sha = tip.stdout.trim();
   if (tip.code !== 0 || !sha) return null;
-  const merged = (await exec(hostGit(main, ["merge-base", "--is-ancestor", sha, "refs/heads/main"]))).code === 0;
+  const merged = (await exec(hostGit(main, ["merge-base", "--is-ancestor", sha, (await trunkRef(main, { exec, commit: sha })) ?? MAIN]))).code === 0;
   if (!merged && !force) return "kept " + branch + ", not merged";
   const gone = await exec(hostGit(main, ["branch", "-D", branch]));
   return gone.code === 0 ? "deleted " + branch + " (was " + sha.slice(0, 7) + ")" : "kept " + branch + ": " + gitErr(gone);

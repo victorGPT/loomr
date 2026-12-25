@@ -278,3 +278,25 @@ test("a thread whose name is one of loomr's own tmp prefixes, or does not surviv
   expect(sandboxTmpDirs("A-B", base)).toEqual([join(base, "loomr-a-b-abcdef")]);
   expect(sandboxTmpDirs("a-b", join(base, "gone"))).toEqual([]);
 });
+
+test("retire deletes a direct branch that origin/main took while local main is behind, or has diverged", async () => {
+  for (const diverged of [false, true]) {
+    const c = await directRig(), sha = (await c.g("rev-parse", "HEAD")).slice(0, 7);
+    await c.verified("T1");
+    await c.g("update-ref", "refs/remotes/origin/main", "wt/t1");
+    if (diverged) await c.g("update-ref", "refs/heads/main", await c.g("commit-tree", "main^{tree}", "-p", "main", "-m", "local only"));
+    expect((await c.r(["retire", "T1"])).out).toContain("returned " + c.repo + " to main · deleted wt/t1 (was " + sha + ")");
+    expect(await c.state()).toEqual(["main", ["main"]]);
+  }
+});
+
+test("retire judges a direct branch by local main when origin/main is a squashed mirror with no common history", async () => {
+  for (const merged of [false, true]) {
+    const c = await directRig();
+    await c.verified("T1");
+    await c.g("update-ref", "refs/remotes/origin/main", await c.g("commit-tree", "main^{tree}", "-m", "squashed"));
+    if (merged) await c.g("update-ref", "refs/heads/main", "wt/t1");
+    expect((await c.r(["retire", "T1"])).out).toContain(merged ? "deleted wt/t1" : "kept wt/t1, not merged");
+    expect(await c.state()).toEqual(["main", merged ? ["main"] : ["main", "wt/t1"]]);
+  }
+});

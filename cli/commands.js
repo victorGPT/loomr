@@ -11,6 +11,7 @@ import { kvClaim, kvDrop, kvGet, kvKeys, kvUpdate } from "./store.js";
 import { armWatchdog, batches, deliverToLead, enqueueNotification, flushNotifyQueue, holds, leadLabel, liveSnapshot, ownerLabels, ownersOf, patience, serveAlive, undeliveredKey, workerNotice } from "./notify-queue.js";
 import { leadRepo, leadRoster, SCOPE_MAX, terminalMarkers } from "./registry.js";
 import { gitRepoName } from "./terminals.js";
+import { MAIN, trunkRef } from "./launch.js";
 import { quoted } from "../core/herd.js";
 import { age, clip, execTerminal, execThread, firstLine, hrefOf, oneLine } from "../core/view.js";
 import { evaluateRatchet, reworkRoundsOf, breakerRefusal, WINDOW_DAYS } from "../core/ratchet.js";
@@ -68,19 +69,12 @@ function buildBriefView(snapshots, { repo = null, now = Date.now(), seq = 0, aft
 const RATCHET_TOP = 5;
 function ratchetRows({ cands, verifies, trails, now, cursor }) {
   if (!cands.length) return [];
-  const ts = (t) => Date.parse(t.verify?.ts ?? ""), at = new Map(), byRepo = new Map();
-  for (const v of verifies) {
-    at.set(v.id, v.seq);
-    const ev = { seq: v.seq, event: { id: v.id, kind: "verify", repo: v.repo, thread: v.thread, ts: v.ts, evidence: { head: v.head, exit: v.exit, cmd: v.cmd } } };
-    if (!byRepo.has(v.repo)) byRepo.set(v.repo, []);
-    byRepo.get(v.repo).push(ev);
-  }
+  const ts = (t) => Date.parse(t.verify?.ts ?? ""), at = new Map(verifies.map((v) => [v.id, v.seq]));
+  const byRepo = Map.groupBy(verifies.map((v) => ({ seq: v.seq, event: { id: v.id, kind: "verify", repo: v.repo, thread: v.thread, ts: v.ts, evidence: { head: v.head, exit: v.exit, cmd: v.cmd } } })), (v) => v.event.repo);
   cands.sort((a, b) => ts(b) - ts(a) || (at.get(b.verify.id) ?? 0) - (at.get(a.verify.id) ?? 0));
   const rows = [];
   for (const t of cands) {
-    const own = trails.get(t.thread) ?? [], rv = byRepo.get(t.repo) ?? [];
-    const merged = [...own, ...rv].sort((a, b) => a.seq - b.seq).map((x) => x.event);
-    const r = evaluateRatchet({ thread: t, events: merged, now });
+    const events = [...(trails.get(t.thread) ?? []), ...(byRepo.get(t.repo) ?? [])].sort((a, b) => a.seq - b.seq).map((x) => x.event), r = evaluateRatchet({ thread: t, events, now });
     if (r.trigger) rows.push({ thread: t.thread, repo: t.repo, cursor: cursor.get(t.thread), verified: t.verify.ts, title: t.title, reasons: r.reasons });
     if (rows.length === RATCHET_TOP) break;
   }
@@ -105,14 +99,12 @@ export function formatBrief(view, now = Date.now()) {
     const sh = t.head ? shortHead(t.head) : null;
     return "  " + [t.thread, t.lead && "[" + t.lead + "]", "@" + (sh ?? "children"), !view.repo && t.repo, t.setpoint && clip(t.setpoint, 40), "· loomr observe ok|drift " + t.thread + " --head " + (sh ?? "<sha>")].filter(Boolean).join(" ");
   };
-  const seqLine = `seq ${view.seq ?? 0}`;
   let out;
   for (let cap = 8; cap >= 0; cap--) {
     const fold = (rows, total, line) => { const shown = rows.slice(0, cap); return [...shown.map(line), ...(total > shown.length ? [`  +${total - shown.length} more`] : [])]; };
     const idle = [...view.idle.slice(0, cap).map((t) => `${t.thread}(${relTime(t.updated, now)})`), view.idle.length > cap && `+${view.idle.length - cap} more`].filter(Boolean);
-    const obs = view.observing ?? [];
-    const rat = view.ratchet ?? [], ratchet = [...rat.slice(0, cap).map((t) => `${t.thread}(${clip(t.reasons.join("; "), 48)})`), rat.length > cap && `+${rat.length - cap} more`].filter(Boolean);
-    out = [head, ...(view.idle.length ? [`IDLE ${view.idle.length}: ${idle.join(", ")}`] : []), "BLOCKED " + view.blocked.length, ...fold(view.blocked, view.blocked.length, tLine(true)), "LIVE " + view.live.length, ...fold(view.live, view.live.length, tLine(true)), ...(view.unknown ? [view.unknown.why + " " + view.unknown.threads.length, ...fold(view.unknown.threads, view.unknown.threads.length, tLine(true))] : []), ...(obs.length ? ["OBSERVING " + obs.length, ...fold(obs, obs.length, obsLine)] : []), "ready " + view.ready.count, ...fold(view.ready.top, view.ready.count, tLine(false)), "stale " + view.stale.count, ...fold(view.stale.top, view.stale.count, tLine(false)), ...(rat.length ? [`RATCHET ${rat.length}: ${ratchet.join(", ")} · loomr ratchet <T>`] : []), BRIEF_HINT, seqLine].join("\n") + "\n";
+    const obs = view.observing ?? [], rat = view.ratchet ?? [], ratchet = [...rat.slice(0, cap).map((t) => `${t.thread}(${clip(t.reasons.join("; "), 48)})`), rat.length > cap && `+${rat.length - cap} more`].filter(Boolean);
+    out = [head, ...(view.idle.length ? [`IDLE ${view.idle.length}: ${idle.join(", ")}`] : []), "BLOCKED " + view.blocked.length, ...fold(view.blocked, view.blocked.length, tLine(true)), "LIVE " + view.live.length, ...fold(view.live, view.live.length, tLine(true)), ...(view.unknown ? [view.unknown.why + " " + view.unknown.threads.length, ...fold(view.unknown.threads, view.unknown.threads.length, tLine(true))] : []), ...(obs.length ? ["OBSERVING " + obs.length, ...fold(obs, obs.length, obsLine)] : []), "ready " + view.ready.count, ...fold(view.ready.top, view.ready.count, tLine(false)), "stale " + view.stale.count, ...fold(view.stale.top, view.stale.count, tLine(false)), ...(rat.length ? [`RATCHET ${rat.length}: ${ratchet.join(", ")} · loomr ratchet <T>`] : []), BRIEF_HINT, `seq ${view.seq ?? 0}`].join("\n") + "\n";
     if (Buffer.byteLength(out) <= BRIEF_BYTES) break;
   }
   return out;
@@ -127,22 +119,19 @@ function markOwners(file, view, snapshots) {
   for (const r of rows) r.lead = label(owners.get(r.thread));
 }
 export async function executeBrief({ file, repo = null, cwd = undefined, dir = cwd, lead = null, after = null, env, exec, sys, now = Date.now() }) {
-  const { seq, scope, rows, verifies, trails } = look(file, (feed) => {
+  const { seq, scope, rows, cands, verifies, trails } = look(file, (feed) => {
     const scope = cwd === undefined ? repo : lead?.repo ?? repoOfCwd(cwd, new Set(feed.repos()));
     const rows = feed.briefRows({ repo: scope, after });
     const since = now - WINDOW_DAYS * 864e5;
-    const cands = rows.filter(({ snap: t }) => t.verified && !t.retired && Date.parse(t.verify?.ts ?? "") >= since);
-    const candRepos = [...new Set(cands.map(({ snap: t }) => t.repo))];
-    const verifies = feed.verifiesIn(candRepos);
-    const trails = new Map(cands.map(({ snap: t }) => [t.thread, feed.threadEventsWithSeq(t.thread)]));
-    return { seq: feed.seq(), scope, rows, verifies, trails };
+    const cands = rows.map((r) => r.snap).filter((t) => t.verified && !t.retired && Date.parse(t.verify?.ts ?? "") >= since);
+    const verifies = feed.verifiesIn([...new Set(cands.map((t) => t.repo))]);
+    const trails = new Map(cands.map((t) => [t.thread, feed.threadEventsWithSeq(t.thread)]));
+    return { seq: feed.seq(), scope, rows, cands, verifies, trails };
   });
   const snapshots = rows.map((r) => r.snap);
   const cursor = new Map(rows.map((r) => [r.snap.thread, r.cursor]));
   const seen = await liveTerminals(snapshots, { file, env, exec, sys });
   showStatus(snapshots, seen);
-  const since = now - WINDOW_DAYS * 864e5;
-  const cands = snapshots.filter((t) => t.verified && !t.retired && (!scope || t.repo === scope) && Date.parse(t.verify?.ts ?? "") >= since);
   const ratchet = ratchetRows({ cands, verifies, trails, now, cursor });
   const leads = leadsOnline(file, { repo, scope, dir, self: lead ?? { terminal: callerOf(env).terminal } });
   const view = { ...buildBriefView(snapshots, { repo: scope, now, seq, after, cursor, ratchet, unknown: seen.unknown }), ...(leads ? { leads } : {}) };
@@ -199,8 +188,7 @@ async function isGuardedLead(file, terminal, repo) {
   try { return terminalMarkers(file).some((m) => bareId(m.terminal) === bareId(terminal) && m.repo === repo); } catch { return false; }
 }
 export async function headOf(exec, dir) {
-  if (!dir) return null;
-  const r = await exec(["git", "-C", dir, "rev-parse", "HEAD"]).catch(() => null);
+  const r = dir ? await exec(["git", "-C", dir, "rev-parse", "HEAD"]).catch(() => null) : null;
   return r?.code === 0 ? String(r.stdout ?? "").trim() || null : null;
 }
 
@@ -229,13 +217,12 @@ export async function runCheck(argv, { cwd, env = process.env, limitMs = VERIFY_
 }
 const askGit = (dir, exec) => async (...args) => { const r = await exec(["git", "-C", dir, ...args]); if (r.code !== 0) throw new Error("git " + args[0] + ": " + (oneLine(r.stderr || r.stdout) || "exited " + r.code)); return String(r.stdout); };
 export async function forkOf({ file, repo, dir, head, exec }) {
-  const git = askGit(dir, exec), main = "refs/heads/main", since = async (tip, commit) => (await git("merge-base", tip, commit)).trim();
-  const commit = (await git("rev-parse", "--verify", "--end-of-options", head + "^{commit}")).trim(), base = await since(main, commit);
+  const git = askGit(dir, exec), since = async (tip, commit) => (await git("merge-base", tip, commit)).trim();
+  const commit = (await git("rev-parse", "--verify", "--end-of-options", head + "^{commit}")).trim(), main = (await trunkRef(dir, { exec, commit })) ?? MAIN, base = await since(main, commit);
   if (base !== commit) return { commit, base };
   const merges = (await git("rev-list", "--first-parent", "--merges", "--format=%P", commit + ".." + main)).split("\n").filter((l) => l && !l.startsWith("commit ")).map((l) => l.split(" "));
   const merge = merges.findLast(([, ...merged]) => merged.includes(commit));
-  if (merge) return { commit, base: await since(merge[0], commit) };
-  return { commit, base: look(file, (feed) => feed.forkBase(repo, commit)) };
+  return { commit, base: merge ? await since(merge[0], commit) : look(file, (feed) => feed.forkBase(repo, commit)) };
 }
 export async function touchedFiles(dir, { commit, base }, exec) {
   const range = base === null ? ["--no-commit-id", "--root", "--diff-merges=first-parent", commit] : [base, commit];
@@ -593,21 +580,14 @@ export async function tickObserveLaunch({ file, repos, env = process.env, exec =
   const current = new Set(waiting.map(observeKey)), before = new Set(kvKeys(file, LAUNCHED));
   kvDrop(file, LAUNCHED, [...before].filter((k) => !current.has(k)));
   const seats = new Map(), launched = [], faults = new Set();
-  const hasLiveHead = typeof liveHead === "string" && liveHead.length > 0;
   const seatOf = async (cwd) => {
     const read = cwd ? await loadContract(cwd, { exec }) : null;
     if (!read?.contract?.observe) return null;
-    const known = hasLiveHead
-      ? await exec(["git", "-C", cwd, "rev-parse", "--verify", "--quiet", "--end-of-options", liveHead + "^{commit}"]).catch(() => null)
-      : null;
+    const known = liveHead ? await exec(["git", "-C", cwd, "rev-parse", "--verify", "--quiet", "--end-of-options", liveHead + "^{commit}"]).catch(() => null) : null;
     return { cwd, command: read.contract.observe, checkLiveHead: known?.code === 0 };
   };
-  const liveReady = async (seat, targetHead) => {
-    if (!seat.checkLiveHead) return true;
-    if (liveHead === targetHead || liveHead.startsWith(targetHead)) return true;
-    const anc = await exec(["git", "-C", seat.cwd, "merge-base", "--is-ancestor", "--end-of-options", targetHead, liveHead]).catch(() => null);
-    return anc?.code === 0;
-  };
+  const liveReady = async (seat, targetHead) => !seat.checkLiveHead || liveHead.startsWith(targetHead)
+    || (await exec(["git", "-C", seat.cwd, "merge-base", "--is-ancestor", "--end-of-options", targetHead, liveHead]).catch(() => null))?.code === 0;
   for (const t of waiting) {
     const key = observeKey(t);
     if (!t.observing || before.has(key)) continue;

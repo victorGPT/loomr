@@ -96,7 +96,28 @@ export const branchOf = (thread) => "wt/" + slugOf(thread);
 export const hostGit = (dir, args) => ["git", "-C", dir, ...SAFE_GIT, "-c", "status.showUntrackedFiles=normal", ...args];
 const calm = (dir, args) => spawnExec(hostGit(dir, args));
 const hasRef = async (dir, ref) => (await calm(dir, ["rev-parse", "--verify", "--quiet", ref])).code === 0;
-const MAIN = "refs/heads/main", UNFINISHED = ["MERGE_HEAD", "REVERT_HEAD", "CHERRY_PICK_HEAD", "rebase-merge", "rebase-apply"];
+export const MAIN = "refs/heads/main", ORIGIN = "refs/remotes/origin/main", UNFINISHED = ["MERGE_HEAD", "REVERT_HEAD", "CHERRY_PICK_HEAD", "rebase-merge", "rebase-apply"];
+
+function* trunk(dir, commit) {
+  const git = (...args) => ["git", "-C", dir, ...args], said = (r) => (r.code === 0 && String(r.stdout).trim()) || null;
+  const local = said(yield git("rev-parse", "--verify", "--quiet", MAIN)), remote = said(yield git("rev-parse", "--verify", "--quiet", ORIGIN));
+  if (!local || !remote || local === remote) return local ? MAIN : remote && ORIGIN;
+  if ((yield git("merge-base", "--is-ancestor", local, remote)).code === 0) return ORIGIN;
+  const ours = commit && said(yield git("merge-base", "--end-of-options", local, commit)), theirs = ours && said(yield git("merge-base", "--end-of-options", remote, commit));
+  return theirs && ours !== theirs && (yield git("merge-base", "--is-ancestor", ours, theirs)).code === 0 ? ORIGIN : MAIN;
+}
+export async function trunkRef(dir, { exec = spawnExec, commit = null } = {}) {
+  const steps = trunk(dir, commit);
+  let s = steps.next();
+  while (!s.done) s = steps.next(await exec(s.value));
+  return s.value;
+}
+export function trunkRefSync(dir, { env = process.env, commit = null } = {}) {
+  const steps = trunk(dir, commit);
+  let s = steps.next();
+  while (!s.done) { const r = Bun.spawnSync(s.value, { env }); s = steps.next({ code: r.exitCode, stdout: r.stdout }); }
+  return s.value;
+}
 
 function shipping(main) {
   const lock = join(main, ".git", "harness-ship.lock");
@@ -148,9 +169,8 @@ export async function undoMain(main, { branch, created, newBranch }) {
 export async function ensureWorktree(repo, thread) {
   const worktree = repo + "-" + slugOf(thread), branch = branchOf(thread);
   if ((await git(repo, ["worktree", "list", "--porcelain"])).stdout.split("\n").includes("worktree " + worktree)) return { worktree, branch, created: false };
-  const hasBranch = (await git(repo, ["rev-parse", "--verify", "--quiet", "refs/heads/" + branch])).code === 0;
-  const base = hasBranch || !(await hasRef(repo, MAIN)) ? [] : [MAIN];
-  const added = await git(repo, ["worktree", "add", ...(hasBranch ? [worktree, branch] : ["-b", branch, worktree, ...base])]);
+  const hasBranch = await hasRef(repo, "refs/heads/" + branch), base = hasBranch ? null : await trunkRef(repo);
+  const added = await git(repo, ["worktree", "add", ...(hasBranch ? [worktree, branch] : [...(base ? ["--no-track"] : []), "-b", branch, worktree, ...(base ? [base] : [])])]);
   if (added.code !== 0) throw new Error("git worktree add " + worktree + " failed: " + firstLine(added.stderr || added.stdout));
   return { worktree, branch, created: true, newBranch: !hasBranch };
 }

@@ -180,3 +180,13 @@ test("it takes the full sha of a commit this checkout holds, writes nothing, and
   await r.ask(head);
   expect(readEvents(r.file).length).toBe(wrote);
 });
+
+test("the brief diffs against origin/main when local main is behind it", async () => {
+  const r = rig();
+  r.commit("upstream.js"); r.git("update-ref", "refs/remotes/origin/main", "HEAD");
+  const head = r.commit("a.js");
+  await r.deliver("T", head);
+  expect(missing(await r.ask(head), head, "nobody was asked")).toContain("git diff --merge-base origin/main " + head + ". Review");
+  r.git("update-ref", "refs/heads/main", "refs/remotes/origin/main");
+  expect(missing(await r.ask(head), head, "nobody was asked")).toContain("git diff --merge-base main " + head + ". Review");
+});

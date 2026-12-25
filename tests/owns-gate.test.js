@@ -275,3 +275,50 @@ test("a confined worker's --owns is refused before any ledger is opened", async 
   const got = await r.loomr(["reply", "T", "--owns", "extra.js", "--kind", "decision", "--role", "lead", "x"], { LOOMR_OUTBOX, FEED_FILE: none });
   expect([got.code, got.err, existsSync(none)]).toEqual([2, expect.stringContaining("a worker cannot widen its own OWNS"), false]);
 });
+
+const MIDDLE = Array.from({ length: 10 }, (_, i) => "upstream/" + i + ".js");
+async function trunkRig(shape) {
+  const r = await rig(), ref = (name, at) => r.git("update-ref", name, at);
+  r.git("checkout", "-q", "main"); r.git("branch", "-D", "wt/t");
+  if (shape === "mirror") {
+    ref("refs/remotes/origin/main", r.git("commit-tree", "main^{tree}", "-m", "squashed"));
+    r.put("local.js"); r.commit("local only");
+    r.git("checkout", "-q", "-b", "wt/t");
+    return r;
+  }
+  r.git("checkout", "-q", "-b", "upstream");
+  for (const f of MIDDLE) { r.put(f); r.commit(f); }
+  ref("refs/remotes/origin/main", "HEAD");
+  if (shape === "diverged") { r.git("checkout", "-q", "main"); r.put("local.js"); r.commit("local only"); }
+  if (shape === "remote only") r.git("branch", "-D", "main");
+  r.git("checkout", "-q", "-b", "wt/t", "refs/remotes/origin/main"); r.git("branch", "-D", "upstream");
+  return r;
+}
+
+for (const shape of ["behind", "diverged", "remote only", "mirror"]) test("submit and verify count only the branch's own files when local main and origin/main are: " + shape, async () => {
+  const r = await trunkRig(shape);
+  r.put("src/a.js", "2\n"); r.put("rogue.js");
+  await r.refused(["rogue.js"]);
+  const bad = r.commit();
+  await r.evidence(bad);
+  expect((await r.verify()).err).toStartWith("verify refused, nothing ran: " + bad.slice(0, 7) + " touches 1 path(s) outside the OWNS of T:\n  rogue.js\nOWNS: ");
+  rmSync(join(r.repo, "rogue.js"));
+  const sent = await r.submit();
+  expect([sent.err, sent.code, (await r.verify()).code, r.thread().verified]).toEqual(["", 0, 0, true]);
+  expect(r.events().at(-1).evidence.base).toBe(r.git("merge-base", shape === "mirror" ? "refs/heads/main" : "refs/remotes/origin/main", "HEAD"));
+});
+
+test("trunkRef and trunkRefSync name the same trunk from local refs alone, and null when there is none", async () => {
+  const { trunkRef, trunkRefSync } = await import("../cli/launch.js"), MAIN = "refs/heads/main", ORIGIN = "refs/remotes/origin/main";
+  const r = await rig(), base = r.git("rev-parse", "main"), child = (of, name) => r.git("commit-tree", of + "^{tree}", "-p", of, "-m", name);
+  const local = child(base, "local"), remote = child(base, "remote"), orphan = r.git("commit-tree", base + "^{tree}", "-m", "orphan");
+  for (const [name, main, origin, commit, want] of [
+    ["neither", null, null, null, null], ["only local", base, null, null, MAIN], ["only remote", null, base, null, ORIGIN], ["equal", base, base, null, MAIN],
+    ["behind", base, remote, null, ORIGIN], ["behind, a commit cut from the old main", base, remote, child(base, "old"), ORIGIN], ["ahead", local, base, null, MAIN], ["ahead, with a commit", local, base, child(local, "x"), MAIN],
+    ["diverged", local, remote, null, MAIN], ["diverged, cut from origin", local, remote, child(remote, "x"), ORIGIN], ["diverged, cut from main", local, remote, child(local, "x"), MAIN], ["diverged, cut before both", local, remote, child(base, "x"), MAIN],
+    ["mirror", local, orphan, null, MAIN], ["mirror, with a commit", local, orphan, child(local, "x"), MAIN],
+  ]) {
+    for (const [ref, at] of [[MAIN, main], [ORIGIN, origin]]) r.git("update-ref", ...(at ? [ref, at] : ["-d", ref]));
+    expect([name, await trunkRef(r.repo, { commit }), trunkRefSync(r.repo, { env: r.env, commit })]).toEqual([name, want, want]);
+  }
+});

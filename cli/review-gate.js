@@ -3,6 +3,7 @@ import { quoted } from "../core/herd.js";
 import { sameHead, shortHead } from "../core/ledger.js";
 import { clip, oneLine } from "../core/view.js";
 import { SAFE_GIT } from "./confine.js";
+import { MAIN, trunkRef } from "./launch.js";
 import { Exit, bodyOrPreview, look } from "./ledger.js";
 
 const NAMED = /(?:^|\s)Head: ([0-9a-f]{40}|[0-9a-f]{64})(?=\s|$)/, PASS = /^PASS(?=$|[\s:.,])/, EMPTIES = 100;
@@ -52,11 +53,11 @@ export function reviewsOf(file, heads) {
 }
 
 const START = (dir) => ["--launch", "--worker", "reviewer", "--no-worktree", "--repo-dir", dir];
-function newReview(head, { thread, taken, dir }) {
+function newReview(head, { thread, taken, dir, trunk }) {
   const parent = thread?.thread ?? "<thread>", first = parent + "-review-" + shortHead(head);
   let id = first;
   for (let n = 2; taken.has(id); n++) id = first + "-" + n;
-  const brief = "Read-only review of " + parent + ". Head: " + head + " Intent: loomr show " + parent + " --full. Diff: git diff --merge-base main " + head
+  const brief = "Read-only review of " + parent + ". Head: " + head + " Intent: loomr show " + parent + " --full. Diff: git diff --merge-base " + trunk.replace(/^refs\/(?:heads|remotes)\//, "") + " " + head
     + ". Review that diff against the intent. Change no file and commit nothing. Finish with one report, with no --head on it: loomr reply " + id + ' --kind evidence --summary "<PASS|BLOCKED>: <the finding that decides it>" "<each finding with file:line>"';
   return ["loomr", "post", "--repo", thread?.repo ?? "<repo>", "--thread", id, "--parent", parent, "--title", "Review " + shortHead(head) + ": " + clip(oneLine(thread?.title ?? parent), 60), "--body", brief, ...START(dir)].map(quoted).join(" ");
 }
@@ -70,7 +71,7 @@ export async function reviewGate({ file, head, dir: at, exec }) {
   const asked = open.find((r) => r.reviewer);
   if (asked) return missing(asked.t.thread + " has no verdict yet", "wait for it, one head gets one review: loomr show " + asked.t.thread + " (if its worker is gone, loomr withdraw " + asked.t.thread + ")");
   if (open.length) return missing(open[0].t.thread + " was never started", ["loomr", "dispatch", open[0].t.thread, ...START(dir)].map(quoted).join(" "));
-  const last = reviews.at(-1), start = newReview(head, { thread, taken, dir });
+  const last = reviews.at(-1), start = newReview(head, { thread, taken, dir, trunk: (await trunkRef(dir, { exec, commit: head })) ?? MAIN });
   if (!thread) return missing("no thread has its evidence there", "file that evidence on its thread, then: " + start);
   return missing(!last ? "nobody was asked" : last.t.retired ? last.t.thread + " was withdrawn" : last.t.thread + " went to an author of it, " + last.reviewer.worker, start);
 }
