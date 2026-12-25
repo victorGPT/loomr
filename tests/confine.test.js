@@ -139,11 +139,16 @@ test("readonly: the main checkout, whose .git is a directory, gets no write rule
 
 test("darwinProfile: of /private/tmp, only the names macOS diff hard-codes are writable, never a heredoc file of a host shell", () => {
   const { profile } = darwinProfile(BASE), open = [...profile.matchAll(/\(regex #"(\^\/private\/tmp[^"]*)"\)/g)].map((m) => new RegExp(m[1]));
-  expect(open.length).toBe(1);
+  expect(open.map((re) => re.source.replaceAll("\\/", "/"))).toEqual(["^/private/tmp/diff\\." + "[A-Za-z0-9]".repeat(8) + "$"]);
   const writable = (name) => open.some((re) => re.test("/private/tmp/" + name));
   expect(writable("diff.aB3dE6gH")).toBe(true);
-  expect(["evil.txt", "diff", "diffx", "diff./x", "diff.a/b", "x/diff.a", "sh-thd-1", "sh-thd-1798253203", "zshAb12"].filter(writable)).toEqual([]);
+  expect(["evil.txt", "diff", "diffx", "diff./x", "diff.a/b", "x/diff.a", "diff.foo", "diff.evil-long-name", "diff.aB3dE6g", "diff.aB3dE6gHi", "diff.aB3dE6g-", "diff.aB3dE6gH/x", "sh-thd-1", "sh-thd-1798253203", "zshAb12"].filter(writable)).toEqual([]);
   expect(profile).not.toMatch(/\((?:subpath|literal|prefix) "\/private\/tmp/);
+});
+
+test("no profile regex counts with {n}: the seatbelt dialect reads the braces as plain characters, where a JavaScript RegExp repeats", () => {
+  for (const over of [{}, { mode: "readonly" }, { mode: "worktree", gitDir: "/m/.git/worktrees/wt", commonDir: "/m/.git", branch: "wt/demo" }, DIRECT, ...["claude", "agy", "pi", "codex"].map((engine) => ({ engine }))])
+    expect([over, darwinProfile({ ...BASE, ...over }).profile.match(/\{\d+(?:,\d*)?\}/g)]).toEqual([over, null]);
 });
 
 test("outbox: a worker's awaiting_approval becomes needs_input, whoever wrote the draft; every other kind passes as it is", () => {
@@ -459,16 +464,16 @@ describe.skipIf(SBX !== "sandbox-exec")("sandbox-exec", () => {
   });
 
   test("macOS diff, bash and zsh write their own temp files, and nothing else in /private/tmp opens", async () => {
-    const evil = "/private/tmp/loomr-evil-" + process.pid + ".txt";
+    const evil = ["loomr-evil-" + process.pid + ".txt", "diff.foo-" + process.pid, "diff.evil-long-name-" + process.pid].map((n) => "/private/tmp/" + n);
     for (const mode of ["worktree", "clone", "direct"]) {
       const at = (cmd) => box(cmd, { mode });
       expect([mode, await at("/bin/bash -c 'diff <(echo a) <(echo a)'")]).toEqual([mode, { code: 0, out: "" }]);
       expect([mode, await at("/bin/bash -c 'diff <(echo a) <(echo b)'")]).toEqual([mode, { code: 1, out: "1c1\n< a\n---\n> b\n" }]);
       expect([mode, await at("/bin/bash -c 'cat <<EOF\nok\nEOF'")]).toEqual([mode, { code: 0, out: "ok\n" }]);
       expect([mode, await at("/bin/zsh -fc 'cat <<EOF\nok\nEOF\ncat =(echo hi)'")]).toEqual([mode, { code: 0, out: "ok\nhi\n" }]);
-      denied(await at("echo x > " + evil));
+      for (const p of evil) denied(await at("echo x > " + p));
     }
-    expect(existsSync(evil)).toBe(false);
+    expect(evil.filter((p) => existsSync(p))).toEqual([]);
   });
 
   test("a worker cannot touch the heredoc file of a host shell in /private/tmp, nor create, make a directory or move anything there", async () => {

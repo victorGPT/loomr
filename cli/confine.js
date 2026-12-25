@@ -71,7 +71,7 @@ export function darwinProfile({ workspace, tmp, outbox = null, engine = null, de
   if (outbox) { const OB = at("OUTBOX", outbox); allow.push("(subpath " + OB + ")"); unlink.push("(literal " + OB + ")"); }
   if (darwinTemp) caches.push("(subpath " + at("DARWIN_T", darwinTemp) + ")");
   if (darwinCache) caches.push("(subpath " + at("DARWIN_C", darwinCache) + ")");
-  allow.push('(literal "/dev/null")', '(literal "/dev/ptmx")', '(regex #"^/dev/tty")', '(regex #"^/private/tmp/diff\\.[^/]+$")');
+  allow.push('(literal "/dev/null")', '(literal "/dev/ptmx")', '(regex #"^/dev/tty")', '(regex #"^/private/tmp/diff\\.' + "[A-Za-z0-9]".repeat(8) + '$")');
   if (mode === "worktree" || direct) {
     if (!isText(branch) || !BRANCH.test(branch)) throw new Error(mode + " mode needs a plain branch name, got " + JSON.stringify(branch));
     at("COMMON", commonDir);

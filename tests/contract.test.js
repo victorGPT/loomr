@@ -74,10 +74,10 @@ test("loomr's own contract is valid, ships through the harness and never pushes;
   const own = parseContract(readFileSync(join(import.meta.dir, "..", CONTRACT_PATH), "utf8"));
   expect(own).toEqual({ ok: true, contract: {
     version: 1, critical: GATE,
-    check: "./scripts/harness.sh check", deliver: './scripts/harness.sh ship --merge "$LOOMR_BRANCH" --retire', probe: null, observe: "./scripts/observe.sh", require_setpoint: false, observe_fanin: true, observe_paths: ["cli/serve.js", "cli/orch-bridge.js", "cli/db.js", "cli/migrate.js", "web/src/chat.jsx", "web/src/data.js"], lead_scripts: [] } });
+    check: "./scripts/harness.sh check", deliver: './scripts/harness.sh ship --merge "$LOOMR_BRANCH" --retire', probe: null, observe: "./scripts/observe.sh", require_setpoint: false, observe_fanin: true, observe_paths: ["cli/serve.js", "cli/orch-bridge.js", "cli/db.js", "web/src/chat.jsx", "web/src/data.js"], lead_scripts: [] } });
   expect(CRITICAL).toEqual(GATE);
   expect(JSON.stringify(own)).not.toContain("--push");
-  for (const p of GATE) expect([p, existsSync(join(import.meta.dir, "..", p))]).toEqual([p, true]);
+  for (const p of [...GATE, ...own.contract.observe_paths]) expect([p, existsSync(join(import.meta.dir, "..", p))]).toEqual([p, true]);
 });
 
 test("parseOwns: the array wins, then the body's OWNS bullets, else null", () => {
