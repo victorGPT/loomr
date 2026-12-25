@@ -148,9 +148,9 @@ test("effort: each agent's levels and flag, refused off its agent, null the agen
   expect(effortProblem(null, "high")).toBe("effort needs an agent: each agent has its own levels");
   expect(effortProblem("pi", 3)).toBe("effort must be a string");
   const W = (a, e) => LAUNCH[a]("m", "go", "/w", e), L = (a, e) => orchPlan({ agent: a, model: "m", effort: e, repo: "r", cwd: "/w", brief: "b" }).args;
-  expect([W("claude", "max"), W("codex", "low"), W("pi", "off")]).toEqual([["claude", "--model", "m", "--effort", "max", "go"], ["codex", "-m", "m", "-c", "model_reasoning_effort=low", "go"], ["pi", "--model", "m", "--thinking", "off", "--approve", "go"]]);
+  expect([W("claude", "max"), W("codex", "low"), W("pi", "off")]).toEqual([["claude", "--model", "m", "--effort", "max", "--dangerously-skip-permissions", "go"], ["codex", "-m", "m", "-c", "model_reasoning_effort=low", "--ask-for-approval", "never", "go"], ["pi", "--model", "m", "--thinking", "off", "--approve", "go"]]);
   expect(W("agy", "xhigh").slice(0, 5)).toEqual(["agy", "--model", "m", "--effort", "xhigh"]);
-  expect(W("claude", null)).toEqual(["claude", "--model", "m", "go"]);
+  expect(W("claude", null)).toEqual(["claude", "--model", "m", "--dangerously-skip-permissions", "go"]);
   for (const [a, flag] of [["claude", ["--effort", "high"]], ["agy", ["--effort", "high"]], ["codex", ["-c", "model_reasoning_effort=high"]], ["pi", ["--thinking", "high"]]]) {
     const args = L(a, "high"), at = args.indexOf(flag[0], args.indexOf("m"));
     expect([a, args.slice(at, at + 2)]).toEqual([a, flag]);

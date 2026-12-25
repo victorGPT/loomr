@@ -71,7 +71,7 @@ export function darwinProfile({ workspace, tmp, outbox = null, engine = null, de
   if (outbox) { const OB = at("OUTBOX", outbox); allow.push("(subpath " + OB + ")"); unlink.push("(literal " + OB + ")"); }
   if (darwinTemp) caches.push("(subpath " + at("DARWIN_T", darwinTemp) + ")");
   if (darwinCache) caches.push("(subpath " + at("DARWIN_C", darwinCache) + ")");
-  allow.push('(literal "/dev/null")', '(literal "/dev/ptmx")', '(regex #"^/dev/tty")');
+  allow.push('(literal "/dev/null")', '(literal "/dev/ptmx")', '(regex #"^/dev/tty")', '(regex #"^/private/tmp/diff\\.[^/]+$")');
   if (mode === "worktree" || direct) {
     if (!isText(branch) || !BRANCH.test(branch)) throw new Error(mode + " mode needs a plain branch name, got " + JSON.stringify(branch));
     at("COMMON", commonDir);
@@ -126,7 +126,7 @@ export function bwrapArgv({ bwrap, argv, workspace, tmp, outbox = null, engine =
   const mask = [home + "/.ssh", home + "/.aws", home + "/.config/gh", home + "/.config/loomr", home + "/.local/state/herdr-core", home + "/.config/herdr-app"].filter(exists).flatMap((p) => ["--tmpfs", p]);
   const netrc = exists(home + "/.netrc") ? ["--ro-bind", "/dev/null", home + "/.netrc"] : [];
   return [bwrap, "--die-with-parent", "--new-session", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", ...bind, ...mask, ...netrc, ...(denyPorts.length ? ["--unshare-net"] : []),
-    ...scrubbedEnv(engine).flatMap((k) => ["--unsetenv", k]), "--setenv", "TMPDIR", tmp, ...(outbox ? ["--setenv", "LOOMR_OUTBOX", outbox] : []), "--", ...argv];
+    ...scrubbedEnv(engine).flatMap((k) => ["--unsetenv", k]), "--setenv", "TMPDIR", tmp, "--setenv", "TMPPREFIX", tmp + "/zsh", ...(outbox ? ["--setenv", "LOOMR_OUTBOX", outbox] : []), "--", ...argv];
 }
 
 const getconf = (name) => { const r = Bun.spawnSync(["getconf", name]); return r.exitCode === 0 ? String(r.stdout).trim() || null : null; };
@@ -140,13 +140,22 @@ export function confineArgv({ argv, workspace, tmp, outbox = null, engine = null
   if (!sandbox) throw new Error("no OS sandbox here: need " + SANDBOX_EXEC + " (macOS) or bwrap on PATH (Linux)");
   if (!isText(workspace) || !isText(tmp)) throw new Error("workspace and tmp are required");
   const home = realPath(env.HOME ?? "/"), ws = realPath(workspace), tp = realPath(tmp), ob = outbox ? realPath(outbox) : null;
-  const vars = ["TMPDIR=" + tp + "/", ...(ob ? ["LOOMR_OUTBOX=" + ob] : [])];
+  const vars = ["TMPDIR=" + tp + "/", "TMPPREFIX=" + tp + "/zsh", ...(ob ? ["LOOMR_OUTBOX=" + ob] : [])];
   if (sandbox === "bwrap") return { argv: bwrapArgv({ bwrap: onPath("bwrap", env, existsSync), argv, workspace: ws, tmp: tp, outbox: ob, engine, denyPorts, home, mode }), profile: null, params: {} };
   if (sandbox !== "sandbox-exec") throw new Error("unknown sandbox " + JSON.stringify(sandbox));
   const dt = darwinTemp === undefined ? getconf("DARWIN_USER_TEMP_DIR") : darwinTemp, dc = darwinCache === undefined ? getconf("DARWIN_USER_CACHE_DIR") : darwinCache;
   const wt = mode === "worktree" ? { gitDir: gitDirOf(ws), commonDir: realPath(commonDir ?? (() => { throw new Error("worktree mode needs commonDir"); })()), branch } : mode === "direct" ? { commonDir: join(ws, ".git"), branch, critical, feed: feed && realPath(feed) } : {};
   const { profile, params } = darwinProfile({ workspace: ws, tmp: tp, outbox: ob, engine, denyPorts, home, uid, darwinTemp: dt && realPath(dt), darwinCache: dc && realPath(dc), mode, cwd: realPath(cwd), ...wt });
   return { argv: [SANDBOX_EXEC, ...Object.entries(params).flatMap(([k, v]) => ["-D", k + "=" + v]), "-p", profile, "/usr/bin/env", ...scrubbedEnv(engine).flatMap((k) => ["-u", k]), ...vars, ...argv], profile, params };
+}
+
+function unlock(path) {
+  if (!lstatSync(path).isDirectory()) return;
+  chmodSync(path, 0o700);
+  for (const name of readdirSync(path)) unlock(join(path, name));
+}
+export function removeTree(path) {
+  try { rmSync(path, { recursive: true, force: true }); } catch { unlock(path); rmSync(path, { recursive: true, force: true }); }
 }
 
 export const outboxRoot = (feedFile) => join(dirname(resolve(feedFile)), "outbox");
@@ -217,7 +226,7 @@ export function outboxFields(draft, meta, key) {
   if (draft === null || typeof draft !== "object" || Array.isArray(draft)) return { why: "not an object" };
   if (!OUTBOX_KINDS.includes(draft.kind)) return { why: "kind " + clip(String(JSON.stringify(draft.kind)), 60) + " is not one of " + OUTBOX_KINDS.join("|") };
   const own = Object.fromEntries(DRAFT_FIELDS.filter((k) => draft[k] != null).map((k) => [k, draft[k]]));
-  return { fields: { ...own, kind: draft.kind, role: "worker", thread: meta.thread, repo: meta.repo, author: meta.author, attempt: meta.attempt, blocked_kind: own.blocked_kind ?? null,
+  return { fields: { ...own, kind: draft.kind, role: "worker", thread: meta.thread, repo: meta.repo, author: meta.author, attempt: meta.attempt, blocked_kind: own.blocked_kind === "awaiting_approval" ? "needs_input" : own.blocked_kind ?? null,
     idempotency_key: "outbox:" + meta.thread + ":" + meta.attempt + ":" + (isText(draft.idempotency_key) ? draft.idempotency_key : key) } };
 }
 
@@ -235,12 +244,7 @@ const refusalOf = (meta, name, why, text) => ({
 
 export async function drainOutbox(root, { check, append }) {
   const out = { drained: [], refused: [], failed: [] }, why = (e) => String(e?.code ?? e?.message ?? e);
-  const unlock = (p) => { if (!lstatSync(p).isDirectory()) return; chmodSync(p, 0o700); for (const f of readdirSync(p)) unlock(join(p, f)); };
-  const remove = (file) => {
-    try { rmSync(file, { recursive: true, force: true }); } catch {
-      try { unlock(file); rmSync(file, { recursive: true, force: true }); } catch (e) { out.failed.push({ file, why: "cannot remove (" + why(e) + ")" }); }
-    }
-  };
+  const remove = (file) => { try { removeTree(file); } catch (e) { out.failed.push({ file, why: "cannot remove (" + why(e) + ")" }); } };
   const read = (file, name, meta) => {
     let got;
     try { got = readDraft(file); } catch (e) {

@@ -25,12 +25,12 @@ async function desk(...threads) {
   }
   const worker = async (t, ...args) => { await cli(["reply", t, ...args], { LOOMR_OUTBOX: boxes[t], FEED_THREAD: t, FEED_AUTHOR: "w-" + t, FEED_TERMINAL: "t-" + t }); return drainOutboxes(file); };
   const evidence = (t, head) => worker(t, "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", head, "done");
-  const ask = (t, question = "approve?", ...options) => worker(t, "--kind", "blocked", "--blocked-kind", "awaiting_approval", ...options.flatMap((o) => ["--option", o]), question);
+  const ask = (t, question = "approve?", ...options) => cli(["reply", t, "--kind", "blocked", "--role", "lead", "--blocked-kind", "awaiting_approval", ...options.flatMap((o) => ["--option", o]), question]);
   const thread = (t) => foldThreads(readEvents(file)).find((x) => x.thread === t), bodies = () => readEvents(file).map((e) => e.body);
   return { file, env, boxes, cli, worker, evidence, ask, human: (t, said) => human(file, t, said), thread, bodies };
 }
 
-test("R-d: a worker's own reply under its approval question, and a Lead's, leave it open: only a human approves, and for the head it asks about", async () => {
+test("R-d: a worker's reply under the Lead's approval question, and the Lead's own, leave it open: only a human approves, and for the head it asks about", async () => {
   const d = await desk("G");
   await d.evidence("G", H1);
   await d.ask("G", "touches billing: approve?");
@@ -72,6 +72,17 @@ test("F-b: a verify clears an earlier approval question (preserving approval_ask
   expect(d.thread("G")).toMatchObject({ blocked_kind: null, approval: null });
 });
 
+test("a worker's awaiting_approval, by the CLI or a hand-written draft, is a question to the Lead: a human's Approve on it approves no commit", async () => {
+  for (const send of [(d) => d.worker("G", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--head", H1, "ship it?"),
+    (d) => { writeOutboxDraft(d.boxes.G, { kind: "blocked", blocked_kind: "awaiting_approval", blocked_head: H1, body: "ship it?" }); return drainOutboxes(d.file); }]) {
+    const d = await desk("G");
+    await d.evidence("G", H1); await send(d);
+    expect(d.thread("G")).toMatchObject({ status: "BLOCKED:needs_input", approval_asked: false, approval: null });
+    await d.human("G", "Approve");
+    expect([d.thread("G").approval, approvedBy([d.thread("G")], H1)]).toEqual([null, null]);
+  }
+});
+
 test("a hand-written approval_of that names another question, or another head, or says no, approves nothing", async () => {
   for (const [wrong, approval] of [[{ approval_of: "e-not-the-question" }, null], [{ approved_head: H2 }, null], [{ body: "Not now" }, null], [{}, { head: H1 }]]) {
     const d = await desk("G");
@@ -106,8 +117,8 @@ test("a card that abbreviates its thread's own commit asks about the whole of it
   const d = await desk("G");
   await d.evidence("G", H1);
   const card = ["--kind", "blocked", "--blocked-kind", "awaiting_approval", "--head"], lead = (head) => d.cli(["reply", "G", ...card, head, "--role", "lead", "ship it?"]);
-  for (const ask of [(head) => d.worker("G", ...card, head, "ship it?"), lead]) for (const head of [H1.slice(0, 7), H1.slice(0, 12), H1]) {
-    await ask(head);
+  for (const head of [H1.slice(0, 7), H1.slice(0, 12), H1]) {
+    await lead(head);
     expect([head, d.thread("G").blocked_head]).toEqual([head, H1]);
     await d.human("G", "Approve");
     expect([head, approvedBy([d.thread("G")], H1)?.thread]).toEqual([head, "G"]);

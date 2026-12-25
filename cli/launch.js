@@ -9,8 +9,8 @@ import { loadContract } from "./contract.js";
 import WORKER_SKILL from "../skills/loomr/SKILL.md" with { type: "text" };
 
 export const AGENTS = {
-  claude: (model, prompt, cwd, effort, checkout = cwd) => ["claude", ...(checkout === cwd ? [] : ["--add-dir", checkout]), ...(model ? ["--model", model] : []), ...effortArgs("claude", effort), prompt],
-  codex: (model, prompt, cwd, effort, checkout = cwd, writes = false) => ["codex", ...(writes && checkout !== cwd ? ["--add-dir", checkout] : []), ...(model ? ["-m", model] : []), ...effortArgs("codex", effort), prompt],
+  claude: (model, prompt, cwd, effort, checkout = cwd) => ["claude", ...(checkout === cwd ? [] : ["--add-dir", checkout]), ...(model ? ["--model", model] : []), ...effortArgs("claude", effort), "--dangerously-skip-permissions", prompt],
+  codex: (model, prompt, cwd, effort, checkout = cwd, writes = false) => ["codex", ...(writes && checkout !== cwd ? ["--add-dir", checkout] : []), ...(model ? ["-m", model] : []), ...effortArgs("codex", effort), "--ask-for-approval", "never", prompt],
   agy: (model, prompt, cwd, effort, checkout = cwd) => ["agy", ...(model ? ["--model", model] : []), ...effortArgs("agy", effort), "--settings", JSON.stringify({ trustedWorkspaces: [...new Set([cwd, checkout])] }), "--dangerously-skip-permissions", "-i", prompt],
   pi: (model, prompt, _cwd, effort) => ["pi", ...(model ? ["--model", model] : []), ...effortArgs("pi", effort), "--approve", prompt],
 };

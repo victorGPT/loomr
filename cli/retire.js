@@ -1,8 +1,12 @@
-import { existsSync, realpathSync } from "node:fs";
-import { basename, dirname } from "node:path";
-import { makeRuntime } from "./runtime.js";
-import { firstLine } from "../core/view.js";
-import { branchOf, hostGit } from "./launch.js";
+import { existsSync, lstatSync, readdirSync, realpathSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { makeRuntime, RUNTIMES } from "./runtime.js";
+import { execTerminal, firstLine } from "../core/view.js";
+import { terminalRuntime } from "../core/ledger.js";
+import { DEFAULT_FILE, look } from "./ledger.js";
+import { removeTree } from "./confine.js";
+import { branchOf, hostGit, nameOf, slugOf } from "./launch.js";
 
 export const retirable = (t) => (t.retired ? true : Boolean(t.verified) && !t.blocked_kind);
 const real = (p) => (existsSync(p) ? realpathSync(p) : p);
@@ -58,6 +62,35 @@ async function dropBranch(exec, main, branch, force) {
   return gone.code === 0 ? "deleted " + branch + " (was " + sha.slice(0, 7) + ")" : "kept " + branch + ": " + gitErr(gone);
 }
 
+const OTHER_TMP = /^(?:bench|focus|index|submit|verify|test(?:-.*)?)$/;
+export function sandboxTmpDirs(thread, base = tmpdir()) {
+  const slug = slugOf(thread), mine = new RegExp("^loomr-" + slug + "-[A-Za-z0-9]{6}$");
+  if (slug !== thread.toLowerCase() || OTHER_TMP.test(slug) || !existsSync(base)) return [];
+  return readdirSync(base).filter((name) => mine.test(name)).map((name) => join(base, name)).filter((dir) => {
+    const st = lstatSync(dir, { throwIfNoEntry: false });
+    return Boolean(st?.isDirectory()) && st.uid === process.getuid();
+  });
+}
+const tmpCount = (n) => n + " sandbox tmp dir" + (n === 1 ? "" : "s");
+async function claimTmp(t, { env, exec }) {
+  const withheld = !t.terminal && t.runtime, dirs = withheld ? [] : sandboxTmpDirs(t.thread);
+  if (!dirs.length) return { dirs, held: null };
+  const seats = look(env.FEED_FILE || DEFAULT_FILE, (feed) => feed.timeline(t.thread)).flatMap((e) => (e.kind === "dispatch" && e.assignee?.terminal && e.assignee.terminal !== execTerminal(t.thread) ? [e.assignee] : []));
+  if (!seats.length) return { dirs: [], held: null };
+  const ids = new Set([nameOf(t.thread), ...seats.map((a) => a.terminal)]);
+  for (const name of new Set(seats.map((a) => a.runtime ?? terminalRuntime(a.terminal)))) {
+    let rows;
+    try { rows = await makeRuntime(name, { env, exec }).rows(); } catch (e) { return { dirs, held: e.message }; }
+    const other = rows.map((row) => RUNTIMES[name].live([row]).map(([id]) => id)).find((own) => !own.includes(t.terminal) && own.some((id) => ids.has(id)));
+    if (other) return { dirs, held: other[0] + " is still live" };
+  }
+  return { dirs, held: null };
+}
+function sweep(dirs) {
+  const kept = dirs.flatMap((dir) => { try { removeTree(dir); return []; } catch (e) { return [dir + " (" + (e.code ?? e.message) + ")"]; } }), gone = dirs.length - kept.length;
+  return [gone && "removed " + tmpCount(gone), kept.length && "kept " + kept.join(", ")].filter(Boolean);
+}
+
 export async function retireOne(t, { exec, env = process.env, dry = false, force = false, record = async () => {} }) {
   const base = { thread: t.thread, terminal: t.terminal ?? null, worktree: t.worktree ?? null };
   if (!retirable(t)) return { ...base, action: "skip", note: "not finished: " + t.status };
@@ -66,8 +99,9 @@ export async function retireOne(t, { exec, env = process.env, dry = false, force
   const branch = t.workspace === "direct" && t.checkout ? branchOf(t.thread) : null;
   const guard = branch ? { remove: false, ...(await mainGuard(exec, t.checkout, branch, force)) } : t.worktree ? await worktreeGuard(exec, t.worktree, force) : { ok: true, remove: false, note: null };
   if (!guard.ok) return { ...base, action: "kept", note: guard.note };
-  if (!live && !guard.remove && !branch) return { ...base, action: "nothing", note: null };
-  if (dry) return { ...base, action: "would", note: [live && "close " + t.terminal, guard.remove && "remove " + t.worktree, branch && (guard.back ? "return " + t.checkout + " to main" : "free the main checkout")].filter(Boolean).join(" · ") };
+  const { dirs, held } = await claimTmp(t, { env, exec }), stay = held && "keep " + tmpCount(dirs.length) + ": " + held;
+  if (!live && !guard.remove && !branch && (held || !dirs.length)) return { ...base, action: "nothing", note: null };
+  if (dry) return { ...base, action: "would", note: [live && "close " + t.terminal, guard.remove && "remove " + t.worktree, branch && (guard.back ? "return " + t.checkout + " to main" : "free the main checkout"), stay || (dirs.length && "remove " + tmpCount(dirs.length))].filter(Boolean).join(" · ") };
   const done = [];
   if (live) {
     const closed = await runtime.close(t.terminal);
@@ -88,6 +122,7 @@ export async function retireOne(t, { exec, env = process.env, dry = false, force
     else done.push(back.note ?? "freed the main checkout", ...[existsSync(t.checkout) && (await dropBranch(exec, t.checkout, branch, force))].filter(Boolean));
   }
   if (done.length) await record(t, "retired: " + done.join(" · "), released ? { released } : {});
+  if (dirs.length) done.push(...(held ? ["kept " + tmpCount(dirs.length) + ": " + held] : sweep(dirs)));
   return { ...base, action, note: note ?? done.join(" · ") };
 }
 

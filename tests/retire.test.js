@@ -1,23 +1,29 @@
-import { test, expect } from "bun:test";
-import { mkdtempSync, existsSync, realpathSync, writeFileSync } from "node:fs";
+import { afterEach, test, expect } from "bun:test";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { makeEvent, readEvents, readThread } from "../cli/ledger.js";
 import { seed } from "./store-fixture.js";
 import { run } from "../cli/feed.js";
+import { sandboxTmpDirs } from "../cli/retire.js";
 import { spawnExec } from "../cli/runtime.js";
+
+const { TMPDIR } = process.env;
+afterEach(() => { process.env.TMPDIR = TMPDIR; });
 
 const git = (args) => spawnExec(["git", ...args]);
 async function rig() {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "reclaim-"))), repo = dir + "/app", file = dir + "/feed.db";
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "reclaim-"))), repo = dir + "/app", file = dir + "/feed.db", tmp = dir + "/tmp";
+  mkdirSync(tmp);
+  process.env.TMPDIR = tmp;
   await git(["init", "-q", "-b", "main", repo]);
   await git(["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
-  const live = new Set();
+  const live = new Set(), names = new Map();
   let n = 0;
   const exec = async (cmd) => {
     if (cmd[0] !== "hc") return spawnExec(cmd);
     if (cmd[1] === "run") { const address = "t" + (100 + ++n); live.add(address); return { code: 0, stdout: JSON.stringify({ address }), stderr: "" }; }
-    if (cmd[1] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: [...live].map((address) => ({ address, state: "live" })) }), stderr: "" };
+    if (cmd[1] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: [...live].map((address) => ({ address, state: "live", ...(names.has(address) ? { name: names.get(address) } : {}) })) }), stderr: "" };
     if (cmd[1] === "kill") live.delete(cmd[2]);
     return { code: 0, stdout: "", stderr: "" };
   };
@@ -29,7 +35,7 @@ async function rig() {
     return (await readEvents(file)).findLast((e) => e.thread === thread && e.kind === "dispatch").assignee;
   };
   const notes = async (thread) => (await readEvents(file)).filter((e) => e.thread === thread && e.kind === "progress").map((e) => e.body);
-  return { file, repo, live, exec, r, post, launch, notes };
+  return { file, repo, live, names, tmp, left: () => readdirSync(tmp).filter((f) => f.startsWith("loomr-")).sort(), exec, r, post, launch, notes };
 }
 
 test("withdraw closes the live terminal, removes the clean worktree and records it, even under an idempotency key", async () => {
@@ -104,7 +110,7 @@ test("retire of a thread launched with --no-worktree closes its terminal and lea
     makeEvent({ kind: "verify", role: "system", repo: "app", author: "loomr", thread: "T1", body: "verified", evidence: { cmd: "true", exit: 0, head, summary: "ok" } }));
   expect(readThread(c.file, "T1")).toMatchObject({ worktree: null, verified: true });
   const done = await c.r(["retire", "T1"]);
-  expect([done.code, done.out]).toEqual([0, expect.stringContaining("retired T1 · closed " + terminal + "\n")]);
+  expect([done.code, done.out]).toEqual([0, expect.stringContaining("retired T1 · closed " + terminal + " · removed 1 sandbox tmp dir\n")]);
   expect(c.live.has(terminal)).toBe(false);
   expect([await state(), existsSync(c.repo + "/notes.txt")]).toEqual([before, true]);
   expect(await c.notes("T1")).toEqual(["retired: closed " + terminal]);
@@ -132,7 +138,7 @@ test("retire of a merged direct thread gives main back, deletes its branch, free
   expect((await c.r(["retire", "T1", "--dry-run"])).out).toContain("would retire T1 · close t101 · return " + c.repo + " to main");
   expect(await c.state()).toEqual(["wt/t1", ["main", "wt/t1"]]);
   const sha = (await c.g("rev-parse", "HEAD")).slice(0, 7), done = await c.r(["retire", "T1"]);
-  expect([done.code, done.out]).toEqual([0, expect.stringContaining("retired T1 · closed t101 · returned " + c.repo + " to main · deleted wt/t1 (was " + sha + ")\n")]);
+  expect([done.code, done.out]).toEqual([0, expect.stringContaining("retired T1 · closed t101 · returned " + c.repo + " to main · deleted wt/t1 (was " + sha + ") · removed 1 sandbox tmp dir\n")]);
   expect([await c.state(), c.live.size, readThread(c.file, "T1").workspace]).toEqual([["main", ["main"]], 0, null]);
   expect((await c.r(["retire", "T1"])).out).toContain("nothing to reclaim T1");
   expect(await c.direct("T2")).toContain("workspace direct on wt/t2\n");
@@ -168,4 +174,107 @@ test("withdraw of a direct thread gives main back; a dirty one keeps the checkou
   const out = (await d.r(["withdraw", "T1", "dropped"])).out;
   expect([out.includes("kept T1 · dirty"), out.includes("retired T1 · closed t101"), d.live.size, (await d.state())[0]]).toEqual([true, true, 0, "wt/t1"]);
   expect(await d.direct("T2")).toContain("(upgraded: main checkout is on wt/t1)");
+});
+
+test("the sandbox tmp dir of a thread stays while its terminal lives and goes once retire closes it; --dry-run counts it and removes nothing", async () => {
+  const c = await rig(), a = await c.launch("T1");
+  await c.launch("T2");
+  const [mine, other] = c.left();
+  expect([mine, other]).toEqual([expect.stringMatching(/^loomr-t1-\w{6}$/), expect.stringMatching(/^loomr-t2-\w{6}$/)]);
+  mkdirSync(join(c.tmp, mine, "cache/ro"), { recursive: true });
+  writeFileSync(join(c.tmp, mine, "cache/ro/f"), "x");
+  chmodSync(join(c.tmp, mine, "cache/ro"), 0o555);
+  expect((await c.r(["retire", "T1"])).out).toContain("skipped T1");
+  expect(c.left()).toEqual([mine, other]);
+  const x = async (cmd) => (cmd[1] === "kill" ? { code: 1, stdout: "", stderr: "busy" } : c.exec(cmd));
+  expect((await c.r(["withdraw", "T1"], {}, x)).out).toContain("kept T1 · close " + a.terminal + " failed");
+  expect(c.left()).toEqual([mine, other]);
+  expect((await c.r(["retire", "T1", "--dry-run"])).out).toContain("close " + a.terminal + " · remove " + a.worktree + " · remove 1 sandbox tmp dir\n");
+  expect(c.left()).toEqual([mine, other]);
+  expect((await c.r(["retire", "T1"])).out).toContain("removed " + a.worktree + " · removed 1 sandbox tmp dir\n");
+  expect(c.left()).toEqual([other]);
+});
+
+test("retire --all sweeps what retired threads left behind, with nothing else of them to reclaim, and never a live thread's or a foreign directory", async () => {
+  const c = await rig();
+  await c.launch("T1");
+  await c.launch("T2");
+  await c.r(["withdraw", "T1"]);
+  const [live] = c.left(), spared = ["loomr-test-123-abcdef", "loomr-test-abcdef", "loomr-verify-abcdef", "loomr-t1-review-abc1234-abcdef", "loomr-t11-abcdef", "loomr-t1-toolong7", "loomr-t1"];
+  for (const d of [...spared, "loomr-t1-aaaaaa", "loomr-t1-bbbbbb"]) mkdirSync(join(c.tmp, d));
+  const outside = join(c.tmp, "outside");
+  mkdirSync(outside); writeFileSync(join(outside, "keep"), "x");
+  symlinkSync(outside, join(c.tmp, "loomr-t1-cccccc")); symlinkSync(outside, join(c.tmp, "loomr-t1-aaaaaa/link"));
+  writeFileSync(join(c.tmp, "loomr-t1-dddddd"), "a file");
+  const before = c.left(), notes = await c.notes("T1");
+  expect((await c.r(["retire", "--all", "--dry-run"])).out).toBe("would retire T1 · remove 2 sandbox tmp dirs\n");
+  expect(c.left()).toEqual(before);
+  expect((await c.r(["retire", "--all"])).out).toBe("retired T1 · removed 2 sandbox tmp dirs\n");
+  expect(c.left()).toEqual([live, ...spared, "loomr-t1-cccccc", "loomr-t1-dddddd"].sort());
+  expect([readdirSync(outside), await c.notes("T1")]).toEqual([["keep"], notes]);
+  expect((await c.r(["retire", "T1"])).out).toBe("nothing to reclaim T1\n");
+});
+
+test("a tmp dir stays while a terminal another thread shares, or an older one of the same thread, may still use it", async () => {
+  const c = await rig(), a = await c.launch("T1");
+  await c.post("T2");
+  await c.r(["dispatch", "T2", "--worker", "w", "--terminal", a.terminal, "--force", "--accept", "x"]);
+  await c.r(["withdraw", "T1"]);
+  expect([c.live.has(a.terminal), c.left().length]).toEqual([true, 1]);
+  const d = await rig(), b = await d.launch("T1");
+  d.live.add("t900"); d.names.set("t900", "t1");
+  expect((await d.r(["withdraw", "T1"])).out).toContain("closed " + b.terminal + " · removed " + b.worktree + " · kept 1 sandbox tmp dir: t900 is still live");
+  for (const more of [["--dry-run"], []]) expect((await d.r(["retire", "T1", ...more])).out).toBe("nothing to reclaim T1\n");
+  expect(d.left().length).toBe(1);
+  d.live.delete("t900");
+  expect((await d.r(["retire", "--all"])).out).toBe("retired T1 · removed 1 sandbox tmp dir\n");
+  expect(d.left()).toEqual([]);
+});
+
+test("rex, whose terminals carry no name: an older live terminal of the thread keeps its tmp dirs, and --dry-run says so too", async () => {
+  const c = await rig(), blocks = new Set();
+  const ok = (o) => ({ code: 0, stdout: JSON.stringify(o), stderr: "" });
+  const x = async (cmd) => {
+    if (cmd[0] !== "rex-test") return c.exec(cmd);
+    if (cmd[1] === "run") { const id = "block:" + (blocks.size + 1); blocks.add(id); return ok({ block_ids: [id] }); }
+    if (cmd[2] === "ls") return ok({ blocks: [...blocks].map((block_id) => ({ block_id })) });
+    blocks.delete(cmd[3]);
+    return ok({});
+  };
+  const r = (...args) => c.r(args, { REX_BIN: "rex-test" }, x);
+  await c.post("T1");
+  for (const more of [[], ["--force"]]) expect((await r("dispatch", "T1", "--launch", "--runtime", "rex", "--repo-dir", c.repo, "--cmd", "true", ...more)).code).toBe(0);
+  expect([[...blocks], c.left().length]).toEqual([["block:1", "block:2"], 2]);
+  seed(c.file, makeEvent({ kind: "withdraw", role: "orchestrator", author: "orch", repo: "app", thread: "T1", body: "dropped" }));
+  expect((await r("retire", "T1", "--dry-run")).out).toContain("close block:2 · remove " + c.repo + "-t1 · keep 2 sandbox tmp dirs: block:1 is still live\n");
+  expect((await r("retire", "T1")).out).toContain("kept 2 sandbox tmp dirs: block:1 is still live\n");
+  expect([[...blocks], c.left().length]).toEqual([["block:1"], 2]);
+  blocks.clear();
+  expect((await r("retire", "T1", "--dry-run")).out).toBe("would retire T1 · remove 2 sandbox tmp dirs\n");
+  expect((await r("retire", "T1")).out).toBe("retired T1 · removed 2 sandbox tmp dirs\n");
+  expect(c.left()).toEqual([]);
+});
+
+test("a thread handed to a worker with no terminal still gives back the tmp dir of its earlier launch, once that terminal is gone and its runtime says so", async () => {
+  const c = await rig(), a = await c.launch("T1");
+  seed(c.file, makeEvent({ kind: "dispatch", role: "orchestrator", author: "orch", repo: "app", thread: "T1", body: "go", assignee: { worker: "human", terminal: null } }),
+    makeEvent({ kind: "withdraw", role: "orchestrator", author: "orch", repo: "app", thread: "T1", body: "dropped" }));
+  expect(readThread(c.file, "T1")).toMatchObject({ terminal: null, runtime: null });
+  await c.r(["retire", "T1"]);
+  expect([c.live.has(a.terminal), c.left().length]).toEqual([true, 1]);
+  c.live.delete(a.terminal);
+  const mute = async (cmd) => (cmd[0] === "hc" ? { code: 1, stdout: "", stderr: "no answer" } : c.exec(cmd));
+  await c.r(["retire", "T1"], {}, mute);
+  expect(c.left().length).toBe(1);
+  expect((await c.r(["retire", "T1", "--dry-run"])).out).toBe("would retire T1 · remove 1 sandbox tmp dir\n");
+  expect((await c.r(["retire", "T1"])).out).toBe("retired T1 · removed 1 sandbox tmp dir\n");
+  expect(c.left()).toEqual([]);
+});
+
+test("a thread whose name is one of loomr's own tmp prefixes, or does not survive the slug, claims no directory", () => {
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "names-")));
+  for (const d of ["loomr-verify-abcdef", "loomr-submit-abcdef", "loomr-test-12-abcdef", "loomr-a-b-abcdef", "loomr-thread-abcdef"]) mkdirSync(join(base, d));
+  expect(["verify", "Submit", "test-12", "a.b", "\u7ebf\u7a0b"].flatMap((t) => sandboxTmpDirs(t, base))).toEqual([]);
+  expect(sandboxTmpDirs("A-B", base)).toEqual([join(base, "loomr-a-b-abcdef")]);
+  expect(sandboxTmpDirs("a-b", join(base, "gone"))).toEqual([]);
 });

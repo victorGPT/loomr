@@ -7,7 +7,7 @@ import { closeDb } from "../cli/db.js";
 import { appendEvent, fullBody, makeEvent, readEvents, readThread } from "../cli/ledger.js";
 import { logText, refuse, rows, seed } from "./store-fixture.js";
 import { run } from "../cli/feed.js";
-import { DRAFT_BYTES, HOST_SECRET_ENV, SANDBOX_EXEC, bwrapArgv, scrubbedEnv, claudeSlug, confineArgv, darwinProfile, detectSandbox, drainOutbox, engineState, outboxRoot, prepareOutbox, readOutboxMeta, realPath, refreshOutboxOwns, writeOutboxDraft } from "../cli/confine.js";
+import { DRAFT_BYTES, HOST_SECRET_ENV, SANDBOX_EXEC, bwrapArgv, scrubbedEnv, claudeSlug, confineArgv, darwinProfile, detectSandbox, drainOutbox, engineState, outboxFields, outboxRoot, prepareOutbox, readOutboxMeta, realPath, refreshOutboxOwns, writeOutboxDraft } from "../cli/confine.js";
 import { detectContract } from "../cli/contract.js";
 import { drainOutboxes } from "../cli/commands.js";
 import { serve } from "../cli/serve.js";
@@ -26,10 +26,10 @@ const proven = () => makeEvent({ kind: "evidence", role: "worker", thread: "T1",
 const ASK = ["reply", "T1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "A", "--option", "B", "--recommend", "A", LONG];
 async function drainedAsk(file) {
   const { drained, refused } = await drainOutboxes(file);
-  expect([refused, drained.map((d) => [d.event.kind, d.event.author, d.event.blocked_head])]).toEqual([[], [["blocked", "claude-T1", HEAD]]]);
+  expect([refused, drained.map((d) => [d.event.kind, d.event.author, d.event.blocked_kind])]).toEqual([[], [["blocked", "claude-T1", "needs_input"]]]);
   const ask = drained[0].event, sha = ask.body_ref.sha256;
   expect([fullBody(file, ask), rows(file, "SELECT sha FROM blobs")]).toEqual([LONG, [{ sha }]]);
-  expect(readThread(file, "T1")).toMatchObject({ blocked_kind: "awaiting_approval", blocked_head: HEAD, blocked_event_id: ask.id });
+  expect(readThread(file, "T1")).toMatchObject({ blocked_kind: "needs_input", blocked_head: null, approval_asked: false, blocked_event_id: ask.id, blocked_options: [{ label: "A", recommended: true }, { label: "B", recommended: false }] });
 }
 
 async function feedRig() {
@@ -137,11 +137,25 @@ test("readonly: the main checkout, whose .git is a directory, gets no write rule
   expect(() => darwinProfile({ ...BASE, mode: "rw" })).toThrow('"readonly"');
 });
 
+test("darwinProfile: of /private/tmp, only the names macOS diff hard-codes are writable, never a heredoc file of a host shell", () => {
+  const { profile } = darwinProfile(BASE), open = [...profile.matchAll(/\(regex #"(\^\/private\/tmp[^"]*)"\)/g)].map((m) => new RegExp(m[1]));
+  expect(open.length).toBe(1);
+  const writable = (name) => open.some((re) => re.test("/private/tmp/" + name));
+  expect(writable("diff.aB3dE6gH")).toBe(true);
+  expect(["evil.txt", "diff", "diffx", "diff./x", "diff.a/b", "x/diff.a", "sh-thd-1", "sh-thd-1798253203", "zshAb12"].filter(writable)).toEqual([]);
+  expect(profile).not.toMatch(/\((?:subpath|literal|prefix) "\/private\/tmp/);
+});
+
+test("outbox: a worker's awaiting_approval becomes needs_input, whoever wrote the draft; every other kind passes as it is", () => {
+  const kindOf = (draft) => outboxFields({ kind: "blocked", body: "b", ...draft }, META, "k").fields.blocked_kind;
+  expect([kindOf({ blocked_kind: "awaiting_approval" }), kindOf({ blocked_kind: "needs_input" }), kindOf({ blocked_kind: "bogus" }), kindOf({ kind: "progress" })]).toEqual(["needs_input", "needs_input", "bogus", null]);
+});
+
 test("bwrapArgv: confines an engine-less command in a clone, read-only root, no shared network when a port is denied", () => {
   const argv = bwrapArgv({ bwrap: "/usr/bin/bwrap", argv: ["make", "check"], workspace: "/w/ws", tmp: "/w/tmp", outbox: "/w/ob", home: "/h", exists: (p) => p === "/h/.ssh" || p === "/h/.config/loomr" });
   expect(argv.slice(0, 7)).toEqual(["/usr/bin/bwrap", "--die-with-parent", "--new-session", "--ro-bind", "/", "/", "--dev"]);
   const unset = HOST_SECRET_ENV.map((k) => "--unsetenv " + k).join(" ");
-  expect(argv.join(" ")).toContain("--bind /w/ws /w/ws --bind /w/tmp /w/tmp --bind /w/ob /w/ob --tmpfs /h/.ssh --tmpfs /h/.config/loomr --unshare-net " + unset + " --setenv TMPDIR /w/tmp --setenv LOOMR_OUTBOX /w/ob -- make check");
+  expect(argv.join(" ")).toContain("--bind /w/ws /w/ws --bind /w/tmp /w/tmp --bind /w/ob /w/ob --tmpfs /h/.ssh --tmpfs /h/.config/loomr --unshare-net " + unset + " --setenv TMPDIR /w/tmp --setenv TMPPREFIX /w/tmp/zsh --setenv LOOMR_OUTBOX /w/ob -- make check");
   expect(bwrapArgv({ bwrap: "b", argv: ["x"], workspace: "/w", tmp: "/t", home: "/h", denyPorts: [], exists: () => false })).not.toContain("--unshare-net");
   expect(() => bwrapArgv({ bwrap: "b", argv: ["x"], workspace: "/w", tmp: "/t", home: "/h", engine: "claude" })).toThrow("cannot confine an engine");
   expect(() => bwrapArgv({ bwrap: "b", argv: ["x"], workspace: "/w", tmp: "/t", home: "/h", mode: "worktree" })).toThrow("clone only");
@@ -154,7 +168,7 @@ test("confineArgv: refuses without a sandbox or an argv, and resolves every path
   symlinkSync(dir, dir + "/link");
   const c = confineArgv({ argv: ["true"], workspace: dir + "/link/ws", tmp: dir + "/link", outbox: dir + "/link/ob", sandbox: "sandbox-exec", darwinTemp: null, darwinCache: null, env: { HOME: dir } });
   expect(c.params).toMatchObject({ WS: dir + "/ws", TMP: dir, OUTBOX: dir + "/ob" });
-  expect(c.argv.slice(c.argv.indexOf("/usr/bin/env"))).toEqual(["/usr/bin/env", ...HOST_SECRET_ENV.flatMap((k) => ["-u", k]), "TMPDIR=" + dir + "/", "LOOMR_OUTBOX=" + dir + "/ob", "true"]);
+  expect(c.argv.slice(c.argv.indexOf("/usr/bin/env"))).toEqual(["/usr/bin/env", ...HOST_SECRET_ENV.flatMap((k) => ["-u", k]), "TMPDIR=" + dir + "/", "TMPPREFIX=" + dir + "/zsh", "LOOMR_OUTBOX=" + dir + "/ob", "true"]);
   const unsets = (engine) => { const a = confineArgv({ argv: ["true"], workspace: dir, tmp: dir, engine, sandbox: "sandbox-exec", darwinTemp: null, darwinCache: null, env: { HOME: dir } }).argv; return a.flatMap((x, i) => (x === "-u" ? [a[i + 1]] : [])); };
   expect(unsets("claude")).toEqual(scrubbedEnv("claude"));
   expect(unsets("claude")).toEqual(expect.arrayContaining(["GH_TOKEN", "GITHUB_TOKEN", "LOOMR_DECISION_API_KEY", "JEV_API_KEY", "AWS_SECRET_ACCESS_KEY", "AWS_ACCESS_KEY_ID", "OPENAI_API_KEY", "GEMINI_API_KEY"]));
@@ -312,7 +326,7 @@ test("loomr reply with LOOMR_OUTBOX writes a draft and never opens the store; on
 });
 
 const stateFiles = (file) => readdirSync(dirname(file)).filter((f) => f.startsWith("loomr.db")).sort().map((f) => { const s = statSync(join(dirname(file), f)); return [f, s.ino, s.size, s.mtimeMs]; });
-test("with the store's -shm gone and its directory read-only, a worker still reads the thread and replies; the host's drain stores the blob and fills blocked_head", async () => {
+test("with the store's -shm gone and its directory read-only, a worker still reads the thread and replies; the host's drain stores the blob and turns an approval card into a question for the lead", async () => {
   const r = await feedRig(), env = { ...process.env, FEED_FILE: r.file, LOOMR_OUTBOX: r.box, LOOM_NO_NOTIFY: "1", FEED_LIVE: "" };
   const loomr = async (...args) => { const p = Bun.spawn([process.execPath, SRC, ...args], { env, stdout: "pipe", stderr: "pipe" }), [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]); return { code, out: out + err }; };
   seed(r.file, proven());
@@ -444,6 +458,35 @@ describe.skipIf(SBX !== "sandbox-exec")("sandbox-exec", () => {
     expect([git("rev-parse main"), git("branch --format='%(refname:short)'").split("\n"), readFileSync(R.direct + "/infra/x", "utf8"), readdirSync(R.direct + "/.loomr/direct"), sh("git fsck", R.direct).code, existsSync(R.root + "/outside")]).toEqual([main, ["main", "wt/demo"], "safe\n", [], 0, false]);
   });
 
+  test("macOS diff, bash and zsh write their own temp files, and nothing else in /private/tmp opens", async () => {
+    const evil = "/private/tmp/loomr-evil-" + process.pid + ".txt";
+    for (const mode of ["worktree", "clone", "direct"]) {
+      const at = (cmd) => box(cmd, { mode });
+      expect([mode, await at("/bin/bash -c 'diff <(echo a) <(echo a)'")]).toEqual([mode, { code: 0, out: "" }]);
+      expect([mode, await at("/bin/bash -c 'diff <(echo a) <(echo b)'")]).toEqual([mode, { code: 1, out: "1c1\n< a\n---\n> b\n" }]);
+      expect([mode, await at("/bin/bash -c 'cat <<EOF\nok\nEOF'")]).toEqual([mode, { code: 0, out: "ok\n" }]);
+      expect([mode, await at("/bin/zsh -fc 'cat <<EOF\nok\nEOF\ncat =(echo hi)'")]).toEqual([mode, { code: 0, out: "ok\nhi\n" }]);
+      denied(await at("echo x > " + evil));
+    }
+    expect(existsSync(evil)).toBe(false);
+  });
+
+  test("a worker cannot touch the heredoc file of a host shell in /private/tmp, nor create, make a directory or move anything there", async () => {
+    const at = "/private/tmp/loomr-evil-" + process.pid, mine = "/private/tmp/sh-thd-" + process.pid, left = [at + ".txt", at + "_dir", at + "_moved", "/private/tmp/sh-thd-1"].filter((p) => !existsSync(p));
+    writeFileSync(mine, "echo host\n");
+    try {
+      for (const mode of ["readonly", "worktree", "direct"]) {
+        denied(await box("echo x > /private/tmp/sh-thd-1", { mode }));
+        denied(await box("echo x >> " + mine, { mode }));
+        denied(await box("rm -f " + mine, { mode }));
+        denied(await box("echo x > " + at + ".txt", { mode }));
+        denied(await box("mkdir " + at + "_dir", { mode }));
+        denied(await box('echo x > "$TMPDIR/moved" && mv "$TMPDIR/moved" ' + at + "_moved", { mode }));
+      }
+      expect([readFileSync(mine, "utf8"), left.filter((p) => existsSync(p))]).toEqual(["echo host\n", []]);
+    } finally { rmSync(mine, { force: true }); }
+  });
+
   test("the pnpm store takes a write from a worktree and from direct, and none from readonly", async () => {
     mkdirSync(R.home + "/Library/pnpm/store", { recursive: true });
     for (const mode of ["worktree", "direct"]) expect([mode, (await box('echo x > "$HOME/Library/pnpm/store/' + mode + '"', { mode })).code]).toEqual([mode, 0]);
@@ -500,7 +543,7 @@ describe.skipIf(SBX !== "sandbox-exec")("sandbox-exec", () => {
     expect(got.refused.map((x) => x.why)).toEqual(["not JSON"]);
   });
 
-  test("a confined worker reads the store it cannot write, held by a host or not; with the -shm deleted it still replies, and the host's drain stores the blob and fills blocked_head", async () => {
+  test("a confined worker reads the store it cannot write, held by a host or not; with the -shm deleted it still replies, and the host's drain stores the blob and turns an approval card into a question for the lead", async () => {
     const file = join(R.root, "wal/loomr.db"), own = prepareOutbox(outboxRoot(file), "a1", META);
     const loomr = (...args) => box([process.execPath, SRC, ...args].map((a) => "'" + a.replaceAll("'", "'\\''") + "'").join(" "), { mode: "clone", outbox: own, env: { FEED_FILE: file, LOOM_NO_NOTIFY: "1", FEED_LIVE: "" } });
     const reads = async () => { const was = stateFiles(file); expect(await loomr("show", "T1")).toEqual({ code: 0, out: expect.stringContaining("goal") }); expect(stateFiles(file)).toEqual(was); };

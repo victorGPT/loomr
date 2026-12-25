@@ -8,7 +8,7 @@ import { nudgeIdle, nudgeText, DAY_MS } from "../cli/serve-loop.js";
 import { setRole } from "../cli/guard.js";
 import { customNames, nameTerminal, markerOf } from "../cli/registry.js";
 import { AGENTS as LAUNCH_AGENTS } from "../cli/launch.js";
-import { AGY_SETTINGS, ORCH_AGENTS, ORCH_ROLE, guardKey, orchPlan } from "../cli/orch.js";
+import { agySettings, ORCH_AGENTS, ORCH_ROLE, guardKey, orchPlan } from "../cli/orch.js";
 import { stand } from "./verify-fixture.js";
 
 const HOUR = 3600e3, BASE = Date.parse("2026-12-01T12:00:00Z");
@@ -47,7 +47,7 @@ test("lead --print-cmd defaults to agy -i with role + L0 brief, no --model, no g
   const plan = JSON.parse(r.out);
   expect(plan).toMatchObject({ agent: "agy", cwd: repoDir, repo: "alpha", cmd: "agy", guard: null });
   expect(plan.args).toHaveLength(4);
-  expect(plan.args.slice(0, 3)).toEqual(["--settings", AGY_SETTINGS, "-i"]);
+  expect(plan.args.slice(0, 3)).toEqual(["--settings", agySettings(repoDir), "-i"]);
   expect(plan.args[3]).toContain("Loomr lead for repo alpha");
   expect(plan.args[3]).toContain("L0 brief · alpha");
   expect(plan.args).not.toContain("--model");

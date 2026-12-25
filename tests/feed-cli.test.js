@@ -519,12 +519,12 @@ test("dispatch --launch builds a wt/<slug> worktree beside the repo, starts the 
   const run = rig.runs[0];
   expect(run.slice(run.indexOf("--cwd"), run.indexOf("--cwd") + 2)).toEqual(["--cwd", tree]);
   const argv = run.slice(run.indexOf("--") + 1);
-  expect(argv.slice(0, 7)).toEqual(["env", "FEED_FILE=" + file, "FEED_THREAD=SHIP-IT", "FEED_AUTHOR=claude-ship-it", "claude", "--model", "opus"]);
-  expect(argv[7]).toContain("loomr show SHIP-IT");
-  expect(argv[7]).toContain("You own the implementation. Aim for the best first-principles solution without legacy baggage or compat shims inside your OWNS. Raise `blocked` only for an irreversible action or conflicting requirements.");
-  expect(argv[7].match(/You own the implementation/g)).toHaveLength(1);
-  expect(argv[7]).not.toMatch(/red line/i);
-  expect(argv[7]).toContain("tests green");
+  expect(argv.slice(0, -1)).toEqual(["env", "FEED_FILE=" + file, "FEED_THREAD=SHIP-IT", "FEED_AUTHOR=claude-ship-it", "claude", "--model", "opus", "--dangerously-skip-permissions"]);
+  expect(argv.at(-1)).toContain("loomr show SHIP-IT");
+  expect(argv.at(-1)).toContain("You own the implementation. Aim for the best first-principles solution without legacy baggage or compat shims inside your OWNS. Raise `blocked` only for an irreversible action or conflicting requirements.");
+  expect(argv.at(-1).match(/You own the implementation/g)).toHaveLength(1);
+  expect(argv.at(-1)).not.toMatch(/red line/i);
+  expect(argv.at(-1)).toContain("tests green");
   const dispatch = (await readEvents(file)).at(-1);
   expect(dispatch.assignee).toEqual({ worker: "claude-ship-it", terminal: "tl1", runtime: "hc", workspace: "worktree", worktree: tree, model: "opus" });
   expect(dispatch.body).toBe("tests green");
@@ -551,7 +551,7 @@ test("post|dispatch --launch --worker <profile> takes the named profile's agent,
   const posted = await loomr(["post", "--repo", "app", "--title", "Docs", "--thread", "DOCS", "--launch", "--worker", "docs", "--runtime", "hc", "--repo-dir", rig.repo]);
   expect(posted.code).toBe(0);
   expect(posted.out).toContain("worker profile docs: claude · sonnet · high\n");
-  expect(agentArgv()).toEqual(["claude", "--model", "sonnet", "--effort", "high"]);
+  expect(agentArgv()).toEqual(["claude", "--model", "sonnet", "--effort", "high", "--dangerously-skip-permissions"]);
   const engine = async () => { const { worker, model, effort, profile } = (await readEvents(file)).at(-1).assignee; return [worker, model, effort, profile]; };
   expect(await engine()).toEqual(["claude-docs", "sonnet", "high", "docs"]);
   const { compactThread, engineLabel } = await import("../core/view.js"), events = await readEvents(file);
@@ -559,10 +559,10 @@ test("post|dispatch --launch --worker <profile> takes the named profile's agent,
   expect(compactThread({ thread: "DOCS", status: "OPEN" }, events.filter((e) => e.kind !== "dispatch"))).not.toHaveProperty("model");
   await loomr(["post", "--repo", "app", "--title", "Deep", "--thread", "DEEP"]);
   expect((await loomr(["dispatch", "DEEP", "--launch", "--worker", "deep", "--runtime", "hc", "--repo-dir", rig.repo])).code).toBe(0);
-  expect(agentArgv()).toEqual(["codex", "-m", "gpt-5", "-c", "model_reasoning_effort=xhigh"]);
+  expect(agentArgv()).toEqual(["codex", "-m", "gpt-5", "-c", "model_reasoning_effort=xhigh", "--ask-for-approval", "never"]);
   await loomr(["post", "--repo", "app", "--title", "Tuned", "--thread", "TUNED"]);
   expect((await loomr(["dispatch", "TUNED", "--launch", "--worker", "Deep", "--model", "gpt-5.5", "--effort", "low", "--runtime", "hc", "--repo-dir", rig.repo])).code).toBe(0);
-  expect(agentArgv()).toEqual(["codex", "-m", "gpt-5.5", "-c", "model_reasoning_effort=low"]);
+  expect(agentArgv()).toEqual(["codex", "-m", "gpt-5.5", "-c", "model_reasoning_effort=low", "--ask-for-approval", "never"]);
   expect(await engine()).toEqual(["codex-tuned", "gpt-5.5", "low", "Deep"]);
   await loomr(["post", "--repo", "app", "--title", "Other", "--thread", "OTHER"]);
   expect((await loomr(["dispatch", "OTHER", "--launch", "--worker", "docs", "--agent", "agy", "--runtime", "hc", "--repo-dir", rig.repo])).code).toBe(0);
@@ -622,7 +622,7 @@ test("a --no-worktree worker of any engine starts where no loomr lead --resume l
     const argv = rig.runs.at(-1), at = argv[argv.indexOf("--cwd") + 1], lead = JSON.parse((await go("lead", "--dir", rig.repo, "--repo", "app", "--agent", agent, "--resume", "--print-cmd")).out);
     expect([agent, lead.cwd, at]).toEqual([agent, rig.repo, rig.repo + "/.loomr/readonly"]);
     expect(argv.at(-1)).toContain("The repo is checked out at " + rig.repo + ".");
-    if (agent === "claude") expect(argv.slice(argv.lastIndexOf("claude"), -1)).toEqual(["claude", "--add-dir", rig.repo, "--model", "opus"]);
+    if (agent === "claude") expect(argv.slice(argv.lastIndexOf("claude"), -1)).toEqual(["claude", "--add-dir", rig.repo, "--model", "opus", "--dangerously-skip-permissions"]);
   }
   const git = (...args) => Bun.spawnSync(["git", "-C", rig.repo + "/.loomr/readonly", ...args]).stdout.toString().trim();
   expect([git("rev-parse", "--show-toplevel"), git("status", "--porcelain"), readdirSync(rig.repo + "/.loomr/readonly")]).toEqual([rig.repo, "", []]);

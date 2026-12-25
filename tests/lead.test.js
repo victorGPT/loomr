@@ -332,7 +332,7 @@ test("agy and codex leads start disarmed for this session only: source and compi
   const env = { PATH: process.env.PATH, HOME: home, FEED_FILE: join(dir, "loomr.db"), FEED_LIVE: "", HC_TERMINAL_ID: "t42" };
   const plans = (agent, extra = {}) => [[process.execPath, SRC], [bin]].map((cmd) => JSON.parse(Bun.spawnSync([...cmd, "lead", "--agent", agent, "--dir", dir, "--repo", "alpha", "--print-cmd"], { env: { ...env, ...extra } }).stdout.toString()));
   for (const { cmd, args } of plans("agy")) {
-    expect([cmd, args[0], JSON.parse(args[1]), args[2]]).toEqual(["agy", "--settings", { permissions: { deny: ["write_file(*)"] } }, "-i"]);
+    expect([cmd, args[0], JSON.parse(args[1]), args[2]]).toEqual(["agy", "--settings", { permissions: { deny: ["write_file(*)"] }, trustedWorkspaces: [dir] }, "-i"]);
     expect(args).toHaveLength(4);
   }
   const said = ({ args }) => Bun.TOML.parse(args[2]).developer_instructions;
@@ -351,11 +351,11 @@ test("agy and codex leads start disarmed for this session only: source and compi
 }, 60000);
 
 test("loomr lead --resume continues a session: each CLI's own flags, the deny flags kept, no brief, prompt or new session id", async () => {
-  const plan = async (env, ...args) => { const { dir, loomr } = desk(env); return JSON.parse((await loomr("lead", "--dir", dir, "--repo", "alpha", "--print-cmd", ...args)).out); };
-  const deny = ["--settings", JSON.stringify({ permissions: { deny: ["write_file(*)"] } })], no = ["--disallowedTools", "Edit,Write,NotebookEdit"];
+  const plan = async (env, ...args) => { const { dir, loomr } = desk(env); return { dir, ...JSON.parse((await loomr("lead", "--dir", dir, "--repo", "alpha", "--print-cmd", ...args)).out) }; };
+  const deny = (dir) => ["--settings", JSON.stringify({ permissions: { deny: ["write_file(*)"] }, trustedWorkspaces: [dir] })], no = ["--disallowedTools", "Edit,Write,NotebookEdit"];
   const role = expect.stringMatching(/^You are the Loomr lead.*repo alpha\.$/s), hc = { HC_TERMINAL_ID: "t42" };
-  expect((await plan({}, "--agent", "agy", "--resume")).args).toEqual([...deny, "--continue"]);
-  expect((await plan({}, "--resume", "abc-1", "--agent", "agy")).args).toEqual([...deny, "--resume", "abc-1"]);
+  const last = await plan({}, "--agent", "agy", "--resume"), byId = await plan({}, "--resume", "abc-1", "--agent", "agy");
+  expect([last.args, byId.args]).toEqual([[...deny(last.dir), "--continue"], [...deny(byId.dir), "--resume", "abc-1"]]);
   expect((await plan({}, "--agent", "claude", "--resume")).args).toEqual([...no, "--continue", "--append-system-prompt", role]);
   expect((await plan(hc, "--agent", "claude", "--resume=abc-1")).args).toEqual([...no, "--resume", "abc-1", "--append-system-prompt", role]);
   expect((await plan({}, "--agent", "pi", "--resume")).args).toEqual(["--exclude-tools", "edit,write", "--continue", "--append-system-prompt", role]);
