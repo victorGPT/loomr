@@ -9,7 +9,7 @@ export function saysApprove(body, options) {
   return APPROVE_ALONE.test(said) || (yes.length === 1 && yes[0] === said);
 }
 const LINK = /https?:\/\/[^\s"'<>()[\]{}\uff0c\u3002\u3001\uff1b\uff01\uff1f]+/i;
-export const FOLD_VERSION = "5";
+export const FOLD_VERSION = "6";
 
 export const shortHead = (h) => (h ?? "").slice(0, 7);
 export const sameHead = (a, b) => Boolean(a && b) && (a.startsWith(b) || b.startsWith(a)) && Math.min(a.length, b.length) >= 7;
@@ -42,7 +42,7 @@ export const terminalRuntime = (id) => (id.startsWith("block:") ? "rex" : "hc");
 
 const blankThread = (thread, e) => ({
   thread, status: "OPEN", repo: e.repo, title: null, parent_thread: null, needs: [], needs_open: [], children: [], tier: null,
-  author: e.author, created: e.ts, updated: e.ts, events: 0, terminal: null, runtime: null, worker: null, worktree: null, dispatcher_terminal: null,
+  author: e.author, created: e.ts, updated: e.ts, events: 0, terminal: null, runtime: null, worker: null, worktree: null, workspace: null, checkout: null, dispatcher_terminal: null,
   blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_at: null, blocked_event_id: null, blocked_head: null, blocked_role: null, approval: null, approval_asked: false, dispatched_at: null, delivered_at: null, terminal_status: null, evidence_head: null, verified: false, verify: null, retired: null, needs_retired: {}, artifacts: [], dead_ends: [], owns: null, changed_files: [],
   setpoint: null, observe_window_s: null, verified_at: null, observed_ok_head: null, observe_drift_heads: [], observing: false,
   blocked_seq: 0, evidence_seq: 0, last_seq: 0,
@@ -86,8 +86,10 @@ export function foldEvent(store, e, seq) {
     const a = e.assignee;
     t.worker = a.worker; t.terminal = a.terminal; t.dispatched_at = e.ts; t.runtime = a.terminal ? a.runtime ?? terminalRuntime(a.terminal) : null;
     if (a.worktree !== undefined) t.worktree = a.worktree;
+    if (a.workspace !== undefined) { t.workspace = a.workspace; t.checkout = a.checkout ?? null; }
     if (e.terminal != null) t.dispatcher_terminal = e.terminal;
-  } else if (k === "observe_ok" || k === "observe_drift") foldObserve(t, e, seq);
+  } else if (e.released) { t.workspace = null; t.checkout = null; }
+  else if (k === "observe_ok" || k === "observe_drift") foldObserve(t, e, seq);
   else if (k === "reparent") t.parent_thread = e.parent_thread;
   else if (k === "handoff" && e.terminal != null) t.dispatcher_terminal = e.terminal;
   else if (RETIRE_SET.has(k)) t.retired = { event: e.id, ts: e.ts, successor: e.successor };

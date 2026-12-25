@@ -34,6 +34,10 @@ export function realPath(p) {
   const up = dirname(abs);
   return up === abs ? abs : join(realPath(up), basename(abs));
 }
+const globRegex = (p) => p.split(/(\*\*\/|\*\*|\*|\?)/).map((s) => (s === "**/" ? "(.*/)?" : s === "**" ? ".*" : s === "*" ? (p === "*" ? ".*" : "[^/]*") : s === "?" ? "[^/]" : regexQuote(s))).join("");
+const foldersOf = (paths) => [...new Set(paths.flatMap((p) => { const parts = p.split("/"), wild = parts.findIndex((s) => /[*?]/.test(s)), n = wild < 0 ? parts.length - 1 : wild; return Array.from({ length: n }, (_, i) => parts.slice(0, i + 1).join("/")); }))];
+const GIT_STATE = "/((HEAD|ORIG_HEAD|AUTO_MERGE|MERGE_HEAD|MERGE_MSG|MERGE_MODE|MERGE_RR|SQUASH_MSG|CHERRY_PICK_HEAD|REVERT_HEAD|REBASE_HEAD|COMMIT_EDITMSG|index|next-index-[0-9]+|logs/HEAD)(\\.lock)?|(rebase-merge|rebase-apply|sequencer)(/.*)?)$";
+const SEATS = [".loomr/direct", ".loomr/readonly"];
 const regexQuote = (s) => s.replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
 export const claudeSlug = (cwd) => cwd.replace(/[^A-Za-z0-9]/g, "-");
 
@@ -56,29 +60,41 @@ export function engineState(engine, { home, workspace, uid }) {
   return STATE[engine]();
 }
 
-export function darwinProfile({ workspace, tmp, outbox = null, engine = null, denyPorts = [SERVE_PORT], home, uid = 0, darwinTemp = null, darwinCache = null, mode = "clone", gitDir = null, commonDir = null, branch = null, cwd = workspace }) {
+export function darwinProfile({ workspace, tmp, outbox = null, engine = null, denyPorts = [SERVE_PORT], home, uid = 0, darwinTemp = null, darwinCache = null, mode = "clone", gitDir = null, commonDir = null, branch = null, critical = [], feed = null, cwd = workspace }) {
   const params = {}, at = (key, value) => { if (!isText(value) || !value.startsWith("/")) throw new Error(key + " must be an absolute path, got " + JSON.stringify(value)); params[key] = value; return '(param "' + key + '")'; };
   const ports = denyPorts.map((n) => (Number.isInteger(n) && n > 0 && n < 65536 ? n : (() => { throw new Error("denyPorts takes ports 1-65535, got " + JSON.stringify(n)); })()));
-  if (!["clone", "worktree", "readonly"].includes(mode)) throw new Error('mode is "clone", "worktree" or "readonly"');
+  if (!["clone", "worktree", "direct", "readonly"].includes(mode)) throw new Error('mode is "clone", "worktree", "direct" or "readonly"');
   if (!isText(home)) throw new Error("home is required");
-  const caches = [], allow = [], deny = [], unlink = [], objects = [], readonly = mode === "readonly";
+  const caches = [], allow = [], deny = [], unlink = [], objects = [], shut = [], readonly = mode === "readonly", direct = mode === "direct";
   const WS = at("WS", workspace), TMP = at("TMP", tmp);
-  allow.push(...(readonly ? [] : ["(subpath " + WS + ")"]), "(subpath " + TMP + ")"); unlink.push("(literal " + WS + ")");
+  allow.push(...(readonly || direct ? [] : ["(subpath " + WS + ")"]), "(subpath " + TMP + ")"); unlink.push("(literal " + WS + ")");
   if (outbox) { const OB = at("OUTBOX", outbox); allow.push("(subpath " + OB + ")"); unlink.push("(literal " + OB + ")"); }
   if (darwinTemp) caches.push("(subpath " + at("DARWIN_T", darwinTemp) + ")");
   if (darwinCache) caches.push("(subpath " + at("DARWIN_C", darwinCache) + ")");
   allow.push('(literal "/dev/null")', '(literal "/dev/ptmx")', '(regex #"^/dev/tty")');
-  if (mode === "worktree") {
-    if (!isText(branch) || !BRANCH.test(branch)) throw new Error("worktree mode needs a plain branch name, got " + JSON.stringify(branch));
-    const GD = at("GITDIR", gitDir);
+  if (mode === "worktree" || direct) {
+    if (!isText(branch) || !BRANCH.test(branch)) throw new Error(mode + " mode needs a plain branch name, got " + JSON.stringify(branch));
     at("COMMON", commonDir);
     const cat = (k, rel) => '(string-append (param "' + k + '") "' + rel + '")';
     at("COMMON_RE", regexQuote(commonDir));
     const parts = branch.split("/"), ns = parts.slice(0, -1).map((_, i) => parts.slice(0, i + 1).join("/"));
-    allow.push("(subpath " + GD + ")", "(subpath " + cat("COMMON", "/objects") + ")", "(literal " + cat("COMMON", "/packed-refs.lock") + ")",
+    allow.push("(subpath " + cat("COMMON", "/objects") + ")", "(literal " + cat("COMMON", "/packed-refs.lock") + ")",
       ...["refs/heads/", "logs/refs/heads/"].flatMap((r) => [branch, branch + ".lock", ...ns].map((n) => "(literal " + cat("COMMON", "/" + r + n) + ")")));
-    deny.push("(literal " + cat("WS", "/.git") + ")", ...["commondir", "gitdir", "config.worktree"].map((n) => "(literal " + cat("GITDIR", "/" + n) + ")"), "(subpath " + cat("COMMON", "/objects/info") + ")");
-    unlink.push("(literal " + GD + ")", "(literal " + cat("COMMON", "/objects") + ")", '(regex (string-append "^" (param "COMMON_RE") "/objects/[0-9a-f][0-9a-f]$"))');
+    deny.push("(subpath " + cat("COMMON", "/objects/info") + ")");
+    if (direct) {
+      allow.push('(regex (string-append "^" (param "COMMON_RE") "' + GIT_STATE.replace(/\\/g, "\\\\") + '"))');
+      shut.push("(subpath " + cat("WS", "/.git") + ")", ...SEATS.map((s) => "(subpath " + cat("WS", "/" + s) + ")"));
+      critical.forEach((p, i) => { at("C" + i, regexQuote(workspace) + "/" + globRegex(p.replace(/\/+$/, "")) + "(/.*)?$"); shut.push('(regex (string-append "^" (param "C' + i + '")))'); });
+      if (feed?.startsWith(workspace + "/")) shut.push("(prefix " + at("FEED", feed) + ")", ...(dirname(feed) === workspace ? [] : ["(subpath " + at("FEED_DIR", dirname(feed)) + ")"]));
+      foldersOf([...SEATS, ...critical, ...(feed?.startsWith(workspace + "/") ? [feed.slice(workspace.length + 1)] : [])].map((p) => p.replace(/\/+$/, ""))).forEach((d, i) => unlink.push("(literal " + at("D" + i, workspace + "/" + d) + ")"));
+    } else {
+      const GD = at("GITDIR", gitDir);
+      allow.push("(subpath " + GD + ")");
+      deny.push("(literal " + cat("WS", "/.git") + ")", ...["commondir", "gitdir", "config.worktree"].map((n) => "(literal " + cat("GITDIR", "/" + n) + ")"));
+      unlink.push("(literal " + GD + ")");
+    }
+    allow.push(...["/Library/pnpm/store", "/Library/Caches/pnpm"].map((p, i) => "(subpath " + at("PNPM" + i, home + p) + ")"));
+    unlink.push("(literal " + cat("COMMON", "/objects") + ")", '(regex (string-append "^" (param "COMMON_RE") "/objects/[0-9a-f][0-9a-f]$"))');
     objects.push('(regex (string-append "^" (param "COMMON_RE") "/objects/[0-9a-f][0-9a-f]/[0-9a-f]+$"))', '(regex (string-append "^" (param "COMMON_RE") "/objects/pack/pack-[0-9a-f]+\\\\."))');
   }
   engineState(engine, { home, workspace: cwd, uid }).forEach(([match, path, tail], i) => {
@@ -90,6 +106,7 @@ export function darwinProfile({ workspace, tmp, outbox = null, engine = null, de
   const secrets = [["SSH", "subpath", "/.ssh"], ["AWS", "subpath", "/.aws"], ["GH", "subpath", "/.config/gh"], ["LOOMR", "subpath", "/.config/loomr"], ["NETRC", "literal", "/.netrc"]].map(([k, m, rel]) => "(" + m + " " + at(k, home + rel) + ")");
   const profile = ["(version 1)", "(allow default)", "(deny file-write*)",
     ...(caches.length ? ["(allow file-write*\n  " + caches.join("\n  ") + ")"] : []), ...(readonly ? ["(deny file-write* (subpath " + WS + "))"] : []),
+    ...(direct ? ["(allow file-write* (subpath " + WS + "))", "(deny file-write* file-link\n  " + shut.join("\n  ") + ")"] : []),
     "(allow file-write*\n  " + allow.join("\n  ") + ")",
     ...(deny.length ? ["(deny file-write*\n  " + deny.join("\n  ") + ")"] : []),
     "(deny file-write-unlink\n  " + unlink.join("\n  ") + ")",
@@ -118,7 +135,7 @@ function gitDirOf(workspace) {
   if (!m) throw new Error(workspace + "/.git names no gitdir: worktree mode needs a linked worktree");
   return realPath(resolve(workspace, m[1].trim()));
 }
-export function confineArgv({ argv, workspace, tmp, outbox = null, engine = null, denyPorts = [SERVE_PORT], env = process.env, mode = "clone", commonDir = null, branch = null, cwd = workspace, sandbox = detectSandbox(env), darwinTemp, darwinCache, uid = process.getuid?.() ?? 0 }) {
+export function confineArgv({ argv, workspace, tmp, outbox = null, engine = null, denyPorts = [SERVE_PORT], env = process.env, mode = "clone", commonDir = null, branch = null, critical = [], feed = null, cwd = workspace, sandbox = detectSandbox(env), darwinTemp, darwinCache, uid = process.getuid?.() ?? 0 }) {
   if (!Array.isArray(argv) || !argv.length || !argv.every(isText)) throw new Error("argv must be a non-empty string[]");
   if (!sandbox) throw new Error("no OS sandbox here: need " + SANDBOX_EXEC + " (macOS) or bwrap on PATH (Linux)");
   if (!isText(workspace) || !isText(tmp)) throw new Error("workspace and tmp are required");
@@ -127,7 +144,7 @@ export function confineArgv({ argv, workspace, tmp, outbox = null, engine = null
   if (sandbox === "bwrap") return { argv: bwrapArgv({ bwrap: onPath("bwrap", env, existsSync), argv, workspace: ws, tmp: tp, outbox: ob, engine, denyPorts, home, mode }), profile: null, params: {} };
   if (sandbox !== "sandbox-exec") throw new Error("unknown sandbox " + JSON.stringify(sandbox));
   const dt = darwinTemp === undefined ? getconf("DARWIN_USER_TEMP_DIR") : darwinTemp, dc = darwinCache === undefined ? getconf("DARWIN_USER_CACHE_DIR") : darwinCache;
-  const wt = mode === "worktree" ? { gitDir: gitDirOf(ws), commonDir: realPath(commonDir ?? (() => { throw new Error("worktree mode needs commonDir"); })()), branch } : {};
+  const wt = mode === "worktree" ? { gitDir: gitDirOf(ws), commonDir: realPath(commonDir ?? (() => { throw new Error("worktree mode needs commonDir"); })()), branch } : mode === "direct" ? { commonDir: join(ws, ".git"), branch, critical, feed: feed && realPath(feed) } : {};
   const { profile, params } = darwinProfile({ workspace: ws, tmp: tp, outbox: ob, engine, denyPorts, home, uid, darwinTemp: dt && realPath(dt), darwinCache: dc && realPath(dc), mode, cwd: realPath(cwd), ...wt });
   return { argv: [SANDBOX_EXEC, ...Object.entries(params).flatMap(([k, v]) => ["-D", k + "=" + v]), "-p", profile, "/usr/bin/env", ...scrubbedEnv(engine).flatMap((k) => ["-u", k]), ...vars, ...argv], profile, params };
 }

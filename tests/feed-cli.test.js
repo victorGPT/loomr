@@ -525,7 +525,7 @@ test("dispatch --launch builds a wt/<slug> worktree beside the repo, starts the 
   expect(argv[7]).not.toMatch(/red line/i);
   expect(argv[7]).toContain("tests green");
   const dispatch = (await readEvents(file)).at(-1);
-  expect(dispatch.assignee).toEqual({ worker: "claude-ship-it", terminal: "tl1", runtime: "hc", worktree: tree, model: "opus" });
+  expect(dispatch.assignee).toEqual({ worker: "claude-ship-it", terminal: "tl1", runtime: "hc", workspace: "worktree", worktree: tree, model: "opus" });
   expect(dispatch.body).toBe("tests green");
 });
 
@@ -601,7 +601,7 @@ test("--no-worktree, or worktree: false on the profile, launches inside the main
     expect([r.code, r.out]).toEqual([0, expect.stringMatching(new RegExp("launched hc " + terminal + " in " + rig.repo + "/.loomr/readonly \\(no worktree, and no sandbox keeps it from writing there\\)\n$"))]);
     expect(argv[argv.indexOf("--cwd") + 1]).toBe(rig.repo + "/.loomr/readonly");
     expect(argv).toContain(JSON.stringify({ trustedWorkspaces: [rig.repo + "/.loomr/readonly", rig.repo] }));
-    expect(readEvents(file).at(-1).assignee).toEqual({ worker: "agy-" + id.toLowerCase(), terminal, runtime: "hc", profile: more[1] });
+    expect(readEvents(file).at(-1).assignee).toEqual({ worker: "agy-" + id.toLowerCase(), terminal, runtime: "hc", workspace: "readonly", profile: more[1] });
     expect(readThread(file, id).worktree).toBeNull();
     expect(kvAll(file, "watchdog").find((a) => a.thread === id)).toMatchObject({ terminal, headAtSend: null });
   }
@@ -643,6 +643,126 @@ test("--no-worktree from a linked worktree, by --repo-dir or by cwd, still lands
   await expect(run(["post", "--repo", "app", "--title", "Job", "--exec", "true", "--no-worktree"], { env, exec: rig.exec, stdin: () => "" })).rejects.toThrow("drop --no-worktree");
   await post("TREE", "--cmd", "true", "--repo-dir", linked);
   expect(at()).toBe(linked + "-tree");
+});
+
+function directRig(contract = null) {
+  const rig = launchRig(), file = tempFile(), env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", LOOMR_CONFIG: join(rig.root, "config.json"), HOME: rig.root, PATH: process.env.PATH };
+  const git = (...args) => { const r = Bun.spawnSync(["git", "-C", rig.repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args]); if (r.exitCode) throw new Error(String(r.stderr)); return String(r.stdout).trim(); };
+  const put = (path, text) => { mkdirSync(dirname(join(rig.repo, path)), { recursive: true }); writeFileSync(join(rig.repo, path), text); };
+  put("src/a.js", "1\n");
+  if (contract) put(".loomr/contract.json", JSON.stringify({ version: 1, critical: ["infra/"], check: "true", deliver: "true", ...contract }));
+  git("add", "."); git("commit", "-qm", "files");
+  const go = (args, exec = rig.exec, more = {}, detectSandbox = () => "sandbox-exec") => run(args, { env: { ...env, ...more }, exec, detectSandbox, stdin: () => "" }).catch((err) => ({ code: err.exit ?? 2, out: "", err: err.message }));
+  const post = (id, owns = "src/", more = []) => go(["post", "--repo", "app", "--title", id, "--thread", id, ...(owns ? ["--owns", owns] : []), ...more]);
+  const launch = (id, ...more) => go(["dispatch", id, "--launch", "--runtime", "hc", "--repo-dir", rig.repo, ...(more.includes("--cmd") || more.includes("--agent") ? [] : ["--cmd", "true"]), ...more]);
+  return { ...rig, file, go, git, put, post, launch, on: () => git("symbolic-ref", "--short", "HEAD"), at: (id) => readThread(file, id) };
+}
+
+test("a thread with OWNS and a free, clean main gets the main checkout itself on its own branch, started apart from the lead's session", async () => {
+  for (const [agent, model] of [["claude", "opus"], ["codex", "gpt-5"], ["agy", "gemini-3-pro"]]) {
+    const r = directRig({}), main = r.git("rev-parse", "main"), seat = r.repo + "/.loomr/direct";
+    await r.post("T1");
+    const out = await r.launch("T1", "--agent", agent, "--model", model);
+    expect([out.code, out.out]).toEqual([0, expect.stringMatching(new RegExp("\nworkspace direct on wt/t1\nlaunched hc tl1 in " + seat + " · confined by sandbox-exec, "))]);
+    expect([r.on(), r.git("rev-parse", "wt/t1"), r.worktrees(), readdirSync(seat), r.git("status", "--porcelain")]).toEqual(["wt/t1", main, [r.repo], [], ""]);
+    expect(readEvents(r.file).at(-1).assignee).toEqual({ worker: agent + "-t1", terminal: "tl1", runtime: "hc", workspace: "direct", worktree: null, checkout: r.repo, model });
+    expect(r.at("T1")).toMatchObject({ workspace: "direct", worktree: null, checkout: r.repo });
+    const argv = r.runs[0], prompt = argv.at(-1), lead = JSON.parse((await r.go(["lead", "--dir", r.repo, "--repo", "app", "--agent", agent, "--model", model, "--resume", "--print-cmd"])).out);
+    expect([argv[argv.indexOf("--cwd") + 1], lead.cwd]).toEqual([seat, r.repo]);
+    expect(prompt).toContain("The repo is checked out at " + r.repo + ", on your own branch wt/t1");
+    expect(prompt).not.toContain("change nothing");
+    if (agent === "agy") expect(argv).toContain(JSON.stringify({ trustedWorkspaces: [seat, r.repo] }));
+    else expect(argv.slice(argv.lastIndexOf(agent), argv.lastIndexOf(agent) + 3)).toEqual([agent, "--add-dir", r.repo]);
+  }
+});
+
+test("each broken condition upgrades the launch to a worktree cut from main, and the output says which", async () => {
+  const cases = {
+    "no OWNS": { owns: null, why: "no OWNS" },
+    "OWNS in a critical folder": { owns: "src/,infra/x.tf", why: "OWNS reaches critical infra/" },
+    "OWNS a folder above the contract": { owns: ".loomr/", why: "OWNS reaches critical .loomr/contract.json" },
+    "--worktree": { more: ["--worktree"], why: "--worktree" },
+    "the contract": { contract: { workspace: "worktree" }, why: ".loomr/contract.json sets workspace worktree" },
+    "a broken contract": { contract: { version: 9 }, why: ".loomr/contract.json is invalid: version must be 1" },
+    "an edited file": { setup: (r) => r.put("src/a.js", "2\n"), why: "main checkout is dirty" },
+    "an untracked file, whatever status.showUntrackedFiles says": { setup: (r) => { r.git("config", "status.showUntrackedFiles", "no"); r.put("new.txt", "x"); }, why: "main checkout is dirty" },
+    "another branch": { setup: (r) => { r.git("checkout", "-q", "-b", "feature"); r.git("commit", "-q", "--allow-empty", "-m", "ahead of main"); }, why: "main checkout is on feature" },
+    "a detached HEAD": { setup: (r) => r.git("checkout", "-q", "--detach"), why: "main checkout is on a detached HEAD" },
+    "a merge under way": { setup: (r) => writeFileSync(r.repo + "/.git/MERGE_HEAD", r.git("rev-parse", "HEAD") + "\n"), why: "main checkout has a git operation in progress: MERGE_HEAD" },
+    "a rebase under way": { setup: (r) => mkdirSync(r.repo + "/.git/rebase-merge"), why: "main checkout has a git operation in progress: rebase-merge" },
+    "a ship under way": { setup: (r) => { mkdirSync(r.repo + "/.git/harness-ship.lock"); writeFileSync(r.repo + "/.git/harness-ship.lock/pid", process.pid + "\n"); }, why: "a ship is running" },
+  };
+  for (const [name, { owns = "src/", more = [], contract = {}, setup = () => {}, why }] of Object.entries(cases)) {
+    const r = directRig(contract), main = r.git("rev-parse", "main");
+    await r.post("T1", owns);
+    setup(r);
+    const was = r.git("rev-parse", "--abbrev-ref", "HEAD"), out = await r.launch("T1", ...more);
+    expect([name, out.code, out.out]).toEqual([name, 0, expect.stringContaining("\nworkspace worktree (upgraded: " + why + ")\nlaunched hc tl1 in " + r.repo + "-t1 · confined by sandbox-exec, ")]);
+    expect([name, r.git("rev-parse", "wt/t1"), r.git("rev-parse", "--abbrev-ref", "HEAD"), r.worktrees()]).toEqual([name, main, was, [r.repo, r.repo + "-t1"]]);
+    expect([name, r.at("T1")]).toEqual([name, expect.objectContaining({ workspace: "worktree", worktree: r.repo + "-t1", checkout: null })]);
+  }
+});
+
+test("no sandbox, no direct: a worker that nothing confines gets a worktree, and one that held main gives it back first", async () => {
+  const args = ["dispatch", "T1", "--launch", "--runtime", "hc", "--cmd", "true"], says = "workspace worktree (upgraded: no direct sandbox)\n";
+  for (const [name, more, env, found] of [["--no-sandbox", ["--no-sandbox"], {}, "sandbox-exec"], ["LOOMR_NO_SANDBOX=1", [], { LOOMR_NO_SANDBOX: "1" }, "sandbox-exec"], ["Linux", [], {}, "bwrap"], ["nothing usable", [], {}, null]]) {
+    const r = directRig(), go = () => r.go([...args, "--repo-dir", r.repo, ...more], r.exec, env, () => found);
+    await r.post("T1");
+    expect([name, (await go()).out]).toEqual([name, expect.stringContaining(says)]);
+    expect([name, r.on(), r.worktrees()]).toEqual([name, "main", [r.repo, r.repo + "-t1"]]);
+  }
+  const held = directRig();
+  await held.post("T1");
+  expect((await held.launch("T1")).out).toContain("workspace direct on wt/t1\n");
+  held.live.clear();
+  expect((await held.launch("T1", "--no-sandbox")).out).toContain(says);
+  expect([held.on(), held.at("T1").workspace]).toEqual(["main", "worktree"]);
+});
+
+test("a ship lock left by a dead process holds nobody up", async () => {
+  const r = directRig(), dead = Bun.spawnSync(["true"]).pid;
+  mkdirSync(r.repo + "/.git/harness-ship.lock"); writeFileSync(r.repo + "/.git/harness-ship.lock/pid", dead + "\n");
+  await r.post("T1");
+  expect((await r.launch("T1")).out).toContain("workspace direct on wt/t1\n");
+});
+
+test("two writers at once: one gets main, the other a worktree from main without the first one's commits; the holder comes back to its branch, dirty as it left it", async () => {
+  const r = directRig(), main = r.git("rev-parse", "main");
+  await r.post("T1"); await r.post("T2", "docs/");
+  const outs = (await Promise.all([r.launch("T1"), r.launch("T2")])).map((x) => x.out.split("\n").find((l) => l.startsWith("workspace ")));
+  const holder = outs[0].startsWith("workspace direct") ? "T1" : "T2", other = holder === "T1" ? "T2" : "T1", branch = "wt/" + holder.toLowerCase();
+  expect(outs.toSorted()).toEqual(["workspace direct on " + branch, "workspace worktree (upgraded: main occupied by " + holder + ")"]);
+  expect([r.on(), r.git("rev-parse", "wt/" + other.toLowerCase())]).toEqual([branch, main]);
+  r.git("commit", "-q", "--allow-empty", "-m", "work of the holder");
+  await r.post("T3");
+  expect((await r.launch("T3")).out).toContain("(upgraded: main occupied by " + holder + ")");
+  expect(r.git("rev-parse", "wt/t3")).toBe(main);
+  r.put("src/a.js", "half done\n"); r.live.clear();
+  expect((await r.launch(holder)).out).toContain("workspace direct on " + branch + "\n");
+  expect([r.on(), r.git("status", "--porcelain")]).toEqual([branch, "M src/a.js"]);
+  r.live.clear();
+  expect(await r.launch(holder, "--worktree")).toMatchObject({ code: 1, err: expect.stringContaining(holder + " still works in the main checkout: dirty: 1 uncommitted path(s)") });
+  r.git("commit", "-qam", "done");
+  expect((await r.launch(holder, "--worktree")).out).toContain("workspace worktree (upgraded: --worktree)\n");
+  expect([r.on(), r.at(holder).workspace, r.worktrees().includes(r.repo + "-" + holder.toLowerCase())]).toEqual(["main", "worktree", true]);
+});
+
+test("a direct launch that fails leaves main checked out and no new branch behind, but keeps a branch that was there", async () => {
+  const r = directRig(), down = async (cmd) => (cmd[1] === "run" ? { code: 1, stdout: "", stderr: "hc: server down" } : r.exec(cmd));
+  await r.post("T1"); await r.post("T2");
+  r.git("branch", "wt/t2");
+  for (const id of ["T1", "T2"]) expect(await r.go(["dispatch", id, "--launch", "--runtime", "hc", "--repo-dir", r.repo, "--cmd", "true"], down)).toMatchObject({ code: 1, err: expect.stringContaining("launch on hc failed") });
+  expect([r.on(), r.branches(), r.at("T1").workspace]).toEqual(["main", ["main", "wt/t2"], null]);
+  expect((await r.launch("T2")).out).toContain("workspace direct on wt/t2\n");
+});
+
+test("--worktree only upgrades: it is refused beside --no-worktree, on a read-only profile and on a job", async () => {
+  const r = directRig();
+  writeFileSync(join(r.root, "config.json"), JSON.stringify({ workers: [{ name: "reader", agent: "agy", worktree: false }] }));
+  await r.post("T1");
+  for (const [args, err] of [[["--no-worktree"], "contradict"], [["--worker", "reader", "--agent", "agy"], "only reads"]]) expect(await r.launch("T1", "--worktree", ...args)).toMatchObject({ code: 2, err: expect.stringContaining(err) });
+  expect(await r.go(["post", "--repo", "app", "--title", "Job", "--exec", "true", "--worktree"])).toMatchObject({ code: 2, err: expect.stringContaining("drop --worktree") });
+  expect([r.runs.length, r.branches()]).toEqual([0, ["main"]]);
 });
 
 test("dispatch --launch refuses a live thread, and relaunches into the same worktree once the terminal is gone", async () => {

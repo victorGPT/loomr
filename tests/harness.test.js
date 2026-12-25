@@ -383,6 +383,40 @@ test("a failing install.sh or restart stops there and keeps the accepted merge, 
   expectGreen(await b.run(["ship", "--merge", "feat"]), "ship");
 }, 60000);
 
+function onBranch(files) {
+  const b = sandbox(), wt = b.branchWith("feat", files);
+  b.git(b.repo, "worktree", "remove", wt); b.git(b.repo, "checkout", "-q", "feat");
+  return b;
+}
+const FEAT = { "web/src.txt": "two\n", "web/dist/index.html": "page two\n" }, on = (b) => b.git(b.repo, "symbolic-ref", "--short", "HEAD");
+test("ship --merge from a clean checkout of that very branch goes to main by itself, merges, retires and drops the branch, also when loomr already dropped it", async () => {
+  for (const drop of [false, true]) {
+    const b = onBranch(FEAT), tip = b.git(b.repo, "rev-parse", "HEAD");
+    if (drop) write(join(b.root, "shims/loomr"), '#!/bin/sh\necho "loomr $*" >> "$BOX/calls"\ngit -C "$BOX/repo" branch -q -d feat\n', 0o755);
+    expectGreen(await b.run(["ship", "--merge", "feat", "--retire"]), "ship"); expectClean(b);
+    expect([drop, b.state()]).toEqual([drop, expect.objectContaining({ head: tip, status: "", branches: "refs/heads/main", page: "page two\n" })]);
+    expect(on(b)).toBe("main");
+  }
+}, 60000);
+
+test("ship from the branch refuses a dirty tree, another branch and a branch that changes the gate; a ship that fails before the merge holds puts the branch back", async () => {
+  const dirty = onBranch(FEAT);
+  write(join(dirty.repo, "web/src.txt"), "three\n");
+  expectRed(dirty, await dirty.run(["ship", "--merge", "feat"]), "preflight", /uncommitted changes in/, 2);
+  dirty.git(dirty.repo, "checkout", "-q", "--", "."); dirty.git(dirty.repo, "branch", "other");
+  expectRed(dirty, await dirty.run(["ship", "--merge", "other"]), "preflight", /ship needs main checked out/, 2);
+  expect(on(dirty)).toBe("feat");
+  for (const path of ["scripts/harness.sh", "cli/policy.js", "cli/main.js"]) {
+    const b = onBranch({ [path]: "changed\n" }), before = b.state();
+    expectRed(b, await b.run(["ship", "--merge", "feat"]), "preflight", /differs from main in the ship gate itself/, 2);
+    expect([path, b.state(), on(b)]).toEqual([path, before, "feat"]);
+  }
+  const red = onBranch(FEAT), was = red.state(), r = await red.run(["ship", "--merge", "feat"], { FAULT: "test" });
+  expectRed(red, r, "test", /CULPRIT/);
+  expect(r.err).toContain("restored: feat is checked out again\n");
+  expect([red.state(), on(red)]).toEqual([was, "feat"]);
+}, 60000);
+
 test("a merge conflict is aborted and main is left as it was", async () => {
   const b = sandbox(); b.branch("feat", "two");
   write(join(b.repo, "web/src.txt"), "three\n"); b.git(b.repo, "commit", "-qam", "three");

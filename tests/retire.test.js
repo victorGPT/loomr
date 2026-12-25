@@ -21,7 +21,7 @@ async function rig() {
     if (cmd[1] === "kill") live.delete(cmd[2]);
     return { code: 0, stdout: "", stderr: "" };
   };
-  const r = (args, env = {}, x = exec) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", ...env }, exec: x, stdin: () => "" });
+  const r = (args, env = {}, x = exec) => run(args, { env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", ...env }, exec: x, detectSandbox: () => "sandbox-exec", stdin: () => "" });
   const post = (thread) => r(["post", "--repo", "app", "--title", thread, "--thread", thread]);
   const launch = async (thread) => {
     await post(thread);
@@ -108,4 +108,64 @@ test("retire of a thread launched with --no-worktree closes its terminal and lea
   expect(c.live.has(terminal)).toBe(false);
   expect([await state(), existsSync(c.repo + "/notes.txt")]).toEqual([before, true]);
   expect(await c.notes("T1")).toEqual(["retired: closed " + terminal]);
+});
+
+async function directRig() {
+  const c = await rig(), g = async (...args) => (await git(["-C", c.repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args])).stdout.trim();
+  const direct = async (thread) => {
+    await c.r(["post", "--repo", "app", "--title", thread, "--thread", thread, "--owns", "src/"]);
+    return (await c.r(["dispatch", thread, "--launch", "--runtime", "hc", "--repo-dir", c.repo, "--cmd", "true"])).out;
+  };
+  const verified = async (thread) => {
+    const head = await g("rev-parse", "HEAD"), evidence = { cmd: "true", exit: 0, head, summary: "ok" };
+    seed(c.file, makeEvent({ kind: "evidence", role: "worker", thread, repo: "app", author: "w", body: "done", evidence }), makeEvent({ kind: "verify", role: "system", repo: "app", author: "loomr", thread, body: "verified", evidence }));
+  };
+  expect(await direct("T1")).toContain("workspace direct on wt/t1\n");
+  await g("commit", "-q", "--allow-empty", "-m", "work");
+  return { ...c, g, direct, verified, state: async () => [await g("symbolic-ref", "--short", "HEAD"), (await g("branch", "--format=%(refname:short)")).split("\n")] };
+}
+
+test("retire of a merged direct thread gives main back, deletes its branch, frees the checkout for the next one, and is done once", async () => {
+  const c = await directRig();
+  await c.verified("T1");
+  await c.g("update-ref", "refs/heads/main", "wt/t1");
+  expect((await c.r(["retire", "T1", "--dry-run"])).out).toContain("would retire T1 · close t101 · return " + c.repo + " to main");
+  expect(await c.state()).toEqual(["wt/t1", ["main", "wt/t1"]]);
+  const sha = (await c.g("rev-parse", "HEAD")).slice(0, 7), done = await c.r(["retire", "T1"]);
+  expect([done.code, done.out]).toEqual([0, expect.stringContaining("retired T1 · closed t101 · returned " + c.repo + " to main · deleted wt/t1 (was " + sha + ")\n")]);
+  expect([await c.state(), c.live.size, readThread(c.file, "T1").workspace]).toEqual([["main", ["main"]], 0, null]);
+  expect((await c.r(["retire", "T1"])).out).toContain("nothing to reclaim T1");
+  expect(await c.direct("T2")).toContain("workspace direct on wt/t2\n");
+});
+
+test("retire keeps an unmerged direct branch, and --force deletes it and names its commit", async () => {
+  const c = await directRig();
+  await c.verified("T1");
+  expect((await c.r(["retire", "T1"])).out).toContain("returned " + c.repo + " to main · kept wt/t1, not merged");
+  expect(await c.state()).toEqual(["main", ["main", "wt/t1"]]);
+  const f = await directRig(), sha = (await f.g("rev-parse", "HEAD")).slice(0, 7);
+  await f.verified("T1");
+  expect((await f.r(["retire", "T1", "--force"])).out).toContain("deleted wt/t1 (was " + sha + ")");
+  expect(await f.state()).toEqual(["main", ["main"]]);
+});
+
+test("retire refuses a dirty direct checkout and touches nothing, the terminal included; the slot stays taken until it is clean", async () => {
+  const c = await directRig();
+  await c.verified("T1");
+  writeFileSync(c.repo + "/notes.txt", "unsaved");
+  const kept = await c.r(["retire", "T1"]);
+  expect([kept.code, kept.out]).toEqual([1, expect.stringContaining("kept T1 · dirty: 1 uncommitted path(s) on wt/t1 in " + c.repo)]);
+  expect([(await c.state())[0], c.live.size, existsSync(c.repo + "/notes.txt"), readThread(c.file, "T1").workspace]).toEqual(["wt/t1", 1, true, "direct"]);
+  expect(await c.direct("T2")).toContain("(upgraded: main occupied by T1)");
+});
+
+test("withdraw of a direct thread gives main back; a dirty one keeps the checkout but loses its terminal, and no other thread takes that checkout", async () => {
+  const c = await directRig();
+  expect((await c.r(["withdraw", "T1", "dropped"])).out).toContain("returned " + c.repo + " to main · kept wt/t1, not merged");
+  expect((await c.state())[0]).toBe("main");
+  const d = await directRig();
+  writeFileSync(d.repo + "/notes.txt", "unsaved");
+  const out = (await d.r(["withdraw", "T1", "dropped"])).out;
+  expect([out.includes("kept T1 · dirty"), out.includes("retired T1 · closed t101"), d.live.size, (await d.state())[0]]).toEqual([true, true, 0, "wt/t1"]);
+  expect(await d.direct("T2")).toContain("(upgraded: main checkout is on wt/t1)");
 });

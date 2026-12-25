@@ -18,7 +18,8 @@ usage() {
 usage: harness.sh check
        harness.sh ship [--merge <branch>] [--retire] [--head <sha>] [--push] [--message <text>]
        harness.sh shipped <sha>
-  --merge    merge <branch> into main first; undone if the gate fails
+  --merge    merge <branch> into main first; undone if the gate fails. A clean <branch> checked out here is left for main first,
+             unless it changes scripts/harness.sh, cli/policy.js or cli/main.js
   --retire   loomr verify --retire once live, then remove the merged worktree, then its branch
   --head     the evidence head to verify (default: tip of --merge, else HEAD)
   --push     publish main's tree as one commit on origin/main as LOOMR_PUSH_USER, then restore the gh account
@@ -102,6 +103,10 @@ finish() {
   if [ -n "$MERGE_BASE" ]; then
     if git_ merge --abort 2> /dev/null || git_ reset -q --keep "$MERGE_BASE" 2> /dev/null; then echo "undone: merge, main is back at ${MERGE_BASE:0:7}" >&2
     else echo "NOT UNDONE: main still holds the merge, was ${MERGE_BASE:0:7}" >&2; [ "$code" -ne 0 ] || code=1; fi
+  fi
+  if [ -n "$LEFT" ] && [ -z "$MERGED" ]; then
+    if git_ checkout -q "$LEFT" 2> /dev/null; then echo "restored: $LEFT is checked out again" >&2
+    else echo "NOT RESTORED: run git -C $ROOT checkout $LEFT" >&2; [ "$code" -ne 0 ] || code=1; fi
   fi
   [ -z "$LOCK" ] || rm -rf "$LOCK"
   [ -z "$WORK" ] || rm -rf "$WORK"
@@ -230,7 +235,7 @@ already_shipped() {
 }
 
 preflight() {
-  local common wt head
+  local common wt head at
   STAGE=preflight
   need git bun curl shasum "$LAUNCHCTL"
   common=$(git_ rev-parse --path-format=absolute --git-common-dir 2> /dev/null) || fail "not a git checkout: $ROOT" "" 2
@@ -240,9 +245,17 @@ preflight() {
     mkdir -p "$common/harness-ship.lock"
   }
   LOCK="$common/harness-ship.lock"; echo $$ > "$LOCK/pid"
-  [ "$(git_ symbolic-ref -q --short HEAD)" = main ] || fail "ship needs main checked out in $ROOT" "" 2
-  git_ status --porcelain > "$LOGS/preflight.log" 2>&1
+  at=$(git_ symbolic-ref -q --short HEAD)
+  [ "$at" = main ] || { [ -n "$BRANCH" ] && [ "$at" = "$BRANCH" ]; } || fail "ship needs main checked out in $ROOT" "" 2
+  git_ status --porcelain > "$LOGS/preflight.log" 2>&1 || fail "git status failed in $ROOT" "$LOGS/preflight.log" 2
   [ ! -s "$LOGS/preflight.log" ] || fail "uncommitted changes in $ROOT" "$LOGS/preflight.log" 2
+  # A direct worker leaves its branch checked out here. The script that is running came from that branch, so it may only go on
+  # when the branch leaves the gate itself alone; otherwise main's own copy has to be the one that starts.
+  if [ "$at" != main ]; then
+    git_ diff --quiet refs/heads/main "refs/heads/$BRANCH" -- scripts/harness.sh cli/policy.js cli/main.js || fail "$BRANCH is checked out in $ROOT and differs from main in the ship gate itself: run git -C $ROOT checkout main, then ship again" "" 2
+    run "git checkout main failed" git_ checkout -q main
+    LEFT=$BRANCH
+  fi
   # Pinned here: loomr verify takes a sha only, and a name such as HEAD would mean another commit once the merge moved it.
   if [ -n "$HEAD_SHA" ]; then
     head=$(git_ rev-parse -q --verify "$HEAD_SHA^{commit}") || fail "unknown --head: $HEAD_SHA" "" 2
@@ -354,7 +367,8 @@ retire() {
     wt=$(worktree_of "$BRANCH")
     if [ -n "$wt" ] && [ -d "$wt" ]; then run "git worktree remove $wt failed" git_ worktree remove "$wt"; fi
     run "git worktree prune failed" git_ worktree prune
-    run "git branch -d $BRANCH failed" git_ branch -d "$BRANCH"
+    # loomr verify --retire already deleted the merged branch of a direct worker.
+    if git_ show-ref --verify --quiet "refs/heads/$BRANCH"; then run "git branch -d $BRANCH failed" git_ branch -d "$BRANCH"; fi
   fi
   note "verified${BRANCH:+, worktree and branch $BRANCH removed}"
 }
@@ -383,7 +397,7 @@ ship() {
   policy
   [ -z "$BRANCH" ] || merge
   if [ "$TIER" = docs ]; then fast_check; else check; fi
-  MERGE_BASE=''
+  MERGE_BASE='' MERGED=1
   STAGE=install; run "./install.sh failed" sh "$ROOT/install.sh"; note "install.sh done"
   STAGE=restart; run "launchctl kickstart -k $SERVICE failed" "$LAUNCHCTL" kickstart -k "gui/$(id -u)/$SERVICE"; note "$SERVICE"
   live
@@ -392,7 +406,7 @@ ship() {
 }
 
 main() {
-  MODE=${1:-} STAGE=arguments SUMMARY='' WORK='' LOG='' LOCK='' GH_ORIG='' MERGE_BASE=''
+  MODE=${1:-} STAGE=arguments SUMMARY='' WORK='' LOG='' LOCK='' GH_ORIG='' MERGE_BASE='' LEFT='' MERGED=''
   BRANCH='' HEAD_SHA='' RETIRE='' PUSH='' MESSAGE='' TIER='' TIP='' SMOKE_KEY='' SMOKE_PASS='' SHIPPED=''
   case "$MODE" in
     check | ship) shift ;;

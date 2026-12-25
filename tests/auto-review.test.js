@@ -66,7 +66,7 @@ test("a code commit starts the reviewer once, under the thread, in the main chec
   expect(prompt.endsWith("\n- " + r.skill)).toBe(true);
   expect(prompt).toContain("You are the worker for thread " + id + ".");
   expect(events.map((e) => e.kind)).toEqual(["intent", "dispatch"]);
-  expect(events[1].assignee).toEqual({ worker: "agy-" + id.toLowerCase(), terminal: "trev", runtime: "hc", profile: "reviewer" });
+  expect(events[1].assignee).toEqual({ worker: "agy-" + id.toLowerCase(), terminal: "trev", runtime: "hc", workspace: "readonly", profile: "reviewer" });
   expect(r.thread(id).worktree).toBeNull();
   expect(argv[argv.indexOf("--cwd") + 1]).toBe(r.repo + "/.loomr/readonly");
   expect(r.trees()).toEqual({ worktrees: [r.repo], branches: ["main", "work"] });

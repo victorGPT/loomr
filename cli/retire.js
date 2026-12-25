@@ -2,6 +2,7 @@ import { existsSync, realpathSync } from "node:fs";
 import { basename, dirname } from "node:path";
 import { makeRuntime } from "./runtime.js";
 import { firstLine } from "../core/view.js";
+import { branchOf, hostGit } from "./launch.js";
 
 export const retirable = (t) => (t.retired ? true : Boolean(t.verified) && !t.blocked_kind);
 const real = (p) => (existsSync(p) ? realpathSync(p) : p);
@@ -29,15 +30,44 @@ export async function worktreeGuard(exec, worktree, force = false) {
   return { ok: true, remove: true, main, worktree, note: null };
 }
 
+export async function mainGuard(exec, main, branch, force = false) {
+  if (!existsSync(main)) return { ok: true, back: false };
+  const head = (await exec(hostGit(main, ["symbolic-ref", "-q", "HEAD"]))).stdout.trim();
+  if (!head) return refuse("detached HEAD in " + main + "; finish or abort what runs there, or check out main");
+  if (head !== "refs/heads/" + branch) return { ok: true, back: false };
+  const status = await exec(hostGit(main, ["status", "--porcelain"])), dirty = status.stdout.trim();
+  if (status.code !== 0) return refuse("cannot read the state of " + main + ": " + gitErr(status));
+  if (dirty && !force) return refuse("dirty: " + dirty.split("\n").length + " uncommitted path(s) on " + branch + " in " + main + "; commit them, or --force discards the changes to tracked files");
+  return { ok: true, back: true };
+}
+
+export async function giveMainBack(exec, main, branch, force = false) {
+  const guard = await mainGuard(exec, main, branch, force);
+  if (!guard.ok) return guard;
+  if (!guard.back) return { ok: true, note: null };
+  const out = await exec(hostGit(main, ["checkout", "-q", ...(force ? ["-f"] : []), "main"]));
+  return out.code === 0 ? { ok: true, note: "returned " + main + " to main" } : refuse("checkout of main failed: " + gitErr(out));
+}
+
+async function dropBranch(exec, main, branch, force) {
+  const tip = await exec(hostGit(main, ["rev-parse", "--verify", "--quiet", "refs/heads/" + branch])), sha = tip.stdout.trim();
+  if (tip.code !== 0 || !sha) return null;
+  const merged = (await exec(hostGit(main, ["merge-base", "--is-ancestor", sha, "refs/heads/main"]))).code === 0;
+  if (!merged && !force) return "kept " + branch + ", not merged";
+  const gone = await exec(hostGit(main, ["branch", "-D", branch]));
+  return gone.code === 0 ? "deleted " + branch + " (was " + sha.slice(0, 7) + ")" : "kept " + branch + ": " + gitErr(gone);
+}
+
 export async function retireOne(t, { exec, env = process.env, dry = false, force = false, record = async () => {} }) {
   const base = { thread: t.thread, terminal: t.terminal ?? null, worktree: t.worktree ?? null };
   if (!retirable(t)) return { ...base, action: "skip", note: "not finished: " + t.status };
   const runtime = t.terminal && t.runtime ? makeRuntime(t.runtime, { env, exec }) : null;
   const live = runtime ? await runtime.isLive(t.terminal) : false;
-  const guard = t.worktree ? await worktreeGuard(exec, t.worktree, force) : { ok: true, remove: false, note: null };
+  const branch = t.workspace === "direct" && t.checkout ? branchOf(t.thread) : null;
+  const guard = branch ? { remove: false, ...(await mainGuard(exec, t.checkout, branch, force)) } : t.worktree ? await worktreeGuard(exec, t.worktree, force) : { ok: true, remove: false, note: null };
   if (!guard.ok) return { ...base, action: "kept", note: guard.note };
-  if (!live && !guard.remove) return { ...base, action: "nothing", note: null };
-  if (dry) return { ...base, action: "would", note: [live && "close " + t.terminal, guard.remove && "remove " + t.worktree].filter(Boolean).join(" · ") };
+  if (!live && !guard.remove && !branch) return { ...base, action: "nothing", note: null };
+  if (dry) return { ...base, action: "would", note: [live && "close " + t.terminal, guard.remove && "remove " + t.worktree, branch && (guard.back ? "return " + t.checkout + " to main" : "free the main checkout")].filter(Boolean).join(" · ") };
   const done = [];
   if (live) {
     const closed = await runtime.close(t.terminal);
@@ -50,7 +80,14 @@ export async function retireOne(t, { exec, env = process.env, dry = false, force
     if (removed.code !== 0) { action = "partial"; note = "worktree remove failed: " + gitErr(removed); }
     else done.push("removed " + t.worktree);
   }
-  if (done.length) await record(t, "retired: " + done.join(" · "));
+  let released = false;
+  if (branch) {
+    const back = await giveMainBack(exec, t.checkout, branch, force);
+    released = back.ok;
+    if (!back.ok) { action = "partial"; note = back.note; }
+    else done.push(back.note ?? "freed the main checkout", ...[existsSync(t.checkout) && (await dropBranch(exec, t.checkout, branch, force))].filter(Boolean));
+  }
+  if (done.length) await record(t, "retired: " + done.join(" · "), released ? { released } : {});
   return { ...base, action, note: note ?? done.join(" · ") };
 }
 

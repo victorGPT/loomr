@@ -95,6 +95,29 @@ test("darwinProfile: a worktree writes its own branch, never another ref, its po
   expect(profile).toContain('(deny file-write-data file-write-unlink file-write-mode');
 });
 
+const DIRECT = { ...BASE, mode: "direct", commonDir: "/w/ws/.git", branch: "wt/demo", critical: ["infra/", "conf/*.json", ".loomr/contract.json"], feed: "/w/ws/.state/loomr.db", cwd: "/w/ws/.loomr/direct" };
+test("darwinProfile: direct opens the checkout, then shuts .git, the seats, the critical paths and the ledger, then opens only its own branch", () => {
+  const { profile, params } = darwinProfile(DIRECT), at = (s) => { expect([s, profile.includes(s)]).toEqual([s, true]); return profile.indexOf(s); };
+  expect(params).toMatchObject({ C0: "/w/ws/infra(/.*)?$", C1: "/w/ws/conf/[^/]*\\.json(/.*)?$", C2: "/w/ws/\\.loomr/contract\\.json(/.*)?$", FEED: "/w/ws/.state/loomr.db", FEED_DIR: "/w/ws/.state" });
+  const order = ['(allow file-write* (subpath (param "WS")))', "(deny file-write* file-link\n", '(param "WS") "/.git")', '(param "WS") "/.loomr/direct")', '(param "WS") "/.loomr/readonly")', '(param "C0")', '(param "FEED_DIR")', '(param "COMMON") "/refs/heads/wt/demo")', '(param "COMMON") "/objects/info")'].map(at);
+  expect(order).toEqual(order.toSorted((a, b) => a - b));
+  for (const no of ["/refs/heads/main", "/hooks", "/config", "/refs/remotes", "GITDIR"]) expect([no, profile.includes(no)]).toEqual([no, false]);
+  expect(Object.entries(params).filter(([k]) => /^D\d/.test(k)).map(([, v]) => v).sort()).toEqual(["/w/ws/.loomr", "/w/ws/.state", "/w/ws/conf"]);
+  expect(() => darwinProfile({ ...DIRECT, branch: "../main" })).toThrow("plain branch");
+});
+
+test("the pnpm store and cache are writable from a worktree and from direct, never from readonly or a clone", () => {
+  const pnpm = (over) => Object.values(darwinProfile({ ...BASE, ...over }).params).filter((v) => v.includes("pnpm")), both = ["/Users/u/Library/pnpm/store", "/Users/u/Library/Caches/pnpm"];
+  expect([pnpm({ mode: "worktree", gitDir: "/m/.git/worktrees/wt", commonDir: "/m/.git", branch: "wt/demo" }), pnpm(DIRECT), pnpm({ mode: "readonly" }), pnpm({})]).toEqual([both, both, [], []]);
+});
+
+test.skipIf(!existsSync(SANDBOX_EXEC))("sandbox-exec compiles every profile, also where a sandbox inside a sandbox may not start", () => {
+  const compile = ({ profile, params }) => { const r = Bun.spawnSync([SANDBOX_EXEC, ...Object.entries(params).flatMap(([k, v]) => ["-D", k + "=" + v]), "-p", profile, "/usr/bin/true"]), err = String(r.stderr); return r.exitCode === 0 || err.includes("sandbox_apply: Operation not permitted") ? "ok" : err; };
+  expect(compile({ profile: "(version 1)(allow file-bogus)", params: {} })).not.toBe("ok");
+  for (const over of [{}, { mode: "readonly" }, { mode: "worktree", gitDir: "/m/.git/worktrees/wt", commonDir: "/m/.git", branch: "wt/demo" }, DIRECT, { ...DIRECT, critical: ["**/*.sh", "a?b", "*"], feed: null, engine: "claude" }])
+    expect([over.mode, compile(darwinProfile({ ...BASE, ...over }))]).toEqual([over.mode, "ok"]);
+});
+
 test("readonly: the main checkout, whose .git is a directory, gets no write rule; it is shut after the temp dirs open and before the outbox and engine state do", () => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "cfr-"))), ws = join(dir, "app"), outbox = join(ws, ".state/outbox/a1");
   mkdirSync(join(ws, ".git"), { recursive: true });
@@ -358,16 +381,16 @@ describe.skipIf(SBX !== "sandbox-exec")("sandbox-exec", () => {
   let R, servers = [];
   beforeAll(() => {
     const root = realpathSync(mkdtempSync("/private/tmp/loomr-cf-"));
-    R = { root, home: join(root, "home"), tmp: join(root, "tmp"), main: join(root, "main"), wt: join(root, "wt"), clone: join(root, "clone"), common: join(root, "main/.git") };
+    R = { root, home: join(root, "home"), tmp: join(root, "tmp"), main: join(root, "main"), wt: join(root, "wt"), clone: join(root, "clone"), direct: join(root, "direct"), common: join(root, "main/.git") };
     for (const d of [R.tmp, R.home + "/.ssh", R.home + "/loomr/.state", R.home + "/.cache/loomr-harness"]) mkdirSync(d, { recursive: true });
     writeFileSync(R.home + "/.ssh/id_test", "PRIVATE-KEY\n");
     writeFileSync(R.home + "/loomr/.state/loomr.db", "");
-    sh("git init -q -b main main && cd main && echo 1 > a && git add a && git commit -qm a && git worktree add -q -b wt/demo ../wt && cd .. && git clone -q --no-hardlinks main clone", root);
+    sh("git init -q -b main main && cd main && echo 1 > a && git add a && git commit -qm a && git worktree add -q -b wt/demo ../wt && cd .. && git clone -q --no-hardlinks main clone && git clone -q --no-hardlinks main direct && cd direct && mkdir -p infra .loomr/direct && echo safe > infra/x && git add infra && git commit -qm infra && git checkout -q -b wt/demo", root);
   });
   afterAll(() => { for (const s of servers) s.stop(true); if (R) rmSync(R.root, { recursive: true, force: true }); });
 
-  const box = async (cmd, { mode = "worktree", workspace = mode === "worktree" ? R.wt : R.clone, denyPorts = [], outbox = null, env = {} } = {}) => {
-    const c = confineArgv({ argv: ["/bin/sh", "-c", cmd], workspace, tmp: R.tmp, outbox, mode, denyPorts, env: { HOME: R.home, PATH: process.env.PATH }, ...(mode === "worktree" ? { commonDir: R.common, branch: "wt/demo" } : {}) });
+  const box = async (cmd, { mode = "worktree", workspace = { worktree: R.wt, direct: R.direct }[mode] ?? R.clone, denyPorts = [], outbox = null, env = {} } = {}) => {
+    const c = confineArgv({ argv: ["/bin/sh", "-c", cmd], workspace, tmp: R.tmp, outbox, mode, denyPorts, env: { HOME: R.home, PATH: process.env.PATH }, ...(mode === "worktree" ? { commonDir: R.common, branch: "wt/demo" } : mode === "direct" ? { branch: "wt/demo", critical: ["infra/", ".loomr/contract.json"] } : {}) });
     const p = Bun.spawn(c.argv, { cwd: workspace, env: { ...GITENV, HOME: R.home, PATH: process.env.PATH, COMMON: R.common, ROOT: R.root, ...env }, stdout: "pipe", stderr: "pipe" });
     const [out, err, code] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
     return { code, out: out + err };
@@ -392,6 +415,25 @@ describe.skipIf(SBX !== "sandbox-exec")("sandbox-exec", () => {
     denied(await box('echo /elsewhere > "$COMMON/worktrees/wt/commondir"'));
     denied(await box('echo /elsewhere > "$COMMON/objects/info/alternates"'));
     expect([existsSync(R.root + "/hello.txt"), existsSync(R.common + "/hooks/post-merge"), sh("git rev-parse main", R.main).out, readFileSync(R.wt + "/.git", "utf8").startsWith("gitdir: ")]).toEqual([false, false, main, true]);
+  });
+
+  test("direct: business files and commits on its own branch go through; main, another branch, hooks, config, critical files, the seats and existing objects do not", async () => {
+    const at = (cmd) => box(cmd, { mode: "direct" }), git = (args) => sh("git " + args, R.direct).out.trim(), main = git("rev-parse main");
+    const ok = await at("mkdir -p src && echo 1 > src/a.js && git add src && git -c gc.auto=0 commit -qm one && git commit -q --amend -m two && echo 2 > src/a.js && git checkout -q -- src/a.js && git log --format=%s -1");
+    expect([ok.code, ok.out.trim()]).toEqual([0, "two"]);
+    for (const cmd of ["git update-ref refs/heads/main HEAD", "git branch other", 'echo x > .git/refs/heads/main', 'echo "touch /tmp/pwned" > .git/hooks/post-merge', "git config user.name evil", "echo x > .git/info/exclude", "echo /elsewhere > .git/objects/info/alternates",
+      "echo evil > infra/x", "rm infra/x", "mv infra gone", "ln infra/x src/x && echo evil > src/x", "mkdir -p .loomr/direct && echo '{}' > .loomr/direct/settings.json", "echo '{}' > .loomr/contract.json", "mv .loomr gone", "f=$(find .git/objects -type f -path '*/??/*' | head -1); chmod u+w $f && echo x > $f", "touch ../outside"]) {
+      const r = await at(cmd);
+      expect([cmd, r.code !== 0, /not permitted|unable to|cannot|could not/i.test(r.out)]).toEqual([cmd, true, true]);
+    }
+    expect([git("rev-parse main"), git("branch --format='%(refname:short)'").split("\n"), readFileSync(R.direct + "/infra/x", "utf8"), readdirSync(R.direct + "/.loomr/direct"), sh("git fsck", R.direct).code, existsSync(R.root + "/outside")]).toEqual([main, ["main", "wt/demo"], "safe\n", [], 0, false]);
+  });
+
+  test("the pnpm store takes a write from a worktree and from direct, and none from readonly", async () => {
+    mkdirSync(R.home + "/Library/pnpm/store", { recursive: true });
+    for (const mode of ["worktree", "direct"]) expect([mode, (await box('echo x > "$HOME/Library/pnpm/store/' + mode + '"', { mode })).code]).toEqual([mode, 0]);
+    denied(await box('echo x > "$HOME/Library/pnpm/store/readonly"', { mode: "readonly" }));
+    expect(readdirSync(R.home + "/Library/pnpm/store").sort()).toEqual(["direct", "worktree"]);
   });
 
   test("the feed, a cache receipt and ~/.ssh are out of reach, from a worktree and from a clone", async () => {

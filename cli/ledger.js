@@ -9,7 +9,7 @@ export const shownRole = (r) => (r === LEAD_ROLE ? "lead" : r);
 export const KINDS = ["intent", "dispatch", "progress", "evidence", "decision", "blocked", "reply", "verify", "withdraw", "supersede", "reparent", "handoff", "observe_ok", "observe_drift"];
 export const BLOCKED_KINDS = ["needs_input", "awaiting_approval", "observe_timeout"];
 export const FIELDS = ["id", "ts", "thread", "parent_thread", "needs", "repo", "author", "role", "terminal", "kind", "blocked_kind", "idempotency_key", "title", "body", "body_ref", "evidence", "assignee", "successor", "options"];
-export const OPTIONAL_FIELDS = ["dead_ends", "owns", "attempt", "blocked_head", "approval_of", "approved_head", "rethink", "setpoint", "observe_window_s", "head", "summary", "dead_end", "witness", "url"];
+export const OPTIONAL_FIELDS = ["dead_ends", "owns", "attempt", "blocked_head", "approval_of", "approved_head", "rethink", "setpoint", "observe_window_s", "head", "summary", "dead_end", "witness", "url", "released"];
 export const WITNESS_BYTES = 2048, OBSERVE_SUMMARY_CHARS = 500;
 export const INLINE_BYTES = 1024, IDLE_MS = 3600e3;
 
@@ -30,7 +30,13 @@ function checkKeys(o, req, opt, msg) {
   if (n !== req.size) fail(msg);
 }
 const EV_REQ = new Set(["cmd", "exit", "head", "summary"]), EV_OPT = new Set(["url", "tree"]);
-const AS_REQ = new Set(["worker", "terminal"]), AS_TEXT = ["worktree", "model", "effort", "profile"], AS_OPT = new Set(["runtime", ...AS_TEXT]);
+const AS_REQ = new Set(["worker", "terminal"]), AS_TEXT = ["model", "effort", "profile"], AS_OPT = new Set(["runtime", "workspace", "worktree", "checkout", ...AS_TEXT]);
+const PLACES = {
+  readonly: (a) => a.worktree === undefined && a.checkout === undefined,
+  direct: (a) => a.worktree === null && isText(a.checkout),
+  worktree: (a) => isText(a.worktree) && a.checkout === undefined,
+};
+const placed = (a) => (a.workspace === undefined ? (a.worktree === undefined || isText(a.worktree)) && a.checkout === undefined : Object.hasOwn(PLACES, a.workspace) && PLACES[a.workspace](a));
 const BR_REQ = new Set(["sha256", "bytes"]), OPT_REQ = new Set(["label", "recommended"]);
 
 const OBSERVE_KINDS = new Set(["observe_ok", "observe_drift"]), OBSERVE_FIELDS = ["head", "summary", "dead_end", "witness", "url"], OBSERVED_HEAD = /^[0-9a-z]{7,64}$/i;
@@ -94,6 +100,7 @@ export function checkEvent(e) {
   if (e.approval_of !== undefined && (e.kind !== "reply" || e.role !== "human" || !isText(e.approval_of))) fail("approval_of is a non-empty string, on a human reply only");
   if (e.approved_head !== undefined && (e.approval_of === undefined || !isText(e.approved_head))) fail("approved_head is a non-empty string, next to approval_of only");
   if (e.rethink !== undefined && ((e.kind !== "reply" && e.kind !== "decision" && e.kind !== "dispatch") || e.role !== LEAD_ROLE || !isText(e.rethink))) fail("rethink is a non-empty string, on a lead's reply, decision or dispatch only");
+  if (e.released !== undefined && (e.released !== true || e.kind !== "progress" || e.role !== "system")) fail("released is true, on a system progress event only: the thread gave the main checkout back");
   if ((e.kind === "supersede") !== isText(e.successor)) fail("successor is set on supersede events and only there");
   checkObserve(e);
   if (e.evidence !== null) {
@@ -105,9 +112,9 @@ export function checkEvent(e) {
   if (e.kind === "verify" && (!e.evidence || !isText(e.evidence.head) || !isText(e.evidence.cmd) || e.evidence.exit === null)) fail("verify needs evidence with cmd, exit and head");
   if ((e.kind === "dispatch") !== (e.assignee !== null)) fail("assignee is set on dispatch events and only there");
   if (e.assignee !== null) {
-    const a = e.assignee, msg = "assignee must be {worker, terminal|null, runtime?: hc|rex, worktree?: path, model?, effort?, profile?: text}";
+    const a = e.assignee, msg = "assignee must be {worker, terminal|null, runtime?: hc|rex, model?, effort?, profile?: text} and where it works: workspace readonly, workspace direct with worktree null and its checkout, or workspace worktree with its worktree";
     checkKeys(a, AS_REQ, AS_OPT, msg);
-    if (!isText(a.worker) || !isTextOrNull(a.terminal) || (a.runtime !== undefined && a.runtime !== "hc" && a.runtime !== "rex") || AS_TEXT.some((k) => a[k] !== undefined && !isText(a[k]))) fail(msg);
+    if (!isText(a.worker) || !isTextOrNull(a.terminal) || (a.runtime !== undefined && a.runtime !== "hc" && a.runtime !== "rex") || AS_TEXT.some((k) => a[k] !== undefined && !isText(a[k])) || !placed(a)) fail(msg);
   }
   return e;
 }

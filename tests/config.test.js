@@ -6,6 +6,7 @@ import { run } from "../cli/feed.js";
 import { API_FORMATS, PROVIDER_NAMES } from "../cli/decide.js";
 import { CLAUDE_MODELS, CODEX_FALLBACK, EFFORT_LEVELS, ROLES, discoverModels, effortArgs, effortProblem, modelMismatch, parseModelList, configSchema, formatSchema, readConfig, readWebConfig, resolveWorkerProfile, profileSkills, saveWebConfig, workerProfiles } from "../cli/config.js";
 import { AGENTS as LAUNCH } from "../cli/launch.js";
+import { CONTRACT_PATH, criticalOwned, parseContract } from "../core/contract.js";
 import { orchPlan } from "../cli/orch.js";
 import { logText } from "./store-fixture.js";
 
@@ -424,6 +425,20 @@ test("formatSchema caps each agent's model line at 20 and counts the rest; confi
   expect(line("agy")).toBe("agy " + models.agy.slice(0, 20).join(", ") + ", ... (+80 more)");
   expect(line("codex")).toBe("codex " + models.codex.join(", "));
   expect(line("claude")).toBe("claude " + CLAUDE_MODELS.join(", "));
+});
+
+test("the contract's workspace is direct or worktree, direct when left out, and nothing else", () => {
+  const base = { version: 1, critical: ["infra/"], check: "true", deliver: "true" };
+  for (const workspace of ["direct", "worktree"]) expect(parseContract({ ...base, workspace }).contract.workspace).toBe(workspace);
+  expect(parseContract(base)).toMatchObject({ ok: true, contract: { critical: ["infra/", CONTRACT_PATH] } });
+  expect(parseContract(base).contract.workspace).toBeUndefined();
+  for (const workspace of ["readonly", "", null, true, "Direct"]) expect([workspace, parseContract({ ...base, workspace })]).toEqual([workspace, { ok: false, missing: false, error: CONTRACT_PATH + " is invalid: workspace must be direct or worktree" }]);
+});
+
+test("criticalOwned: OWNS that could reach a critical path name it, whichever side is the folder, the glob or the other case", () => {
+  const critical = ["infra/", "cli/confine.js", "db/*.sql", "**/secret.env"];
+  for (const [owns, hit] of [[["infra/x.tf"], "infra/"], [["infra"], "infra/"], [["cli/"], "cli/confine.js"], [["cli"], "cli/confine.js"], [["CLI/Confine.js"], "cli/confine.js"], [["cli/*.js"], "cli/confine.js"], [["db/one.sql"], "db/*.sql"], [["*"], "infra/"], [["../x"], "infra/"], [["./"], "infra/"]]) expect([owns, criticalOwned(owns, critical)]).toEqual([owns, hit]);
+  for (const owns of [["src/"], ["cli/feed.js"], ["cli/f*.js"], ["db/readme.md"], ["infrared/x"]]) expect([owns, criticalOwned(owns, critical.slice(0, 3))]).toEqual([owns, null]);
 });
 
 test("workers[].worktree: true or false only; only false is kept and shown, and a save with true, or that leaves it out, gives the worktree back", async () => {

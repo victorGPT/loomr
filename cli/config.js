@@ -377,7 +377,7 @@ export function configSchema({ env, models = null } = {}) {
       rules: ["the whole roster: send every profile to keep, [] removes them all", "name: unique whatever its case; a launch picks one with --worker <name>", "agent required; model and effort follow the worker's rules (claude needs a model)",
         "skills: at most " + SKILLS_MAX + " files, absolute or ~/ paths, that a worker launched with this profile reads before it starts; a missing file refuses the launch; left out keeps the profile's own, [] clears them",
         "auto: true on the profile named reviewer has loomr serve launch it on every new evidence commit that changes more than docs; other profiles ignore it; left out keeps the profile's own, false turns it off",
-        "worktree: false starts its workers in the repo's main checkout, which the sandbox keeps read-only (an agent in its empty .loomr/readonly, so lead --resume never picks its session up), with no worktree and no branch: for reviews and research; true or left out gives each its own worktree"],
+        "worktree: false starts its workers in the repo's main checkout, which the sandbox keeps read-only (an agent in its empty .loomr/readonly, so lead --resume never picks its session up), with no worktree and no branch: for reviews and research; true or left out lets loomr pick: the main checkout on a branch of the thread's own, or a worktree when that is taken, dirty or critical"],
       example: [PROFILE_SAMPLE],
     },
     decision: {

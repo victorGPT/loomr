@@ -386,7 +386,7 @@ test("after every batch the tables say what a whole fold of the log says, and a 
 
 test("a fold that says something new carries a new FOLD_VERSION, or stores already on disk would keep the old words", () => {
   const words = sha256(Array.from({ length: 80 }, (_, i) => texts(foldThreads(history(i + 1, 70))).join("\n")).join("\n")).slice(0, 16);
-  expect([FOLD_VERSION, words]).toEqual(["5", "40fc971c742cf563"]);
+  expect([FOLD_VERSION, words]).toEqual(["6", "32d1fda79eecc680"]);
 });
 
 test("I1_NO_FULL_SCAN_CLI: ls, brief, show and search never run a full events table scan", async () => {
