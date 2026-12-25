@@ -3,20 +3,18 @@ import assert from "node:assert/strict";
 import { fake, log, reset } from "./stub/herdr.mjs";
 import { textOf, byId } from "./stub/ui.mjs";
 import { fakeCx } from "./fake-cx.mjs";
-import { agent, space } from "./fixtures.mjs";
+import { agent, space, jl, THEME } from "./fixtures.mjs";
 import { Composer, tagsFor, slashQuery, slashToken, matchCommands, screenNote, argItems, matchArgs } from "../../mods/loomr/composer.js";
 import { ChatView } from "../../mods/loomr/chat.js";
 import { forgetCommands } from "../../mods/loomr/sidecar.js";
 import { quoted, withFiles } from "../../core/herd.js";
 
-const jl = (...lines) => ({ code: 0, stdout: lines.map((l) => JSON.stringify(l)).join("\n") + "\n", stderr: "" });
 const header = (command) => ({ type: "header", protocol: 1, sidecar: "0.1.0", command });
 const end = { type: "end", ok: true };
 const statusLine = { type: "status", agent: "claude", source: "statusline", tags: [
   { kind: "model", text: "Opus 5.5", warn: false }, { kind: "effort", text: "high", warn: false },
   { kind: "context", text: "ctx 84%", percent: 84, warn: true }, { kind: "cost", text: "$0.42 est.", warn: false }] };
 
-const THEME = new Proxy({}, { get: (_t, k) => `#${k}` });
 const lastReceipt = (c) => c.receiptsOf("t1").at(-1);
 const receiptLine = (c) => { const r = lastReceipt(c); return r ? textOf(byId(c.receiptsView("t1", THEME, 800), `receipt-state-${r.id}`)) : ""; };
 

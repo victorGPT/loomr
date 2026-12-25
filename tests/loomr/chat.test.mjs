@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { fake, log, reset } from "./stub/herdr.mjs";
 import { textOf, byId, calls, lastList } from "./stub/ui.mjs";
 import { fakeCx } from "./fake-cx.mjs";
-import { agent, space } from "./fixtures.mjs";
+import { agent, space, jl } from "./fixtures.mjs";
 import { ChatView, chipIcon, oneLine } from "../../mods/loomr/chat.js";
 import { MenuView } from "../../mods/loomr/menu.js";
 import { parseAnswer, forgetCommands } from "../../mods/loomr/sidecar.js";
@@ -13,7 +13,6 @@ import { wrapLines, markdownHeight, rowHeight, LH } from "../../mods/loomr/estim
 import { KEY_AGENT, KEY_SCREEN } from "../../mods/loomr/state.js";
 import { KEY_CONFIG } from "../../mods/loomr/config.js";
 
-const jl = (...lines) => ({ code: 0, stdout: lines.map((l) => JSON.stringify(l)).join("\n") + "\n", stderr: "" });
 const header = { type: "header", protocol: 1, sidecar: "0.1.0", command: "feed" };
 const end = { type: "end", ok: true };
 const logLine = (cursor, path = "/logs/s.jsonl") => ({ type: "log", agent: "claude", path, start: 0, size: 10, cursor, model: "claude-opus-5-5" });

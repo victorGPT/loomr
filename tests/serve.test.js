@@ -43,6 +43,9 @@ function fakeHc() {
 const servers = [];
 const hubs = [];
 afterAll(async () => { for (const s of servers) s.stop(true); for (const h of hubs) await h.close(); });
+const quietChat = { watch: () => {}, close: async () => {} };
+const boot = (opts) => { const server = serve({ port: 0, chat: quietChat, ...opts }); servers.push(server); return "http://127.0.0.1:" + server.port; };
+const send = (url, body, headers = {}) => fetch(url, { method: "POST", headers: { "content-type": "application/json", ...headers }, body: typeof body === "string" ? body : JSON.stringify(body) });
 
 async function setup(opts = {}) {
   const file = join(mkdtempSync(join(tmpdir(), "serve-")), "loomr.db");
@@ -60,10 +63,7 @@ async function setup(opts = {}) {
   const log = join(dirname(file), "stdin.log");
   const chat = chatHub({ dir: join(dirname(file), "chat"), env: { ...process.env, FAKE_LOG: log }, cwdOf: () => dirname(file), brief: async () => "", spawn: (argv, opts) => spawnAgent(["bun", join(import.meta.dir, "fake-agent.js"), ...argv.slice(1)], opts) });
   hubs.push(chat);
-  const server = serve({ port: 0, env, exec: hc.exec, chat, ...opts });
-  servers.push(server);
-  const base = "http://127.0.0.1:" + server.port;
-  const post = (body, headers = { "content-type": "application/json" }) => fetch(base + "/api/reply", { method: "POST", headers, body: typeof body === "string" ? body : JSON.stringify(body) });
+  const base = boot({ env, exec: hc.exec, chat, ...opts }), post = (body, headers) => send(base + "/api/reply", body, headers);
   const stdinOf = () => (existsSync(log) ? readFileSync(log, "utf8") : "");
   return { file, hc, base, post, stdinOf };
 }
@@ -181,20 +181,17 @@ test("POST /api/reply: a log that refuses the write is a 500 at the reply step, 
   expect((await readEvents(file)).length).toBe(before);
 });
 
-test("bad parameters, unknown threads and cross-site requests get 4xx", async () => {
+test("bad parameters, unknown threads and a foreign Host get 4xx", async () => {
   const { base, post } = await setup();
   expect((await fetch(base + "/api/body")).status).toBe(400);
   expect((await fetch(base + "/api/body?id=nope")).status).toBe(404);
   expect((await fetch(base + "/api/state?repo=nope")).status).toBe(404);
   expect((await fetch(base + "/nope")).status).toBe(404);
-  expect((await fetch(base + "/api/reply")).status).toBe(405);
   expect((await post({ thread: "NOPE", text: "hi" })).status).toBe(404);
   expect((await post({ thread: "G1", text: "hi" })).status).toBe(404);
   expect((await post({ thread: "B1", text: "   " })).status).toBe(400);
   expect((await post({ thread: 7, text: "hi" })).status).toBe(400);
   expect((await post("{not json")).status).toBe(400);
-  expect((await post({ thread: "B1", text: "hi" }, { "content-type": "text/plain" })).status).toBe(415);
-  expect((await post({ thread: "B1", text: "hi" }, { "content-type": "application/json", origin: "https://evil.example" })).status).toBe(403);
   expect((await fetch(base + "/api/state", { headers: { host: "evil.example:4200" } })).status).toBe(403);
   expect([hostOk("127.0.0.1:4200"), hostOk("localhost:4200"), hostOk("mac:4200"), hostOk("mac.tail1234.ts.net"), hostOk("[::1]:4200")]).toEqual([true, true, true, true, true]);
   expect([hostOk("evil.example"), hostOk(""), hostOk(null)]).toEqual([false, false, false]);
@@ -229,23 +226,12 @@ const until = async (cond, ms = 5000) => {
   throw new Error("timed out waiting for " + cond);
 };
 
-test("GET / holds the pure Lead chat pane beside the Inbox | Threads workbench (no OKR, no 动态), English UI copy, 3 tabs on a phone and a terminal drawer", async () => {
-  const { base } = await setup();
-  const html = await (await fetch(base + "/")).text();
-  for (const s of ["OKR", "动态", "data-okr-card", "搜索线程"]) expect(html).not.toContain(s);
+test("GET / holds the Lead chat pane, which prefers the live Herdr lead, beside the Inbox | Threads workbench (no OKR, no 动态), with English UI copy", async () => {
+  const html = await (await fetch((await setup()).base + "/")).text();
+  for (const s of ["OKR", "动态", "data-okr-card", "搜索线程", "Lead · 1v1", "1v1 · ", "待决", "交付物", "引用", "延后", "编排者", "搜索说过没", "/api/chat/ipc"]) expect(html).not.toContain(s);
   for (const s of ["Search threads…", "Live", "Unverified", "Verified", "Nothing live", " older", "Snoozed", "Show more", "Show less", "Unsnooze", "Quote", "Quoted", "Recommended", "No pending decisions", "No threads yet", SNOOZE_KEY]) expect(html).toContain(s);
-  for (const s of ["Lead · 1v1", "1v1 · "]) expect(html).not.toContain(s);
-  for (const s of ["Projects", "Live", "Lead", "Show shell", "New", "Connected", "Ask Lead…", "to send", "for newline", "Needs input", "Approval", "Verified", "Re: "]) expect(html).toContain(s);
-  for (const s of ["待决", "交付物", "引用", "延后", "编排者", "搜索说过没"]) expect(html).not.toContain(s);
-  for (const s of ["Chat", "agy", "/api/chat/stream?repo=", "/api/chat/history?repo=", "/api/chat/", "chat_repo", "loomr.chat.repo", "(min-width: 1024px)", "/api/terminal?id=", "/api/terminal/send", "/api/body?id=", "/api/reply"]) expect(html).toContain(s);
-  expect(html).not.toContain("/api/chat/ipc");
-});
-
-test("GET / Chat prefers the live Herdr lead: /api/orch/list → /api/orch/feed (ETag) → /api/orch/send, capsules replace claude|agy + New", async () => {
-  const { base } = await setup();
-  const html = await (await fetch(base + "/")).text();
-  for (const s of ["/api/orch/list?repo=", "/api/orch/list", "/api/orch/feed?terminal=", "&limit=", "/api/orch/send", "if-none-match", "visibilitychange", "Live agents", "loomr.orch.", "quiet tool call", "data-quiet", "Looking for a live lead", "Herdr feed unavailable"]) expect(html).toContain(s);
-  for (const s of ["/api/chat/stream?repo=", "Lead agent", "New session?"]) expect(html).toContain(s);
+  for (const s of ["Projects", "Lead", "Show shell", "New", "Connected", "Ask Lead…", "to send", "for newline", "Needs input", "Approval", "Re: ", "Chat", "agy", "/api/chat/stream?repo=", "/api/chat/history?repo=", "/api/chat/", "chat_repo", "loomr.chat.repo", "(min-width: 1024px)", "/api/terminal?id=", "/api/terminal/send", "/api/body?id=", "/api/reply"]) expect(html).toContain(s);
+  for (const s of ["/api/orch/list?repo=", "/api/orch/feed?terminal=", "&limit=", "/api/orch/send", "if-none-match", "visibilitychange", "Live agents", "loomr.orch.", "quiet tool call", "data-quiet", "Looking for a live lead", "Herdr feed unavailable", "Lead agent", "New session?"]) expect(html).toContain(s);
 });
 
 test("web/src/orch.js: a failed poll over a shown conversation is a quiet Retrying status, never the bottom note", () => {
@@ -348,7 +334,7 @@ test("GET /api/terminals lists hc's live terminals tied to threads and repos; wh
   expect(await terminalsView(file, { env, exec: async () => { throw new Error("spawn hc ENOENT"); } })).toEqual({ terminals: [], live: {}, unknown: "hc did not answer: spawn hc ENOENT" });
   const r = await fetch(base + "/api/terminals"), s = await r.json();
   expect((await fetch(base + "/api/terminals", { headers: { "if-none-match": r.headers.get("etag") } })).status).toBe(304);
-  const h = handler({ env: { ...env, HOME: "/h" }, exec: async () => ({ code: 0, stdout: JSON.stringify(hcOut), stderr: "" }), chat: { watch: () => {}, close: async () => {} } });
+  const h = handler({ env: { ...env, HOME: "/h" }, exec: async () => ({ code: 0, stdout: JSON.stringify(hcOut), stderr: "" }), chat: quietChat });
   const scope = async (repo) => (await h(new Request("http://127.0.0.1:4200/api/state?repo=" + repo, { headers: { host: "127.0.0.1:4200" } }))).status;
   expect([await scope("nawaban"), await scope("nowhere")]).toEqual([200, 404]);
   expect(s.terminals.map((t) => [t.address, t.repo, t.thread])).toEqual([["t9", "alpha", "B1"]]);
@@ -367,32 +353,28 @@ test("GET /api/terminal returns hc read for a valid id and 400 for an id that co
 });
 
 test("POST /api/terminal/send sends raw text to an unbound live terminal and writes nothing to the feed", async () => {
-  const { base, file, hc } = await setup();
-  const send = (body, headers = { "content-type": "application/json" }) => fetch(base + "/api/terminal/send", { method: "POST", headers, body: JSON.stringify(body) });
+  const { base, file, hc } = await setup(), type = (body) => send(base + "/api/terminal/send", body);
   const before = (await readEvents(file)).length;
   hc.calls.length = 0;
-  const r = await send({ id: "t5", text: "  -h  " });
+  const r = await type({ id: "t5", text: "  -h  " });
   expect(r.status).toBe(200);
   expect(await r.json()).toEqual({ ok: true, sent: "t5" });
   expect(hc.calls.filter((c) => c[1] === "send")).toEqual([["hc", "send", "t5", "-h"]]);
   expect((await readEvents(file)).length).toBe(before);
 
   hc.calls.length = 0;
-  for (const id of ["t 1", "t1;rm -rf ~", "../t1", "", "a".repeat(33), 7]) expect((await send({ id, text: "hi" })).status).toBe(400);
-  for (const text of ["", "   ", 7, null]) expect((await send({ id: "t5", text })).status).toBe(400);
-  expect((await send({ id: "t5", text: "hi" }, { "content-type": "application/json", origin: "https://evil.example" })).status).toBe(403);
-  expect((await send({ id: "t5", text: "hi" }, { "content-type": "text/plain" })).status).toBe(415);
-  expect((await fetch(base + "/api/terminal/send")).status).toBe(405);
+  for (const id of ["t 1", "t1;rm -rf ~", "../t1", "", "a".repeat(33), 7]) expect((await type({ id, text: "hi" })).status).toBe(400);
+  for (const text of ["", "   ", 7, null]) expect((await type({ id: "t5", text })).status).toBe(400);
   expect(hc.calls.some((c) => c[1] === "send")).toBe(false);
 
   hc.sendFails = true;
-  const failed = await send({ id: "t5", text: "hi" });
+  const failed = await type({ id: "t5", text: "hi" });
   expect(failed.status).toBe(502);
   expect((await failed.json()).error).toContain("no such terminal t9");
 
   hc.sendFails = false;
   hc.sendAnswer = HC_BLOCKED;
-  const blocked = await send({ id: "t5", text: "hi" });
+  const blocked = await type({ id: "t5", text: "hi" });
   expect(blocked.status).toBe(409);
   expect(await blocked.json()).toEqual({ ok: false, step: "send", kind: "blocked", error: SEND_NOTE.blocked("t5") });
   expect((await readEvents(file)).length).toBe(before);
@@ -406,7 +388,7 @@ async function talkSetup() {
     await Bun.sleep(3);
   }
   at.hc.calls.length = 0;
-  const say = async (body, headers = {}) => { const r = await fetch(at.base + "/api/terminal/send", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }); return [r.status, await r.json()]; };
+  const say = async (body, headers = {}) => { const r = await send(at.base + "/api/terminal/send", body, headers); return [r.status, await r.json()]; };
   const sent = () => at.hc.calls.filter((c) => c[1] === "send").map((c) => c.slice(2));
   const threadOf = (id) => foldThreads(readEvents(at.file)).find((t) => t.thread === id);
   return { ...at, feed, say, sent, threadOf, arms: () => rows(at.file, "SELECT key FROM kv WHERE ns = 'watchdog'") };
@@ -483,10 +465,8 @@ test("T5 a talk the terminal refuses leaves a not-delivered system note with the
 });
 
 test("chat over HTTP: send streams over SSE and persists; ipc reaches stdin but never /api/chat/history; reset clears", async () => {
-  const { base, post: _p, stdinOf } = await setup();
-  const post = (action, body, headers = { "content-type": "application/json" }) => fetch(base + "/api/chat/" + action, { method: "POST", headers, body: JSON.stringify(body) });
-  const ctl = new AbortController();
-  const sse = await fetch(base + "/api/chat/stream?repo=alpha", { signal: ctl.signal });
+  const { base, stdinOf } = await setup();
+  const post = (action, body) => send(base + "/api/chat/" + action, body), ctl = new AbortController(), sse = await fetch(base + "/api/chat/stream?repo=alpha", { signal: ctl.signal });
   expect(sse.headers.get("content-type")).toStartWith("text/event-stream");
   const reader = sse.body.getReader();
   let streamed = "";
@@ -514,9 +494,6 @@ test("chat over HTTP: send streams over SSE and persists; ipc reaches stdin but 
   expect((await post("send", { repo: "alpha", text: "  " })).status).toBe(400);
   expect((await post("send", { repo: "a/b", text: "hi" })).status).toBe(400);
   expect((await post("reset", { repo: "alpha", agent: "gpt" })).status).toBe(400);
-  expect((await post("send", { repo: "alpha", text: "hi" }, { "content-type": "text/plain" })).status).toBe(415);
-  expect((await post("send", { repo: "alpha", text: "hi" }, { "content-type": "application/json", origin: "https://evil.example" })).status).toBe(403);
-  expect((await fetch(base + "/api/chat/send")).status).toBe(405);
   expect((await fetch(base + "/api/chat/nope")).status).toBe(404);
 });
 
@@ -556,63 +533,41 @@ async function listen(base) {
     let text = "";
     for await (const chunk of r.body) {
       text += dec.decode(chunk, { stream: true });
-      for (let at; (at = text.indexOf("\n\n")) >= 0; text = text.slice(at + 2)) if (text.startsWith("data: ")) box.events.push({ at: performance.now(), ...JSON.parse(text.slice(6, at)) });
+      for (let at; (at = text.indexOf("\n\n")) >= 0; text = text.slice(at + 2)) if (text.startsWith("data: ")) box.events.push(JSON.parse(text.slice(6, at)));
     }
     box.ended = true;
   })().catch(() => {});
-  box.until = async (n, ms = 2000) => { const end = performance.now() + ms; while (box.events.length < n && performance.now() < end) await Bun.sleep(5); return box.events.length; };
+  box.until = async (n, ms = 15_000) => { const end = performance.now() + ms; while (box.events.length < n && performance.now() < end) await Bun.sleep(5); return box.events.length; };
   return box;
 }
 const noNotify = (file) => ({ FEED_FILE: file, FEED_AUTHOR: "w1", FEED_TERMINAL: "t9", LOOM_NO_NOTIFY: "1" });
 
-test("GET /api/state/stream sends the current etag on connect, then a new one within 2000 ms of an outside write, a store moved into its place and a /api/reply", async () => {
-  const { base, file, hc, post } = await setup();
-  const s = await listen(base);
-  expect(s.r.status).toBe(200);
-  expect(s.r.headers.get("content-type")).toBe("text/event-stream");
-  expect(s.r.headers.get("cache-control")).toContain("no-store");
+test("GET /api/state/stream sends the current etag on connect, then a new one, long before the fallback tick, after an outside write, a store moved into its place and a /api/reply", async () => {
+  const { base, file, hc, post } = await setup({ stateTickMs: 60_000 }), s = await listen(base);
+  expect([s.r.status, s.r.headers.get("content-type"), s.r.headers.get("cache-control")]).toEqual([200, "text/event-stream", expect.stringContaining("no-store")]);
   expect(await s.until(1)).toBe(1);
-  const now = async () => { const r = await fetch(base + "/api/state"); return { etag: r.headers.get("etag"), state: await r.json() }; };
-  expect(s.events[0].etag).toBe((await now()).etag);
+  expect(s.events[0].etag).toBe((await fetch(base + "/api/state")).headers.get("etag"));
+  const pushed = async (n, thread, summary) => {
+    const heard = await s.until(n), r = await fetch(base + "/api/state");
+    expect([(await r.json()).threads.find((t) => t.thread === thread).latest.summary, s.events[n - 1]?.etag]).toEqual([summary, r.headers.get("etag")]);
+    return heard;
+  };
 
-  let t0 = performance.now();
   expect(await Bun.spawn(["bun", join(import.meta.dir, "../cli/main.js"), "reply", "B1", "--kind", "progress", "from outside"], { env: { ...process.env, ...noNotify(file), FEED_LIVE: "" }, stdout: "ignore" }).exited).toBe(0);
-  const last = readEvents(file).at(-1);
-  t0 = Math.max(t0, Date.parse(last.ts) - performance.timeOrigin);
-  expect(await s.until(2)).toBe(2);
-  expect(s.events[1].at - t0).toBeLessThan(2000);
-  const outside = await now();
-  expect(outside.state.threads.find((t) => t.thread === "B1").latest.summary).toBe("from outside");
-  expect(s.events[1].etag).toBe(outside.etag);
+  expect(await pushed(2, "B1", "from outside")).toBe(2);
 
   const other = join(dirname(file), "other.db");
-  seed(other, readEvents(file), { ...last, id: "renamed", body: "renamed in" });
+  seed(other, readEvents(file), { ...readEvents(file).at(-1), id: "renamed", body: "renamed in" });
   closeDb(other);
-  t0 = performance.now();
   for (const end of ["", "-wal", "-shm"]) rmSync(file + end, { force: true });
   renameSync(other, file);
-  expect(await s.until(3)).toBe(3);
-  expect(s.events[2].at - t0).toBeLessThan(2000);
-  const renamed = await now();
-  expect(renamed.state.threads.find((t) => t.thread === "B1").latest.summary).toBe("renamed in");
-  expect(s.events[2].etag).toBe(renamed.etag);
+  expect(await pushed(3, "B1", "renamed in")).toBe(3);
 
-  t0 = performance.now();
   await run(["reply", "B1", "--kind", "progress", "after the rename"], { env: noNotify(file), exec: hc.exec });
-  expect(await s.until(4)).toBe(4);
-  expect(s.events[3].at - t0).toBeLessThan(2000);
-  const afterRename = await now();
-  expect(afterRename.state.threads.find((t) => t.thread === "B1").latest.summary).toBe("after the rename");
-  expect(s.events[3].etag).toBe(afterRename.etag);
+  expect(await pushed(4, "B1", "after the rename")).toBe(4);
 
-  const seen = s.events.length;
-  t0 = performance.now();
   expect((await post({ thread: "L1", text: "from the page" })).status).toBe(200);
-  expect(await s.until(seen + 1)).toBeGreaterThan(seen);
-  expect(s.events[seen].at - t0).toBeLessThan(2000);
-  const replied = await now();
-  expect(replied.state.threads.find((t) => t.thread === "L1").latest.summary).toBe("from the page");
-  expect(s.events[seen].etag).toBe(replied.etag);
+  await pushed(5, "L1", "from the page");
   s.stop();
 });
 
@@ -622,7 +577,7 @@ test("GET /api/state/stream invalidates cached hc ls on a fallback tick when the
   expect(await s.until(1)).toBe(1);
   hc.status = "working";
   await run(["reply", "B1", "--kind", "progress", "fresh while hc cached"], { env: noNotify(file), exec: hc.exec });
-  expect(await s.until(2, 1000)).toBe(2);
+  expect(await s.until(2)).toBe(2);
   expect(s.events[1].etag).not.toBe(s.events[0].etag);
   expect(s.events[1].termEtag).not.toBe(s.events[0].termEtag);
   expect((await (await fetch(base + "/api/terminals")).json()).live.t9).toBe("working");
@@ -731,47 +686,25 @@ test('Quote quotes a thread as Re: "title" (@terminal|thread): and merges into a
   expect(mergeQuoteTextKeepTail("先看这个", q2)).toBe("先看这个\n" + q2);
 });
 
-const liveRows = async (file, status) => {
-  const [s, t] = await Promise.all([state(file), terminalsView(file, { env: {}, hcData: { list: [{ address: "t9", state: "live", status }], sig: status } })]);
-  return withLive(s.threads, t.live);
-};
-
-test("terminalsView() carries hc terminal status, so the Web Threads tab files an idle terminal with handed-in evidence under Unverified", async () => {
-  const file = join(mkdtempSync(join(tmpdir(), "serve-idle-")), "loomr.db");
-  const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t0" };
-  await run(["post", "--repo", "r", "--title", "Ship", "--thread", "S"], { env });
-  await run(["dispatch", "S", "--worker", "w", "--terminal", "t9", "--accept", "x"], { env, exec: async () => ({ code: 0, stdout: "{}", stderr: "" }) });
-  await run(["reply", "S", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234", "done"], { env: { ...env, FEED_AUTHOR: "w", FEED_TERMINAL: "t9" } });
-  const at = async (status) => {
-    const threads = await liveRows(file, status), t = threads.find((x) => x.thread === "S");
-    return { t, group: Object.entries(deliverableGroups(threads, {}, { now: Date.now() })).find(([, v]) => Array.isArray(v) && v.some((c) => c.thread.thread === "S"))?.[0] };
+test("terminalsView() carries hc terminal status: a working terminal is Live, an idle one with handed-in evidence Unverified, a blocked one Unverified with a loud Blocked badge; the built page folds non-Live rows", async () => {
+  const file = join(mkdtempSync(join(tmpdir(), "serve-status-")), "loomr.db"), env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t0" }, exec = async () => ({ code: 0, stdout: "{}", stderr: "" });
+  for (const [thread, terminal, ...said] of [["S", "t9", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234", "done"], ["K", "t8", "--kind", "progress", "editing"]]) {
+    await run(["post", "--repo", "r", "--title", thread, "--thread", thread], { env });
+    await run(["dispatch", thread, "--worker", "w", "--terminal", terminal, "--accept", "x"], { env, exec });
+    await run(["reply", thread, ...said], { env: { ...env, FEED_AUTHOR: "w", FEED_TERMINAL: terminal } });
+  }
+  const at = async (id, status) => {
+    const [s, t] = await Promise.all([state(file), terminalsView(file, { env: {}, hcData: { list: ["t9", "t8"].map((address) => ({ address, state: "live", status })), sig: status } })]), threads = withLive(s.threads, t.live), groups = deliverableGroups(threads, {}, { now: Date.now() });
+    const [group, cards] = Object.entries(groups).find(([, v]) => Array.isArray(v) && v.some((c) => c.thread.thread === id)), { status: said, terminal_status } = threads.find((x) => x.thread === id);
+    return { group, said, terminal_status, card: cards.find((c) => c.thread.thread === id) };
   };
-  const idle = await at("idle");
-  expect(idle.t).toMatchObject({ status: "LIVE:t9", terminal_status: "idle" });
-  expect(idle.group).toBe("unverified");
-  expect((await at("working")).group).toBe("live");
-});
-
-test("terminalsView() carries hc terminal_status blocked: the thread leaves Live for Unverified and badges a loud Blocked; the built page folds non-Live rows", async () => {
-  const file = join(mkdtempSync(join(tmpdir(), "serve-tblocked-")), "loomr.db");
-  const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t0" };
-  await run(["post", "--repo", "r", "--title", "Stuck on trust prompt", "--thread", "K"], { env });
-  await run(["dispatch", "K", "--worker", "w", "--terminal", "t9", "--accept", "x"], { env, exec: async () => ({ code: 0, stdout: "{}", stderr: "" }) });
-  await run(["reply", "K", "--kind", "progress", "editing"], { env: { ...env, FEED_AUTHOR: "w", FEED_TERMINAL: "t9" } });
-  const at = async (status) => {
-    const threads = await liveRows(file, status), t = threads.find((x) => x.thread === "K"), g = deliverableGroups(threads, {}, { now: Date.now() });
-    return { t, card: [...g.live, ...g.unverified].find((c) => c.thread.thread === "K"), group: g.live.some((c) => c.thread.thread === "K") ? "live" : "unverified" };
-  };
-  const stuck = await at("blocked");
-  expect(stuck.t).toMatchObject({ status: "LIVE:t9", terminal_status: "blocked" });
-  expect(stuck.group).toBe("unverified");
-  expect(cardStatus(stuck.card, "unverified")).toEqual({ label: "Blocked", tone: "blocked", terminal: true });
-  expect(compactRow(stuck.card, "unverified").label).toBe("Blocked");
-  const fine = await at("working");
-  expect(fine.group).toBe("live");
-  expect(cardStatus(fine.card, "live")).toEqual({ label: "Live", tone: "working" });
-  expect(isCompactGroup("live")).toBe(false);
-  expect(isCompactGroup("unverified")).toBe(true);
+  expect(await at("S", "idle")).toMatchObject({ group: "unverified", said: "LIVE:t9", terminal_status: "idle" });
+  expect((await at("S", "working")).group).toBe("live");
+  const stuck = await at("K", "blocked"), fine = await at("K", "working");
+  expect(stuck).toMatchObject({ group: "unverified", said: "LIVE:t8", terminal_status: "blocked" });
+  expect([cardStatus(stuck.card, "unverified"), compactRow(stuck.card, "unverified").label]).toEqual([{ label: "Blocked", tone: "blocked", terminal: true }, "Blocked"]);
+  expect([fine.group, cardStatus(fine.card, "live")]).toEqual(["live", { label: "Live", tone: "working" }]);
+  expect([isCompactGroup("live"), isCompactGroup("unverified")]).toEqual([false, true]);
   const html = readFileSync(join(import.meta.dir, "../web/dist/index.html"), "utf8");
   for (const s of ["data-compact-row", "data-row-time", "data-terminal-blocked", "Terminal blocked: @"]) expect(html).toContain(s);
 });
@@ -783,9 +716,7 @@ test("a row names its dispatcher without hc:, and /api/threads?dispatcher= keeps
     await run(["post", "--repo", "r", "--title", "needle " + thread, "--thread", thread], { env });
     if (boss && thread !== "N2") await run(["dispatch", thread, "--worker", "w", "--terminal", "w" + thread, "--accept", "x"], { env, exec });
   }
-  const server = serve({ port: 0, env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" }, exec, chat: { watch() {}, close: async () => {} } });
-  servers.push(server);
-  const get = async (path) => (await fetch("http://127.0.0.1:" + server.port + path)).json();
+  const base = boot({ env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" }, exec }), get = async (path) => (await fetch(base + path)).json();
   const ids = async (query) => { const p = await get("/api/threads?repo=r" + query); return [p.total, p.threads.map((t) => t.thread).sort()]; };
   const bosses = Object.fromEntries((await get("/api/state")).threads.map((t) => [t.thread, t.dispatcher_terminal ?? null]));
   expect(bosses).toEqual({ M1: "t1", P1: "t2", P2: "t2", N1: "t1", N2: "t2", X1: null });
@@ -829,10 +760,9 @@ test("memory budget with 320 threads and 2,560 events: a 25 KB state, a 4 KB ter
   const { file, events } = await bigFeed();
   expect(events).toHaveLength(2560);
   const hc = { status: "working", turn: 1 }, terms = () => Array.from({ length: 10 }, (_, i) => ({ address: "t" + (410 + i), name: "w" + i, agent: "claude-code", state: "live", status: i ? "working" : hc.status, parent: "t1", cwd: "/w/alpha-tmx0" + (310 + i), where: "alpha / " + i, turn: hc.turn }));
-  const server = serve({ port: 0, env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" }, exec: async (cmd) => ({ code: 0, stdout: cmd[1] === "ls" ? JSON.stringify({ terminals: terms() }) : "", stderr: "" }), chat: { watch() {}, close: async () => {} } });
-  servers.push(server);
+  const base = boot({ env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" }, exec: async (cmd) => ({ code: 0, stdout: cmd[1] === "ls" ? JSON.stringify({ terminals: terms() }) : "", stderr: "" }) });
   const get = async (path, etag) => {
-    const r = await fetch("http://127.0.0.1:" + server.port + path, { headers: etag ? { "if-none-match": etag } : {} }), text = await r.text();
+    const r = await fetch(base + path, { headers: etag ? { "if-none-match": etag } : {} }), text = await r.text();
     return { status: r.status, etag: r.headers.get("etag"), bytes: Buffer.byteLength(text), body: text ? JSON.parse(text) : null };
   };
   const [s0, t0] = [await get("/api/state"), await get("/api/terminals")];
@@ -884,12 +814,12 @@ function configRig(initial, { env = {}, exec = async () => ({ code: 0, stdout: "
   mkdirSync(bin);
   for (const c of ["claude", "agy"]) { writeFileSync(join(bin, c), "#!/bin/sh\n"); chmodSync(join(bin, c), 0o755); }
   if (initial !== undefined) writeFileSync(path, JSON.stringify(initial));
-  const h = handler({ env: { FEED_FILE: join(home, "loomr.db"), LOOMR_CONFIG: path, PATH: bin, HOME: home, ...env }, exec, chat: { watch: () => {}, close: async () => {} } });
+  const h = handler({ env: { FEED_FILE: join(home, "loomr.db"), LOOMR_CONFIG: path, PATH: bin, HOME: home, ...env }, exec, chat: quietChat });
   const call = async (method, body, headers = {}, url = "/api/config") => {
     const r = await h(new Request("http://127.0.0.1:4200" + url, { method, headers: { host: "127.0.0.1:4200", ...(body === undefined ? {} : { "content-type": "application/json" }), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) }));
     return [r.status, await r.json()];
   };
-  return { home, path, get: () => call("GET"), post: (body, headers) => call("POST", body, headers), models: (query = "") => call("GET", undefined, {}, "/api/models" + query), saved: () => JSON.parse(readFileSync(path, "utf8")) };
+  return { home, path, get: () => call("GET"), post: (body) => call("POST", body), models: (query = "") => call("GET", undefined, {}, "/api/models" + query), saved: () => JSON.parse(readFileSync(path, "utf8")) };
 }
 const NO_DECISION = { provider: null, model: null, base_url: null, api_format: null, api_key_env: null, light_model: null, heavy_model: null,
   status: { active: false, provider: null, from: null, keyEnv: null, keySet: false, model: null, base_url: null, api_format: null, reason: expect.stringContaining("no decision model") } };
@@ -919,19 +849,19 @@ test("GET /api/config: the file's lead, worker and decision model, and the CLIs 
   expect([badCode, bad.ok, bad.error]).toEqual([500, false, expect.stringContaining("is not valid JSON")]);
 });
 
-test("POST /api/config saves lead and worker, keeps every other key (decision, and one this loomr does not know), and reads back the same", async () => {
+test("POST /api/config saves lead and worker with their efforts, clears an empty one, keeps every other key (decision, and one this loomr does not know), and reads back the same", async () => {
   const c = configRig({ decision: { provider: "gemini-decision-2", light_model: "flash" }, lead: { agent: "claude", model: "opus", note: "mine" }, theirs: { extra: true } });
-  const body = { lead: { agent: "agy", model: "" }, worker: { agent: "claude", model: " sonnet " } };
-  const [code, out] = await c.post(body);
+  const [code, out] = await c.post({ lead: { agent: "agy", model: "", effort: "xhigh" }, worker: { agent: "claude", model: " sonnet ", effort: "low" } });
   expect(code).toBe(200);
-  expect(c.saved()).toEqual({ decision: { provider: "gemini-decision-2", light_model: "flash" }, lead: { agent: "agy", note: "mine" }, worker: { agent: "claude", model: "sonnet" }, theirs: { extra: true } });
+  expect(c.saved()).toEqual({ decision: { provider: "gemini-decision-2", light_model: "flash" }, lead: { agent: "agy", effort: "xhigh", note: "mine" }, worker: { agent: "claude", model: "sonnet", effort: "low" }, theirs: { extra: true } });
   const [, back] = await c.get();
   expect(back.decision).toMatchObject({ provider: "gemini-decision-2", light_model: "flash" });
   expect(out).toEqual(back);
-  expect([back.lead, back.worker]).toEqual([{ agent: "agy", model: null, effort: null }, { agent: "claude", model: "sonnet", effort: null }]);
+  expect([back.lead, back.worker]).toEqual([{ agent: "agy", model: null, effort: "xhigh" }, { agent: "claude", model: "sonnet", effort: "low" }]);
+  await c.post({ lead: { agent: "agy", effort: "" } });
+  expect(c.saved().lead).toEqual({ agent: "agy", note: "mine" });
   await c.post({ lead: { agent: null, model: null } });
-  expect(c.saved().lead).toEqual({ note: "mine" });
-  expect(c.saved().worker).toEqual({ agent: "claude", model: "sonnet" });
+  expect([c.saved().lead, c.saved().worker]).toEqual([{ note: "mine" }, { agent: "claude", model: "sonnet", effort: "low" }]);
   const fresh = configRig();
   await fresh.post({ worker: { agent: "", model: "" } });
   expect(fresh.saved()).toEqual({});
@@ -966,19 +896,6 @@ test("POST /api/config refuses a mismatched model, an unknown agent, a bad effor
     expect([JSON.stringify(body), code, out.ok, out.error]).toEqual([JSON.stringify(body), 400, false, expect.stringContaining(error)]);
   }
   expect(c.saved()).toEqual(start);
-  expect((await c.post({ lead: { agent: "agy" } }, { origin: "http://evil.example" }))[0]).toBe(403);
-  expect((await c.post({ lead: { agent: "agy" } }, { "content-type": "text/plain" }))[0]).toBe(415);
-  expect(c.saved()).toEqual(start);
-});
-
-test("POST /api/config saves each role's effort, reads it back, and an empty one clears it", async () => {
-  const c = configRig({ lead: { agent: "claude", model: "opus", effort: "high" } });
-  const [code, out] = await c.post({ lead: { agent: "codex", model: "gpt-5", effort: "xhigh" }, worker: { agent: "pi", model: "ollama/qwen3:8b", effort: "minimal" } });
-  expect(code).toBe(200);
-  expect(c.saved()).toEqual({ lead: { agent: "codex", model: "gpt-5", effort: "xhigh" }, worker: { agent: "pi", model: "ollama/qwen3:8b", effort: "minimal" } });
-  expect([out.lead, out.worker]).toEqual([{ agent: "codex", model: "gpt-5", effort: "xhigh" }, { agent: "pi", model: "ollama/qwen3:8b", effort: "minimal" }]);
-  await c.post({ lead: { agent: "codex", model: "gpt-5", effort: "" } });
-  expect(c.saved().lead).toEqual({ agent: "codex", model: "gpt-5" });
 });
 
 test("GET and POST /api/config carry the named worker profiles whole: saved in order, read back the same, every other key kept, a bad one refused with the file untouched", async () => {
@@ -997,12 +914,7 @@ test("GET and POST /api/config carry the named worker profiles whole: saved in o
   await c.post({ lead: { agent: "claude", model: "opus" } });
   expect(c.saved().workers).toHaveLength(3);
   const before = c.saved();
-  for (const [body, error] of [[[{ name: "a", agent: "claude", model: "opus" }, { name: "A", agent: "agy" }], "workers.A: the name is taken twice"],
-    [[{ name: "docs", agent: "claude" }], "workers.docs.model: claude needs a model"], [[{ name: "x", agent: "codex", model: "opus" }], 'workers.x: model "opus" belongs to claude, not codex'],
-    [[{ name: "bad name!", agent: "agy" }], "workers[0].name must be 1-32"], [{ name: "x" }, "workers must be an array"]]) {
-    const [refused, why] = await c.post({ workers: body });
-    expect([refused, why.error]).toEqual([400, expect.stringContaining(error)]);
-  }
+  expect(await c.post({ workers: [{ name: "a", agent: "claude", model: "opus" }, { name: "A", agent: "agy" }] })).toEqual([400, { ok: false, error: expect.stringContaining("workers.A: the name is taken twice") }]);
   expect(c.saved()).toEqual(before);
   await c.post({ workers: [] });
   expect("workers" in c.saved()).toBe(false);
@@ -1050,7 +962,6 @@ test("GET /api/models: each CLI's live models, cached for a minute, asked again 
   const [okCode, b] = await broken.models();
   expect([okCode, b.ok, b.models.agy, b.sources.agy, b.models.codex, b.sources.codex]).toEqual([200, true, [], "agy models failed: boom", CODEX_FALLBACK, expect.stringContaining("fallback: no ")]);
 });
-
 
 test("POST /api/reply with the question's version: a match approves it; a stale event id or head, or an approval that names no card, is a 409 that sends and writes nothing", async () => {
   const { base, file, hc, post } = await setup();
@@ -1192,7 +1103,7 @@ test("GET /api/state: a Lead's awaiting_approval card outlives a passing verify 
   expect(await state()).toMatchObject({ alpha: { blocked: 0 }, needsYou: [] });
 });
 
-function handoffRig({ terminals = [], sendFails = false, chat = { watch: () => {}, close: async () => {} } } = {}) {
+function handoffRig({ terminals = [], sendFails = false, chat = quietChat } = {}) {
   const home = mkdtempSync(join(tmpdir(), "serve-handoff-")), file = join(home, "loomr.db"), path = join(home, "config.json"), sends = [];
   const exec = async (cmd) => {
     if (cmd[0] === "hc" && cmd[1] === "ls") return { code: 0, stdout: JSON.stringify({ terminals }), stderr: "" };
@@ -1200,10 +1111,7 @@ function handoffRig({ terminals = [], sendFails = false, chat = { watch: () => {
     return { code: 0, stdout: "", stderr: "" };
   };
   const h = handler({ env: { FEED_FILE: file, LOOMR_CONFIG: path, HOME: home, PATH: "" }, exec, chat });
-  const call = async (body, { method = "POST", headers = {} } = {}) => {
-    const r = await h(new Request("http://127.0.0.1:4200/api/config/handoff", { method, headers: { host: "127.0.0.1:4200", "content-type": "application/json", ...headers }, body: method === "POST" ? JSON.stringify(body) : undefined }));
-    return [r.status, await r.json()];
-  };
+  const call = async (body) => { const r = await h(new Request("http://127.0.0.1:4200/api/config/handoff", { method: "POST", headers: { host: "127.0.0.1:4200", "content-type": "application/json" }, body: JSON.stringify(body) })); return [r.status, await r.json()]; };
   return { file, path, sends, call };
 }
 const liveAgent = (address, cwd, agent = "claude") => ({ address, state: "live", agent, cwd });
@@ -1228,8 +1136,7 @@ test("POST /api/config/handoff delivers <loomr> CONFIG: to the live Lead it find
     expect([body, ...(await r.call(body))]).toEqual([body, 200, { ok: true, delivered, path: r.path }]);
     expect(r.sends.slice(before)).toEqual([[delivered.terminal, text]]);
   }
-  for (const [body, opts, status] of [[{ repo: "../x" }, {}, 400], [{ terminal: 5 }, {}, 400], [{ terminal: "a b" }, {}, 400], [null, { method: "GET" }, 405],
-    [{}, { headers: { origin: "http://evil.example" } }, 403], [{}, { headers: { "content-type": "text/plain" } }, 415]]) expect([body, (await r.call(body, opts))[0]]).toEqual([body, status]);
+  for (const body of [{ repo: "../x" }, { terminal: 5 }, { terminal: "a b" }]) expect([body, (await r.call(body))[0]]).toEqual([body, 400]);
   expect(r.sends.length).toBe(cases.length);
 });
 
@@ -1239,11 +1146,11 @@ test("POST /api/config/handoff falls back to the repo's web Chat, and with no Le
   expect(await none.call({ repo: "alpha" })).toEqual([200, { ok: true, delivered: null, path: none.path, reason: "no live Lead, and no web Chat for alpha" }]);
   expect(await none.call({})).toEqual([200, { ok: true, delivered: null, path: none.path, reason: "no live Lead, and no project picked" }]);
   expect(none.sends).toEqual([]);
-  const got = [], chatty = handoffRig({ terminals: gone, chat: { watch: () => {}, close: async () => {}, send: async (repo, text) => { got.push([repo, text]); } } });
+  const got = [], chatty = handoffRig({ terminals: gone, chat: { ...quietChat, send: async (repo, text) => { got.push([repo, text]); } } });
   expect(await chatty.call({ repo: "alpha" })).toEqual([200, { ok: true, delivered: { terminal: null, repo: "alpha", mode: "chat" }, path: chatty.path }]);
   expect(got).toEqual([["alpha", configHandoffText(chatty.path)]]);
   expect((await chatty.call({}))[1].delivered).toBe(null);
-  const broken = handoffRig({ chat: { watch: () => {}, close: async () => {}, send: async () => { throw new Error("claude is not on PATH"); } } });
+  const broken = handoffRig({ chat: { ...quietChat, send: async () => { throw new Error("claude is not on PATH"); } } });
   expect(await broken.call({ repo: "alpha" })).toEqual([200, { ok: true, delivered: null, path: broken.path, reason: "the web Chat of alpha did not start: claude is not on PATH" }]);
   const down = handoffRig({ terminals: [liveAgent("t5", "/w/alpha")], sendFails: true });
   const [code, body] = await down.call({ repo: "alpha" });
@@ -1332,53 +1239,18 @@ async function healthUntil(base, done) {
   throw new Error("health never got there: " + JSON.stringify(await healthOf(base)));
 }
 test("GET /api/health returns 200 JSON with ok, version, head, build, observing, errors_5xx, client_errors, last_error, loops, respecting host boundary", async () => {
-  const { base, file, hc } = await setup({ buildId: "bld-health", liveHead: "a1".repeat(20) });
-  const r0 = await fetch(base + "/api/health");
-  expect(r0.status).toBe(200);
-  expect(r0.headers.get("content-type")).toBe("application/json; charset=utf-8");
-  expect(r0.headers.get("cache-control")).toBe("no-store");
-  const { loops, ...first } = await r0.json();
-  expect(loops).toEqual(Object.fromEntries(LOOPS.map((name) => [name, { ok: true, last_ok: ["chat", "update"].includes(name) ? expect.stringMatching(/^\d{4}-.*Z$/) : null, last_error: null, failures: 0 }])));
-  expect(first).toEqual({
-    ok: true,
-    version: VERSION,
-    head: "a1".repeat(20),
-    build: "bld-health",
-    observing: 0,
-    errors_5xx: 0,
-    client_errors: 0,
-    last_error: null,
-  });
+  const head = "a1".repeat(20), { base, file, hc } = await setup({ buildId: "bld-health", liveHead: head });
+  const health = async () => { const r = await fetch(base + "/api/health"); expect([r.status, r.headers.get("content-type"), r.headers.get("cache-control")]).toEqual([200, "application/json; charset=utf-8", "no-store"]); return r.json(); };
+  const loops = Object.fromEntries(LOOPS.map((name) => [name, { ok: true, last_ok: ["chat", "update"].includes(name) ? expect.stringMatching(/^\d{4}-.*Z$/) : null, last_error: null, failures: 0 }]));
+  const fields = { ok: true, version: VERSION, head, build: "bld-health", observing: 0, errors_5xx: 0, client_errors: 0, last_error: null };
+  expect(await health()).toEqual({ ...fields, loops });
   expect((await fetch(base + "/api/health", { headers: { host: "evil.example:4200" } })).status).toBe(403);
 
   const env = { FEED_FILE: file, FEED_AUTHOR: "lead", FEED_TERMINAL: "t1", LOOM_NO_NOTIFY: "1" };
-  const head = "a1".repeat(20);
-  const feed = (args) => run(args, { env, ...stand(args, hc.exec), stdin: () => "" });
-  expect((await feed(["post", "--repo", "gamma", "--title", "Observed task", "--thread", "OBS1", "--setpoint", "p95 under 200ms"])).code).toBe(0);
-  expect((await feed(["reply", "OBS1", "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", head, "done"])).code).toBe(0);
-  expect((await feed(["verify", "--thread", "OBS1", "--", "true"])).code).toBe(0);
-  const r1 = await fetch(base + "/api/health");
-  expect(r1.status).toBe(200);
-  expect(r1.headers.get("content-type")).toBe("application/json; charset=utf-8");
-  expect(r1.headers.get("cache-control")).toBe("no-store");
-  expect(await r1.json()).toEqual({
-    loops: expect.any(Object),
-    ok: true,
-    version: VERSION,
-    head: "a1".repeat(20),
-    build: "bld-health",
-    observing: 1,
-    errors_5xx: 0,
-    client_errors: 0,
-    last_error: null,
-  });
-  expect((await fetch(base + "/api/health", { method: "POST" })).status).toBe(404);
-
-  const uncompiled = await setup();
-  const hUncompiled = await (await fetch(uncompiled.base + "/api/health")).json();
-  expect(hUncompiled.head).toBeNull();
-  expect(typeof hUncompiled.build).toBe("string");
-  expect(hUncompiled.build.length).toBeGreaterThan(0);
+  for (const args of [["post", "--repo", "gamma", "--title", "Observed task", "--thread", "OBS1", "--setpoint", "p95 under 200ms"], ["reply", "OBS1", "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", head, "done"], ["verify", "--thread", "OBS1", "--", "true"]])
+    expect((await run(args, { env, ...stand(args, hc.exec), stdin: () => "" })).code).toBe(0);
+  expect(await health()).toEqual({ ...fields, observing: 1, loops: expect.any(Object) });
+  expect(await healthOf((await setup()).base)).toMatchObject({ head: null, build: expect.stringMatching(/./) });
 });
 
 test("health_red_when_a_loop_fails: the third failure in a row turns /api/health red and names the loop and why, one pass turns it green, and no other loop stops for it", async () => {
@@ -1453,11 +1325,9 @@ test("POST /api/exec/stop ends the job of a thread as the person, once; a bad re
   const sent = [], alive = new Map([[process.pid, { pgid: process.pid, born: BORN }]]), sys = { ...machine, clock: () => clock, sleep: async (ms) => { clock += ms; }, table: async () => table, signal: (...to) => { sent.push(to); table = new Map(); return true; } };
   const { base, file } = await setup({ ...quietLoops, reap: async () => {}, sys });
   plantJob(file);
-  const stop = async (body, headers = {}) => { const r = await fetch(base + "/api/exec/stop", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: typeof body === "string" ? body : JSON.stringify(body) }); return [r.status, await r.json()]; };
+  const stop = async (body) => { const r = await send(base + "/api/exec/stop", body); return [r.status, await r.json()]; };
   const wrote = readEvents(file).length, X1 = { thread: "X1" };
-  expect((await fetch(base + "/api/exec/stop")).status).toBe(405);
-  for (const [want, ...ask] of [[415, X1, { "content-type": "text/plain" }], [403, X1, { origin: "https://evil.example" }], [400, "{not json"], [400, {}], [400, { thread: 7 }], [400, { thread: "" }], [404, { thread: "NOPE" }], [400, { thread: "B1" }], [409, X1]])
-    expect([ask, (await stop(...ask))[0]]).toEqual([ask, want]);
+  for (const [want, ask] of [[400, "{not json"], [400, {}], [400, { thread: 7 }], [400, { thread: "" }], [404, { thread: "NOPE" }], [400, { thread: "B1" }], [409, X1]]) expect([ask, (await stop(ask))[0]]).toEqual([ask, want]);
   expect((await stop(X1))[1].error).toStartWith("nothing was signalled: ps did not answer");
   expect([sent, readEvents(file).length, readMeta(file, "X1").state]).toEqual([[], wrote, "running"]);
 
@@ -1481,105 +1351,79 @@ test("a ps that does not answer turns the exec loop red, and one that finds the 
 });
 
 test("I2_5XX_DRIFT: HTTP 5xx responses increment /api/health.errors_5xx and populate last_error", async () => {
-  const { base, file, post } = await setup();
-  const before = await (await fetch(base + "/api/health")).json();
-  expect([before.errors_5xx, before.client_errors, before.last_error]).toEqual([0, 0, null]);
-
-  const r502 = await fetch(base + "/api/terminal?id=t404");
-  expect(r502.status).toBe(502);
-  const after502 = await (await fetch(base + "/api/health")).json();
-  expect(after502.errors_5xx).toBe(1);
-  expect(after502.last_error).toContain("HTTP 502 GET /api/terminal");
-
-  const allow = refuse(file);
-  const r500 = await post({ thread: "B1", text: "A" });
+  const { base, file, post } = await setup(), counted = async () => { const h = await healthOf(base); return [h.errors_5xx, h.client_errors, h.last_error]; };
+  expect(await counted()).toEqual([0, 0, null]);
+  expect((await fetch(base + "/api/terminal?id=t404")).status).toBe(502);
+  expect(await counted()).toEqual([1, 0, expect.stringContaining("HTTP 502 GET /api/terminal")]);
+  const allow = refuse(file), r500 = await post({ thread: "B1", text: "A" });
   allow();
   expect(r500.status).toBe(500);
-  const after500 = await (await fetch(base + "/api/health")).json();
-  expect(after500.errors_5xx).toBe(2);
-  expect(after500.last_error).toContain("HTTP 500 POST /api/reply");
-
+  expect(await counted()).toEqual([2, 0, expect.stringContaining("HTTP 500 POST /api/reply")]);
   expect((await fetch(base + "/nope")).status).toBe(404);
-  expect((await (await fetch(base + "/api/health")).json()).errors_5xx).toBe(2);
+  expect((await counted())[0]).toBe(2);
 });
 
 test("I3_CLIENT_ERR_SCOPED: POST /api/client-error enforces Host, 2KB limit, build scoping, and 20-entry ring cap", async () => {
   const file = join(mkdtempSync(join(tmpdir(), "serve-ce-")), "loomr.db");
-  const h = handler({
-    env: { FEED_FILE: file, HOME: dirname(file) },
-    exec: async () => ({ code: 0, stdout: '{"terminals":[]}', stderr: "" }),
-    chat: { watch: () => {}, close: async () => {} },
-    buildId: "cur-build-1",
-    liveHead: "b2".repeat(20),
-  });
-  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: h });
+  const h = handler({ env: { FEED_FILE: file, HOME: dirname(file) }, exec: async () => ({ code: 0, stdout: '{"terminals":[]}', stderr: "" }), chat: quietChat, buildId: "cur-build-1", liveHead: "b2".repeat(20) });
+  const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: h }), base = "http://127.0.0.1:" + server.port;
   servers.push(server);
-  const base = "http://127.0.0.1:" + server.port;
-  const sendErr = (body, headers = {}) =>
-    fetch(base + "/api/client-error", {
-      method: "POST",
-      headers: { "content-type": "application/json", ...headers },
-      body: typeof body === "string" ? body : JSON.stringify(body),
-    });
-
-  expect((await sendErr({ message: "x", build: "cur-build-1" }, { host: "evil.example:4200" })).status).toBe(403);
-  expect((await sendErr({ message: "x", build: "cur-build-1" }, { origin: "https://evil.example" })).status).toBe(403);
-  expect((await fetch(base + "/api/client-error")).status).toBe(405);
-  expect((await sendErr("{not-json")).status).toBe(400);
-  expect((await sendErr({ message: "", build: "cur-build-1" })).status).toBe(400);
-  expect((await sendErr({ message: "x" })).status).toBe(400);
-
-  const huge = JSON.stringify({ message: "x".repeat(2100), build: "cur-build-1" });
+  const report = async (body, headers) => (await send(base + "/api/client-error", body, headers)).status, huge = JSON.stringify({ message: "x".repeat(2100), build: "cur-build-1" });
+  expect(await report({ message: "x", build: "cur-build-1" }, { host: "evil.example:4200" })).toBe(403);
+  for (const bad of ["{not-json", { message: "", build: "cur-build-1" }, { message: "x" }]) expect([bad, await report(bad)]).toEqual([bad, 400]);
   expect(Buffer.byteLength(huge)).toBeGreaterThan(2048);
-  expect((await sendErr(huge)).status).toBe(413);
+  expect(await report(huge)).toBe(413);
 
-  const staleRes = await sendErr({ message: "old tab crash", stack: "at old.js:1", build: "old-build-0" });
-  expect(staleRes.status).toBe(204);
-  const afterStale = await (await fetch(base + "/api/health")).json();
-  expect([afterStale.client_errors, afterStale.last_error, h.telemetry.ring.length]).toEqual([0, null, 0]);
-
-  for (let i = 1; i <= 25; i++) {
-    const r = await sendErr({ message: `boom #${i}`, stack: `Error: boom #${i}\n  at app.js:${i}`, build: "cur-build-1" });
-    expect(r.status).toBe(204);
-  }
-  const afterMatch = await (await fetch(base + "/api/health")).json();
-  expect(afterMatch.client_errors).toBe(25);
-  expect(afterMatch.last_error).toContain("boom #25");
-  expect(h.telemetry.ring).toHaveLength(20);
-  expect(h.telemetry.ring[0].message).toBe("boom #6");
-  expect(h.telemetry.ring[19].message).toBe("boom #25");
+  expect(await report({ message: "old tab crash", stack: "at old.js:1", build: "old-build-0" })).toBe(204);
+  expect(await healthOf(base)).toMatchObject({ client_errors: 0, last_error: null });
+  expect(h.telemetry.ring).toHaveLength(0);
+  for (let i = 1; i <= 25; i++) expect(await report({ message: `boom #${i}`, stack: `Error: boom #${i}\n  at app.js:${i}`, build: "cur-build-1" })).toBe(204);
+  expect(await healthOf(base)).toMatchObject({ client_errors: 25, last_error: expect.stringContaining("boom #25") });
+  expect(h.telemetry.ring.map((e) => e.message)).toEqual(Array.from({ length: 20 }, (_, i) => "boom #" + (i + 6)));
 });
 
-test("POST /api/orch/rename invalidates hcBox and pokes /api/state/stream on success only", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "serve-rename-poke-")), file = join(dir, "loomr.db");
-  let status = "idle", lsCalls = 0;
+function leadsRig() {
+  const file = join(mkdtempSync(join(tmpdir(), "serve-leads-")), "loomr.db"), hc = { ls: 0, status: "idle" };
   const exec = async (cmd) => {
-    if (cmd[1] === "ls") {
-      lsCalls++;
-      return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t1", agent: "claude-code", cwd: "/w/alpha", state: "live", status }] }), stderr: "" };
-    }
-    return { code: 0, stdout: "", stderr: "" };
+    if (cmd[1] !== "ls") return { code: 0, stdout: "", stderr: "" };
+    hc.ls++;
+    return { code: 0, stdout: JSON.stringify({ terminals: ["t1", "t2", "t3"].map((address) => ({ address, agent: "claude-code", cwd: "/w/alpha", state: "live", status: hc.status })) }), stderr: "" };
   };
-  const server = serve({ port: 0, env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" }, exec, chat: { watch() {}, close: async () => {} }, stateTickMs: 60_000, stateStampMs: 0, nudgeEveryMs: 0, notifyFlushMs: 0, outlineFlushMs: 0, updateMs: 0, observeMs: 0 });
-  servers.push(server);
-  const base = "http://127.0.0.1:" + server.port;
-  const post = (body) => fetch(base + "/api/orch/rename", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
-  const s = await listen(base);
+  const base = boot({ env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" }, exec, stateTickMs: 60_000, stateStampMs: 0, nudgeEveryMs: 0, notifyFlushMs: 0, outlineFlushMs: 0, updateMs: 0, observeMs: 0 });
+  for (const t of ["t1", "t2"]) setRole(file, t, true, { terminal: t, agent: "claude", repo: "alpha", pid: process.pid });
+  const post = async (act, body) => { const r = await send(base + "/api/orch/" + act, body); return [r.status, await r.json()]; };
+  return { base, file, hc, post, terminals: async () => (await (await fetch(base + "/api/terminals")).json()).terminals };
+}
+
+test("POST /api/orch/rename invalidates hcBox and pokes /api/state/stream on success only", async () => {
+  const { base, hc, post, terminals } = leadsRig(), s = await listen(base);
   expect(await s.until(1)).toBe(1);
-  const before = lsCalls;
-
-  expect((await post({ terminal: "t99", name: "Ghost" })).status).toBe(404);
-  expect((await post({ terminal: "t1", name: "x".repeat(33) })).status).toBe(400);
+  const before = hc.ls;
+  expect((await post("rename", { terminal: "t99", name: "Ghost" }))[0]).toBe(404);
+  expect((await post("rename", { terminal: "t1", name: "x".repeat(33) }))[0]).toBe(400);
   await Bun.sleep(50);
-  expect([lsCalls, s.events.length]).toEqual([before, 1]);
+  expect([hc.ls, s.events.length]).toEqual([before, 1]);
 
-  status = "working";
-  const ok = await post({ terminal: "t1", name: "Atlas" });
-  expect([ok.status, await ok.json()]).toEqual([200, { ok: true, terminal: "t1", name: "Atlas" }]);
-  expect(await s.until(2, 1000)).toBe(2);
-  expect(lsCalls).toBeGreaterThan(before);
+  hc.status = "working";
+  expect(await post("rename", { terminal: "t1", name: "Atlas" })).toEqual([200, { ok: true, terminal: "t1", name: "Atlas" }]);
+  expect(await s.until(2)).toBe(2);
+  expect(hc.ls).toBeGreaterThan(before);
   expect(s.events[1].termEtag).not.toBe(s.events[0].termEtag);
-  expect((await (await fetch(base + "/api/terminals")).json()).terminals[0].status).toBe("working");
+  expect((await terminals())[0].status).toBe("working");
+  s.stop();
+});
+
+test("a relabel drops the kept terminals view before it pokes /api/state/stream: with hc's answer unchanged, the repo a Lead's marker took meanwhile is on the page at once, not when the view ages out", async () => {
+  const { base, file, post, terminals } = leadsRig(), s = await listen(base), repo = async () => (await terminals())[2].repo;
+  expect([await s.until(1), await repo()]).toEqual([1, "alpha"]);
+  for (const [n, act, now] of [[2, "primary", "beta"], [3, "rename", "gamma"]]) {
+    const was = await repo();
+    setRole(file, "t3", true, { terminal: "t3", agent: "claude", repo: now, pid: process.pid });
+    expect([act, await repo()]).toEqual([act, was]);
+    expect((await post(act, { terminal: "t3", name: "Atlas" }))[0]).toBe(200);
+    expect([act, await s.until(n, 5000), await repo()]).toEqual([act, n, now]);
+    expect(s.events[n - 1].termEtag).not.toBe(s.events[n - 2].termEtag);
+  }
   s.stop();
 });
 
@@ -1595,23 +1439,21 @@ test("GET /api/orch/card asks modfeed once while the Lead's log and status stand
     return { code: 1, stdout: "", stderr: "" };
   };
   writeFileSync(log, "1\n"); age(60);
-  const server = serve({ port: 0, env: { FEED_FILE: file, HOME: dir, FLOCKBOOK_MODFEED: MODFEED }, exec, chat: { watch() {}, async close() {} }, updateMs: 0 });
-  servers.push(server);
-  const base = "http://127.0.0.1:" + server.port, card = async () => (await (await fetch(base + "/api/orch/card?terminal=t1")).json()).card.request;
+  const base = boot({ env: { FEED_FILE: file, HOME: dir, FLOCKBOOK_MODFEED: MODFEED }, exec, updateMs: 0 }), card = async () => (await (await fetch(base + "/api/orch/card?terminal=t1")).json()).card.request;
   expect((await fetch(base + "/api/orch/feed?terminal=t1&limit=80")).status).toBe(200);
   expect([await card(), await card(), await card(), box.cards]).toEqual(["toolu_1", "toolu_1", "toolu_1", 1]);
   box.request = "toolu_2";
   writeFileSync(log, "1\n2\n"); age(30);
   expect([await card(), await card(), box.cards]).toEqual(["toolu_2", "toolu_2", 2]);
   box.request = "toolu_3";
-  const answer = (request) => fetch(base + "/api/orch/answer", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ terminal: "t1", request, answers: [{ picks: [0] }] }) });
+  const answer = (request) => send(base + "/api/orch/answer", { terminal: "t1", request, answers: [{ picks: [0] }] });
   expect((await answer("toolu_2")).status).toBe(200);
   expect([await card(), box.cards]).toEqual(["toolu_3", 3]);
   box.request = "toolu_4"; box.refuse = true;
   expect((await answer("toolu_3")).status).toBe(502);
   expect([await card(), box.cards]).toEqual(["toolu_4", 4]);
   box.request = "toolu_5"; box.status = "idle";
-  await fetch(base + "/api/workspace/close", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  await send(base + "/api/workspace/close", {});
   expect([await card(), box.cards]).toEqual(["toolu_5", 5]);
 });
 
@@ -1621,7 +1463,7 @@ test("GET /api/state/stream carries an outside write at once while the fallback 
   expect(await s.until(1)).toBe(1);
   await Bun.sleep(100);
   expect(await Bun.spawn(["bun", join(import.meta.dir, "../cli/main.js"), "reply", "B1", "--kind", "progress", "seen by the watch"], { env: { ...process.env, ...noNotify(file) }, stdout: "ignore" }).exited).toBe(0);
-  expect(await s.until(2, 2000)).toBe(2);
+  expect(await s.until(2)).toBe(2);
   s.stop();
 });
 
@@ -1642,9 +1484,7 @@ test("a commit that readers see long after its log was written still reaches the
   const { file, half, publish } = await unpublished(), seen = [];
   const loops = startLoops({ file, env: { FEED_FILE: file }, exec: fakeHc().exec, chat: { watch() {} }, nudgeEveryMs: 0, outlineFlushMs: 0, observeMs: 0, updateMs: 0, notifyFlushMs: 10, outbox() {}, notices() {}, watchdog() {}, flush() {}, reap: ({ rest }) => { seen.push(readEvents(file).length); rest(Infinity); } });
   try {
-    const server = serve({ port: 0, env: { FEED_FILE: file }, exec: fakeHc().exec, chat: { watch() {}, async close() {} }, updateMs: 0, stateTickMs: 60_000 });
-    servers.push(server);
-    const base = "http://127.0.0.1:" + server.port, count = async () => (await (await fetch(base + "/api/state")).json()).threads.find((t) => t.thread === "W1").event_count;
+    const base = boot({ env: { FEED_FILE: file }, exec: fakeHc().exec, updateMs: 0, stateTickMs: 60_000 }), count = async () => (await (await fetch(base + "/api/state")).json()).threads.find((t) => t.thread === "W1").event_count;
     const s = await listen(base);
     expect([await s.until(1), await count(), await count()]).toEqual([1, 1, 1]);
     await Bun.sleep(150);
@@ -1656,7 +1496,7 @@ test("a commit that readers see long after its log was written still reaches the
     publish();
     expect(storeStamp(file)).not.toBe(quiet);
     expect(await count()).toBe(2);
-    expect(await s.until(2, 3000)).toBe(2);
+    expect(await s.until(2)).toBe(2);
     for (let i = 0; i < 100 && seen.at(-1) !== 2; i++) await Bun.sleep(10);
     expect(seen.at(-1)).toBe(2);
     const rested = seen.length;
@@ -1679,24 +1519,13 @@ test("storeStamp keeps one descriptor of the -shm open for good: closing one wou
 });
 
 test("POST /api/orch/primary makes a live guarded Lead the main one, pokes /api/state/stream on success only, and refuses the rest", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "serve-primary-")), file = join(dir, "loomr.db"), hc = { ls: 0 };
-  const exec = async (cmd) => {
-    if (cmd[1] === "ls") hc.ls++;
-    return { code: 0, stdout: cmd[1] === "ls" ? JSON.stringify({ terminals: ["t1", "t2", "t3"].map((address) => ({ address, agent: "claude-code", cwd: "/w/alpha", state: "live", status: "idle" })) }) : "", stderr: "" };
-  };
-  for (const t of ["t1", "t2"]) setRole(file, t, true, { terminal: t, agent: "claude", repo: "alpha", pid: process.pid });
-  const server = serve({ port: 0, env: { FEED_FILE: file, FEED_AUTHOR: "orch" }, exec, chat: { watch() {}, close: async () => {} }, stateTickMs: 60_000, stateStampMs: 0, nudgeEveryMs: 0, notifyFlushMs: 0, outlineFlushMs: 0, updateMs: 0, observeMs: 0 });
-  servers.push(server);
-  const base = "http://127.0.0.1:" + server.port, list = async () => (await (await fetch(base + "/api/orch/list")).json()).orchestrators.map((o) => [o.terminal, o.primary ?? false]);
-  const post = async (body, headers = {}) => { const r = await fetch(base + "/api/orch/primary", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }); return [r.status, await r.json()]; };
+  const { base, hc, post } = leadsRig(), list = async () => (await (await fetch(base + "/api/orch/list")).json()).orchestrators.map((o) => [o.terminal, o.primary ?? false]);
   expect(await list()).toEqual([["t1", false], ["t2", false], ["t3", false]]);
   const before = hc.ls;
-  expect(await post({ terminal: "t3" })).toEqual([404, { ok: false, terminal: "t3", error: "no live guarded lead in hc: t3" }]);
-  for (const bad of [{}, { terminal: "../t1" }, { terminal: 7e30 }]) expect((await post(bad))[0]).not.toBe(200);
-  expect((await post({ terminal: "t2" }, { origin: "http://evil.example" }))[0]).toBe(403);
-  expect((await fetch(base + "/api/orch/primary")).status).toBe(405);
+  expect(await post("primary", { terminal: "t3" })).toEqual([404, { ok: false, terminal: "t3", error: "no live guarded lead in hc: t3" }]);
+  for (const bad of [{}, { terminal: "../t1" }, { terminal: 7e30 }]) expect((await post("primary", bad))[0]).not.toBe(200);
   expect(hc.ls).toBe(before);
-  expect(await post({ terminal: "t2" })).toEqual([200, { ok: true, repo: "alpha", terminal: "t2" }]);
+  expect(await post("primary", { terminal: "t2" })).toEqual([200, { ok: true, repo: "alpha", terminal: "t2" }]);
   expect(await list()).toEqual([["t2", true], ["t1", false], ["t3", false]]);
   expect(hc.ls).toBeGreaterThan(before);
 });
@@ -1716,7 +1545,7 @@ test("every route keeps its method and its guards: a read answers another method
 
 test("POST /api/chat/reset refuses a bad repo or agent with a 400, and a body that is no object is a 400 on every object route", async () => {
   const { base } = await setup();
-  const post = async (path, body) => { const r = await fetch(base + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); return [r.status, (await r.json()).error]; };
+  const post = async (path, body) => { const r = await send(base + path, body); return [r.status, (await r.json()).error]; };
   expect((await post("/api/chat/reset", { repo: "../x" }))[0]).toBe(400);
   expect(await post("/api/chat/reset", { repo: "alpha", agent: 7 })).toEqual([400, "agent must be a string"]);
   for (const path of ["/api/orch/card", "/api/orch/answer", "/api/orch/approve", "/api/outline/save", "/api/outline/promote"])

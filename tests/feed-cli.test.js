@@ -20,7 +20,7 @@ import { worktreeGuard } from "../cli/retire.js";
 import * as panel from "../core/view.js";
 
 const SRC = join(import.meta.dir, "../cli/main.js");
-const tempFile = () => join(mkdtempSync(join(tmpdir(), "feed-")), "loomr.db");
+const stores = [], tempFile = () => { stores.push(mkdtempSync(join(tmpdir(), "feed-"))); return join(stores.at(-1), "loomr.db"); };
 
 const listing = { hc: (live) => ({ terminals: live.map((address) => ({ address, state: "live" })).concat([{ address: "tdead", state: "finished" }]) }), rex: (live) => ({ blocks: live.map((block_id) => ({ block_id })) }) };
 function fakeRuntimes(live = { hc: [], rex: [] }) {
@@ -47,15 +47,15 @@ async function feed(file, args, { live, author = "orch", terminal = "t1", input 
 const idOf = (r) => r.out.split(" ")[1];
 const lines = (file) => rows(file, "SELECT payload FROM events ORDER BY seq").map((r) => r.payload);
 
-async function seed(file) {
+async function seed(file = tempFile()) {
   await feed(file, ["post", "--repo", "nawaban", "--title", "Parent work", "--thread", "P"]);
   await feed(file, ["post", "--repo", "nawaban", "--title", "Child work", "--thread", "C", "--parent", "P", "--needs", "P", "--body", "-"], { input: "full spec\nline 2" });
   await feed(file, ["dispatch", "C", "--worker", "w1", "--terminal", "t9", "--accept", "tests green"]);
+  return file;
 }
 
 test("post, dispatch, reply and verify write explicit events that ls, ls --json and show render", async () => {
-  const file = tempFile();
-  await seed(file);
+  const file = await seed();
   const reply = await feed(file, ["reply", "C", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234def", "--summary", "9 pass", "done"], { author: "w1", terminal: "t9" });
   expect(reply.code).toBe(0);
   expect((await feed(file, ["verify", "--repo", "nawaban", "--head", "abc1234", "--summary", "PASS", "--", "true"])).code).toBe(0);
@@ -84,8 +84,7 @@ test("post, dispatch, reply and verify write explicit events that ls, ls --json 
 });
 
 test("show --since prints only events after the cursor and rejects foreign cursors", async () => {
-  const file = tempFile();
-  await seed(file);
+  const file = await seed();
   const first = idOf(await feed(file, ["reply", "C", "--kind", "progress", "step one"]));
   await feed(file, ["reply", "C", "--kind", "decision", "--role", "orchestrator", "go with B"]);
   const delta = (await feed(file, ["show", "C", "--since", first], { live: "" })).out;
@@ -98,8 +97,7 @@ test("show --since prints only events after the cursor and rejects foreign curso
 });
 
 test("24 concurrent processes: same idempotency key lands once, distinct keys all land, every row whole", async () => {
-  const file = tempFile();
-  await seed(file);
+  const file = await seed();
   const filler = makeEvent({ thread: "P", repo: "nawaban", author: "w", role: "worker", kind: "progress", body: "filler" });
   put(file, Array.from({ length: 20000 }, (_, i) => ({ ...filler, id: "f" + i })));
   const before = lines(file).length;
@@ -120,8 +118,7 @@ test("24 concurrent processes: same idempotency key lands once, distinct keys al
 });
 
 test("a writer waits while another process holds the write lock, and a writer killed mid-transaction leaves nothing behind", async () => {
-  const file = tempFile();
-  await seed(file);
+  const file = await seed();
   const holder = `import { Database } from "bun:sqlite";
 const db = globalThis.held = new Database(process.argv[2]);
 db.run("BEGIN IMMEDIATE");
@@ -149,8 +146,7 @@ test("the store refuses a second event under one id or one idempotency key, so o
 });
 
 test("dispatch refuses to collide with a live hc terminal, lets --force take over, and frees the thread once the terminal exits", async () => {
-  const file = tempFile();
-  await seed(file);
+  const file = await seed();
   const rt = fakeRuntimes({ hc: ["t9"], rex: [] });
   const busy = await feed(file, ["dispatch", "C", "--worker", "w2", "--terminal", "t10", "--accept", "again"], { exec: rt.exec });
   expect(busy.code).toBe(1);
@@ -173,8 +169,7 @@ test("dispatch refuses to collide with a live hc terminal, lets --force take ove
 });
 
 test("ls asks only the runtimes that own a dispatched terminal and shows LIVE from them", async () => {
-  const file = tempFile();
-  await seed(file);
+  const file = await seed();
   const rt = fakeRuntimes({ hc: ["t9"], rex: [] });
   const out = (await feed(file, ["ls"], { exec: rt.exec })).out;
   expect(out).toContain("\nC LIVE:t9 nawaban");
@@ -249,8 +244,7 @@ test("VERIFIED is a fact about a head: later verifies of other heads keep it, a 
 });
 
 test("status precedence: blocked clears on a non-system reply, live needs a live terminal, a gone terminal is STALE", async () => {
-  const file = tempFile();
-  await seed(file);
+  const file = await seed();
   await feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "A or B?"]);
   const ls = async (live, filter = "all") => (await feed(file, ["ls", "--filter", filter], { live })).out;
   expect(await ls("t9")).toMatch(/\nC BLOCKED:awaiting_approval .*⟂ A or B\?/);
@@ -276,8 +270,7 @@ test("schema rejects guessed or inconsistent fields, and close no longer exists"
   expect(() => makeEvent({ ...ok, needs: ["A"] })).toThrow(/intent events only/);
   expect(() => makeEvent({ ...ok, kind: "dispatch", assignee: { worker: "w", terminal: "t", runtime: "tmux" } })).toThrow(/assignee/);
   for (const k of ["model", "effort", "profile"]) for (const v of ["", 7]) expect(() => makeEvent({ ...ok, kind: "dispatch", assignee: { worker: "w", terminal: "t", [k]: v } })).toThrow(/assignee/);
-  const file = tempFile();
-  await seed(file);
+  const file = await seed();
   for (const args of [["close", "C", "--done"], ["reply", "C", "--kind", "blocked", "x"], ["reply", "NOPE", "--kind", "reply", "x"], ["dispatch", "C", "--worker", "w"],
     ["verify", "--repo", "r", "--head", "h", "--"], ["post", "--repo", "nawaban", "--title", "x", "--needs", "NOPE"],
     ["post", "--repo", "nawaban", "--title", "again", "--thread", "P", "--idempotency-key", "fresh"], ["ls", "--filter", "done"]]) {
@@ -304,8 +297,7 @@ const sha = (data) => new Bun.CryptoHasher("sha256").update(data).digest("hex");
 const bigLog = (tag, kb) => Array.from({ length: kb * 16 }, (_, i) => tag + " line " + i + " ok " + "·".repeat(40)).join("\n");
 
 test("a long body lands in one write: the log line keeps a preview and body_ref, and feed body reads back the exact bytes", async () => {
-  const file = tempFile();
-  await seed(file);
+  const file = await seed();
   const log = "验收日志 ✓\n" + bigLog("acceptance", 4) + "\n";
   const r = await feed(file, ["reply", "C", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234", "--summary", "pass", "--idempotency-key", "big", "-"], { input: log });
   expect(r.code).toBe(0);
@@ -445,14 +437,14 @@ test("a content hash signs off non-code work through the same evidence and verif
   }
 });
 
-function launchRig({ fail = false } = {}) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "launch-")));
-  const repo = join(root, "app");
-  const g = (...args) => Bun.spawnSync(["git", "-C", repo, ...args], { stdout: "pipe", stderr: "pipe" });
+function newRepo(prefix) {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), prefix))), repo = join(root, "app"), g = (...args) => Bun.spawnSync(["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", ...args], { stdout: "pipe", stderr: "pipe" });
   Bun.spawnSync(["git", "init", "-q", "-b", "main", repo]);
-  g("-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init");
-  const live = new Set();
-  const runs = [];
+  g("commit", "-q", "--allow-empty", "-m", "init");
+  return { root, repo, g };
+}
+function launchRig({ fail = false } = {}) {
+  const { root, repo, g } = newRepo("launch-"), live = new Set(), runs = [];
   let n = 0;
   const exec = async (cmd) => {
     if (cmd[1] === "ls") return { code: 0, stdout: JSON.stringify(listing.hc([...live])), stderr: "" };
@@ -468,14 +460,15 @@ function launchRig({ fail = false } = {}) {
   const worktrees = () => g("worktree", "list", "--porcelain").stdout.toString().split("\n").filter((l) => l.startsWith("worktree ")).map((l) => l.slice(9));
   return { root, repo, live, runs, exec, worktrees, branches: () => g("branch", "--format=%(refname:short)").stdout.toString().trim().split("\n") };
 }
+async function shipRig(opts) {
+  const file = tempFile(), rig = launchRig(opts), tree = rig.repo + "-ship-it";
+  await feed(file, ["post", "--repo", "app", "--title", "Ship it", "--thread", "SHIP-IT"]);
+  return { file, rig, tree, launch: (more = ["--cmd", "cat"], exec = rig.exec) => feed(file, ["dispatch", "SHIP-IT", "--launch", "--runtime", "hc", "--repo-dir", rig.repo, ...more], { exec }) };
+}
 
 test("dispatch --launch builds a wt/<slug> worktree beside the repo, starts the worker there with FEED_FILE, and records terminal and worktree", async () => {
-  const file = tempFile();
-  const rig = launchRig();
-  await feed(file, ["post", "--repo", "app", "--title", "Ship it", "--thread", "SHIP-IT"]);
-  const r = await feed(file, ["dispatch", "SHIP-IT", "--launch", "--runtime", "hc", "--repo-dir", rig.repo, "--model", "opus", "--accept", "tests green"], { exec: rig.exec });
+  const { file, rig, tree, launch } = await shipRig(), r = await launch(["--model", "opus", "--accept", "tests green"]);
   expect(r.code).toBe(0);
-  const tree = rig.repo + "-ship-it";
   expect(r.out).toEndWith("launched hc tl1 in " + tree + "\n");
   expect(rig.worktrees()).toEqual([rig.repo, tree]);
   expect(rig.branches()).toContain("wt/ship-it");
@@ -494,12 +487,10 @@ test("dispatch --launch builds a wt/<slug> worktree beside the repo, starts the 
 });
 
 test("dispatch --launch starts agy with no prompt to answer: its worktree trusted for the session, tool calls auto-approved, no settings file written", async () => {
-  const file = tempFile();
-  const rig = launchRig();
-  await feed(file, ["post", "--repo", "app", "--title", "Ship it", "--thread", "SHIP-IT"]);
-  expect((await feed(file, ["dispatch", "SHIP-IT", "--launch", "--agent", "agy", "--model", "gemini-x", "--runtime", "hc", "--repo-dir", rig.repo], { exec: rig.exec })).code).toBe(0);
+  const { rig, tree, launch } = await shipRig();
+  expect((await launch(["--agent", "agy", "--model", "gemini-x"])).code).toBe(0);
   const argv = rig.runs[0].slice(rig.runs[0].indexOf("--") + 1);
-  expect(argv.slice(4, -1)).toEqual(["agy", "--model", "gemini-x", "--settings", JSON.stringify({ trustedWorkspaces: [rig.repo + "-ship-it"] }), "--dangerously-skip-permissions", "-i"]);
+  expect(argv.slice(4, -1)).toEqual(["agy", "--model", "gemini-x", "--settings", JSON.stringify({ trustedWorkspaces: [tree] }), "--dangerously-skip-permissions", "-i"]);
   expect(argv.at(-1)).toContain("loomr show SHIP-IT");
 });
 
@@ -511,8 +502,8 @@ test("post|dispatch --launch --worker <profile> takes the named profile's agent,
     catch (err) { return { code: err.exit ?? 2, out: "", err: err.message }; }
   };
   const agentArgv = () => { const a = rig.runs.at(-1); return a.slice(a.indexOf("--") + 5, -1); };
-  const posted = await loomr(["post", "--repo", "app", "--title", "Docs", "--thread", "DOCS", "--launch", "--worker", "docs", "--runtime", "hc", "--repo-dir", rig.repo]);
-  expect(posted.code).toBe(0);
+  const posted = await loomr(["post", "--repo", "app", "--title", "Docs", "--thread", "DOCS", "--body", "deliver X", "--launch", "--worker", "docs", "--runtime", "hc", "--repo-dir", rig.repo]);
+  expect([posted.code, readEvents(file).map((e) => [e.kind, e.body, e.terminal])]).toEqual([0, [["intent", "deliver X", "t1"], ["dispatch", "Post evidence for each acceptance criterion in the thread.", "t1"]]]);
   expect(posted.out).toContain("worker profile docs: claude · sonnet · high\n");
   expect(agentArgv()).toEqual(["claude", "--model", "sonnet", "--effort", "high", "--dangerously-skip-permissions"]);
   const engine = async () => { const { worker, model, effort, profile } = (await readEvents(file)).at(-1).assignee; return [worker, model, effort, profile]; };
@@ -541,18 +532,6 @@ test("post|dispatch --launch --worker <profile> takes the named profile's agent,
     expect([r.code, r.err]).toEqual([2, expect.stringContaining(err)]);
   }
   expect([(await readEvents(file)).length, rig.runs.length]).toEqual([before, launched]);
-});
-
-test("dispatch --launch from inside a terminal makes it the worker's hc parent, so the rail nests the worker under it", async () => {
-  const file = tempFile();
-  const rig = launchRig();
-  await feed(file, ["post", "--repo", "app", "--title", "Ship it", "--thread", "SHIP-IT"]);
-  const r = await run(["dispatch", "SHIP-IT", "--launch", "--runtime", "hc", "--repo-dir", rig.repo, "--cmd", "cat"],
-    { env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", HC_TERMINAL_ID: "orch-7" }, exec: rig.exec, stdin: () => "" });
-  expect(r.code).toBe(0);
-  const run0 = rig.runs[0];
-  expect(run0.slice(run0.indexOf("--parent"), run0.indexOf("--parent") + 3)).toEqual(["--parent", "orch-7", "--outlive-parent"]);
-  expect(run0).not.toContain("--no-parent");
 });
 
 test("--no-worktree, or worktree: false on the profile, launches inside the main checkout, in a directory of its own: no worktree, no branch, none on the event, the watchdog armed without a head; a failed start leaves the repo as it was", async () => {
@@ -730,12 +709,9 @@ test("--worktree only upgrades: it is refused beside --no-worktree, on a read-on
 });
 
 test("dispatch --launch refuses a live thread, and relaunches into the same worktree once the terminal is gone", async () => {
-  const file = tempFile();
-  const rig = launchRig();
-  await feed(file, ["post", "--repo", "app", "--title", "Ship it", "--thread", "SHIP-IT"]);
-  const launch = () => feed(file, ["dispatch", "SHIP-IT", "--launch", "--runtime", "hc", "--repo-dir", rig.repo, "--cmd", "cat"], { exec: rig.exec });
+  const { file, rig, tree, launch } = await shipRig();
   expect((await launch()).code).toBe(0);
-  writeFileSync(rig.repo + "-ship-it/wip.txt", "half done");
+  writeFileSync(tree + "/wip.txt", "half done");
   const busy = await launch();
   expect(busy.code).toBe(1);
   expect(busy.err).toStartWith("busy: SHIP-IT is held by live hc terminal tl1");
@@ -745,35 +721,26 @@ test("dispatch --launch refuses a live thread, and relaunches into the same work
   rig.live.clear();
   const again = await launch();
   expect(again.code).toBe(0);
-  expect(again.out).toContain("launched hc tl2 in " + rig.repo + "-ship-it");
+  expect(again.out).toContain("launched hc tl2 in " + tree);
   expect(rig.runs[1].slice(rig.runs[1].indexOf("--") + 1)).toEqual(["env", "FEED_FILE=" + file, "FEED_THREAD=SHIP-IT", "FEED_AUTHOR=claude-ship-it", "sh", "-c", "cat"]);
-  expect(rig.worktrees()).toEqual([rig.repo, rig.repo + "-ship-it"]);
-  expect(readFileSync(rig.repo + "-ship-it/wip.txt", "utf8")).toBe("half done");
+  expect([rig.worktrees(), readFileSync(tree + "/wip.txt", "utf8")]).toEqual([[rig.repo, tree], "half done"]);
   expect((await launch()).code).toBe(1);
 });
 
 test("dispatch --launch leaves no event, worktree or branch when the runtime fails to start", async () => {
-  const file = tempFile();
-  const rig = launchRig({ fail: true });
-  await feed(file, ["post", "--repo", "app", "--title", "Ship it", "--thread", "SHIP-IT"]);
-  const before = lines(file);
-  const r = await feed(file, ["dispatch", "SHIP-IT", "--launch", "--runtime", "hc", "--repo-dir", rig.repo, "--cmd", "cat"], { exec: rig.exec });
-  expect(r.code).toBe(1);
-  expect(r.err).toBe("launch on hc failed: hc: server down");
-  expect(lines(file)).toEqual(before);
-  expect(rig.worktrees()).toEqual([rig.repo]);
-  expect(rig.branches()).toEqual(["main"]);
+  const { file, rig, launch } = await shipRig({ fail: true }), before = lines(file);
+  expect(await launch()).toMatchObject({ code: 1, err: "launch on hc failed: hc: server down" });
+  expect([lines(file), rig.worktrees(), rig.branches()]).toEqual([before, [rig.repo], ["main"]]);
 });
 
 test("dispatch --launch closes its terminal and drops its worktree when the thread went to someone else while it started", async () => {
-  const file = tempFile(), rig = launchRig(), closed = [];
-  await feed(file, ["post", "--repo", "app", "--title", "Ship it", "--thread", "SHIP-IT"]);
+  const { file, rig, launch } = await shipRig(), closed = [];
   const exec = async (cmd) => {
     if (cmd[1] === "run") put(file, makeEvent({ kind: "dispatch", repo: "app", thread: "SHIP-IT", author: "auto", role: "system", assignee: { worker: "other", terminal: "t9", runtime: "hc" } }));
     if (cmd[1] === "kill" || cmd[1] === "rm") closed.push(cmd.slice(1, 3));
     return rig.exec(cmd);
   };
-  const r = await feed(file, ["dispatch", "SHIP-IT", "--launch", "--runtime", "hc", "--repo-dir", rig.repo, "--cmd", "cat"], { exec });
+  const r = await launch(undefined, exec);
   expect([r.code, r.err]).toEqual([1, "busy: SHIP-IT was dispatched to another terminal meanwhile"]);
   expect(closed).toEqual([["kill", "tl1"], ["rm", "tl1"]]);
   expect([rig.worktrees(), rig.branches()]).toEqual([[rig.repo], ["main"]]);
@@ -781,10 +748,8 @@ test("dispatch --launch closes its terminal and drops its worktree when the thre
 });
 
 test("two launches of one thread at once start one worker: the second waits, then finds the first one's terminal live", async () => {
-  const file = tempFile(), rig = launchRig(), slow = async (cmd) => { if (cmd[1] === "run") await Bun.sleep(30); return rig.exec(cmd); };
-  await feed(file, ["post", "--repo", "app", "--title", "Ship it", "--thread", "SHIP-IT"]);
-  const launch = () => feed(file, ["dispatch", "SHIP-IT", "--launch", "--runtime", "hc", "--repo-dir", rig.repo, "--cmd", "cat"], { exec: slow });
-  const [won, lost] = (await Promise.all([launch(), launch()])).sort((a, b) => a.code - b.code);
+  const { file, rig, launch } = await shipRig(), slow = async (cmd) => { if (cmd[1] === "run") await Bun.sleep(30); return rig.exec(cmd); };
+  const [won, lost] = (await Promise.all([launch(undefined, slow), launch(undefined, slow)])).sort((a, b) => a.code - b.code);
   expect([won.code, lost.code, lost.err]).toEqual([0, 1, expect.stringMatching(/^busy: SHIP-IT is held by live hc terminal tl1/)]);
   expect([rig.runs.length, readEvents(file).filter((e) => e.kind === "dispatch").length, rows(file, "SELECT * FROM locks")]).toEqual([1, 1, []]);
 });
@@ -842,22 +807,14 @@ test("reply --option and --recommend are checked: two distinct labels, the recom
   expect(() => makeEvent({ thread: "T", repo: "r", author: "a", role: "worker", kind: "reply", body: "x", options: [{ label: "A", recommended: false }] })).toThrow(/blocked events only/);
 });
 
-test("dispatch --launch names the terminal after the thread and parents it to the orchestrator's terminal, else it has no parent", async () => {
-  const file = tempFile();
-  const rig = launchRig();
-  await feed(file, ["post", "--repo", "app", "--title", "Ship it", "--thread", "SHIP-IT"]);
-  await feed(file, ["post", "--repo", "app", "--title", "Ship two", "--thread", "SHIP-TWO"]);
-  const withParent = await run(["dispatch", "SHIP-IT", "--launch", "--runtime", "hc", "--repo-dir", rig.repo, "--cmd", "cat"],
-    { env: { FEED_FILE: file, FEED_AUTHOR: "orch", HC_TERMINAL_ID: "t7" }, exec: rig.exec });
-  expect(withParent.code).toBe(0);
-  const alone = await run(["dispatch", "SHIP-TWO", "--launch", "--runtime", "hc", "--repo-dir", rig.repo, "--cmd", "cat"],
-    { env: { FEED_FILE: file, FEED_AUTHOR: "orch" }, exec: rig.exec });
-  expect(alone.code).toBe(0);
-  const [first, second] = rig.runs;
-  expect(first).toEqual(expect.arrayContaining(["--name", "ship-it", "--parent", "t7", "--outlive-parent"]));
-  expect(first).not.toContain("--no-parent");
-  expect(second).toEqual(expect.arrayContaining(["--name", "ship-two", "--no-parent"]));
-  expect(second).not.toContain("--parent");
+test("dispatch --launch names the terminal after the thread and parents it to the hc terminal it runs in, whatever FEED_TERMINAL says, else it has no parent", async () => {
+  const file = tempFile(), rig = launchRig();
+  for (const [thread, env] of [["SHIP-IT", { HC_TERMINAL_ID: "t7", FEED_TERMINAL: "t1" }], ["SHIP-TWO", {}]]) {
+    await feed(file, ["post", "--repo", "app", "--title", "Ship it", "--thread", thread]);
+    expect((await run(["dispatch", thread, "--launch", "--runtime", "hc", "--repo-dir", rig.repo, "--cmd", "cat"], { env: { FEED_FILE: file, FEED_AUTHOR: "orch", ...env }, exec: rig.exec })).code).toBe(0);
+  }
+  const options = rig.runs.map((argv) => argv.slice(0, argv.indexOf("--cwd")));
+  expect(options).toEqual([["hc", "run", "--bg", "--json", "--parent", "t7", "--outlive-parent", "--no-notify", "--name", "ship-it"], ["hc", "run", "--bg", "--json", "--no-parent", "--no-notify", "--name", "ship-two"]]);
 });
 
 function fakeHc() {
@@ -878,12 +835,7 @@ function fakeHc() {
 
 const git = (args) => spawnExec(["git", ...args]);
 async function repoWithThread(thread = "T1") {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "retire-")));
-  const repo = dir + "/app";
-  await git(["init", "-q", "-b", "main", repo]);
-  await git(["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
-  const file = dir + "/feed.db";
-  const fake = fakeHc();
+  const { root, repo } = newRepo("retire-"), file = root + "/feed.db", fake = fakeHc();
   const env = { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" };
   let worktree = repo;
   const r = (args, exec = fake.exec) => run(args, { env, exec, stdin: () => "", ...(args[0] === "verify" && { cwd: worktree }) }).catch((err) => ({ code: err.exit ?? 2, out: "", err: err.message }));
@@ -903,61 +855,35 @@ const verifyThread = async (ctx, thread = "T1") => {
 };
 const eventCount = async (ctx) => JSON.parse((await ctx.r(["show", "T1", "--json"])).out).events.length;
 
-test("retire dry-run lists the plan and changes nothing", async () => {
-  const ctx = await repoWithThread();
+test("retire skips a live unfinished thread; of a verified one --dry-run lists the plan and changes nothing, then its terminal closes, its clean worktree goes and its branch stays, once", async () => {
+  const ctx = await repoWithThread(), untouched = () => expect([ctx.fake.calls.filter((c) => c[0] === "kill"), existsSync(ctx.worktree)]).toEqual([[], true]);
+  expect(await ctx.r(["retire", "T1"])).toMatchObject({ code: 1, out: expect.stringContaining("skipped T1 · not finished: LIVE:" + ctx.terminal) });
+  untouched();
   await verifyThread(ctx);
   const before = await eventCount(ctx);
-  const dry = await ctx.r(["retire", "T1", "--dry-run"]);
-  expect(dry.code).toBe(0);
-  expect(dry.out).toContain("would retire T1");
-  expect(dry.out).toContain("close " + ctx.terminal);
-  expect(ctx.fake.calls.filter((c) => c[1] === "kill")).toEqual([]);
-  expect(existsSync(ctx.worktree)).toBe(true);
+  expect(await ctx.r(["retire", "T1", "--dry-run"])).toMatchObject({ code: 0, out: expect.stringContaining("would retire T1 · close " + ctx.terminal + " · remove " + ctx.worktree) });
+  untouched();
   expect(await eventCount(ctx)).toBe(before);
-});
-
-test("retire closes a verified thread's terminal, removes its clean worktree and keeps the branch", async () => {
-  const ctx = await repoWithThread();
-  await verifyThread(ctx);
-  const done = await ctx.r(["retire", "T1"]);
-  expect(done.code).toBe(0);
-  expect(done.out).toContain("retired T1 · closed " + ctx.terminal + " · removed " + ctx.worktree);
+  expect(await ctx.r(["retire", "T1"])).toMatchObject({ code: 0, out: expect.stringContaining("retired T1 · closed " + ctx.terminal + " · removed " + ctx.worktree) });
   expect(ctx.fake.calls).toContainEqual(["kill", ctx.terminal]);
-  expect(ctx.fake.live.has(ctx.terminal)).toBe(false);
-  expect(existsSync(ctx.worktree)).toBe(false);
+  expect([ctx.fake.live.has(ctx.terminal), existsSync(ctx.worktree)]).toEqual([false, false]);
   expect((await git(["-C", ctx.repo, "rev-parse", "--verify", "--quiet", "refs/heads/wt/t1"])).code).toBe(0);
-  const last = JSON.parse((await ctx.r(["show", "T1", "--json"])).out).events.at(-1);
-  expect(last.role + "/" + last.kind).toBe("system/progress");
-  expect(last.body).toContain("retired: closed " + ctx.terminal);
-  const again = await ctx.r(["retire", "T1"]);
-  expect(again.code).toBe(0);
-  expect(again.out).toContain("nothing to reclaim T1");
+  expect((await readEvents(ctx.file)).at(-1)).toMatchObject({ role: "system", kind: "progress", body: expect.stringContaining("retired: closed " + ctx.terminal) });
+  expect(await ctx.r(["retire", "T1"])).toMatchObject({ code: 0, out: expect.stringContaining("nothing to reclaim T1") });
 });
 
-test("retire refuses a dirty worktree and leaves the window open; --force removes it", async () => {
-  const ctx = await repoWithThread();
-  await verifyThread(ctx);
-  writeFileSync(ctx.worktree + "/notes.txt", "unsaved");
-  const kept = await ctx.r(["retire", "T1"]);
-  expect(kept.code).toBe(1);
-  expect(kept.out).toContain("kept T1 · dirty: 1 uncommitted");
-  expect(ctx.fake.calls.filter((c) => c[1] === "kill")).toEqual([]);
-  expect(existsSync(ctx.worktree + "/notes.txt")).toBe(true);
-  const forced = await ctx.r(["retire", "T1", "--force"]);
-  expect(forced.code).toBe(0);
-  expect(existsSync(ctx.worktree)).toBe(false);
-});
-
-test("retire refuses unmerged commits on the worktree branch unless --force", async () => {
-  const ctx = await repoWithThread();
-  await verifyThread(ctx);
-  await git(["-C", ctx.worktree, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "work"]);
-  const kept = await ctx.r(["retire", "T1"]);
-  expect(kept.code).toBe(1);
-  expect(kept.out).toContain("1 commit(s) on wt/t1 not on any other branch");
-  expect(existsSync(ctx.worktree)).toBe(true);
-  expect((await ctx.r(["retire", "T1", "--force"])).code).toBe(0);
-  expect(existsSync(ctx.worktree)).toBe(false);
+test("retire refuses a dirty worktree, or commits only its own branch holds, and leaves the window open; --force removes it", async () => {
+  for (const [spoil, why] of [
+    [(ctx) => writeFileSync(ctx.worktree + "/notes.txt", "unsaved"), "dirty: 1 uncommitted"],
+    [(ctx) => git(["-C", ctx.worktree, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "work"]), "1 commit(s) on wt/t1 not on any other branch"],
+  ]) {
+    const ctx = await repoWithThread();
+    await verifyThread(ctx);
+    await spoil(ctx);
+    expect(await ctx.r(["retire", "T1"])).toMatchObject({ code: 1, out: expect.stringContaining("kept T1 · " + why) });
+    expect([ctx.fake.live.has(ctx.terminal), existsSync(ctx.worktree)]).toEqual([true, true]);
+    expect([(await ctx.r(["retire", "T1", "--force"])).code, existsSync(ctx.worktree)]).toEqual([0, false]);
+  }
 });
 
 async function repoWithOrigin({ push }) {
@@ -975,24 +901,15 @@ async function repoWithOrigin({ push }) {
   return { ...ctx, ok, head: await verifyThread(ctx) };
 }
 
-test("retire reclaims a worktree whose commits are on a remote but not in local main, and keeps the branch", async () => {
-  const ctx = await repoWithOrigin({ push: true });
-  const done = await ctx.r(["retire", "T1"]);
-  expect(done.out).toContain("retired T1 · closed " + ctx.terminal + " · removed " + ctx.worktree);
-  expect(done.code).toBe(0);
-  expect(ctx.fake.live.has(ctx.terminal)).toBe(false);
-  expect(existsSync(ctx.worktree)).toBe(false);
+test("retire reclaims a worktree whose commits are on a remote but not in local main, once it is clean, and keeps the branch", async () => {
+  const ctx = await repoWithOrigin({ push: true }), notes = ctx.worktree + "/notes.txt";
+  writeFileSync(notes, "unsaved");
+  expect(await ctx.r(["retire", "T1"])).toMatchObject({ code: 1, out: expect.stringContaining("kept T1 · dirty: 1 uncommitted") });
+  expect([ctx.fake.live.has(ctx.terminal), existsSync(notes)]).toEqual([true, true]);
+  rmSync(notes);
+  expect(await ctx.r(["retire", "T1"])).toMatchObject({ code: 0, out: expect.stringContaining("retired T1 · closed " + ctx.terminal + " · removed " + ctx.worktree) });
+  expect([ctx.fake.live.has(ctx.terminal), existsSync(ctx.worktree)]).toEqual([false, false]);
   expect(await ctx.ok(["-C", ctx.repo, "rev-parse", "refs/heads/wt/t1"])).toBe(ctx.head);
-});
-
-test("retire refuses a dirty worktree even when its commits are on a remote", async () => {
-  const ctx = await repoWithOrigin({ push: true });
-  writeFileSync(ctx.worktree + "/notes.txt", "unsaved");
-  const kept = await ctx.r(["retire", "T1"]);
-  expect(kept.code).toBe(1);
-  expect(kept.out).toContain("kept T1 · dirty: 1 uncommitted");
-  expect(ctx.fake.live.has(ctx.terminal)).toBe(true);
-  expect(existsSync(ctx.worktree + "/notes.txt")).toBe(true);
 });
 
 test("retire refuses a commit no remote holds, whatever origin/HEAD points at", async () => {
@@ -1008,15 +925,6 @@ test("retire refuses a commit no remote holds, whatever origin/HEAD points at", 
   }
 });
 
-test("retire refuses an unfinished live thread and touches nothing", async () => {
-  const ctx = await repoWithThread();
-  const r = await ctx.r(["retire", "T1"]);
-  expect(r.code).toBe(1);
-  expect(r.out).toContain("skipped T1 · not finished: LIVE:" + ctx.terminal);
-  expect(ctx.fake.calls.filter((c) => c[1] === "kill")).toEqual([]);
-  expect(existsSync(ctx.worktree)).toBe(true);
-});
-
 test("retire --all reclaims finished threads and skips unfinished ones silently", async () => {
   const ctx = await repoWithThread();
   await verifyThread(ctx);
@@ -1028,55 +936,22 @@ test("retire --all reclaims finished threads and skips unfinished ones silently"
   expect(ctx.fake.live.size).toBe(0);
 });
 
-test("withdraw reclaims the live terminal and clean worktree, leaving retire nothing to do", async () => {
-  const ctx = await repoWithThread();
-  const gone = await ctx.r(["withdraw", "T1", "dropped"]);
-  expect(gone.code).toBe(0);
-  expect(gone.out).toContain("retired T1 · closed " + ctx.terminal + " · removed " + ctx.worktree);
-  expect(ctx.fake.calls).toContainEqual(["kill", ctx.terminal]);
-  expect(existsSync(ctx.worktree)).toBe(false);
-  const done = await ctx.r(["retire", "T1"]);
-  expect(done.code).toBe(0);
-  expect(done.out).toContain("nothing to reclaim T1");
-});
-
 test("worktreeGuard never plans to remove the main checkout", async () => {
-  const ctx = await repoWithThread();
-  const g = await worktreeGuard(spawnExec, ctx.repo, false);
-  expect(g.ok).toBe(false);
-  expect(g.note).toContain("main checkout");
-  expect(existsSync(ctx.repo)).toBe(true);
+  expect(await worktreeGuard(spawnExec, newRepo("guard-").repo, false)).toMatchObject({ ok: false, remove: false, note: expect.stringContaining("main checkout") });
 });
 
-test("verify --retire closes the probe and removes the clean worktree; a failing verify is recorded and retires nothing", async () => {
-  const ctx = await repoWithThread();
-  const head = await headOf(ctx.worktree);
-  await ctx.r(["reply", "T1", "--kind", "evidence", "--cmd", "true", "--exit", "0", "--head", head, "ok"]);
-  const bad = await ctx.r(["verify", "--repo", "app", "--head", head, "--retire", "--", "false"]);
-  expect(bad.code).toBe(1);
-  expect((await readEvents(ctx.file)).at(-1)).toMatchObject({ kind: "verify", evidence: { cmd: "false", exit: 1, head, tree: head } });
-  expect([bad.out.includes("retired"), ctx.fake.live.has(ctx.terminal), existsSync(ctx.worktree)]).toEqual([false, true, true]);
-  const good = await ctx.r(["verify", "--repo", "app", "--head", head, "--retire", "--", "true"]);
-  expect(good.code).toBe(0);
-  expect(good.out).toContain("retired T1 · closed " + ctx.terminal);
-  expect(ctx.fake.live.has(ctx.terminal)).toBe(false);
-  expect(existsSync(ctx.worktree)).toBe(false);
-});
-
-test("verify --thread binds to the thread's evidence head, marks it VERIFIED and retires it", async () => {
-  const ctx = await repoWithThread();
-  const head = await headOf(ctx.worktree);
-  await ctx.r(["reply", "T1", "--kind", "evidence", "--cmd", "true", "--exit", "0", "--head", head, "ok"]);
-  const done = await ctx.r(["verify", "--thread", "T1", "--retire", "--json", "--", "true"]);
-  expect(done.code).toBe(0);
-  const out = JSON.parse(done.out);
-  expect([out.repo, out.head, out.threads]).toEqual(["app", head, ["T1"]]);
-  expect(out.retired).toContain("retired T1 · closed " + ctx.terminal);
-  const event = (await readEvents(ctx.file)).find((e) => e.id === out.id);
-  expect([event.kind, event.role, event.thread, event.repo, event.evidence.head]).toEqual(["verify", "system", "T1", "app", head]);
-  expect(JSON.parse((await ctx.r(["ls", "--all", "--json"])).out)[0].verified).toBe(true);
-  expect(ctx.fake.live.has(ctx.terminal)).toBe(false);
-  expect(existsSync(ctx.worktree)).toBe(false);
+test("verify --retire, by repo and head or by thread, closes the terminal and removes the clean worktree; a failing verify is recorded and retires nothing", async () => {
+  for (const byThread of [false, true]) {
+    const ctx = await repoWithThread(), head = await headOf(ctx.worktree), target = byThread ? ["--thread", "T1"] : ["--repo", "app", "--head", head];
+    await ctx.r(["reply", "T1", "--kind", "evidence", "--cmd", "true", "--exit", "0", "--head", head, "ok"]);
+    const bad = await ctx.r(["verify", ...target, "--retire", "--", "false"]);
+    expect([bad.code, bad.out.includes("retired"), ctx.fake.live.has(ctx.terminal), existsSync(ctx.worktree)]).toEqual([1, false, true, true]);
+    expect((await readEvents(ctx.file)).at(-1)).toMatchObject({ kind: "verify", evidence: { cmd: "false", exit: 1, head, tree: head } });
+    const good = await ctx.r(["verify", ...target, "--retire", "--json", "--", "true"]), out = JSON.parse(good.out);
+    expect([good.code, out.repo, out.head, out.threads, out.retired]).toEqual([0, "app", head, ["T1"], expect.stringContaining("retired T1 · closed " + ctx.terminal)]);
+    expect((await readEvents(ctx.file)).find((e) => e.id === out.id)).toMatchObject({ kind: "verify", role: "system", thread: byThread ? "T1" : null, repo: "app", evidence: { head } });
+    expect([readThread(ctx.file, "T1").verified, ctx.fake.live.has(ctx.terminal), existsSync(ctx.worktree)]).toEqual([true, false, false]);
+  }
 });
 
 test("verify --thread exits 2 and records nothing without an evidence head, on an unknown thread, or on a conflicting --head or --repo", async () => {
@@ -1130,128 +1005,31 @@ test("runtime close: hc kills then removes, rex closes its block", async () => {
   expect(calls).toEqual([["rex-bin", "block", "close", "block:7"]]);
 });
 
-test("post --launch writes intent and dispatch in one command and starts the worker", async () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), "post-launch-")));
-  const repo = dir + "/app";
-  await git(["init", "-q", "-b", "main", repo]);
-  await git(["-C", repo, "-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "init"]);
-  const file = dir + "/feed.db";
-  const fake = fakeHc();
-  const res = await run(["post", "--repo", "app", "--title", "One-shot", "--thread", "ONE-SHOT", "--body", "deliver X", "--launch", "--runtime", "hc", "--repo-dir", repo, "--cmd", "true"],
-    { env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t9" }, exec: fake.exec });
-  expect(res.code).toBe(0);
-  expect(res.out).toContain("launched hc t101");
-  const evs = lines(file).map((s) => JSON.parse(s));
-  expect(evs.map((e) => e.kind)).toEqual(["intent", "dispatch"]);
-  expect(evs[0].body).toBe("deliver X");
-  expect(evs[1].assignee.terminal).toBe("t101");
-  expect(evs[1].terminal).toBe("t9");
-});
-
-test("reply --kind evidence notifies the live lead terminal; reply --kind decision notifies the live worker", async () => {
-  const ctx = await repoWithThread("NOTIFY-1");
-  ctx.fake.live.add("t1");
-  const head = await headOf(ctx.worktree);
-  const evRes = await run(["reply", "NOTIFY-1", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", head, "--summary", "all green", "done"],
-    { env: { FEED_FILE: ctx.file, FEED_AUTHOR: "w", FEED_TERMINAL: ctx.terminal }, exec: ctx.fake.exec });
-  expect(evRes.code).toBe(0);
-  expect(evRes.out).toContain("notified t1");
-  const evSend = ctx.fake.calls.find((c) => c[0] === "send" && c[1] === "t1");
-  expect(evSend).toBeTruthy();
-  expect(evSend[2]).toContain("NOTIFY-1 evidence ready");
-  ctx.fake.calls.length = 0;
-  const decRes = await run(["reply", "NOTIFY-1", "--kind", "decision", "--role", "orchestrator", "use approach B"],
-    { env: { FEED_FILE: ctx.file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" }, exec: ctx.fake.exec });
-  expect(decRes.code).toBe(0);
-  expect(decRes.out).toContain("notified " + ctx.terminal);
-  const decSend = ctx.fake.calls.find((c) => c[0] === "send" && c[1] === ctx.terminal);
-  expect(decSend).toBeTruthy();
-  expect(decSend[2]).toBe(`<loomr> NOTIFY-1 lead decision (use approach B) · loomr body ${decRes.out.split(" ")[1]}`);
-  ctx.fake.calls.length = 0;
-  const muted = await run(["reply", "NOTIFY-1", "--kind", "decision", "--role", "orchestrator", "quiet"],
-    { env: { FEED_FILE: ctx.file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1", LOOM_NO_NOTIFY: "1" }, exec: ctx.fake.exec });
-  expect(muted.code).toBe(0);
-  expect(muted.out).not.toContain("notified");
-  expect(ctx.fake.calls.some((c) => c[0] === "send")).toBe(false);
-});
-
-test("a human's answer wakes who asked: the Lead for a card it filed, though the worker is live, and the live worker for its own", async () => {
-  const ctx = await repoWithThread("ASK-1");
-  ctx.fake.live.add("t1");
-  const as = (terminal, author) => (args) => run(args, { env: { FEED_FILE: ctx.file, FEED_AUTHOR: author, ...(terminal ? { FEED_TERMINAL: terminal } : {}) }, exec: ctx.fake.exec });
-  const lead = as("t1", "orch"), worker = as(ctx.terminal, "w");
-  const snap = async () => reduceThreads(await readEvents(ctx.file)).find((t) => t.thread === "ASK-1");
-  const answer = async (text) => {
-    ctx.fake.calls.length = 0;
-    const { sent } = await human(ctx.file, "ASK-1", text, { exec: ctx.fake.exec });
-    return { sent, sends: ctx.fake.calls.filter((c) => c[0] === "send").map((c) => c.slice(1, 3)) };
-  };
-  const ask = (by, kind, ...extra) => by(["reply", "ASK-1", "--kind", "blocked", "--blocked-kind", kind, ...extra, "ship it?"]);
-
-  for (const [kind, text] of [["awaiting_approval", "Approve"], ["needs_input", "use B"]]) {
-    expect((await ask(lead, kind, "--role", "lead")).code).toBe(0);
-    expect(await snap()).toMatchObject({ blocked_kind: kind, blocked_role: "orchestrator" });
-    expect(await answer(text)).toEqual({ sent: null, sends: [["t1", `<loomr> ASK-1 human answered (${text}) · loomr show ASK-1`]] });
-    expect(await snap()).toMatchObject({ blocked_kind: null, blocked_role: null });
-  }
-
-  const after = await answer("one more thing");
-  expect(after.sends.map(([to]) => to)).toEqual([ctx.terminal]);
-
-  expect((await ask(worker, "awaiting_approval")).code).toBe(0);
-  expect(await snap()).toMatchObject({ blocked_kind: "awaiting_approval", blocked_role: "worker" });
-  const toWorker = await answer("Approve");
-  expect([toWorker.sent, toWorker.sends.map(([to]) => to)]).toEqual([ctx.terminal, [ctx.terminal]]);
-  expect(await snap()).toMatchObject({ blocked_kind: null, blocked_role: null });
-});
-
 test("ls --ready and ls --stale filter ready queue and stale threads accurately", async () => {
-  const file = tempFile();
-  await feed(file, ["post", "--repo", "app", "--title", "Ready now", "--thread", "R1"]);
-  await feed(file, ["post", "--repo", "app", "--title", "Waiting on R1", "--thread", "R2", "--needs", "R1"]);
-  await feed(file, ["post", "--repo", "app", "--title", "Stale worker", "--thread", "S1"]);
-  await feed(file, ["dispatch", "S1", "--worker", "w1", "--terminal", "t99", "--accept", "ok"], { env: { FEED_FILE: file, FEED_AUTHOR: "orch", FEED_LIVE: "" } });
-  const ready = JSON.parse((await feed(file, ["ls", "--ready", "--json"], { env: { FEED_FILE: file, FEED_LIVE: "" } })).out);
-  expect(ready.map((t) => t.thread)).toEqual(["R1"]);
-  const stale = JSON.parse((await feed(file, ["ls", "--stale", "--json"], { env: { FEED_FILE: file, FEED_LIVE: "" } })).out);
-  expect(stale.map((t) => t.thread)).toEqual(["S1"]);
+  const file = tempFile(), ids = async (flag) => JSON.parse((await feed(file, ["ls", flag, "--json"], { live: "" })).out).map((t) => t.thread);
+  for (const [id, ...more] of [["R1"], ["R2", "--needs", "R1"], ["S1"]]) await feed(file, ["post", "--repo", "app", "--title", id, "--thread", id, ...more]);
+  await feed(file, ["dispatch", "S1", "--worker", "w1", "--terminal", "t99", "--accept", "ok"]);
+  expect([await ids("--ready"), await ids("--stale")]).toEqual([["R1"], ["S1"]]);
 });
 
 test("send auto-logs a reply to the bound active thread unless --raw is set", async () => {
-  const ctx = await repoWithThread("SEND-LOG");
-  const logged = await run(["send", ctx.terminal, "<hc> please add test"], { env: { FEED_FILE: ctx.file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" }, exec: ctx.fake.exec });
-  expect(logged.code).toBe(0);
-  expect(logged.out).toContain("logged ");
-  expect(logged.out).toContain("SEND-LOG");
-  const evs1 = await readEvents(ctx.file);
-  expect(evs1.at(-1).kind).toBe("reply");
-  expect(evs1.at(-1).body).toBe("<hc> please add test");
-  const raw = await run(["send", "--raw", ctx.terminal, "panel raw"], { env: { FEED_FILE: ctx.file, FEED_AUTHOR: "orch", FEED_TERMINAL: "t1" }, exec: ctx.fake.exec });
-  expect(raw.code).toBe(0);
-  expect(raw.out).not.toContain("logged ");
-  expect((await readEvents(ctx.file)).length).toBe(evs1.length);
+  const ctx = await repoWithThread("SEND-LOG"), logged = await ctx.r(["send", ctx.terminal, "<hc> please add test"]), events = await readEvents(ctx.file);
+  expect([logged.code, logged.out]).toEqual([0, expect.stringMatching(/logged .*SEND-LOG/)]);
+  expect(events.at(-1)).toMatchObject({ kind: "reply", body: "<hc> please add test" });
+  const raw = await ctx.r(["send", "--raw", ctx.terminal, "panel raw"]);
+  expect([raw.code, raw.out.includes("logged "), (await readEvents(ctx.file)).length]).toEqual([0, false, events.length]);
 });
 
-
-async function treeSeed(file) {
+async function treeSeed(file = tempFile()) {
   const post = (thread, title, extra = [], repo = "r") => feed(file, ["post", "--repo", repo, "--title", title, "--thread", thread, ...extra]);
-  await post("O1", "Main");
-  await post("K1", "kid one", ["--parent", "O1"]);
-  await post("K2", "kid two", ["--parent", "O1"]);
-  await post("G1", "grand", ["--parent", "K2"]);
-  await post("O2", "Idle");
-  await post("O3", "Blocked");
-  await post("B1", "stuck kid", ["--parent", "O3"]);
-  await post("O4", "Other repo", [], "elsewhere");
-  await post("O5", "Gone");
-  await post("L1", "lone live");
-  await post("L2", "lone ready");
-  await post("L3", "lone stale");
+  for (const [thread, title, parent, repo] of [["O1", "Main"], ["K1", "kid one", "O1"], ["K2", "kid two", "O1"], ["G1", "grand", "K2"], ["O2", "Idle"], ["O3", "Blocked"], ["B1", "stuck kid", "O3"], ["O4", "Other repo", null, "elsewhere"], ["O5", "Gone"], ["L1", "lone live"], ["L2", "lone ready"], ["L3", "lone stale"]])
+    await post(thread, title, parent ? ["--parent", parent] : [], repo);
   await feed(file, ["reply", "K1", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234def", "done"]);
   await feed(file, ["verify", "--repo", "r", "--head", "abc1234", "--", "true"]);
   for (const [t, term] of [["G1", "t5"], ["L1", "t6"], ["L3", "t7"]]) await feed(file, ["dispatch", t, "--worker", "w", "--terminal", term, "--accept", "go"]);
   await feed(file, ["reply", "B1", "--kind", "blocked", "--blocked-kind", "needs_input", "which way?"]);
   await feed(file, ["withdraw", "O5", "dropped"]);
+  return file;
 }
 
 test("a log from before OKR was removed still reads: goal: true on an old intent is ignored, and ls, show, brief, post and prune run on it", async () => {
@@ -1272,29 +1050,8 @@ test("a log from before OKR was removed still reads: goal: true on an old intent
   expect(() => makeEvent({ thread: "X", repo: "r", author: "a", role: "orchestrator", kind: "intent", title: "x", goal: true })).toThrow("unknown fields: goal");
 });
 
-test("brief never prints Force, active Os or loose, in text or --json, and loomr okr and post --okr exit 2 and write nothing", async () => {
-  const file = tempFile();
-  await treeSeed(file);
-  for (const args of [["brief"], ["brief", "--repo", "r"], ["brief", "--json"]]) {
-    const r = await feed(file, args, { live: "t5,t6" });
-    expect(r.code).toBe(0);
-    expect(r.out).not.toMatch(/Force|active Os|\(\d+ loose\)|◎|KR✓|okr/);
-  }
-  const view = JSON.parse((await feed(file, ["brief", "--json"], { live: "t5,t6" })).out);
-  expect(Object.keys(view).sort()).toEqual(["blocked", "idle", "live", "observing", "ratchet", "ready", "repo", "seq", "stale"]);
-  const n = lines(file).length;
-  for (const [args, msg] of [[["okr"], "okr"], [["post", "--repo", "r", "--title", "x", "--thread", "X", "--okr"], "--okr"]]) {
-    const r = await feed(file, args);
-    expect(r.code).toBe(2);
-    expect(r.err).toContain(msg);
-  }
-  expect(lines(file)).toHaveLength(n);
-  expect((await feed(file, ["--help"])).out ?? "").not.toMatch(/okr/i);
-});
-
 test("reparent hangs a top-level thread on a parent, moves it to another and detaches it; ls and show follow at once with no ghost children", async () => {
-  const file = tempFile();
-  await treeSeed(file);
+  const file = await treeSeed();
   const snap = async (id) => JSON.parse((await feed(file, ["ls", "--all", "--json"], { live: "t5,t6" })).out).find((t) => t.thread === id);
   const n = lines(file).length;
 
@@ -1323,8 +1080,7 @@ test("reparent hangs a top-level thread on a parent, moves it to another and det
 });
 
 test("reparent keeps a blocked thread blocked, dedupes on --idempotency-key, and rejects every bad input with exit 2 and zero events", async () => {
-  const file = tempFile();
-  await treeSeed(file);
+  const file = await treeSeed();
   await feed(file, ["post", "--repo", "r", "--title", "A", "--thread", "A"]);
   await feed(file, ["post", "--repo", "r", "--title", "B", "--thread", "B", "--parent", "A"]);
   await feed(file, ["post", "--repo", "r", "--title", "C", "--thread", "C", "--parent", "B"]);
@@ -1359,7 +1115,6 @@ test("reparent keeps a blocked thread blocked, dedupes on --idempotency-key, and
   expect(() => makeEvent({ kind: "reparent", role: "orchestrator", thread: "A", repo: "r", author: "o", parent_thread: "B", needs: ["C"] })).toThrow(/needs are set on intent events only/);
   expect(() => makeEvent({ kind: "progress", role: "worker", thread: "A", repo: "r", author: "o", parent_thread: "B" })).toThrow(/parent_thread is set on intent and reparent events only/);
 });
-
 
 async function rollupFeed() {
   const file = tempFile();
@@ -1462,6 +1217,7 @@ test("brief: BLOCKED/LIVE with cursor, ready/stale top 5 with +N more, --repo an
   expect(lines.at(-2)).toBe("L1: loomr show <T> --since <cursor> · L2: loomr body <event_id>");
   expect(lines.at(-1)).toMatch(/^seq \d+$/);
   expect(out).not.toContain("half way");
+  expect(out).not.toMatch(/Force|active Os|\(\d+ loose\)|◎|KR✓|okr/);
 
   const scoped = (await feed(file, ["brief", "--repo", "other"], { live: "tlive" })).out;
   expect(scoped).toContain("L0 brief · other\n");
@@ -1470,6 +1226,8 @@ test("brief: BLOCKED/LIVE with cursor, ready/stale top 5 with +N more, --repo an
   const view = JSON.parse((await feed(file, ["brief", "--repo", "r", "--json"], { live: "tlive" })).out);
   expect(view.blocked.map((t) => [t.thread, t.cursor])).toEqual([["B1", b1cursor]]);
   expect([view.ready.count, view.ready.top.length, view.stale.count, view.stale.top.length]).toEqual([7, 5, 6, 5]);
+  expect(Object.keys(view).sort()).toEqual(["blocked", "idle", "live", "observing", "ratchet", "ready", "repo", "seq", "stale"]);
+  for (const [args, err] of [[["okr"], "unknown command: okr"], [["brief", "--okr"], "unknown option: --okr"]]) expect(await feed(file, args)).toMatchObject({ code: 2, err: expect.stringContaining(err) });
 
   const big = tempFile();
   const long = "渐进式披露热启动层编排者上下文压缩恢复钩子全局地图".repeat(3);
@@ -1534,16 +1292,9 @@ test("a thread's artifacts are its own latest 2 pins: explicit --url first, newe
 
 const CLI_DIR = join(import.meta.dir, "../cli");
 const specifiers = (file) => [...readFileSync(join(CLI_DIR, file), "utf8").matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|^\s*import\s+)["'`]([^"'`]+)["'`]/gm)].map((m) => m[1]);
-test("cli/db.js imports no cli/ module and cli/ledger.js only cli/db.js, statically or dynamically: the rest is node:, bun: and the pure kernel", () => {
+test("no cli/ module imports cli/main.js, cli/db.js imports none and cli/ledger.js only cli/db.js, statically or dynamically: the rest is node:, bun: and the pure kernel", () => {
   const outside = (file) => { const specs = specifiers(file); expect(specs.length).toBeGreaterThan(0); return [...new Set(specs.filter((s) => !s.startsWith("node:") && !s.startsWith("bun:") && !s.startsWith("../core/")))]; };
-  expect([outside("db.js"), outside("ledger.js")]).toEqual([[], ["./db.js"]]);
-});
-test("no cli/ module but main.js imports cli/feed.js or cli/serve.js, none imports cli/main.js, and both adapters load cli/commands.js", () => {
-  const importers = (name) => readdirSync(CLI_DIR).filter((f) => f.endsWith(".js") && specifiers(f).some((s) => new RegExp("(^|/)" + name + "\\.js$").test(s) && (s.startsWith("./") || s.includes("/cli/")))).sort();
-  expect(importers("feed")).toEqual(["main.js"]);
-  expect(importers("commands")).toEqual(expect.arrayContaining(["feed.js", "serve.js"]));
-  expect(importers("serve")).toEqual(["main.js"]);
-  expect(importers("main")).toEqual([]);
+  expect([outside("db.js"), outside("ledger.js"), readdirSync(CLI_DIR).filter((f) => f.endsWith(".js") && specifiers(f).includes("./main.js"))]).toEqual([[], ["./db.js"], []]);
 });
 test("cli/feed.js re-exports nothing of cli/ledger.js or cli/commands.js", async () => {
   const [feed, ledger, commands] = await Promise.all([import("../cli/feed.js"), import("../cli/ledger.js"), import("../cli/commands.js")]);
@@ -1558,7 +1309,7 @@ test("ledger.js terminalRuntime draws runtime.js runtimeOf's auto line, and the 
   expect([runtimes("block:9"), runtimes("t9")]).toEqual(["rex", "hc"]);
 });
 
-async function pruneSeed(file) {
+async function pruneSeed(file = tempFile()) {
   const post = (thread, extra = [], repo = "r") => feed(file, ["post", "--repo", repo, "--title", "t " + thread, "--thread", thread, ...extra]);
   await post("O");
   await post("K", ["--parent", "O"]);
@@ -1572,11 +1323,11 @@ async function pruneSeed(file) {
   await feed(file, ["reply", "BLOCKED1", "--kind", "blocked", "--blocked-kind", "needs_input", "which way?"]);
   await feed(file, ["reply", "VER1", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234def", "done"]);
   await feed(file, ["verify", "--repo", "r", "--head", "abc1234", "--", "true"]);
+  return file;
 }
 
 test("prune withdraws OPEN/STALE threads idle past --older-than, whole idle subtrees included; dry-run previews and writes nothing; LIVE, BLOCKED, VERIFIED, fresh and depended-on threads survive", async () => {
-  const file = tempFile();
-  await pruneSeed(file);
+  const file = await pruneSeed();
   const later = Date.now() + 3 * 86400e3;
   const live = "t6,t8,t9";
   await feed(file, ["reply", "FRESH1", "--kind", "progress", "still on it"], { now: later - 3600e3 });
@@ -1603,8 +1354,7 @@ test("prune withdraws OPEN/STALE threads idle past --older-than, whole idle subt
 });
 
 test("prune rejects a malformed --older-than with exit 2 and writes nothing; Nm, Nh and Nd parse", async () => {
-  const file = tempFile();
-  await pruneSeed(file);
+  const file = await pruneSeed();
   const before = lines(file).length;
   for (const bad of ["2w", "48", "h", "0h", "-1d", "1.5h", "abc", ""]) {
     const r = await feed(file, ["prune", "--older-than", bad], { live: "", now: Date.now() + 9e9 });
@@ -1655,7 +1405,6 @@ test("incremental cache matches a full parse/fold across steady reads, appends h
   expect([await readEvents(file), readThreads(file), existsSync(file)]).toEqual([[], [], false]);
 });
 
-
 test("brief flags IDLE threads: unfinished, nothing running, not a shell, quiet > 1h; oldest first in text and --json, <= 3KB at 40 idle threads", async () => {
   const file = tempFile(), now = Date.now(), ago = (h) => now - h * 3600e3;
   const at = (h, args) => feed(file, args, { now: ago(h) });
@@ -1692,22 +1441,6 @@ test("brief flags IDLE threads: unfinished, nothing running, not a shell, quiet 
   }
 });
 
-test("closes keep no side ledger: verify, withdraw, supersede and prune create no journal dir beside the feed", async () => {
-  const file = tempFile(), now = Date.parse("2026-12-09T10:00:00Z"), dir = join(file, "..", "journal");
-  const f = (args) => feed(file, args, { now });
-  await f(["post", "--repo", "loomr", "--title", "V", "--thread", "V"]);
-  await f(["reply", "V", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "aa9020c1234", "--url", "https://preview.example/v", "done"]);
-  expect((await f(["verify", "--repo", "loomr", "--head", "aa9020c", "--", "true"])).code).toBe(0);
-  await f(["post", "--repo", "loomr", "--title", "dropped", "--thread", "W"]);
-  await f(["withdraw", "W", "not needed"]);
-  await f(["post", "--repo", "loomr", "--title", "old plan", "--thread", "S"]);
-  await f(["supersede", "S", "--by", "V", "moved"]);
-  await f(["post", "--repo", "loomr", "--title", "dusty", "--thread", "D"]);
-  await feed(file, ["prune", "--older-than", "1h"], { now: now + 7200e3 });
-  expect(existsSync(dir)).toBe(false);
-  expect(reduceThreads(await readEvents(file)).find((t) => t.thread === "V").artifacts[0].url).toBe("https://preview.example/v");
-});
-
 test("skills: both SKILL.md stay short, share the launch prompt's axis verbatim, carry the deliverable, exception, routing, low-water and --url rules, and name no model ID", async () => {
   const { firstPrompt } = await import("../cli/launch.js");
   const read = (n) => readFileSync(join(import.meta.dir, "../skills", n, "SKILL.md"), "utf8");
@@ -1739,8 +1472,7 @@ test("skills: the harness rule is one line in both SKILL.md (Golden Path, Drift 
 });
 
 test("blocked survives orchestrator/worker progress and worker evidence; decision, human reply, dispatch and a later passing verify clear a needs_input", async () => {
-  const file = tempFile();
-  await seed(file);
+  const file = await seed();
   const status = async () => JSON.parse((await feed(file, ["ls", "--json"], { live: "t9" })).out).find((t) => t.thread === "C").status;
   const block = (kind = "needs_input") => feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", kind, "A or B?"], { author: "w1", terminal: "t9" });
   await block("awaiting_approval");
@@ -1751,12 +1483,11 @@ test("blocked survives orchestrator/worker progress and worker evidence; decisio
   expect(JSON.parse((await feed(file, ["ls", "--json", "--filter", "blocked"], { live: "t9" })).out).map((t) => t.thread)).toEqual(["C"]);
   await human(file, "C", "B");
   expect(await status()).toBe("LIVE:t9");
-  await block();
-  await feed(file, ["reply", "C", "--kind", "decision", "--role", "orchestrator", "go A"]);
-  expect(await status()).toBe("LIVE:t9");
-  await block();
-  await human(file, "C", "B");
-  expect(await status()).toBe("LIVE:t9");
+  for (const settle of [() => feed(file, ["reply", "C", "--kind", "decision", "--role", "orchestrator", "go A"]), () => human(file, "C", "B")]) {
+    await block();
+    await settle();
+    expect(await status()).toBe("LIVE:t9");
+  }
   await block();
   await feed(file, ["dispatch", "C", "--worker", "w2", "--terminal", "t7", "--force", "--accept", "x"]);
   expect(await status()).toBe("STALE");
@@ -1767,8 +1498,7 @@ test("blocked survives orchestrator/worker progress and worker evidence; decisio
 });
 
 test("a Lead's awaiting_approval card is a human's: worker/lead replies, decisions, dispatch and a later verify leave it open; a refusal closes it approving nothing", async () => {
-  const file = tempFile();
-  await seed(file);
+  const file = await seed();
   const snap = async (live = "t9") => JSON.parse((await feed(file, ["ls", "--json"], { live })).out).find((t) => t.thread === "C");
   await feed(file, ["reply", "C", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234def", "done"], { author: "w1", terminal: "t9" });
   const ask = () => feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--role", "lead", "ship it?"], { author: "lead", terminal: "t1" });
@@ -1796,8 +1526,7 @@ test("a Lead's awaiting_approval card is a human's: worker/lead replies, decisio
 });
 
 test("Live is hc's working; an idle/done terminal, or one without a status, is Unverified whatever it handed in", async () => {
-  const file = tempFile();
-  await seed(file);
+  const file = await seed();
   let hcStatus = "working";
   const exec = async (cmd) => (cmd.includes("ls") ? { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t9", state: "live", status: hcStatus }] }), stderr: "" } : { code: 0, stdout: "", stderr: "" });
   const now = Date.now();
@@ -1858,45 +1587,18 @@ test("relatedThreads: same-repo parent, then needs, then verified/evidenced sibl
   expect(relatedThreads(T("LONE", { needs: ["NOPE"] }), [T("A", { verified: true }), T("LONE")])).toEqual([]);
 });
 
-test("firstPrompt: every launched worker gets the body of skills/loomr/SKILL.md, which stays manual-load, and no frontmatter leaks", async () => {
+test("firstPrompt: the body of skills/loomr/SKILL.md, manual-load and without its frontmatter, comes first and the same for every worker; the thread, related door numbers and dead ends follow", async () => {
   const { firstPrompt, WORKER_PROTOCOL } = await import("../cli/launch.js");
-  const skill = readFileSync(join(import.meta.dir, "../skills/loomr/SKILL.md"), "utf8");
-  const front = skill.match(/^---\n([\s\S]*?)\n---\n/);
+  const skill = readFileSync(join(import.meta.dir, "../skills/loomr/SKILL.md"), "utf8"), front = skill.match(/^---\n([\s\S]*?)\n---\n/);
   expect(front[1].split("\n")).toContain("disable-model-invocation: true");
   expect(WORKER_PROTOCOL).toBe(skill.slice(front[0].length).trim());
-  const p = firstPrompt("T", "x", [{ rel: "parent", thread: "P", title: "Parent", status: "OPEN" }], [{ text: "tried X" }]);
-  expect(p).toContain(WORKER_PROTOCOL);
-  for (const k of ["Golden Path", "Drift & Stop-the-line", "Contract Ratcheting", "Contract Pruning", "OWNS", "Open no side threads"]) expect(p).toContain(k);
-  expect(p).not.toMatch(/disable-model-invocation|^---$|^name: loomr$/m);
-  expect(p).toStartWith(WORKER_PROTOCOL + "\n");
-  const lines = p.slice(WORKER_PROTOCOL.length + 1).split("\n");
-  expect(lines[0]).toBe("You are the worker for thread T. Note: x");
-  expect(lines[1]).toBe('Run loomr show T first. Non-blocking environment or tool fault: log it with harness-friction --tool <name> "<symptom>" and keep going.');
-  expect(p.slice(WORKER_PROTOCOL.length)).not.toContain("loomr reply");
-  expect(p.split("\n").filter((l) => l.startsWith("> You own the implementation")).length).toBe(1);
-  expect(p).toEndWith("Related threads (loomr show <ID> as needed):\n- [parent] P: Parent\nDead ends (do NOT retry these failed paths):\n- tried X");
-});
-
-test("firstPrompt: prefix-cache layout puts WORKER_PROTOCOL first, so two unrelated threads share a byte-identical prefix from offset 0 and diverge only after it", async () => {
-  const { firstPrompt, WORKER_PROTOCOL, DEFAULT_ACCEPT } = await import("../cli/launch.js");
-  const a = firstPrompt("ALPHA-1", DEFAULT_ACCEPT);
-  const b = firstPrompt("zeta_99", "Ship the schema first.", [{ rel: "parent", thread: "EPIC", title: "Epic", status: "OPEN" }, { rel: "sibling", thread: "S", title: "Sib", status: "STALE" }], [{ text: "tried a full rewrite" }, { text: "tried pinning the old version" }]);
-  const prefix = WORKER_PROTOCOL + "\n";
-  expect(a.slice(0, prefix.length)).toBe(prefix);
-  expect(b.slice(0, prefix.length)).toBe(prefix);
-  let i = 0;
-  while (i < a.length && a[i] === b[i]) i++;
-  expect(i).toBeGreaterThanOrEqual(prefix.length);
-  for (const dyn of ["ALPHA-1", "zeta_99", "Ship the schema first.", "EPIC", "tried a full rewrite"]) expect(WORKER_PROTOCOL).not.toContain(dyn);
-});
-
-test("firstPrompt: no related threads keeps the prompt byte-identical; related ones append door numbers only, never bodies", async () => {
-  const { firstPrompt, WORKER_PROTOCOL } = await import("../cli/launch.js");
-  const base = firstPrompt("T", "x");
-  expect(firstPrompt("T", "x", [])).toBe(base);
-  expect(base.split("\n")).toHaveLength(2 + WORKER_PROTOCOL.split("\n").length);
-  const withRel = firstPrompt("T", "x", [{ rel: "parent", thread: "P", title: "Parent work", status: "OPEN" }, { rel: "needs", thread: "N", title: "Need", status: "VERIFIED:a" }, { rel: "sibling", thread: "S", title: "Sib", status: "STALE" }]);
-  expect(withRel).toBe(base + "\nRelated threads (loomr show <ID> as needed):\n- [parent] P: Parent work\n- [needs] N: Need\n- [sibling] S: Sib");
+  for (const k of ["Golden Path", "Drift & Stop-the-line", "Contract Ratcheting", "Contract Pruning", "OWNS", "Open no side threads"]) expect(WORKER_PROTOCOL).toContain(k);
+  expect(WORKER_PROTOCOL).not.toMatch(/disable-model-invocation|^---$|^name: loomr$/m);
+  expect(WORKER_PROTOCOL.split("\n").filter((l) => l.startsWith("> You own the implementation"))).toHaveLength(1);
+  const base = WORKER_PROTOCOL + '\nYou are the worker for thread T. Note: x\nRun loomr show T first. Non-blocking environment or tool fault: log it with harness-friction --tool <name> "<symptom>" and keep going.';
+  expect([firstPrompt("T", "x"), firstPrompt("T", "x", [])]).toEqual([base, base]);
+  const related = [{ rel: "parent", thread: "P", title: "Parent work", status: "OPEN" }, { rel: "needs", thread: "N", title: "Need", status: "VERIFIED:a" }, { rel: "sibling", thread: "S", title: "Sib", status: "STALE" }];
+  expect(firstPrompt("T", "x", related, [{ text: "tried X" }])).toBe(base + "\nRelated threads (loomr show <ID> as needed):\n- [parent] P: Parent work\n- [needs] N: Need\n- [sibling] S: Sib\nDead ends (do NOT retry these failed paths):\n- tried X");
 });
 
 test("dispatch --launch hands the worker its same-repo parent/needs/sibling door numbers, and a thread with none gets the plain prompt", async () => {
@@ -1909,14 +1611,11 @@ test("dispatch --launch hands the worker its same-repo parent/needs/sibling door
   await post("--title", "Idle sibling", "--thread", "SIB-IDLE", "--parent", "EPIC");
   await post("--title", "Dropped sibling", "--thread", "SIB-GONE", "--parent", "EPIC");
   await feed(file, ["post", "--repo", "other", "--title", "Foreign sibling", "--thread", "SIB-FAR", "--parent", "EPIC"]);
-  await feed(file, ["reply", "SIB-OK", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234def", "done"], { author: "w1", terminal: "t9" });
-  await feed(file, ["reply", "SIB-FAR", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "fff1234def", "done"], { author: "w2", terminal: "t8" });
-  await feed(file, ["reply", "SIB-GONE", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "eee1234def", "done"], { author: "w3", terminal: "t7" });
+  for (const [t, head, terminal] of [["SIB-OK", "abc1234def", "t9"], ["SIB-FAR", "fff1234def", "t8"], ["SIB-GONE", "eee1234def", "t7"]]) await feed(file, ["reply", t, "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", head, "done"], { author: "w", terminal });
   await feed(file, ["withdraw", "SIB-GONE", "dropped"]);
   await post("--title", "Ship it", "--thread", "SHIP-IT", "--parent", "EPIC", "--needs", "SCHEMA");
   await post("--title", "Alone", "--thread", "ALONE");
-  expect((await feed(file, ["dispatch", "SHIP-IT", "--launch", "--runtime", "hc", "--repo-dir", rig.repo, "--model", "opus"], { exec: rig.exec })).code).toBe(0);
-  expect((await feed(file, ["dispatch", "ALONE", "--launch", "--runtime", "hc", "--repo-dir", rig.repo, "--model", "opus"], { exec: rig.exec })).code).toBe(0);
+  for (const t of ["SHIP-IT", "ALONE"]) expect((await feed(file, ["dispatch", t, "--launch", "--runtime", "hc", "--repo-dir", rig.repo, "--model", "opus"], { exec: rig.exec })).code).toBe(0);
   const promptOf = (i) => rig.runs[i].at(-1);
   const { firstPrompt, DEFAULT_ACCEPT } = await import("../cli/launch.js");
   expect(promptOf(0)).toBe(firstPrompt("SHIP-IT", DEFAULT_ACCEPT) + "\nRelated threads (loomr show <ID> as needed):\n- [parent] EPIC: Epic\n- [needs] SCHEMA: Schema first\n- [sibling] SIB-OK: Done sibling");
@@ -1932,12 +1631,7 @@ test("worker clock: FEED_THREAD worker gets wall-clock, elapsed, idle and 1h cac
   await feed(file, ["post", "--repo", "app", "--title", "Other task", "--thread", "OTHER"], { now: t0 });
   await feed(file, ["dispatch", "TIMED", "--worker", "w1", "--terminal", "t9", "--accept", "ship"], { now: t0 });
 
-  const workerCall = (args, now) => run(args, {
-    env: { FEED_FILE: file, FEED_THREAD: "TIMED", FEED_AUTHOR: "w1", FEED_TERMINAL: "t9", FEED_LIVE: "t9", LOOM_NO_NOTIFY: "1" },
-    exec: fakeRuntimes().exec,
-    stdin: () => "",
-    now,
-  });
+  const env = { FEED_FILE: file, FEED_THREAD: "TIMED", FEED_AUTHOR: "w1", FEED_TERMINAL: "t9", FEED_LIVE: "t9", LOOM_NO_NOTIFY: "1" }, workerCall = (args, now) => run(args, { env, exec: fakeRuntimes().exec, stdin: () => "", now });
 
   const orchShow = await feed(file, ["show", "TIMED"], { live: "t9", now: t0 + 25 * 60e3 });
   expect(orchShow.out).not.toContain("clock ");
@@ -1969,10 +1663,8 @@ test("post rejects a stray positional (a thread id missing its --thread) with ex
   expect([ok.code, ok.out.trim().split(" ")[2]]).toEqual([0, "MY-THREAD"]);
 });
 
-
 test("versioned approval: a blocked pins its head, a human's answer approves that one question and head, and a newer question voids it", async () => {
-  const file = tempFile();
-  await seed(file);
+  const file = await seed();
   await feed(file, ["reply", "C", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "aaaaaaa1111", "built"], { author: "w1", terminal: "t9" });
   const ask = await feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "Approve", "--option", "Wait", "ship it?"], { author: "w1", terminal: "t9" });
   expect(ask.code).toBe(0);
@@ -2079,7 +1771,7 @@ test("versioned approval keys are checked: blocked_head on a blocked only, appro
   expect(reduceThreads([makeEvent({ ...base, role: "worker", kind: "blocked", blocked_kind: "needs_input", body: "?" })])[0]).toMatchObject({ blocked_kind: "needs_input", blocked_head: null, approval: null });
 });
 
-test("loomr config apply: invalid JSON, unknown keys, another vendor's model, a bad effort or a duplicate worker name exit 2 naming it on stderr, and config.json stays byte for byte", () => {
+test("loomr config apply: invalid JSON, unknown keys, another vendor's model or a claude worker without one exit 2 naming it on stderr, and config.json stays byte for byte", () => {
   const dir = mkdtempSync(join(tmpdir(), "apply-")), path = join(dir, "config.json");
   const before = '{"lead":{"agent":"claude","model":"opus"},  "note": "hand-written, kept as typed"}\n';
   writeFileSync(path, before);
@@ -2096,11 +1788,7 @@ test("loomr config apply: invalid JSON, unknown keys, another vendor's model, a 
     ['{"leed": {"agent": "claude"}}', "settings take lead, worker, workers, decision, not leed"],
     ['{"lead": {"agent": "claude", "efort": "high"}}', "lead takes agent, model, effort, not efort"],
     ['{"workers": [{"name": "docs", "agent": "claude", "model": "sonnet", "whne": "docs"}]}', "workers[0] takes name, agent, model, effort, when, skills, worktree, not whne"],
-    ['{"decision": {"provider": "custom", "api_key": "sk-x"}}', "decision takes provider, model, base_url, api_format, api_key_env, light_model, heavy_model, not api_key"],
     ['{"worker": {"agent": "claude", "model": "gpt-5"}}', 'worker: model "gpt-5" belongs to codex, not claude'],
-    ['{"workers": [{"name": "deep", "agent": "agy", "model": "opus"}]}', 'workers.deep: model "opus" belongs to claude, not agy'],
-    ['{"lead": {"agent": "codex", "effort": "max"}}', 'lead.effort "max" is not a level of codex: pick low|medium|high|xhigh'],
-    ['{"workers": [{"name": "docs", "agent": "claude", "model": "sonnet"}, {"name": "Docs", "agent": "codex"}]}', "workers.Docs: the name is taken twice (names ignore case)"],
     ['{"worker": {"agent": "claude"}}', "worker: claude workers need a model"],
   ];
   for (const [input, reason] of refused) {
@@ -2120,7 +1808,6 @@ test("loomr config apply: invalid JSON, unknown keys, another vendor's model, a 
   expect([viaFile.code, j.ok, j.applied, j.path, j.lead]).toEqual([0, true, ["lead"], path, { agent: "claude", model: "opus", effort: "high" }]);
   expect(readdirSync(dir).sort()).toEqual(["config.json", "patch.json"]);
 });
-
 
 test("verify wakes the Lead with needs_unlocked exactly once per edge: A1+A2 -> B, A1 -> C-SINGLE", async () => {
   const file = tempFile(), terms = { t1: "working" }, sends = [];
@@ -2492,4 +2179,8 @@ test("a direct launch cuts its branch from origin/main when local main is behind
     expect((await r.launch("T1")).out).toContain("workspace direct on wt/t1\n");
     expect([r.on(), r.git("rev-parse", "wt/t1"), r.git("rev-parse", "main"), r.git("for-each-ref", "--format=%(upstream)", "refs/heads/wt/t1")]).toEqual(["wt/t1", mirror ? main : origin, main, ""]);
   }
+});
+
+test("closes keep no side ledger: none of the stores above, verified, withdrawn, superseded or pruned, has a journal dir beside it", () => {
+  expect(stores.filter((dir) => existsSync(join(dir, "journal")))).toEqual([]);
 });

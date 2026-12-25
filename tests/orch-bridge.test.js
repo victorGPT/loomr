@@ -297,21 +297,24 @@ test("serve: modfeed is single-flight per process — overlapping polls (any lim
   };
   const h = handler({ env: { FEED_FILE: file, FLOCKBOOK_MODFEED: MODFEED, HOME: "/h" }, exec, chat: quietChat, modfeedTimeoutMs: 300 });
   const get = async (limit) => (await h(new Request("http://127.0.0.1:4200/api/orch/feed?terminal=t10&limit=" + limit, { headers: { host: "127.0.0.1:4200" } }))).json();
-  const first = await Promise.all([get(4), get(4), get(80), get(4)]);
-  expect(spawns).toBe(1);
-  for (const r of first) expect(r).toMatchObject({ ok: false, rows: [], error: "flockbook-modfeed timed out after 300ms" });
-  await Bun.sleep(ORCH_FEED_TTL_MS + 50);
-  const late = get(4);
-  await Bun.sleep(20);
-  finish();
-  expect(await late).toMatchObject({ ok: true, terminal: "t10", total: 8 });
-  expect(spawns).toBe(1);
-  await Bun.sleep(ORCH_FEED_TTL_MS + 50);
-  const next = get(4);
-  await Bun.sleep(20);
-  finish();
-  expect((await next).ok).toBe(true);
-  expect(spawns).toBe(2);
+  const expire = () => setSystemTime(new Date(Date.now() + ORCH_FEED_TTL_MS + 50));
+  try {
+    const first = await Promise.all([get(4), get(4), get(80), get(4)]);
+    expect(spawns).toBe(1);
+    for (const r of first) expect(r).toMatchObject({ ok: false, rows: [], error: "flockbook-modfeed timed out after 300ms" });
+    expire();
+    const late = get(4);
+    await Bun.sleep(20);
+    finish();
+    expect(await late).toMatchObject({ ok: true, terminal: "t10", total: 8 });
+    expect(spawns).toBe(1);
+    expire();
+    const next = get(4);
+    await Bun.sleep(20);
+    finish();
+    expect((await next).ok).toBe(true);
+    expect(spawns).toBe(2);
+  } finally { setSystemTime(); }
 });
 
 const QCARD = { type: "card", kind: "question", request: "toolu_q", unread: 0, question: { toolUseId: "toolu_q", agent: "claude", state: "pending", delivery: "picker", questions: [

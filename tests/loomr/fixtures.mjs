@@ -6,3 +6,5 @@ export function agent(address, status, extra = {}) {
 export function space(id = "sp1", extra = {}) {
   return { id, index: 1, name: "app", named: false, folder: "/w/app", machine: null, branch: "main", active: true, status: null, tabs: [], ...extra };
 }
+export const jl = (...lines) => ({ code: 0, stdout: lines.map((l) => JSON.stringify(l)).join("\n") + "\n", stderr: "" });
+export const THEME = new Proxy({}, { get: (_t, k) => `#${k}` });
