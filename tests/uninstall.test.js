@@ -94,7 +94,7 @@ test("install.sh in the sandbox put every artifact in place (the fixture uninsta
   expect(outs.install1.out).not.toContain("skip   loomr");
   expect(installed[".config/herdr-app/flockbook/bin/flockbook-modfeed"]).toStartWith("F:");
   expect(installed[".config/herdr-app/layouts/loomr.json"]).toBe("L:" + join(b.src, "layouts/loomr.json"));
-  expect(loomrHooks(b.home).map((h) => h.command)).toEqual(["guard", "guard stop", "guard brief"].map((s) => "$HOME/.local/bin/loomr " + s));
+  expect(loomrHooks(b.home).map((h) => h.command)).toEqual(["guard", "guard stop", "guard brief", "guard delta"].map((s) => "$HOME/.local/bin/loomr " + s));
   for (const [p, a, user] of AGENT_FILES) for (const s of [a, user]) expect([p, s, installed[p].split(s).length]).toEqual([p, s, 2]);
   expect(outs.keys).toEqual(["global", "layout:flockbook", "layout:loomr"]);
   expect(readdirSync(join(b.herdr, "layouts")).sort()).toEqual(["flockbook.json", "loomr.json"]);

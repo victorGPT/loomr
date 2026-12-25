@@ -123,7 +123,7 @@ export const USAGE = [
   "loomr outline [read] [--repo <r>] [--json] | outline add <text>|- [--repo <r>] [--queue] [--json]   one outline per workspace, <feed dir>/outlines/<repo>.md (--repo defaults to the current git repo, a worktree's own repo, else the cwd's name); add appends a draft line, --queue marks it for the idle pull: serve hands it to the repo's lead once the repo has no BLOCKED thread, no working worker and an idle lead. Only that delivery strikes a line through (sent)",
   "loomr --version|-v | update [--json]   --version prints the version (package.json), and a second line when the last check found a newer release; it never goes online. update asks GitHub for the latest release now and caches it for 24h, which loomr serve also refreshes in the background and shows on the web page. Upgrade: git pull && ./install.sh, then restart loomr serve. LOOMR_NO_UPDATE_CHECK=1 turns every check off",
   "loomr migrate [--from <dir|jsonl>] [--to <db>] [--allow-skip-bad] [--json] | migrate --rollback <backupDir> [--json]   move a feed-v2.jsonl store (blobs/ and the JSON files beside it) into one SQLite loomr.db, once, with loomr serve stopped. It builds and checks a staging copy, swaps it in, then moves every old file into <dir>/backup-pre-sqlite-<time> with a MANIFEST.json; any failure leaves the old store as it was. Defaults: --from is the directory of FEED_FILE, --to is loomr.db in it. An unreadable feed line, a damaged blob or a damaged JSON file refuses the migration and is named; --allow-skip-bad drops them, and the manifest lists each. --rollback puts every old file back byte for byte and keeps the database beside them as loomr.db.rolled-back-<time>, with whatever was written since",
-  "loomr send <terminal> [--runtime auto|hc|rex] [--raw] [--rethink <reason>] <text>|- | serve [--host 127.0.0.1] [--port 4200] | guard [on|off|status|install|uninstall [--dry-run]|check [--agent agy|codex|pi]|stop [--agent agy]|brief|pre-invocation --agent agy]",
+  "loomr send <terminal> [--runtime auto|hc|rex] [--raw] [--rethink <reason>] <text>|- | serve [--host 127.0.0.1] [--port 4200] | guard [on|off|status|install|uninstall [--dry-run]|check [--agent agy|codex|pi]|stop [--agent agy]|brief|delta|pre-invocation --agent agy]",
   "env: FEED_FILE, FEED_AUTHOR, FEED_TERMINAL, FEED_LIVE, LOOMR_OUTBOX (a confined worker's outbox dir: reply writes a draft there, posted within 2s by serve), LOOMR_NO_SANDBOX=1 (run --launch workers unconfined), REX_BIN, LOOM_NO_NOTIFY=1, LOOMR_LEAD_AGENT, LOOMR_LEAD_MODEL, LOOMR_WORKER_AGENT, LOOMR_WORKER_MODEL, LOOMR_CONFIG (config file, ~/.config/loomr/config.json), LOOMR_DECISION_PROVIDER (gemini-decision-2|off), GEMINI_API_KEY, GEMINI_BASE_URL",
 ].join("\n");
 
@@ -172,7 +172,7 @@ async function runGuard(rest, { env, stdin, now, exec }) {
   const file = env.FEED_FILE || DEFAULT_FILE, home = env.HOME ?? "";
   if (rest[0] === "pre-invocation" && !existsSync(dirname(file) + "/orchestrators")) return { code: 0, out: "{}\n" };
   const envelope = env.HC_TERMINAL_ID && (!rest.length || rest[1] === "pi");
-  if ((((!rest.length || rest[0] === "--agent") && !envelope) || (rest.length === 1 && (rest[0] === "stop" || rest[0] === "brief"))) && !existsSync(dirname(file) + "/orchestrators")) return { code: 0, out: "" };
+  if ((((!rest.length || rest[0] === "--agent") && !envelope) || (rest.length === 1 && ["stop", "brief", "delta"].includes(rest[0]))) && !existsSync(dirname(file) + "/orchestrators")) return { code: 0, out: "" };
   guardMod ??= await import("./guard.js");
   const parsed = rest.length ? parseArgv(rest) : { values: {}, positionals: [] };
   if (parsed.values.help) return { code: 0, out: USAGE + "\n" };
@@ -182,11 +182,15 @@ async function runGuard(rest, { env, stdin, now, exec }) {
     if (no && !no.agy) throw new Exit(2, no.reason);
     return { code: 0, out: no ? JSON.stringify({ decision: "deny", reason: no.reason }) + "\n" : "" };
   }
-  const input = ["stop", "brief", "pre-invocation"].includes(sub) ? await stdin() : null, reading = (fn) => Promise.resolve().then(fn).catch((e) => { throw new Exit(1, "guard " + sub + ": " + e.message); });
+  const input = ["stop", "brief", "delta", "pre-invocation"].includes(sub) ? await stdin() : null, reading = (fn) => Promise.resolve().then(fn).catch((e) => { throw new Exit(1, "guard " + sub + ": " + e.message); });
   if (sub === "stop") {
     const no = await reading(() => guardMod.stopVerdict(input, file, env, now, v.agent));
     if (no && !no.agy) throw new Exit(2, no.reason);
     return { code: 0, out: no ? JSON.stringify({ decision: "continue", reason: no.reason }) + "\n" : "" };
+  }
+  if (sub === "delta") {
+    const out = await reading(() => guardMod.deltaHook(input, file, env));
+    return { code: 0, out: out ? out + "\n" : "" };
   }
   if (sub === "brief" || sub === "pre-invocation") {
     const brief = async (cwd, lead) => (await executeBrief({ file, cwd, lead, env, exec, now })).text;
@@ -205,7 +209,7 @@ async function runGuard(rest, { env, stdin, now, exec }) {
         } else if (sub === "uninstall") {
           const removed = guardMod.uninstall(path, { dryRun: dry, ...(agent === "claude" ? {} : { key: guardMod.AGENT_HOOKS[agent].key, drop: true }) });
           out += removed.map((r) => (dry ? "would  unhook " : "unhook ") + r + " in " + path + "\n").join("") || "ok     no loomr guard hook in " + path + "\n";
-        } else if (agent === "claude") out += did(guardMod.install(path, bin, { dryRun: dry }), "PreToolUse+Stop+SessionStart", path);
+        } else if (agent === "claude") out += did(guardMod.install(path, bin, { dryRun: dry }), "PreToolUse+Stop+SessionStart+UserPromptSubmit", path);
         else {
           const fresh = guardMod.installAgent(path, bin, agent, { dryRun: dry });
           out += did(fresh, ["PreToolUse", ...guardMod.AGENT_HOOKS[agent].events.map(([event]) => event)].join("+"), path);
@@ -216,7 +220,7 @@ async function runGuard(rest, { env, stdin, now, exec }) {
     if (bad.length) throw new Exit(1, out + bad.join("\n"));
     return { code: 0, out };
   }
-  if (!["on", "off", "status"].includes(sub)) usage("guard takes on|off|status|install|uninstall|check|stop|brief|pre-invocation, or hook input on stdin");
+  if (!["on", "off", "status"].includes(sub)) usage("guard takes on|off|status|install|uninstall|check|stop|brief|delta|pre-invocation, or hook input on stdin");
   const session = v.session ?? env.CLAUDE_CODE_SESSION_ID ?? env.HC_TERMINAL_ID ?? env.REX_BLOCK;
   if (!session) usage(`guard ${sub} needs --session <id> (or run it inside Claude Code, hc or rex)`);
   const terminal = env.FEED_TERMINAL || env.HC_TERMINAL_ID || env.REX_BLOCK || null;

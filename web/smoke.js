@@ -3436,7 +3436,7 @@ scenes.deckConfirm = async () => {
   });
 };
 
-// Dismiss: an obsolete card closes for good from either surface, approving nothing and waking nobody. A failed one comes back
+// Dismiss: an obsolete card closes for good from either surface, approving nothing and telling the Lead that owns it. A failed one comes back
 // with the reason on it. Phones keep the extra button inside the card, paper and ink only.
 scenes.deckDismiss = async () => {
   freeWorker();
@@ -3459,7 +3459,7 @@ scenes.deckDismiss = async () => {
     });
   }
   const deck = await open({ url: baseDeck, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
-  await step("Dismiss: a failed one keeps the card in Chat and Inbox with an inline reason; a good one takes it out of both at once, logs a human decision that approves nothing, and sends nothing to any terminal", async () => {
+  await step("Dismiss: a failed one keeps the card in Chat and Inbox with an inline reason; a good one takes it out of both at once, logs a human decision that approves nothing, and tells the owning Lead alone, once, when the question was its own", async () => {
     await laneIs(deck, { ids: "WEB-DIST WEB-GPU WEB-NAME" }, "the lane");
     if ((await deckInbox(deck)) !== "BETA-ASK WEB-DIST WEB-GPU WEB-NAME") throw new Error("the Inbox lists " + (await deckInbox(deck)));
     const gpu = (await (await deck.request.get(baseDeck + "/api/state")).json()).threads.find((t) => t.thread === "WEB-GPU");
@@ -3493,7 +3493,8 @@ scenes.deckDismiss = async () => {
     if ((await deckInbox(deck)) !== "BETA-ASK WEB-NAME") throw new Error("the Inbox after a reload lists " + (await deckInbox(deck)));
     const ev = (await readEvents(fileDeck)).filter((e) => (e.thread === "WEB-GPU" || e.thread === "WEB-DIST") && e.kind === "decision");
     if (ev.length !== 2 || ev.some((e) => e.approval_of)) throw new Error("a Dismiss recorded an approval: " + JSON.stringify(ev));
-    if (deckSends.length !== sendsBefore) throw new Error("a Dismiss woke a terminal: " + JSON.stringify(deckSends.slice(sendsBefore)));
+    const told = (t) => ["t1", "<loomr> " + t + " human decision (dismissed: obsolete) · loomr show " + t];
+    same(deckSends.slice(sendsBefore), [told("WEB-GPU"), told("WEB-DIST")], "who a Dismiss told");
     await assertNoOverflow(deck); await assertInkOnly(deck, "desktop after dismiss");
   });
   await deck.context().close();

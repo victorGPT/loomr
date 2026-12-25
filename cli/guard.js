@@ -2,8 +2,8 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, writeF
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { kvGet, kvPut, kvUpdate } from "./store.js";
 import { bare, isOrchestrator, markerOf, nameTerminal, readMarker, scopeAfter, terminalMarkers, validSession, writeMarker } from "./registry.js";
-import { sendersOf } from "./notify-queue.js";
-import { readFeed, repoOfCwd } from "./ledger.js";
+import { carriesDigest, commitLeadCursor, leadKey, sendersOf, takeDelta } from "./notify-queue.js";
+import { look, readFeed, repoOfCwd } from "./ledger.js";
 import { decisionOf } from "./config.js";
 import { frontmatter } from "./skills.js";
 import { loadContractSync } from "./contract.js";
@@ -547,9 +547,26 @@ function inherit(text, feedFile, env) {
   return null;
 }
 
+export const DELTA_BYTES = 900;
+async function seatOf(cwd, ids, feedFile, env) {
+  const { tail, known } = look(feedFile, (feed) => ({ tail: feed.tail(), known: new Set(feed.repos()) }));
+  return { tail, session: ids.find(validSession) ?? null, ...(await leadOf({ ids, cwd }, feedFile, env, known)) };
+}
 async function reloaded(build, cwd, ids, feedFile, env) {
-  const { repo, terminal } = markedLead(ids, feedFile, env);
-  return "loomr L0 brief (reloaded after compact/clear; drill down: L1 show --since, L2 body)\n" + (await build(cwd, { repo, terminal }));
+  const { repo, terminal } = markedLead(ids, feedFile, env), seat = await seatOf(cwd, ids, feedFile, env);
+  const brief = await build(cwd, { repo, terminal });
+  if (seat.repo && seat.tail.n && (seat.terminal || seat.session)) commitLeadCursor(feedFile, leadKey(seat.repo, seat.terminal ?? seat.session), seat.tail);
+  return "loomr L0 brief (reloaded after compact/clear; drill down: L1 show --since, L2 body)\n" + brief;
+}
+async function turnDelta(cwd, ids, feedFile, env, beside = "") {
+  const { repo, terminal, session } = await seatOf(cwd, ids, feedFile, env);
+  return takeDelta(feedFile, { repo, terminal, session, maxBytes: DELTA_BYTES, beside });
+}
+export async function deltaHook(text, feedFile, env) {
+  const input = armed(text, feedFile, env);
+  if (!input || carriesDigest(input.prompt)) return null;
+  const delta = await turnDelta(input.cwd, [input.session_id], feedFile, env, input.prompt);
+  return delta ? JSON.stringify({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: delta } }) : null;
 }
 export async function briefHook(text, feedFile, env, build) {
   const input = armed(text, feedFile, env) ?? inherit(text, feedFile, env);
@@ -596,8 +613,9 @@ export async function preInvocation(text, feedFile, env, build) {
   if (!isObject(input) || input.invocationNum !== 0 || input.agent_id) return NO_INJECTION;
   const { conversationId: id, rootConversationId: root, transcriptPath: path } = input;
   if (!validSession(id) || (root && root !== id) || ![id, env.HC_TERMINAL_ID, env.REX_BLOCK].some((k) => isOrchestrator(feedFile, k))) return NO_INJECTION;
-  if (typeof path !== "string" || !path || !compacted(feedFile, id, resolve(input.cwd || "/", path))) return NO_INJECTION;
-  return JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: await reloaded(build, input.cwd, [id], feedFile, env) } }] });
+  const lost = typeof path === "string" && path && compacted(feedFile, id, resolve(input.cwd || "/", path));
+  const said = lost ? await reloaded(build, input.cwd, [id], feedFile, env) : await turnDelta(input.cwd, [id], feedFile, env);
+  return said ? JSON.stringify({ injectSteps: [{ systemMessage: { systemMessage: said } }] }) : NO_INJECTION;
 }
 
 export function setRole(feedFile, session, on, meta = {}) {
@@ -634,7 +652,7 @@ function replaceFile(path, text, next, dryRun) {
 }
 const writeHooks = (path, { text, json }, dryRun = false) => replaceFile(path, text, JSON.stringify(json, null, 2) + (text === null || text.endsWith("\n") ? "\n" : ""), dryRun);
 
-const OURS = /\bloomr guard( stop| brief| --agent (agy|codex)| (stop|pre-invocation) --agent agy)?$/;
+const OURS = /\bloomr guard( stop| brief| delta| --agent (agy|codex)| (stop|pre-invocation) --agent agy)?$/;
 const isOurs = (h) => OURS.test(String(h?.command ?? "").trim());
 export function uninstall(settingsPath, { dryRun = false, key = "hooks", drop = false } = {}) {
   const doc = readHooks(settingsPath), hooks = doc.json[key], removed = [];
@@ -667,7 +685,7 @@ export const homeBin = (bin, home) => (home && bin.startsWith(home + "/") ? "$HO
 export function install(settingsPath, bin, { dryRun = false } = {}) {
   const doc = readHooks(settingsPath), settings = doc.json;
   settings.hooks ??= {};
-  for (const [event, sub, extra, timeout] of [["PreToolUse", "guard", { matcher: HOOK_MATCHER }, 5], ["Stop", "guard stop", {}, 5], ["SessionStart", "guard brief", { matcher: BRIEF_MATCHER }, 10]]) {
+  for (const [event, sub, extra, timeout] of [["PreToolUse", "guard", { matcher: HOOK_MATCHER }, 5], ["Stop", "guard stop", {}, 5], ["SessionStart", "guard brief", { matcher: BRIEF_MATCHER }, 10], ["UserPromptSubmit", "guard delta", {}, 5]]) {
     const ours = new RegExp("\\bloomr " + sub + "$");
     const kept = (settings.hooks[event] ?? []).map((e) => ({ ...e, hooks: (e.hooks ?? []).filter((h) => !ours.test(h.command ?? "")) })).filter((e) => e.hooks.length);
     kept.push({ ...extra, hooks: [{ type: "command", command: bin + " " + sub, timeout }] });

@@ -67,7 +67,7 @@ test("a fresh outbox post and a queued notice that fall due together carry the d
   const loops = startLoops({ file: r.file, env: { FEED_FILE: r.file }, exec: slow, chat: quietChat, nudgeEveryMs: 0, notifyFlushMs: 20, outlineFlushMs: 0, observeMs: 0, updateMs: 0 });
   try { for (let n = 0; n < 200 && r.toLead().length < 2; n++) await Bun.sleep(10); } finally { loops.stop(); }
   expect(r.toLead().map(([, text]) => text)).toEqual([
-    "[since last turn: V1 verified 1234567]\n<loomr> F1 BLOCKED:needs_input (C or D?) · loomr show F1",
+    "[since last turn: V1 verified 1234567 \"Goal V1\"]\n<loomr> F1 BLOCKED:needs_input (C or D?) · loomr show F1",
     "<loomr> Q1 BLOCKED:needs_input (A or B?) · loomr show Q1",
   ]);
 });
@@ -92,7 +92,7 @@ test("B1..B3 routine verifies send nothing to the Lead; the next human send carr
   expect(r.toLead().length).toBe(1);
   const [line, ...rest] = r.toLead()[0][1].split("\n");
   expect(line).toMatch(DIGEST);
-  expect(line).toBe("[since last turn: " + ["B1", "B2", "B3"].map((id) => id + " verified " + heads[id].slice(0, 7)).join(" \u00b7 ") + "]");
+  expect(line).toBe("[since last turn: " + ["B1", "B2", "B3"].map((id) => id + " verified " + heads[id].slice(0, 7) + ' "Goal ' + id + '"').join(" \u00b7 ") + "]");
   expect(Buffer.byteLength(line)).toBeLessThanOrEqual(400);
   expect(rest).toEqual(["status?"]);
   expect(await send("thanks")).toEqual({ status: 200, body: { ok: true, terminal: "lead1", synced: [] } });
@@ -117,8 +117,8 @@ test("a failed send leaves the lead's cursor row untouched; the retry delivers t
   expect(cursorRow(r.file, key)).toEqual(committed);
   r.hc.fail = false;
   const ok = await send("are we done?");
-  expect(ok.body.synced).toEqual([{ thread: "M1", kind: "verified", summary: "true", sha: "abcdef1" }]);
-  expect(r.toLead()).toEqual([["lead1", "[since last turn: M1 verified abcdef1]\nare we done?"]]);
+  expect(ok.body.synced).toEqual([{ thread: "M1", kind: "verified", summary: "true", sha: "abcdef1", lead: null, title: "Goal M1" }]);
+  expect(r.toLead()).toEqual([["lead1", "[since last turn: M1 verified abcdef1 \"Goal M1\"]\nare we done?"]]);
   expect(cursorRow(r.file, key).version).toBeGreaterThan(committed.version);
   expect(readLeadCursor(r.file, leadKey("app", "lead1")).n).toBe((await readEvents(r.file)).length);
   expect((await send("and now?")).body.synced).toEqual([]);
@@ -139,7 +139,7 @@ test("a failed interrupt keeps the cursor too: the queued notice and its digest 
   expect(cursorRow(r.file, leadKey("app", "lead1"))).toEqual(before);
   r.hc.fail = false;
   expect(await flushNotifyQueue({ file: r.file, exec: r.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
-  expect(r.toLead()).toEqual([["lead1", "[since last turn: D1 verified d1d1d1d]\n<loomr> Q1 BLOCKED:needs_input (A or B?) · loomr show Q1"]]);
+  expect(r.toLead()).toEqual([["lead1", "[since last turn: D1 verified d1d1d1d \"Goal D1\"]\n<loomr> Q1 BLOCKED:needs_input (A or B?) · loomr show Q1"]]);
   expect((await send("ok")).body.synced).toEqual([]);
 }, 30_000);
 
@@ -150,7 +150,7 @@ test("high-entropy blocked interrupts an idle Lead at once and piggybacks the co
   await r.cli(["post", "--repo", "app", "--title", "risky", "--thread", "H1"]);
   r.hc.sent.length = 0;
   expect(await r.cli(["reply", "H1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "drop the table?"], { FEED_AUTHOR: "w", FEED_TERMINAL: "w7" })).toContain("notified lead1");
-  expect(r.toLead()).toEqual([["lead1", "[since last turn: V1 verified 1234567]\n<loomr> H1 BLOCKED:awaiting_approval (drop the table?) · loomr show H1"]]);
+  expect(r.toLead()).toEqual([["lead1", "[since last turn: V1 verified 1234567 \"Goal V1\"]\n<loomr> H1 BLOCKED:awaiting_approval (drop the table?) · loomr show H1"]]);
 }, 30_000);
 
 test("multi-AC evidence on one thread collapses to one notice: the latest, with the digest in front", async () => {
@@ -164,15 +164,18 @@ test("multi-AC evidence on one thread collapses to one notice: the latest, with 
   expect(r.hc.sent.filter(([to]) => to === "lead1").length).toBe(1);
   r.hc.sent.length = 0; r.hc.live.get("lead1").status = "idle";
   expect(await flushNotifyQueue({ file: r.file, exec: r.exec, idleBatchMs: 0 })).toEqual({ sent: 1, dropped: 2, pending: 0 });
-  expect(r.toLead()).toEqual([["lead1", "[since last turn: U verified 8888888]\n<loomr> T evidence ready (ac3) · loomr show T"]]);
+  expect(r.toLead()).toEqual([["lead1", "[since last turn: U verified 8888888 \"Goal U\"]\n<loomr> T evidence ready (ac3) · loomr show T"]]);
 }, 30_000);
 
-test("formatDigest: empty is \"\"; past maxBytes the first three stay and the rest is counted; never over maxBytes", () => {
+test("formatDigest: empty is \"\"; past maxBytes as many as fit stay and the rest is counted; never over maxBytes", () => {
   expect(formatDigest([])).toBe("");
   const items = Array.from({ length: 30 }, (_, i) => ({ thread: "thread-" + String(i).padStart(2, "0"), kind: "verified", sha: "abcdef" + (i % 10) }));
   const line = formatDigest(items);
   expect(Buffer.byteLength(line)).toBeLessThanOrEqual(400);
-  expect(line).toBe("[since last turn: thread-00 verified abcdef0 \u00b7 thread-01 verified abcdef1 \u00b7 thread-02 verified abcdef2 \u00b7 +27 more (loomr ls)]");
+  const parts = items.map((i) => i.thread + " verified " + i.sha), cut = (k) => "[since last turn: " + [...parts.slice(0, k), "+" + (30 - k) + " more (loomr ls)"].join(" \u00b7 ") + "]", kept = line.split(" verified ").length - 1;
+  expect(kept).toBeGreaterThan(3);
+  expect(line).toBe(cut(kept));
+  expect(Buffer.byteLength(cut(kept + 1))).toBeGreaterThan(400);
   const huge = [{ thread: "x".repeat(500), kind: "verified", sha: null }, { thread: "y", kind: "retired", sha: null }];
   expect(formatDigest(huge)).toBe("[since last turn: +2 more (loomr ls)]");
   for (const n of [10, 40, 400]) expect(Buffer.byteLength(formatDigest(items, n))).toBeLessThanOrEqual(n);
@@ -211,7 +214,7 @@ test("T6 what the human said to a worker wakes no Lead and rides the Lead's next
   await flushNotifyQueue({ file: r.file, exec: r.exec });
   expect(r.toLead()).toEqual([]);
   const { body } = await send("status?");
-  expect(body.synced.map((i) => [i.thread, i.kind])).toEqual([["T1", "human said"], ["T2", "human said, undelivered"], ["A1", "verified"], ["T1", "verified"]]);
-  expect(r.toLead()).toEqual([["lead1", '[since last turn: T1 human said "use the old schema for now" · T2 human said, undelivered "stop" · A1 verified a1a1a1a · T1 verified 1212121]\nstatus?']]);
+  expect(body.synced.map((i) => [i.thread, i.kind])).toEqual([["T1", "human said"], ["T2", "human said, undelivered"], ["A1", "verified"], ["T1", "verified"], ["T2", "opened"]]);
+  expect(r.toLead()).toEqual([["lead1", '[since last turn: T1 human said (use the old schema for now) "Goal T1" · T2 human said, undelivered (stop) "Goal T2" · A1 verified a1a1a1a "Goal A1" · T1 verified 1212121 "Goal T1" · T2 opened "Goal T2"]\nstatus?']]);
   expect((await send("ok")).body.synced).toEqual([]);
 }, 60_000);

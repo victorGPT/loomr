@@ -1,11 +1,11 @@
 import { fstatSync, openSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { RUNTIMES, SEND_NOTE, makeRuntime, noAnswer, runtimeOf, spawnExec } from "./runtime.js";
-import { look, readThreads } from "./ledger.js";
+import { LEAD_ROLE, look, readThreads } from "./ledger.js";
 import { claimGone, dropClaim, newClaim, openDb, readTx, writeTx } from "./db.js";
 import { sameHead } from "../core/ledger.js";
 import { kvAdvance, kvAll, kvGet, kvPin, kvPut, kvUpdate } from "./store.js";
-import { markerOf, terminalMarkers } from "./registry.js";
+import { customNames, leadRoster, markerOf, terminalMarkers } from "./registry.js";
 import { listLiveOrchestrators, queryHc } from "./terminals.js";
 
 export const patience = (quietMs, least, most) => Math.max(least, Math.min(most, quietMs / 4));
@@ -81,8 +81,15 @@ export function sendersOf(threads, events) {
   for (const e of events) if (e.kind === "intent" && !posted.has(e.thread)) posted.set(e.thread, e.terminal);
   return new Map(threads.map((t) => [t.thread, bare(t.dispatcher_terminal ?? (t.dispatched_at ? null : posted.get(t.thread))) || null]));
 }
+export const ownersOf = (feed, threads) => sendersOf(threads, threads.flatMap((t) => (t.dispatcher_terminal || t.dispatched_at ? [] : feed.timeline(t.thread).filter((e) => e.kind === "intent"))));
 function senderOf(file, id) {
-  try { return look(file, (feed) => { const t = feed.thread(id); return t ? sendersOf([t], feed.timeline(id)).get(id) : null; }); } catch { return null; }
+  try { return look(file, (feed) => { const t = feed.thread(id); return t ? ownersOf(feed, [t]).get(id) : null; }); } catch { return null; }
+}
+export const leadLabel = (l, i) => l.name ?? (i ? l.agent ?? "lead" : "main");
+export function ownerLabels(file, repo, roster = leadRoster(file, { repo })) {
+  const labels = roster.map(leadLabel), names = customNames(file);
+  const known = new Map(roster.map((l, i) => [l.terminal, labels.indexOf(labels[i]) === labels.lastIndexOf(labels[i]) ? labels[i] : l.terminal]));
+  return (terminal) => (terminal ? known.get(terminal) ?? names.get(terminal) ?? terminal : null);
 }
 const mtimeOf = (p) => { try { return statSync(p).mtimeMs; } catch { return Number.NaN; } };
 
@@ -149,57 +156,107 @@ export const commitLeadCursor = (file, key, cursor) => validCursor(cursor) && kv
 
 const oneLineOf = (s, n = 120) => { const t = String(s ?? "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n - 1) + "\u2026" : t; };
 const byteLen = (s) => Buffer.byteLength(s, "utf8");
-const SAID_CHARS = 40;
+const SAID_CHARS = 40, TITLE_CHARS = 28;
+const inDigest = (s, n) => oneLineOf(String(s ?? "").replace(/\s\u00b7\s/g, " "), n);
 export const undeliveredKey = (talkId) => "undelivered:" + talkId;
 const MORE = (n) => "+" + n + " more (loomr ls)";
 export function formatDigest(items, maxBytes = 400) {
   if (!items.length) return "";
-  const part = (i) => i.thread + " " + i.kind + (i.sha ? " " + i.sha : "") + (i.said ? ' "' + i.said + '"' : "");
+  const part = (i) => [i.lead && "[" + inDigest(i.lead) + "]", i.thread, i.kind, i.sha, i.said && "(" + i.said + ")", i.title && '"' + inDigest(i.title, TITLE_CHARS) + '"'].filter(Boolean).join(" ");
   const line = (shown, rest) => "[since last turn: " + [...shown.map(part), ...(rest ? [MORE(rest)] : [])].join(" \u00b7 ") + "]";
   const all = line(items, 0);
   if (byteLen(all) <= maxBytes) return all;
-  for (let k = Math.min(3, items.length - 1); k >= 0; k--) { const s = line(items.slice(0, k), items.length - k); if (byteLen(s) <= maxBytes) return s; }
+  for (let k = items.length - 1; k >= 0; k--) { const s = line(items.slice(0, k), items.length - k); if (byteLen(s) <= maxBytes) return s; }
   return line([], items.length).slice(0, maxBytes);
 }
 
+const HUMAN_KINDS = new Set(["progress", "reply"]), URGENT = new Set(["blocked", "observe_drift", "handoff"]);
+const undelivered = (e) => e.kind === "progress" && e.role === "system" && Boolean(e.idempotency_key?.startsWith(undeliveredKey("")));
+const STATES = new Set(["intent", "evidence", "blocked", "decision", "observe_ok", "observe_drift", "handoff", "withdraw", "supersede"]);
+const isNews = (e) => (e.kind === "verify" ? e.evidence?.exit === 0 && Boolean(e.evidence.head) : Boolean(e.thread) && (STATES.has(e.kind) || undelivered(e) || (e.role === "human" && HUMAN_KINDS.has(e.kind))));
 function newsFor(file, { repo, terminal, key }) {
   const cur = readLeadCursor(file, key);
+  const own = (e) => e.kind !== "handoff" && (terminal ? Boolean(e.terminal) && bare(e.terminal) === bare(terminal) : !e.terminal && (e.role === LEAD_ROLE || e.kind === "verify"));
   return look(file, (feed) => {
     const tail = feed.tail(), from = !cur ? null : cur.n === 0 || feed.idAt(cur.n) === cur.id ? cur.n : cur.id && feed.seqOf(cur.id);
-    const fresh = from === null ? [] : feed.since(from, repo).filter((e) => !(e.terminal && bare(e.terminal) === bare(terminal)));
-    return { tail, lost: from === null, fresh, snaps: new Map(fresh.length ? feed.threads().map((t) => [t.thread, t]) : []) };
+    const fresh = from === null || from === tail.n ? [] : feed.since(from, repo).filter((e) => isNews(e) && !own(e));
+    const threads = fresh.some((e) => !e.thread) ? feed.repoThreads(repo) : [...new Set(fresh.map((e) => e.thread))].map((id) => feed.thread(id)).filter(Boolean);
+    return { tail, lost: from === null, fresh, snaps: new Map(threads.map((t) => [t.thread, t])), owners: ownersOf(feed, threads) };
   });
 }
-export function buildDeltaDigest(file, { repo, terminal, maxBytes = 400 } = {}) {
+const shown = (role) => (role === "orchestrator" ? "lead" : role);
+const sha7 = (h) => (typeof h === "string" && h.length >= 7 ? h.slice(0, 7) : null);
+function newsOf(e) {
+  const { body } = e, item = (lane, kind, summary, sha = null, quoted = true) => ({ lane, urgent: URGENT.has(e.kind), promised: PROMISED.has(e.kind), thread: e.thread, kind, summary: oneLineOf(summary), sha: sha7(sha), ...(quoted && summary ? { said: inDigest(summary, SAID_CHARS) } : {}) });
+  switch (e.kind) {
+    case "progress": return undelivered(e) ? item("said", "human said, undelivered", body, null, false) : item("said", "human said", body);
+    case "reply": return item("answered", "human answered", body);
+    case "decision": return item(e.role === "human" ? "ruled" : "decision", shown(e.role) + " decision", body);
+    case "intent": return item("state", "opened", null);
+    case "evidence": return item("state", "evidence ready", e.evidence?.summary || body, e.evidence?.head);
+    case "blocked": return item("state", "BLOCKED:" + e.blocked_kind, body);
+    case "handoff": return item("handoff", "handed off", body);
+    case "observe_ok": case "observe_drift": return item("state", e.kind, e.dead_end ?? e.summary, e.head);
+    default: return item("state", "retired", body ?? e.kind);
+  }
+}
+const HUMAN_LANES = new Set(["said", "answered", "ruled"]);
+const urgency = (i) => (HUMAN_LANES.has(i.lane) ? 0 : i.urgent ? 1 : 2);
+const stands = (i, t) => i.kind === "retired" || HUMAN_LANES.has(i.lane) || Boolean(t && !t.retired && (i.kind !== "evidence ready" || !t.verified) && (!i.kind.startsWith("BLOCKED:") || t.blocked_kind));
+const PROMISED = new Set(["evidence", "blocked"]);
+const queuedFor = (file, terminal) => readTx(file, (db) => db?.query("SELECT id, state, payload FROM notify_queue").all() ?? []).map((r) => ({ ...r, item: JSON.parse(r.payload) })).filter(({ item }) => (item.role ?? "lead") === "lead" && bare(item.to) === bare(terminal));
+const announces = ({ item }, i) => item.thread === i.thread && String(item.text ?? "").startsWith(i.kind);
+function settleShown(file, terminal, items) {
+  const seen = queuedFor(file, terminal).filter((r) => r.state === "pending" && items.some((i) => announces(r, i) && (!i.kind.startsWith("human ") || inDigest(r.item.summary, SAID_CHARS) === i.said)));
+  if (!seen.length) return;
+  const db = openDb(file);
+  writeTx(db, () => { for (const { id } of seen) db.query("DELETE FROM notify_queue WHERE id = ? AND state = 'pending'").run(id); });
+}
+const NOTICE = /^\s*<loomr> /, CARRIES = /^\s*\[since last turn: [^\n]*\]\r?(?:\n|$)/;
+export const carriesDigest = (msg) => CARRIES.test(String(msg ?? ""));
+const toldBy = (msg, i) => NOTICE.test(msg) && (msg.includes(" " + i.thread + " " + i.kind) || (i.kind === "evidence ready" && msg.includes(" threads evidence ready: ") && msg.includes(" " + i.thread + " (")));
+export function buildDeltaDigest(file, { repo, terminal = null, session = null, maxBytes = 400, beside = "", notices = true } = {}) {
   const none = (nextCursor) => ({ text: "", items: [], nextCursor });
-  if (!repo || !terminal) return none(null);
-  const key = leadKey(repo, terminal), latest = new Map(), talks = new Map();
+  if (!repo || !(terminal || session)) return none(null);
+  const key = leadKey(repo, terminal ?? session), latest = new Map();
   let news;
   try { news = newsFor(file, { repo, terminal, key }); } catch { return none(null); }
-  const { tail, lost, fresh, snaps } = news;
+  const { tail, lost, fresh, snaps, owners } = news;
   if (lost) resetCursor(file, key, tail);
-  if (!fresh.length) return none(tail);
-  const sha7 = (h) => (typeof h === "string" && h.length >= 7 ? h.slice(0, 7) : null);
+  const put = (i) => latest.set(i.thread + "\0" + i.lane, i);
   for (const e of fresh) {
-    if (e.kind === "verify" && e.evidence?.exit === 0 && e.evidence.head) {
+    if (e.kind === "verify") {
       for (const t of snaps.values()) if (t.repo === repo && (!e.thread || t.thread === e.thread) && !t.retired && t.verified && sameHead(t.evidence_head, e.evidence.head))
-        latest.set(t.thread, { thread: t.thread, kind: "verified", summary: oneLineOf(e.evidence.summary ?? e.evidence.cmd), sha: sha7(e.evidence.head) });
-    } else if (e.kind === "progress" && e.thread && e.role === "human") {
-      talks.set(e.thread, { thread: e.thread, kind: "human said", summary: oneLineOf(e.body), sha: null, said: oneLineOf(e.body, SAID_CHARS).replaceAll(" \u00b7 ", " ") });
-    } else if (e.kind === "progress" && e.thread && e.role === "system" && e.idempotency_key?.startsWith(undeliveredKey(""))) {
-      talks.set(e.thread, { thread: e.thread, summary: oneLineOf(e.body), sha: null, ...talks.get(e.thread), kind: "human said, undelivered" });
-    } else if ((e.kind === "withdraw" || e.kind === "supersede") && e.thread) latest.set(e.thread, { thread: e.thread, kind: "retired", summary: oneLineOf(e.body ?? e.kind), sha: null });
+        put({ lane: "state", thread: t.thread, kind: "verified", summary: oneLineOf(e.evidence.summary ?? e.evidence.cmd), sha: sha7(e.evidence.head) });
+    } else {
+      const i = newsOf(e), before = latest.get(e.thread + "\0said");
+      put(undelivered(e) && before ? { ...before, kind: i.kind } : i);
+    }
   }
-  const items = [talks, latest].flatMap((found) => [...found.values()].sort((a, b) => (a.thread < b.thread ? -1 : a.thread > b.thread ? 1 : 0)));
+  const found = [...latest.values()].filter((i) => stands(i, snaps.get(i.thread)) && !toldBy(String(beside ?? ""), i));
+  const queued = found.length && terminal && !notices ? queuedFor(file, terminal) : [], roster = found.length ? leadRoster(file, { repo }) : [];
+  const elsewhere = (i) => owners.get(i.thread) !== bare(terminal) && roster.some((l) => bare(l.terminal) === owners.get(i.thread));
+  const fits = notices ? found : found.filter((i) => (!i.promised || elsewhere(i)) && !queued.some((r) => announces(r, i)));
+  if (!fits.length) return none(tail);
+  const label = ownerLabels(file, repo, roster);
+  const items = fits.sort((a, b) => urgency(a) - urgency(b) || (a.thread < b.thread ? -1 : a.thread > b.thread ? 1 : 0))
+    .map(({ lane: _lane, urgent: _urgent, promised: _promised, ...i }) => ({ ...i, lead: label(owners.get(i.thread)), title: snaps.get(i.thread)?.title ?? null }));
   return { text: formatDigest(items, maxBytes), items, nextCursor: tail };
+}
+
+export function takeDelta(file, { repo, terminal = null, session = null, maxBytes, beside }) {
+  const { text, items, nextCursor } = buildDeltaDigest(file, { repo, terminal, session, maxBytes, beside });
+  if (nextCursor?.n) commitLeadCursor(file, leadKey(repo, terminal ?? session), nextCursor);
+  if (text && terminal) settleShown(file, terminal, items.filter((i) => text.includes(i.thread + " " + i.kind)));
+  return text;
 }
 
 export async function deliverToLead({ file, repo, terminal, msg, send }) {
   let digest = { text: "", items: [], nextCursor: null };
-  try { digest = buildDeltaDigest(file, { repo, terminal }); } catch {}
+  try { digest = buildDeltaDigest(file, { repo, terminal, beside: msg, notices: false }); } catch {}
   const text = digest.text ? (msg ? digest.text + "\n" + msg : digest.text) : msg;
   const result = await send(text);
-  if (result?.ok && digest.text && digest.nextCursor) { try { commitLeadCursor(file, leadKey(repo, terminal), digest.nextCursor); } catch {} }
+  if (result?.ok && digest.nextCursor) { try { commitLeadCursor(file, leadKey(repo, terminal), digest.nextCursor); } catch {} }
   return { ok: Boolean(result?.ok), result, synced: result?.ok ? digest.items : [] };
 }
 
@@ -291,7 +348,6 @@ async function deliverBatch(rows, { file, env, exec, now, workingWaitMs, blocked
   return { sent, dropped, keep, due, faults: [...faults] };
 }
 
-const shown = (role) => (role === "orchestrator" ? "lead" : role);
 export const workerNotice = ({ thread, role, kind, summary, eventId }) =>
   `<loomr> ${thread} ${shown(role)} ${kind} (${oneLineOf(summary, 80)}) · loomr body ${eventId}`;
 

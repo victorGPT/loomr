@@ -19,6 +19,7 @@ import { API_FORMATS } from "../cli/decide.js";
 import { VERSION } from "../cli/update.js";
 import { closeDb } from "../cli/db.js";
 import { storeStamp } from "../cli/notify-queue.js";
+import { markerOf, writeMarker } from "../cli/registry.js";
 import { startLoops } from "../cli/serve-loop.js";
 import { outboxRoot, prepareOutbox, writeOutboxDraft } from "../cli/confine.js";
 import { refuse, rows, seed } from "./store-fixture.js";
@@ -26,10 +27,10 @@ import { stand } from "./verify-fixture.js";
 
 function fakeHc() {
   const calls = [];
-  const box = { calls, sendFails: false, sendAnswer: null, onSend: null };
+  const box = { calls, others: [], sendFails: false, sendAnswer: null, onSend: null };
   box.exec = async (cmd) => {
     calls.push(cmd);
-    if (cmd[1] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t9", state: "live", status: box.status }] }), stderr: "" };
+    if (cmd[1] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t9", state: "live", status: box.status }, ...box.others] }), stderr: "" };
     if (cmd[1] === "send" && box.sendFails) return { code: 1, stdout: "", stderr: "no such terminal t9" };
     if (cmd[1] === "send" && box.sendAnswer) return box.sendAnswer;
     if (cmd[1] === "send" && box.onSend) box.onSend(cmd);
@@ -1125,8 +1126,10 @@ test("GET /api/state: a card raised after the verify is counted, and served with
   expect(page.threads.map((t) => t.thread)).toContain("B1");
 });
 
-test("POST /api/reply {dismiss: true}: a human decision closes the awaiting_approval card, approves nothing, and wakes nobody", async () => {
+test("POST /api/reply {dismiss: true}: a human decision closes the awaiting_approval card, approves nothing, and tells the worker and the owning Lead", async () => {
   const { base, file, hc, post } = await setup();
+  hc.others.push({ address: "t1", state: "live", status: "idle", agent: "claude" });
+  writeMarker(markerOf(file, "t1"), { terminal: "t1", repo: "alpha", agent: "claude", ts: new Date().toISOString(), pid: process.pid });
   const ask = (await readEvents(file)).findLast((e) => e.thread === "B1" && e.kind === "blocked");
   for (const [body, why] of [[{ thread: "B1", dismiss: "yes" }, "dismiss is true when set"], [{ thread: "B1", dismiss: true, text: "A" }, "dismiss takes no text"], [{ dismiss: true }, null]]) {
     const r = await post(body);
@@ -1141,14 +1144,15 @@ test("POST /api/reply {dismiss: true}: a human decision closes the awaiting_appr
 
   const r = await post({ thread: "B1", dismiss: true, expected_event_id: ask.id });
   expect(r.status).toBe(200);
-  expect(await r.json()).toEqual({ ok: true, thread: "B1", dismissed: true, sent: null });
+  expect(await r.json()).toEqual({ ok: true, thread: "B1", dismissed: true, sent: "t9" });
   const last = (await readEvents(file)).at(-1);
   expect(last).toMatchObject({ thread: "B1", kind: "decision", role: "human", body: DISMISS_TEXT });
   expect(last.approval_of ?? null).toBeNull();
   const b1 = foldThreads(await readEvents(file)).find((t) => t.thread === "B1");
   expect([b1.approval, b1.blocked_kind, b1.status.startsWith("BLOCKED")]).toEqual([null, null, false]);
-  await Bun.sleep(50);
-  expect(hc.calls.filter((c) => c[1] === "send")).toEqual([]);
+  const sends = () => hc.calls.filter((c) => c[1] === "send").map((c) => c.slice(2));
+  await until(() => sends().length >= 2);
+  expect(sends()).toEqual([["t9", await lastNotice(file)], ["t1", "<loomr> B1 human decision (" + DISMISS_TEXT + ") · loomr show B1"]]);
   const s = await (await fetch(base + "/api/state")).json();
   expect(s.repos.find((x) => x.repo === "alpha").blocked).toBe(0);
   const again = await post({ thread: "B1", dismiss: true });
@@ -1261,7 +1265,7 @@ test("POST /api/reply with one idempotency key logs one event however often it c
 
   await run(["reply", "B1", "--kind", "blocked", "--blocked-kind", "needs_input", "again?"], { env: { FEED_FILE: file, FEED_AUTHOR: "w1", FEED_TERMINAL: "t9" }, exec: hc.exec, stdin: () => "" });
   const dismiss = { thread: "B1", dismiss: true, idempotency_key: "dismiss-0001" };
-  expect(await (await post(dismiss)).json()).toEqual({ ok: true, thread: "B1", dismissed: true, sent: null });
+  expect(await (await post(dismiss)).json()).toEqual({ ok: true, thread: "B1", dismissed: true, sent: "t9" });
   expect(await (await post(dismiss)).json()).toEqual({ ok: true, thread: "B1", dismissed: true, sent: null, duplicate: true });
   expect(await count()).toBe(before + 5);
 

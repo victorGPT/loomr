@@ -6,8 +6,9 @@ import { readEvents } from "../cli/ledger.js";
 import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 import { HC_TTL_MS, shareHc } from "../cli/serve-loop.js";
-import { IDLE_BATCH_MS, commitLeadCursor, enqueueNotification, flushNotifyQueue, holds, formatMergedNotification, pidPath, readLeadCursor, serveAlive, feedThreads, waitLimit } from "../cli/notify-queue.js";
+import { IDLE_BATCH_MS, buildDeltaDigest, commitLeadCursor, leadKey, takeDelta, enqueueNotification, flushNotifyQueue, holds, formatMergedNotification, pidPath, readLeadCursor, serveAlive, feedThreads, waitLimit } from "../cli/notify-queue.js";
 import { closeDb } from "../cli/db.js";
+import { markerOf, nameTerminal, writeMarker } from "../cli/registry.js";
 import { human, postReply } from "./human.js";
 import { change, claimAs, claimedBy, queued, rows } from "./store-fixture.js";
 import { stand } from "./verify-fixture.js";
@@ -725,4 +726,49 @@ test("shareHc: callers at once share one hc ls, a send drops the snapshot, and a
   expect(await ls()).toBe("working");
   expect(n).toBe(3);
   expect(HC_TTL_MS).toBeLessThanOrEqual(1500);
+});
+
+const sit = (file, terminal, name, pid = process.pid) => { writeMarker(markerOf(file, terminal), { terminal, repo: "app", agent: "claude", ts: new Date().toISOString(), pid }); nameTerminal(file, terminal, name); };
+const seenBy = (file, terminal) => { commitLeadCursor(file, leadKey("app", terminal), { id: readEvents(file).at(-1).id, n: readEvents(file).length }); };
+const deltaOf = (file, terminal, more = {}) => buildDeltaDigest(file, { repo: "app", terminal, maxBytes: 900, ...more });
+
+test("the delta names the owning Lead, the action and the short title of each key transition another made, and is empty with no change", async () => {
+  const { file, orch, evidence } = await setup(["A", "B", "C"]);
+  sit(file, "t1", "Atlas"); sit(file, "t2", "Search");
+  for (const t of ["t1", "t2"]) seenBy(file, t);
+  expect(deltaOf(file, "t2")).toMatchObject({ text: "", items: [] });
+  await evidence("A", "all green");
+  await run(["reply", "B", "--kind", "blocked", "--blocked-kind", "needs_input", "still wanted?"], { env: { FEED_FILE: file, FEED_AUTHOR: "w", FEED_TERMINAL: "w1", LOOM_NO_NOTIFY: "1" }, stdin: () => "" });
+  await human(file, "B", null, { env: { LOOM_NO_NOTIFY: "1" } });
+  await run(["reply", "C", "--kind", "blocked", "--blocked-kind", "needs_input", "which way?"], { env: { FEED_FILE: file, FEED_AUTHOR: "w", FEED_TERMINAL: "w1", LOOM_NO_NOTIFY: "1" }, stdin: () => "" });
+  await orch(["post", "--repo", "app", "--title", "A new goal with a title far too long to show", "--thread", "D"]);
+  expect(deltaOf(file, "t2").text).toBe('[since last turn: [Atlas] B human decision (dismissed: obsolete) "B" · [Atlas] C BLOCKED:needs_input (which way?) "C" · [Atlas] A evidence ready abc1234 (all green) "A" · [Atlas] D opened "A new goal with a title far…"]');
+  expect(deltaOf(file, "t1").items.map((i) => i.thread)).toEqual(["B", "C"]);
+  expect(Buffer.byteLength(deltaOf(file, "t2", { maxBytes: 120 }).text)).toBeLessThanOrEqual(120);
+  seenBy(file, "t2");
+  expect(deltaOf(file, "t2").text).toBe("");
+});
+
+test("beside a sent message the digest carries another live Lead's evidence, but not the receiver's own or a dead Lead's: their notice brings it", async () => {
+  const { file, evidence } = await setup(["A"]);
+  sit(file, "t1", "Atlas"); sit(file, "t2", "Search");
+  for (const t of ["t1", "t2"]) seenBy(file, t);
+  await evidence("A", "all green");
+  const beside = (t) => deltaOf(file, t, { beside: "hello", notices: false }).items.map((i) => i.thread);
+  expect([beside("t1"), beside("t2")]).toEqual([[], ["A"]]);
+  sit(file, "t1", "Atlas", DEAD_PID);
+  expect(beside("t2")).toEqual([]);
+});
+
+test("a delta shown before a turn takes the queued notice it already told off the queue, and leaves the rest", async () => {
+  const { file, evidence } = await setup(["A", "B"]);
+  sit(file, "t1", "Atlas");
+  seenBy(file, "t1");
+  markServe(file);
+  await evidence("A", "all green");
+  enqueueNotification(file, { to: "t1", runtime: "hc", thread: "B", repo: "app", kind: "hold", summary: "stopped", text: "worker stopped" });
+  expect(queued(file).map((i) => i.thread)).toEqual(["A", "B"]);
+  expect(takeDelta(file, { repo: "app", terminal: "t1", maxBytes: 900, beside: "" })).toContain("A evidence ready abc1234 (all green)");
+  expect(queued(file).map((i) => i.thread)).toEqual(["B"]);
+  expect(takeDelta(file, { repo: "app", terminal: "t1", maxBytes: 900, beside: "" })).toBe("");
 });

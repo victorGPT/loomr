@@ -10,7 +10,7 @@ import { configPath, profileSkills, readConfig, workerProfiles } from "./config.
 import { CONTRACT_PATH, coversPath, criticalOwned, parseOwns } from "../core/contract.js";
 import { classifyFiles } from "../core/policy.js";
 import { kvAll, kvClaim, kvDrop, kvGet, kvKeys, kvUpdate } from "./store.js";
-import { armWatchdog, batches, deliverToLead, enqueueNotification, flushNotifyQueue, holds, liveSnapshot, patience, serveAlive, steadyStamp, undeliveredKey, workerNotice } from "./notify-queue.js";
+import { armWatchdog, batches, deliverToLead, enqueueNotification, flushNotifyQueue, holds, leadLabel, liveSnapshot, ownerLabels, ownersOf, patience, serveAlive, steadyStamp, undeliveredKey, workerNotice } from "./notify-queue.js";
 import { leadRepo, leadRoster, SCOPE_MAX, terminalMarkers } from "./registry.js";
 import { gitRepoName } from "./terminals.js";
 import { quoted } from "../core/herd.js";
@@ -113,7 +113,7 @@ function ratchetRowsTargeted({ cands, verifies, trails, now, cursor }) {
 }
 export const LEADS_BYTES = 1536;
 function leadLines({ repo, rows: leads }) {
-  const rows = leads.map((l, i) => ({ ...l, label: l.name ?? (i ? l.agent ?? "lead" : "main") }));
+  const rows = leads.map((l, i) => ({ ...l, label: leadLabel(l, i) }));
   const fits = (lines) => Buffer.byteLength(lines.join("\n")) <= LEADS_BYTES, head = `LEADS (${repo}):`;
   const line = (max) => (l) => `- ${l.terminal} [${l.label}]` + (l.you ? " (you)" : "") + (l.scope && max ? " · " + clip(l.scope, max) : "");
   for (const max of [SCOPE_MAX, 80, 40, 20, 0]) { const lines = [head, ...rows.map(line(max))]; if (fits(lines)) return lines; }
@@ -125,10 +125,10 @@ function leadLines({ repo, rows: leads }) {
 }
 export function formatBrief(view, now = Date.now()) {
   const head = [`L0 brief · ${view.repo ?? "all repos"}`, ...(view.leads ? leadLines(view.leads) : [])].join("\n");
-  const tLine = (st) => (t) => "  " + [t.thread, st && t.status, !view.repo && t.repo, "cursor:" + t.cursor, relTime(t.updated, now), clip(t.title ?? "(no intent)", 28)].filter(Boolean).join(" ");
+  const tLine = (st) => (t) => "  " + [t.thread, t.lead && "[" + t.lead + "]", st && t.status, !view.repo && t.repo, "cursor:" + t.cursor, relTime(t.updated, now), clip(t.title ?? "(no intent)", 28)].filter(Boolean).join(" ");
   const obsLine = (t) => {
     const sh = t.head ? shortHead(t.head) : null;
-    return "  " + [t.thread, "@" + (sh ?? "children"), !view.repo && t.repo, t.setpoint && clip(t.setpoint, 40), "· loomr observe ok|drift " + t.thread + " --head " + (sh ?? "<sha>")].filter(Boolean).join(" ");
+    return "  " + [t.thread, t.lead && "[" + t.lead + "]", "@" + (sh ?? "children"), !view.repo && t.repo, t.setpoint && clip(t.setpoint, 40), "· loomr observe ok|drift " + t.thread + " --head " + (sh ?? "<sha>")].filter(Boolean).join(" ");
   };
   const seqLine = `seq ${view.seq ?? 0}`;
   let out;
@@ -145,6 +145,11 @@ export function formatBrief(view, now = Date.now()) {
 function leadsOnline(file, { repo, scope, dir, self }) {
   const at = repo ?? self.repo ?? leadRepo(file, self.terminal) ?? scope ?? gitRepoName(dir), rows = at ? leadRoster(file, { repo: at, self }) : [];
   return rows.length > 1 || rows.some((l) => l.scope) ? { repo: at, rows } : null;
+}
+function markOwners(file, view, snapshots) {
+  const label = ownerLabels(file, view.leads.repo, view.leads.rows), rows = [view.blocked, view.live, view.observing, view.ready.top, view.stale.top, view.unknown?.threads ?? []].flat();
+  const shown = new Set(rows.map((r) => r.thread)), owners = look(file, (feed) => ownersOf(feed, snapshots.filter((t) => shown.has(t.thread))));
+  for (const r of rows) r.lead = label(owners.get(r.thread));
 }
 export async function executeBrief({ file, repo = null, cwd = undefined, dir = cwd, lead = null, after = null, env, exec, sys, now = Date.now() }) {
   const { seq, scope, rows, verifies, trails } = look(file, (feed) => {
@@ -166,6 +171,7 @@ export async function executeBrief({ file, repo = null, cwd = undefined, dir = c
   const ratchet = ratchetRowsTargeted({ cands, verifies, trails, now, cursor });
   const leads = leadsOnline(file, { repo, scope, dir, self: lead ?? { terminal: callerOf(env).terminal } });
   const view = { ...buildBriefView(snapshots, { repo: scope, now, seq, after, cursor, ratchet, unknown: seen.unknown }), ...(leads ? { leads } : {}) };
+  if (leads) markOwners(file, view, snapshots);
   return { view, text: formatBrief(view, now) };
 }
 
@@ -395,7 +401,7 @@ export function outboxMeta(caller, thread) {
 }
 
 export async function executeReply({ file, caller, thread, kind, role, body, blockedKind = null, blockedHead = null, options = null, recommend = null, deadEnds = null, evidence = null, owns = null,
-  forEvent = null, forHead = null, unasked = false, idempotencyKey = null, rethink = null, noNotify = false, env, exec, now = Date.now() }) {
+  forEvent = null, forHead = null, unasked = false, idempotencyKey = null, rethink = null, env, exec, now = Date.now() }) {
   if ((role === undefined || role === null) && caller.terminal && !caller.outbox && thread) {
     const t = readThread(file, thread);
     if (t && bareId(caller.terminal) !== bareId(t.terminal) && (bareId(caller.terminal) === bareId(t.dispatcher_terminal) || (await isGuardedLead(file, caller.terminal, t.repo)))) { role = "lead"; kind ??= "reply"; }
@@ -434,7 +440,7 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
   });
   const notes = wider ? [await tellOwns(file, target?.thread ?? written.event.thread)] : [];
   let delivered = null;
-  if (!written.duplicate && target && !noNotify && env.LOOM_NO_NOTIFY !== "1") {
+  if (!written.duplicate && target && env.LOOM_NO_NOTIFY !== "1") {
     const snap = liveSnapshot({ file, env, exec }), summary = evidence?.summary || body;
     try {
       let note = routeReply({ kind, role, body, summary, blockedKind });
@@ -459,7 +465,7 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
             } else miss = `not delivered to ${wt}: ${sent.note}`;
           }
         }
-        note = role === "human" && !delivered ? { kind: "reply", lead: true, summary: clip(summary, 80), text: `human answered (${clip(summary, 80)})${miss ? " · " + miss : ""}` } : null;
+        note = role === "human" && (kind === "decision" || !delivered) ? { kind: "reply", lead: true, summary: clip(summary, 80), text: `human ${kind === "decision" ? "decision" : "answered"} (${clip(summary, 80)})${miss ? " · " + miss : ""}` } : null;
         if (miss && !note) notes.push("recorded only, " + miss);
       }
       if (note) {

@@ -677,7 +677,7 @@ export function handler({ env = process.env, exec, hc = null, sys, chat, modfeed
         if (dismiss && !t.blocked_kind) return json({ ok: false, stale: true, error: "dismiss: " + thread + " asks nothing now" }, 409);
         const reply = { file, caller: humanCaller(env), thread: t.thread, role: "human", forEvent: pin.expected_event_id ?? null, forHead: pin.expected_head ?? null, unasked: input.expected_event_id === null, idempotencyKey: idem.key, env, exec: runExec };
         let r;
-        try { r = await executeReply(dismiss ? { ...reply, kind: "decision", body: DISMISS_TEXT, noNotify: true } : { ...reply, kind: "reply", body: text }); }
+        try { r = await executeReply(dismiss ? { ...reply, kind: "decision", body: DISMISS_TEXT } : { ...reply, kind: "reply", body: text }); }
         catch (e) { return json({ ok: false, step: dismiss ? "dismiss" : "reply", ...(e?.stale ? { stale: true } : {}), error: String(e?.message ?? e) }, e?.stale ? 409 : 500); }
         states.poke();
         const untold = r.notes.find((note) => /^(?:lead not told|notice failed): /.test(note));

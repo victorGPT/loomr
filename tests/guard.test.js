@@ -9,7 +9,7 @@ import { installPi, piExtension, hook, verdict, bashTargets, bareHcSend, install
 import { isOrchestrator, customNames, guardedTerminals, markerOf, nameTerminal, scopeTerminal, writeMarker } from "../cli/registry.js";
 import { BRIEF_BYTES } from "../cli/commands.js";
 import { checkWaitingForHuman, WAITING_QUESTION } from "../cli/decide.js";
-import { kvKeys } from "../cli/store.js";
+import { kvGet, kvKeys } from "../cli/store.js";
 import { human } from "./human.js";
 import { stand } from "./verify-fixture.js";
 
@@ -144,7 +144,7 @@ test("envelope gate: inside an hc terminal a bare hc send exits 2 for workers an
   expect((await cli(b, ["guard"], bash("echo x > cli/a.js"), hcEnv)).err).toContain("loomr post");
 });
 
-test("install registers PreToolUse + Stop + SessionStart(compact|clear) once each, keeps other hooks, replaces older loomr guard entries", async () => {
+test("install registers PreToolUse + Stop + SessionStart(compact|clear) + UserPromptSubmit once each, keeps other hooks, replaces older loomr guard entries", async () => {
   const b = box();
   const path = join(b.home, ".claude/settings.json");
   const other = { hooks: [{ type: "command", command: "other" }] };
@@ -163,13 +163,14 @@ test("install registers PreToolUse + Stop + SessionStart(compact|clear) once eac
   expect(s.hooks.Stop).toEqual([other, { hooks: [{ type: "command", command: "/h/.local/bin/loomr guard stop", timeout: 5 }] }]);
   expect(s.hooks.SessionStart).toEqual([{ matcher: "startup", ...other }, { matcher: BRIEF_MATCHER, hooks: [{ type: "command", command: "/h/.local/bin/loomr guard brief", timeout: 10 }] }]);
   expect(BRIEF_MATCHER).toBe("compact|clear");
+  expect(s.hooks.UserPromptSubmit).toEqual([{ hooks: [{ type: "command", command: "/h/.local/bin/loomr guard delta", timeout: 5 }] }]);
   const fresh = join(b.home, "new/settings.json");
   expect(install(fresh, "x/loomr")).toBe(true);
-  expect(Object.values(JSON.parse(readFileSync(fresh, "utf8")).hooks).map((e) => e.length)).toEqual([1, 1, 1]);
-  expect((await cli(b, ["guard", "install"])).out).toBe("installed PreToolUse+Stop+SessionStart loomr guard in " + path + "\n");
-  expect((await cli(b, ["guard", "install"])).out).toBe("ok     PreToolUse+Stop+SessionStart loomr guard in " + path + "\n");
+  expect(Object.values(JSON.parse(readFileSync(fresh, "utf8")).hooks).map((e) => e.length)).toEqual([1, 1, 1, 1]);
+  expect((await cli(b, ["guard", "install"])).out).toBe("installed PreToolUse+Stop+SessionStart+UserPromptSubmit loomr guard in " + path + "\n");
+  expect((await cli(b, ["guard", "install"])).out).toBe("ok     PreToolUse+Stop+SessionStart+UserPromptSubmit loomr guard in " + path + "\n");
   const cliHooks = JSON.parse(readFileSync(path, "utf8")).hooks;
-  expect([cliHooks.PreToolUse.length, cliHooks.Stop.length, cliHooks.SessionStart.length]).toEqual([2, 2, 2]);
+  expect([cliHooks.PreToolUse.length, cliHooks.Stop.length, cliHooks.SessionStart.length, cliHooks.UserPromptSubmit.length]).toEqual([2, 2, 2, 1]);
   expect(cliHooks.SessionStart[1]).toEqual({ matcher: "compact|clear", hooks: [{ type: "command", command: "$HOME/.local/bin/loomr guard brief", timeout: 10 }] });
   expect(cliHooks.Stop[1].hooks[0].command).toBe("$HOME/.local/bin/loomr guard stop");
 });
@@ -1609,4 +1610,72 @@ test("lead_scripts: the installed hook lets a guarded lead run a declared script
   for (const command of ["node scripts/release.ts --manual-ok=0001_foo.sql", "node scripts/prod-approve.ts 0001_foo.sql"]) for (const run_in_background of [false, true]) expect([command, await check({ command, run_in_background })]).toEqual([command, pass]);
   for (const command of ["node scripts/other.ts", "bun test", "node scripts/release.ts && bun test"]) expect([command, await check({ command })]).toEqual([command, { code: 2, out: "", err: LEAD_BG_REASONS.lead_direct_exec }]);
   expect(await check({ command: "node scripts/other.ts", run_in_background: true })).toEqual({ code: 2, out: "", err: LEAD_BG_REASONS.lead_bg_flag });
+});
+
+const LEAD_AT = { FEED_TERMINAL: "", HC_TERMINAL_ID: "t42" }, PEER_AT = { FEED_TERMINAL: "t100" };
+const prompted = (b, prompt = "go on", extra = {}) => cli(b, ["guard", "delta"], JSON.stringify({ session_id: "S42", cwd: b.repo, hook_event_name: "UserPromptSubmit", prompt, ...extra }), LEAD_AT);
+const seqIn = (b) => kvGet(b.feed, "lead_cursor", "proj@t42")?.n;
+async function twoLeads(b, at) {
+  seat(b, "t42", { name: "Atlas", session: "S42" });
+  seat(b, "t100", { name: "Search" });
+  nameTerminal(b.feed, "t42", "Atlas");
+  nameTerminal(b.feed, "t100", "Search");
+  await cli(b, ["guard", "on", ...(at ? [] : ["--session", "S42"])], "", LEAD_AT);
+  await cli(b, ["post", "--repo", "proj", "--title", "Rank the hits", "--thread", "P1"], "", PEER_AT);
+}
+const PEER_NEWS = '[since last turn: [Search] P2 opened "Recall the misses"]';
+
+test("guard delta: a guarded Lead's prompt gets what other Leads did since its last turn, once; no change, a worker, a subagent and junk print nothing", async () => {
+  const b = box(), SILENT = { code: 0, out: "", err: "" };
+  expect(await prompted(b)).toEqual(SILENT);
+  await twoLeads(b);
+  expect(await prompted(b)).toEqual(SILENT);
+  const from = seqIn(b);
+  expect(from).toBeGreaterThan(0);
+  expect(await prompted(b)).toEqual(SILENT);
+  await cli(b, ["post", "--repo", "proj", "--title", "Recall the misses", "--thread", "P2"], "", PEER_AT);
+  expect(await cli(b, ["guard", "delta"], JSON.stringify({ session_id: "S42", cwd: b.repo, prompt: "x" }), { FEED_TERMINAL: "", HC_TERMINAL_ID: "t77" })).toEqual(SILENT);
+  for (const extra of [{ agent_id: "sub" }]) expect(await prompted(b, "x", extra)).toEqual(SILENT);
+  expect(await cli(b, ["guard", "delta"], "not json", LEAD_AT)).toEqual(SILENT);
+  expect(seqIn(b)).toBe(from);
+  const r = await prompted(b);
+  expect(JSON.parse(r.out)).toEqual({ hookSpecificOutput: { hookEventName: "UserPromptSubmit", additionalContext: PEER_NEWS } });
+  expect(seqIn(b)).toBe(from + 1);
+  expect(await prompted(b)).toEqual(SILENT);
+});
+
+test("the reloaded brief moves lead_cursor to the tail, so the next prompt repeats none of it", async () => {
+  const b = box();
+  await twoLeads(b);
+  await prompted(b);
+  await cli(b, ["post", "--repo", "proj", "--title", "Recall the misses", "--thread", "P2"], "", PEER_AT);
+  expect(JSON.parse((await cli(b, ["guard", "brief"], start(b, { session_id: "S42" }), LEAD_AT)).out).hookSpecificOutput.additionalContext).toContain("P2 [Search]");
+  expect(seqIn(b)).toBe(readEvents(b.feed).length);
+  expect((await prompted(b)).out).toBe("");
+});
+
+test("AGY PreInvocation: a turn with no compaction injects the delta once; a compacted one gets the brief instead and moves the cursor to the tail", async () => {
+  const b = box(), { turn, append } = agyTurn(b), agy = () => turn({}, LEAD_AT);
+  await twoLeads(b, true);
+  expect(await agy()).toEqual(NONE);
+  await cli(b, ["post", "--repo", "proj", "--title", "Recall the misses", "--thread", "P2"], "", PEER_AT);
+  expect(await turn({ invocationNum: 1 }, LEAD_AT)).toEqual(NONE);
+  expect(JSON.parse((await agy()).out)).toEqual({ injectSteps: [{ systemMessage: { systemMessage: PEER_NEWS } }] });
+  expect(await agy()).toEqual(NONE);
+  await cli(b, ["post", "--repo", "proj", "--title", "Third", "--thread", "P3"], "", PEER_AT);
+  append(ckpt(1));
+  const said = JSON.parse((await agy()).out).injectSteps[0].systemMessage.systemMessage;
+  expect(said).toStartWith("loomr L0 brief");
+  expect(said).not.toContain("since last turn");
+  expect(seqIn(b)).toBe(readEvents(b.feed).length);
+  expect(await agy()).toEqual(NONE);
+});
+
+test("uninstall takes the UserPromptSubmit delta hook out and leaves the user's own prompt hook", () => {
+  const b = box(), path = join(b.home, ".claude/settings.json"), mine = { hooks: [{ type: "command", command: "mine" }] };
+  writeFileSync(path, JSON.stringify({ hooks: { UserPromptSubmit: [mine] } }));
+  install(path, "/h/.local/bin/loomr");
+  expect(JSON.parse(readFileSync(path, "utf8")).hooks.UserPromptSubmit).toHaveLength(2);
+  uninstall(path);
+  expect(JSON.parse(readFileSync(path, "utf8")).hooks).toEqual({ UserPromptSubmit: [mine] });
 });

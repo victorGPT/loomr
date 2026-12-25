@@ -9,6 +9,7 @@ import { briefView, formatBrief, unlockedBy, BRIEF_BYTES } from "../cli/commands
 import { pidPath, buildDeltaDigest } from "../cli/notify-queue.js";
 import { closeDb } from "../cli/db.js";
 import { kvAll } from "../cli/store.js";
+import { markerOf, nameTerminal, writeMarker } from "../cli/registry.js";
 import { human, postReply } from "./human.js";
 import { change, queued, rows, seed as put } from "./store-fixture.js";
 import { stand } from "./verify-fixture.js";
@@ -2352,4 +2353,22 @@ test("post: a lead's thread that names a disable-model-invocation skill is refus
   expect((await post("L", ["--title", "/renuke it", "--body", "Read " + path])).code).toBe(0);
   expect((await post("M", ["--title", "plain work in src/renuke"])).code).toBe(0);
   expect((await post("O", ["--title", "/renuke it"], { env: { HC_TERMINAL_ID: "t2" } })).code).toBe(0);
+});
+
+test("brief names the owning Lead on each thread row once the repo has more than one Lead, and says nothing of it with one", async () => {
+  const f = tempFile(), sit = (terminal, name) => { writeMarker(markerOf(f, terminal), { terminal, repo: "app", agent: "claude", ts: new Date().toISOString(), pid: process.pid }); nameTerminal(f, terminal, name); };
+  for (const [t, lead, worker] of [["LV", "t1", "w1"], ["BK", "t2", "w2"], ["ST", "t2", "w3"]]) {
+    await feed(f, ["post", "--repo", "app", "--title", "Goal " + t, "--thread", t], { terminal: lead });
+    await feed(f, ["dispatch", t, "--worker", "w", "--terminal", worker, "--accept", "go"], { terminal: lead });
+  }
+  await feed(f, ["reply", "BK", "--kind", "blocked", "--blocked-kind", "needs_input", "which?"], { terminal: "w2" });
+  const brief = async () => (await feed(f, ["brief", "--repo", "app"], { live: "w1,w2", terminal: "t1" })).out;
+  sit("t1", "Atlas");
+  expect(await brief()).not.toContain("[Search]");
+  sit("t2", "Search");
+  const out = await brief();
+  for (const row of ["  LV [Atlas] ", "  BK [Search] BLOCKED", "  ST [Search] "]) expect(out).toContain(row);
+  const row = { thread: "OB", title: "Watch it", lead: "Search", head: "1234567abc", status: "OBSERVING", cursor: "e1", updated: new Date().toISOString() };
+  const view = { ...briefView([], [], { repo: "app" }), repo: "app", observing: [row] };
+  expect(formatBrief(view)).toContain("  OB [Search] @1234567 ");
 });
