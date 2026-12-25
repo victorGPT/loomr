@@ -6,8 +6,8 @@
 #          The browser smoke is skipped when it already passed on the same inputs (cli/cache.js); all else always runs.
 #   ship   main checkout only: policy -> [merge] -> gate -> install.sh -> restart -> live GET -> [retire] -> [push].
 #          policy is cli/policy.js as main has it before the merge, so a branch cannot reclassify itself. Its tier picks
-#          the gate: docs runs the fast gate, standard the full check, critical the full check too, and only for a commit
-#          that a human approved on the web page (loomr approved).
+#          the gate: docs runs the fast gate, standard and critical the full check, and only for a commit that passed a
+#          review (loomr reviewed); critical also needs a human's approval on the web page (loomr approved).
 #   shipped  read-only: main contains <sha>, and the live page is main's. ship --retire has loomr verify run it, so the
 #          verdict on a shipped commit is a measured exit, never a claimed one.
 # The whole script is parsed before main runs, so a merge that rewrites this file cannot change a run in progress.
@@ -24,8 +24,9 @@ usage: harness.sh check
   --push     publish main's tree as one commit on origin/main as LOOMR_PUSH_USER, then restore the gh account
   --message  that commit's message (default: HEAD's)
   shipped    exits 0 only if main contains <sha> and the live page is the one main holds
-A critical change (cli/policy.js) ships only as the very commit a human approved on the web page. Without that approval ship
-exits 2, leaves main alone and prints the loomr reply that asks for it; nothing waits, so run ship again after the answer.
+Any change but docs (cli/policy.js) ships only as a commit that passed a review by someone other than its author, and a critical
+one only as the very commit a human approved on the web page too. Without either, ship exits 2, leaves main alone and prints the
+command that asks for it; nothing waits, so run ship again after the answer.
 env: LOOMR_NO_CACHE=1 runs the browser smoke even if it passed on the same inputs; its receipts are in LOOMR_CACHE_DIR
      LOOMR_LOG_BASE (default TMPDIR, else /tmp) LOOMR_ROOT LOOMR_LIVE_URL LOOMR_LIVE_WAIT LOOMR_SERVICE LOOMR_REPO LOOMR_PUSH_URL LOOMR_PUSH_USER LOOMR_LAUNCHCTL
 EOF
@@ -270,21 +271,27 @@ preflight() {
   fi
 }
 
-# main's own cli/main.js asks the ledger whether a human approved TIP. The answer is theirs to give in their own time, so
-# this never waits: it names the card to file, and ship is run again.
-approval() { # <why>
-  LOG="$LOGS/approval.log"
-  (cd "$ROOT" && bun "$ROOT/cli/main.js" approved --head "$TIP" --summary "Ship ${BRANCH:-main} at ${TIP:0:7}? $1") > "$LOG" 2>&1 < /dev/null && return
-  grep -q '^approval_missing: ' "$LOG" || fail "the ledger did not say whether a human approved ${TIP:0:7}" "$LOG"
+# main's own cli/main.js asks the ledger about TIP, so a branch cannot answer for itself. The answer comes in its own time, so
+# this never waits: it names the command that asks for it, and ship is run again. LOG keeps the answer.
+from_ledger() { # <marker of a no> <what the ledger did not say> <what to add to the no> <question...>
+  local marker=$1 unsaid=$2 more=$3; shift 3
+  LOG="$LOGS/$1.log"
+  (cd "$ROOT" && bun "$ROOT/cli/main.js" "$@") > "$LOG" 2>&1 < /dev/null && return
+  grep -q "^$marker: " "$LOG" || fail "the ledger did not say whether $unsaid" "$LOG"
   NEXT="$(grep '^next: ' "$LOG")"$'\n''then: run the same ship again.'
-  fail "$(head -n 1 "$LOG"). critical change: $1" "" 2
+  fail "$(head -n 1 "$LOG")$more" "" 2
+}
+review() { from_ledger review_missing "${TIP:0:7} passed a review" '' reviewed --head "$TIP"; }
+approval() { # <why>
+  from_ledger approval_missing "a human approved ${TIP:0:7}" ". critical change: $1" approved --head "$TIP" --summary "Ship ${BRANCH:-main} at ${TIP:0:7}? $1"
 }
 
 # Before the merge, by main's own cli/policy.js: a branch cannot reclassify itself. With no --merge, the change is HEAD's
-# own commit (all of it on a root commit). Sets TIER; a critical tier goes on only with a human's approval of TIP.
+# own commit (all of it on a root commit). Sets TIER; all but docs goes on only with a passing review of TIP, and a critical tier
+# with a human's approval of it as well. The review comes first, so a human is asked about reviewed work only.
 classify() { (cd "$ROOT" && bun "$ROOT/cli/policy.js" "$@"); }
 policy() {
-  local base head why
+  local base head why seen=''
   STAGE=policy
   if [ -n "$BRANCH" ]; then base=HEAD head=$TIP
   else base=$(git_ rev-parse -q --verify 'HEAD~1^{commit}' || git_ hash-object -t tree /dev/null) head=HEAD; fi
@@ -292,8 +299,9 @@ policy() {
   TIER=$(sed -n 's/^tier //p' "$LOG")
   case "$TIER" in docs | standard | critical) ;; *) fail "cli/policy.js named no tier (got: ${TIER:-nothing})" "$LOG" ;; esac
   why=$(sed -n 's/^reason //p' "$LOG" | paste -sd ';' - | sed 's/;/; /g')
-  if [ "$TIER" = critical ]; then approval "$why"; why+="; $(cat "$LOG")"; fi
-  note "$TIER: $why"
+  if [ "$TIER" != docs ]; then review; seen="; $(cat "$LOG")"; fi
+  if [ "$TIER" = critical ]; then approval "$why"; seen+="; $(cat "$LOG")"; fi
+  note "$TIER: $why$seen"
 }
 
 # TIP, not the branch: a commit that landed on it since policy ran was never classified or approved. The reflog still names
