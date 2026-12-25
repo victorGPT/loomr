@@ -50,13 +50,11 @@ export function showStatus(snapshots, { live, unknown }) {
 }
 export const unknownNote = (unknown) => (unknown?.size ? "terminals unknown (" + [...unknown].map(([name, why]) => name + ": " + why).join("; ") + ")" : null);
 export async function liveThreads({ file, env, exec, sys }) {
-  const { seq, threads } = look(file, (feed) => ({ seq: feed.seq(), threads: feed.threads() }));
-  const seen = await liveTerminals(threads, { file, env, exec, sys });
+  const { seq, threads } = look(file, (feed) => ({ seq: feed.seq(), threads: feed.threads() })), seen = await liveTerminals(threads, { file, env, exec, sys });
   return { seq, threads: showStatus(threads, seen), unknown: seen.unknown };
 }
 function buildBriefView(snapshots, { repo = null, now = Date.now(), seq = 0, after = null, cursor, ratchet, unknown = null }) {
-  const row = (t) => ({ thread: t.thread, status: t.status, repo: t.repo, cursor: cursor.get(t.thread), updated: t.updated, title: t.title });
-  const pick = (filter) => selectThreads(snapshots, { filter, repo }).map(row);
+  const row = (t) => ({ thread: t.thread, status: t.status, repo: t.repo, cursor: cursor.get(t.thread), updated: t.updated, title: t.title }), pick = (filter) => selectThreads(snapshots, { filter, repo }).map(row);
   const queue = (filter) => { const all = pick(filter); return { count: all.length, top: all.slice(0, 5) }; };
   const idle = snapshots.filter((t) => (!repo || t.repo === repo) && (t.status === "OPEN" || t.status === "STALE") && !t.shell && now - Date.parse(t.updated) > IDLE_MS)
     .sort((a, b) => (a.updated < b.updated ? -1 : a.updated > b.updated ? 1 : 0)).map(row);
@@ -82,8 +80,7 @@ function ratchetRows({ cands, verifies, trails, now, cursor }) {
 }
 export const LEADS_BYTES = 1536;
 function leadLines({ repo, rows: leads }) {
-  const rows = leads.map((l, i) => ({ ...l, label: leadLabel(l, i) }));
-  const fits = (lines) => Buffer.byteLength(lines.join("\n")) <= LEADS_BYTES, head = `LEADS (${repo}):`;
+  const rows = leads.map((l, i) => ({ ...l, label: leadLabel(l, i) })), fits = (lines) => Buffer.byteLength(lines.join("\n")) <= LEADS_BYTES, head = `LEADS (${repo}):`;
   const line = (max) => (l) => `- ${l.terminal} [${l.label}]` + (l.primary ? " ★" : "") + (l.you ? " (you)" : "") + (l.scope && max ? " · " + clip(l.scope, max) : "");
   for (const max of [SCOPE_MAX, 80, 40, 20, 0]) { const lines = [head, ...rows.map(line(max))]; if (fits(lines)) return lines; }
   const me = rows.findIndex((l) => l.you);
@@ -120,20 +117,13 @@ function markOwners(file, view, snapshots) {
 }
 export async function executeBrief({ file, repo = null, cwd = undefined, dir = cwd, lead = null, after = null, env, exec, sys, now = Date.now() }) {
   const { seq, scope, rows, cands, verifies, trails } = look(file, (feed) => {
-    const scope = cwd === undefined ? repo : lead?.repo ?? repoOfCwd(cwd, new Set(feed.repos()));
-    const rows = feed.briefRows({ repo: scope, after });
-    const since = now - WINDOW_DAYS * 864e5;
-    const cands = rows.map((r) => r.snap).filter((t) => t.verified && !t.retired && Date.parse(t.verify?.ts ?? "") >= since);
-    const verifies = feed.verifiesIn([...new Set(cands.map((t) => t.repo))]);
-    const trails = new Map(cands.map((t) => [t.thread, feed.threadEventsWithSeq(t.thread)]));
+    const scope = cwd === undefined ? repo : lead?.repo ?? repoOfCwd(cwd, new Set(feed.repos())), rows = feed.briefRows({ repo: scope, after }), since = now - WINDOW_DAYS * 864e5;
+    const cands = rows.map((r) => r.snap).filter((t) => t.verified && !t.retired && Date.parse(t.verify?.ts ?? "") >= since), verifies = feed.verifiesIn([...new Set(cands.map((t) => t.repo))]), trails = new Map(cands.map((t) => [t.thread, feed.threadEventsWithSeq(t.thread)]));
     return { seq: feed.seq(), scope, rows, cands, verifies, trails };
   });
-  const snapshots = rows.map((r) => r.snap);
-  const cursor = new Map(rows.map((r) => [r.snap.thread, r.cursor]));
-  const seen = await liveTerminals(snapshots, { file, env, exec, sys });
+  const snapshots = rows.map((r) => r.snap), cursor = new Map(rows.map((r) => [r.snap.thread, r.cursor])), seen = await liveTerminals(snapshots, { file, env, exec, sys });
   showStatus(snapshots, seen);
-  const ratchet = ratchetRows({ cands, verifies, trails, now, cursor });
-  const leads = leadsOnline(file, { repo, scope, dir, self: lead ?? { terminal: callerOf(env).terminal } });
+  const ratchet = ratchetRows({ cands, verifies, trails, now, cursor }), leads = leadsOnline(file, { repo, scope, dir, self: lead ?? { terminal: callerOf(env).terminal } });
   const view = { ...buildBriefView(snapshots, { repo: scope, now, seq, after, cursor, ratchet, unknown: seen.unknown }), ...(leads ? { leads } : {}) };
   if (leads) markOwners(file, view, snapshots);
   return { view, text: formatBrief(view, now) };
@@ -167,8 +157,7 @@ export async function noticeOutboxPosts({ file, env, exec, posted }) {
   return { said, owed, faults: [...faults] };
 }
 async function noticeToLead({ file, env, exec, snap, target, note, sender, serving = serveAlive(file) }) {
-  const { thread, repo, dispatcher_terminal: boss } = target, msg = `<loomr> ${thread} ${note.text} · loomr show ${thread}`;
-  const dest = await snap.lead({ repo, thread, preferred: boss, since: target.dispatched_at });
+  const { thread, repo, dispatcher_terminal: boss } = target, msg = `<loomr> ${thread} ${note.text} · loomr show ${thread}`, dest = await snap.lead({ repo, thread, preferred: boss, since: target.dispatched_at });
   const to = dest?.to ?? boss, runtime = dest?.runtime ?? (boss ? runtimeOf(boss) : "hc");
   let why = dest ? null : snap.silent.get(runtime) ?? snap.silent.get("hc");
   if ((!dest && !why) || (sender && bareId(to) === bareId(sender))) return null;
@@ -220,8 +209,7 @@ export async function forkOf({ file, repo, dir, head, exec }) {
   const git = askGit(dir, exec), since = async (tip, commit) => (await git("merge-base", tip, commit)).trim();
   const commit = (await git("rev-parse", "--verify", "--end-of-options", head + "^{commit}")).trim(), main = (await trunkRef(dir, { exec, commit })) ?? MAIN, base = await since(main, commit);
   if (base !== commit) return { commit, base };
-  const merges = (await git("rev-list", "--first-parent", "--merges", "--format=%P", commit + ".." + main)).split("\n").filter((l) => l && !l.startsWith("commit ")).map((l) => l.split(" "));
-  const merge = merges.findLast(([, ...merged]) => merged.includes(commit));
+  const merges = (await git("rev-list", "--first-parent", "--merges", "--format=%P", commit + ".." + main)).split("\n").filter((l) => l && !l.startsWith("commit ")).map((l) => l.split(" ")), merge = merges.findLast(([, ...merged]) => merged.includes(commit));
   return { commit, base: merge ? await since(merge[0], commit) : look(file, (feed) => feed.forkBase(repo, commit)) };
 }
 export async function touchedFiles(dir, { commit, base }, exec) {
@@ -230,8 +218,7 @@ export async function touchedFiles(dir, { commit, base }, exec) {
 }
 
 export function ownsIn(feed, file, thread) {
-  const t = feed.thread(thread), intent = t?.owns ? null : feed.timeline(thread).findLast((e) => e.kind === "intent");
-  const owns = parseOwns({ owns: t?.owns, body: intent ? fullBody(file, intent) : null });
+  const t = feed.thread(thread), intent = t?.owns ? null : feed.timeline(thread).findLast((e) => e.kind === "intent"), owns = parseOwns({ owns: t?.owns, body: intent ? fullBody(file, intent) : null });
   return owns?.length ? owns : null;
 }
 export const ownsOf = (file, thread) => look(file, (feed) => ownsIn(feed, file, thread));
@@ -300,8 +287,7 @@ export async function executeVerify({ file, caller, key = null, thread = null, r
     return { base: fork.base, files: await touchedFiles(cwd, fork, exec) };
   }).catch((e) => ({ base: null, files: null, why: e.message }));
   const stayInside = (feed, so) => {
-    const bound = thread === null ? feed.repoThreads(repo).filter((t) => !t.retired && sameHead(t.evidence_head, head)).map((t) => t.thread) : [thread];
-    const scoped = bound.map((id) => [id, ownsIn(feed, file, id)]).filter(([, owns]) => owns);
+    const bound = thread === null ? feed.repoThreads(repo).filter((t) => !t.retired && sameHead(t.evidence_head, head)).map((t) => t.thread) : [thread], scoped = bound.map((id) => [id, ownsIn(feed, file, id)]).filter(([, owns]) => owns);
     if (scoped.length && !touched.files) fail("verify refused, " + so + ": " + scoped.map(([id]) => id).join(", ") + " has OWNS, and the files " + shortHead(head) + " touches cannot be read in " + cwd + " (" + touched.why + ")");
     const breaches = scoped.map(([id, owns]) => ownsBreach(id, owns, touched.files)).filter(Boolean);
     if (breaches.length) fail("verify refused, " + so + ": " + shortHead(head) + " touches " + breaches.join("\n") + "\nHand it back to be reverted, or widen OWNS with loomr reply <t> --kind decision --owns <paths>");
@@ -362,88 +348,92 @@ export function outboxMeta(caller, thread) {
   return meta;
 }
 
-export async function executeReply({ file, caller, thread, kind, role, body, blockedKind = null, blockedHead = null, options = null, recommend = null, deadEnds = null, evidence = null, owns = null,
-  forEvent = null, forHead = null, unasked = false, idempotencyKey = null, rethink = null, env, exec, now = Date.now() }) {
-  if ((role === undefined || role === null) && caller.terminal && !caller.outbox && thread) {
-    const t = readThread(file, thread);
-    if (t && bareId(caller.terminal) !== bareId(t.terminal) && (bareId(caller.terminal) === bareId(t.dispatcher_terminal) || (await isGuardedLead(file, caller.terminal, t.repo)))) { role = "lead"; kind ??= "reply"; }
-  }
+async function assumedRole({ file, caller, thread, kind, role }) {
+  const me = bareId(caller.terminal), t = (role ?? null) === null && me && !caller.outbox && thread ? readThread(file, thread) : null;
+  if (!t || me === bareId(t.terminal)) return { role, kind };
+  return me === bareId(t.dispatcher_terminal) || (await isGuardedLead(file, caller.terminal, t.repo)) ? { role: "lead", kind: kind ?? "reply" } : { role, kind };
+}
+async function checkReply(given) {
+  const { file, caller, thread, body, blockedKind, blockedHead, rethink, owns, exec } = given, { role: named, kind } = await assumedRole(given);
   if (!REPLY_KINDS.includes(kind)) usage("reply needs --kind " + REPLY_KINDS.join("|"));
   if ((kind === "blocked") !== Boolean(blockedKind)) usage("--blocked-kind goes with --kind blocked, and only there");
   askableHead(blockedHead);
   if (blockedKind === "observe_timeout") usage("--blocked-kind must be needs_input|awaiting_approval: serve alone files observe_timeout");
-  role = pickRole("reply", role, "worker");
-  const rework = role === LEAD_ROLE && (kind === "reply" || kind === "decision");
+  const role = pickRole("reply", named, "worker"), steers = kind === "reply" || kind === "decision", rework = role === LEAD_ROLE && steers;
   if (rethink && !rework) usage("--rethink goes with a lead's --kind reply or decision only");
-  const blocking = kind === "blocked", opts = replyOptions(kind, options, recommend), dead = replyDeadEnds(kind, deadEnds);
+  const options = replyOptions(kind, given.options, given.recommend), deadEnds = replyDeadEnds(kind, given.deadEnds);
   if (!body) usage("reply needs a body (text or -)");
-  const wider = owns === null ? null : await widenOwns({ file, caller, thread, kind, role, owns, exec });
-  if (caller.outbox) {
-    if (role !== "worker") usage("an outbox posts as its worker: drop --role " + shownRole(role));
-    const draft = { kind, body, evidence, options: opts, dead_ends: dead, idempotency_key: idempotencyKey, blocked_kind: blockedKind ?? null, blocked_head: blocking ? blockedHead : null };
-    const { fields, why } = outboxFields(draft, outboxMeta(caller, thread), "draft");
-    if (why) usage("a confined worker's outbox does not take this, nothing was written: " + why);
-    checkDraft(fields);
-    return { outbox: writeOutboxDraft(caller.outbox, draft), thread };
+  return { ...given, role, kind, steers, rework, options, deadEnds, wider: owns === null ? null : await widenOwns({ file, caller, thread, kind, role, owns, exec }) };
+}
+function draftReply({ caller, thread, role, kind, body, evidence, options, deadEnds, idempotencyKey, blockedKind, blockedHead }) {
+  if (role !== "worker") usage("an outbox posts as its worker: drop --role " + shownRole(role));
+  const draft = { kind, body, evidence, options, dead_ends: deadEnds, idempotency_key: idempotencyKey, blocked_kind: blockedKind ?? null, blocked_head: kind === "blocked" ? blockedHead : null }, { fields, why } = outboxFields(draft, outboxMeta(caller, thread), "draft");
+  if (why) usage("a confined worker's outbox does not take this, nothing was written: " + why);
+  checkDraft(fields);
+  return { outbox: writeOutboxDraft(caller.outbox, draft), thread };
+}
+function approvalIn(target, { kind, role, body, forEvent, forHead, unasked }) {
+  const stale = staleApproval(target, forEvent, forHead);
+  if (stale) throw new Stale(stale);
+  if (unasked && target.blocked_event_id) throw new Stale("reply stale: " + target.thread + " now asks " + target.blocked_event_id + ", and this was sent as if it asked nothing");
+  if (kind !== "reply" || role !== "human" || target.blocked_kind !== "awaiting_approval" || !saysApprove(body, target.blocked_options)) return { approval_of: null, approved_head: null };
+  if (!forEvent || (!forHead && target.blocked_head)) throw new Stale("approval unbound: " + target.thread + " now asks " + target.blocked_event_id + (target.blocked_head ? " about " + shortHead(target.blocked_head) : "") + ", and this answer does not say it is for that. Approve it on its card");
+  return { approval_of: target.blocked_event_id, approved_head: target.blocked_head };
+}
+function replyFields(target, r) {
+  const { kind, role, body, evidence, rethink, wider, blockedKind } = r;
+  if (wider && target.workspace === "direct" && wider.workspace !== "direct") throw new Stale("nothing was written: " + target.thread + " was launched in the main checkout meanwhile. Send this decision again");
+  return { ...approvalIn(target, r), kind, role, thread: target.thread, repo: target.repo, blocked_kind: blockedKind ?? null, body, evidence, options: r.options, dead_ends: r.deadEnds, blocked_head: askedHead(blockedKind, target, r.blockedHead), rethink, owns: wider?.owns };
+}
+async function sendToWorker({ file, env, exec, caller, role, kind, now }, target, eventId, { snap, summary, out }) {
+  const wt = target.terminal, rt = makeRuntime(target.runtime ?? runtimeOf(wt), { env, exec }), live = await snap.live(rt.name), dark = snap.silent.get(rt.name);
+  if (dark) return `not delivered to ${wt}: ${dark}`;
+  const seat = [wt, bareId(wt)].find((k) => live.has(k)), status = seat === undefined ? "offline" : live.get(seat);
+  if (status === "offline" || status === "error") return `worker ${wt} is ${status}`;
+  const sent = await rt.send(wt, workerNotice({ thread: target.thread, role, kind, summary, eventId }));
+  if (!sent.ok) return `not delivered to ${wt}: ${sent.note}`;
+  out.delivered = wt; out.notes.push("notified " + wt);
+  if (rt.name === "hc" && bareId(wt) !== bareId(target.dispatcher_terminal))
+    armWatchdog(file, { thread: target.thread, repo: target.repo, terminal: wt, eventId, headAtSend: await headOf(exec, target.worktree), turnAtSend: (await snap.terminal(wt))?.turn ?? null, sentAt: now });
+  return null;
+}
+async function steerWorker(r, target, eventId, at) {
+  const { role, kind, caller } = r, job = execThread(target), leadAsked = role === "human" && Boolean(target.blocked_kind) && target.blocked_role === LEAD_ROLE, reaches = !leadAsked && !job && target.terminal && bareId(target.terminal) !== bareId(caller.terminal);
+  const miss = reaches ? await sendToWorker(r, target, eventId, at) : job && role === LEAD_ROLE ? "an exec job reads no replies" : null;
+  if (role === "human" && (kind === "decision" || !at.out.delivered)) {
+    const said = clip(at.summary, 80);
+    return { kind: "reply", lead: true, summary: said, text: `human ${kind === "decision" ? "decision" : "answered"} (${said})${miss ? " · " + miss : ""}` };
   }
+  if (miss) at.out.notes.push("recorded only, " + miss);
+  return null;
+}
+async function tellReply(r, target, eventId, out) {
+  const { file, env, exec, caller, role, body } = r, at = { snap: liveSnapshot({ file, env, exec }), summary: r.evidence?.summary || body, out };
+  try {
+    const note = role !== "worker" && r.steers ? await steerWorker(r, target, eventId, at) : routeReply({ ...r, summary: at.summary }), said = note && (await tellLead({ file, env, exec, snap: at.snap, target, note, sender: caller.terminal }));
+    if (said) out.notes.push(said);
+  } catch (e) { out.notes.push("notice failed: " + clip(e?.message ?? e, 160)); }
+}
+
+export async function executeReply({ blockedKind = null, blockedHead = null, options = null, recommend = null, deadEnds = null, evidence = null, owns = null,
+  forEvent = null, forHead = null, unasked = false, idempotencyKey = null, rethink = null, now = Date.now(), ...rest }) {
+  const r = await checkReply({ blockedKind, blockedHead, options, recommend, deadEnds, evidence, owns, forEvent, forHead, unasked, idempotencyKey, rethink, now, ...rest }), { file, caller, env, wider } = r;
+  if (caller.outbox) return draftReply(r);
   let target = null, prevUpdated = null;
-  const written = appendAs({ file, caller, key: idempotencyKey, now }, (feed) => {
-    target = threadIn(feed, thread); prevUpdated = target.updated;
-    if (rework) reworkGate(feed.trail(target.thread), target.thread, rethink);
-    if (wider && target.workspace === "direct" && wider.workspace !== "direct") throw new Stale("nothing was written: " + target.thread + " was launched in the main checkout meanwhile. Send this decision again");
-    const stale = staleApproval(target, forEvent, forHead);
-    if (stale) throw new Stale(stale);
-    if (unasked && target.blocked_event_id) throw new Stale("reply stale: " + target.thread + " now asks " + target.blocked_event_id + ", and this was sent as if it asked nothing");
-    const approves = kind === "reply" && role === "human" && target.blocked_kind === "awaiting_approval" && saysApprove(body, target.blocked_options);
-    if (approves && !(forEvent && (forHead || !target.blocked_head))) throw new Stale("approval unbound: " + target.thread + " now asks " + target.blocked_event_id + (target.blocked_head ? " about " + shortHead(target.blocked_head) : "") + ", and this answer does not say it is for that. Approve it on its card");
-    return { kind, role, thread: target.thread, repo: target.repo, blocked_kind: blockedKind ?? null, body, evidence, options: opts, dead_ends: dead,
-      blocked_head: askedHead(blockedKind, target, blockedHead),
-      approval_of: approves ? target.blocked_event_id : null, approved_head: approves ? target.blocked_head : null, rethink, owns: wider?.owns };
+  const { event, duplicate } = appendAs({ file, caller, key: idempotencyKey, now }, (feed) => {
+    target = threadIn(feed, r.thread); prevUpdated = target.updated;
+    if (r.rework) reworkGate(feed.trail(target.thread), target.thread, rethink);
+    return replyFields(target, r);
   });
-  const notes = wider ? [await tellOwns(file, target?.thread ?? written.event.thread)] : [];
-  let delivered = null;
-  if (!written.duplicate && target && env.LOOM_NO_NOTIFY !== "1") {
-    const snap = liveSnapshot({ file, env, exec }), summary = evidence?.summary || body;
-    try {
-      let note = routeReply({ kind, role, body, summary, blockedKind });
-      if (role !== "worker" && (kind === "reply" || kind === "decision")) {
-        const leadAsked = role === "human" && Boolean(target.blocked_kind) && target.blocked_role === LEAD_ROLE;
-        const job = execThread(target), wt = !leadAsked && !job && target.terminal && bareId(target.terminal) !== bareId(caller.terminal) ? target.terminal : null;
-        let miss = job && role === LEAD_ROLE ? "an exec job reads no replies" : null;
-        if (wt) {
-          const rt = makeRuntime(target.runtime ?? runtimeOf(wt), { env, exec }), live = await snap.live(rt.name), dark = snap.silent.get(rt.name);
-          const key = [wt, bareId(wt)].find((k) => live.has(k)), status = key === undefined ? "offline" : live.get(key);
-          if (dark) miss = `not delivered to ${wt}: ${dark}`;
-          else if (status === "offline" || status === "error") miss = `worker ${wt} is ${status}`;
-          else {
-            const sent = await rt.send(wt, workerNotice({ thread: target.thread, role, kind, summary, eventId: written.event.id }));
-            if (sent.ok) {
-              delivered = wt;
-              notes.push("notified " + wt);
-              if (rt.name === "hc" && bareId(wt) !== bareId(target.dispatcher_terminal)) {
-                armWatchdog(file, { thread: target.thread, repo: target.repo, terminal: wt, eventId: written.event.id, headAtSend: await headOf(exec, target.worktree),
-                  turnAtSend: (await snap.terminal(wt))?.turn ?? null, sentAt: now });
-              }
-            } else miss = `not delivered to ${wt}: ${sent.note}`;
-          }
-        }
-        note = role === "human" && (kind === "decision" || !delivered) ? { kind: "reply", lead: true, summary: clip(summary, 80), text: `human ${kind === "decision" ? "decision" : "answered"} (${clip(summary, 80)})${miss ? " · " + miss : ""}` } : null;
-        if (miss && !note) notes.push("recorded only, " + miss);
-      }
-      if (note) {
-        const said = await tellLead({ file, env, exec, snap, target, note, sender: caller.terminal });
-        if (said) notes.push(said);
-      }
-    } catch (e) { notes.push("notice failed: " + clip(e?.message ?? e, 160)); }
-  }
-  return { event: written.event, duplicate: written.duplicate, thread: target, prevUpdated, delivered, notes };
+  const out = { notes: wider ? [await tellOwns(file, target?.thread ?? event.thread)] : [], delivered: null };
+  if (!duplicate && target && env.LOOM_NO_NOTIFY !== "1") await tellReply(r, target, event.id, out);
+  return { event, duplicate, thread: target, prevUpdated, ...out };
 }
 
 export async function executeHandoff({ file, caller, thread, to, role = null, body = null, idempotencyKey = null, env, exec, now = Date.now() }) {
   const dest = bareId(to), stored = pickRole("handoff", role, LEAD_ROLE);
   if (!dest) usage("handoff needs --to <lead-terminal>");
-  const openIn = (feed) => { const t = threadIn(feed, thread); if (t.retired) usage(`retired: ${t.thread} is ${t.status}`); return t; };
-  const { repo } = look(file, openIn), snap = liveSnapshot({ file, env, exec }), refuse = (why) => usage(`${dest} ${why}: nothing was written`);
+  const openIn = (feed) => { const t = threadIn(feed, thread); if (t.retired) usage(`retired: ${t.thread} is ${t.status}`); return t; }, { repo } = look(file, openIn), snap = liveSnapshot({ file, env, exec }), refuse = (why) => usage(`${dest} ${why}: nothing was written`);
   if (!(await isGuardedLead(file, dest, repo))) refuse("is not a guarded Lead of " + repo);
   const runtime = runtimeOf(dest), live = await snap.live(runtime);
   if (snap.silent.has(runtime)) refuse("may not be live, " + snap.silent.get(runtime));
@@ -486,11 +476,9 @@ const threadIn = (feed, id) => { if (!id) usage("reply needs <thread>"); return 
 export const unlockedBy = (changes) => changes.filter(({ before, after: t }) => !t.retired && !t.verified && t.needs.length > 0 && t.needs_open.length === 0 && (before?.needs_open.length ?? 0) > 0)
   .map((c) => c.after).sort((a, b) => (a.created < b.created ? -1 : a.created > b.created ? 1 : 0));
 export async function announceUnlocked({ file, env, exec, sender, changes }) {
-  const unlocked = unlockedBy(changes), lines = [];
-  const snap = !unlocked.length || env.LOOM_NO_NOTIFY === "1" ? null : liveSnapshot({ file, env, exec });
+  const unlocked = unlockedBy(changes), lines = [], snap = !unlocked.length || env.LOOM_NO_NOTIFY === "1" ? null : liveSnapshot({ file, env, exec });
   for (const t of unlocked) {
-    const needs = t.needs.join(","), note = { kind: "needs_unlocked", summary: "needs " + needs + " verified", text: `needs_unlocked (needs ${needs} verified: ready to dispatch)` };
-    const said = snap && (await tellLead({ file, env, exec, snap, target: t, note, sender }));
+    const needs = t.needs.join(","), note = { kind: "needs_unlocked", summary: "needs " + needs + " verified", text: `needs_unlocked (needs ${needs} verified: ready to dispatch)` }, said = snap && (await tellLead({ file, env, exec, snap, target: t, note, sender }));
     lines.push(`unlocked ${t.thread} (needs ${needs} verified)${said ? " · " + said : ""}`);
   }
   return { unlocked, lines };
@@ -576,8 +564,7 @@ function startObserver({ command, cwd, env, thread, spawn }) {
   } catch (e) { failed("did not start: " + (e?.message ?? e)); }
 }
 export async function tickObserveLaunch({ file, repos, env = process.env, exec = spawnExec, spawn = Bun.spawn, liveHead = null, now = Date.now(), rest = () => {} }) {
-  const waiting = readThreads(file).filter((t) => !t.retired && t.setpoint && t.evidence_head && awaitsObservation(t));
-  const current = new Set(waiting.map(observeKey)), before = new Set(kvKeys(file, LAUNCHED));
+  const waiting = readThreads(file).filter((t) => !t.retired && t.setpoint && t.evidence_head && awaitsObservation(t)), current = new Set(waiting.map(observeKey)), before = new Set(kvKeys(file, LAUNCHED));
   kvDrop(file, LAUNCHED, [...before].filter((k) => !current.has(k)));
   const seats = new Map(), launched = [], faults = new Set();
   const seatOf = async (cwd) => {
@@ -724,12 +711,10 @@ export async function reapExecs({ file, env, sys = machine, over = new Set(), re
   const jobs = [...new Set([...[...threads.values()].filter(execThread).map((t) => t.thread), ...jobNames(file).filter((id) => threads.has(id))])].filter((id) => !over.has(id));
   let table;
   for (const thread of jobs) {
-    const t = threads.get(thread), open = execThread(t), meta = readMeta(file, thread);
-    const { end, order } = jobOf(file, thread);
+    const t = threads.get(thread), open = execThread(t), meta = readMeta(file, thread), { end, order } = jobOf(file, thread);
     if (end || !order || (!open && !meta)) { over.add(thread); continue; }
     if (meta) table ??= await sys.table();
-    const seen = meta ? vitals(meta, table) : now - Date.parse(t.dispatched_at) > START_GRACE_MS ? "gone" : "alive";
-    const expired = seen === "alive" && Boolean(meta?.ttl_s) && now - meta.started_ms > meta.ttl_s * 1000 + TTL_GRACE_MS;
+    const seen = meta ? vitals(meta, table) : now - Date.parse(t.dispatched_at) > START_GRACE_MS ? "gone" : "alive", expired = seen === "alive" && Boolean(meta?.ttl_s) && now - meta.started_ms > meta.ttl_s * 1000 + TTL_GRACE_MS;
     if (seen === "unknown") { faults.add("ps did not answer: exec jobs are unwatched"); continue; }
     if (seen === "alive" && open && !expired) continue;
     const unlock = tryLock(file, jobLock(thread));

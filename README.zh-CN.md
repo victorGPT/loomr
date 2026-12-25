@@ -6,7 +6,7 @@
 
 <p align="center"><img src="assets/readme-hero.png" width="960" alt="Loomr 工作台：左侧是工作区与运行中的 worker，中间是与 Lead 的对话和待决卡片，右侧是线程列表"></p>
 
-<p align="center">Loomr 把 <strong>Lauren Tan（<code>@poteto</code> / 土豆姐）</strong>的 <strong><code>pstack</code></strong> 纪律——<em>把教训写进结构，而非散文；先扎深，再并行</em>——落成你本机上 9,948 行纯 JavaScript。没有服务器集群，没有 Docker 堆栈，也没有靠大语言模型猜前方区间是否净空的监工。每个 worker 锁在独立 worktree 的 OS 沙箱股道里全速推进，一份单文件内嵌 SQLite WAL 数据库（<code>loomr.db</code>）把每项任务与 commit SHA、实测退出码和通道绑定的人工裁决逐一联锁。</p>
+<p align="center">Loomr 把 <strong>Lauren Tan（<code>@poteto</code> / 土豆姐）</strong>的 <strong><code>pstack</code></strong> 纪律——<em>把教训写进结构，而非散文；先扎深，再并行</em>——落成你本机上 9,938 行纯 JavaScript。没有服务器集群，没有 Docker 堆栈，也没有靠大语言模型猜前方区间是否净空的监工。每个 worker 锁在独立 worktree 的 OS 沙箱股道里全速推进，一份单文件内嵌 SQLite WAL 数据库（<code>loomr.db</code>）把每项任务与 commit SHA、实测退出码和通道绑定的人工裁决逐一联锁。</p>
 
 <p align="center">基于 <a href="https://herdr.dev">Herdr</a>（<a href="https://github.com/herdrdev/herdr-core"><code>hc</code></a>）构建 · 桌面 mod fork 自 <a href="https://github.com/minchenlee/flockbook">Flockbook</a>（MIT）· 内联 Mermaid 由 <a href="https://github.com/obsidianmd/pele">Pele</a> 渲染</p>
 
@@ -117,10 +117,10 @@ Loomr 把 Lauren Tan（`@poteto` / 土豆姐）的 `pstack` 铁律写成拦得�
 | **3. 实测 `verify` 与通道绑定审批** | `loomr submit` 提交改动、跑仓库验收脚本，标红即回滚。`loomr verify --thread <T> -- <argv>` 在含 `head` 的干净检出里亲自跑命令，拒收 `--cmd`/`--exit` 自报结果，记录 `head`、`tree` 与实测 `exit`，同一提交连续失败 2 次即停直到 worker 重新提交证据。审批方面，`loomr reply --role human` 直接以退出码 2（`role_is_channel`）拒绝：只有 `POST /api/reply`（Web 页面或 Herdr 面板）能批准 `awaiting_approval` 卡片，并将 `approval_of` 与 `approved_head` 绑定到该卡片与确切提交（仅卡片上唯一的 `Approve`/`批准` 选项或单词本身有效；过期或未绑定请求返回 HTTP 409）。[`scripts/harness.sh`](scripts/harness.sh) `ship` 从 `main` 读 [`cli/policy.js`](cli/policy.js) 分类，合入 8 个关键文件前强制 `loomr approved --head <tip>`。 |
 | **4. OS 沙箱与 Lead 守卫** | [`cli/confine.js`](cli/confine.js) 在私有 clone 里用 macOS `sandbox-exec` 或 Linux `bwrap`（无引擎 clone）约束 worker，只读访问 `.state`，回复经宿主 outbox 收割（[`cli/serve-loop.js`](cli/serve-loop.js) 每 2 秒刷写）。[`cli/guard.js`](cli/guard.js) 用 `PreToolUse`/`Stop` 钩子拦住 Lead 改代码、把单次源码读片卡在 80 行、拒掉裸 `hc send`，并禁止 Lead 自证 `loomr observe ok`。返工熔断器在 3 轮证据 → 返工后停机，除非附 `--rethink`（≥ 20 字符）重置。 |
 | **5. 线上 `OBSERVING` 与 2-strike 自动棘轮** | [`.loomr/contract.json`](.loomr/contract.json) 的 `observe`、`observe_fanin`、`observe_paths` 把已验线程留在 `OBSERVING`，`loomr verify` 按真实 git diff 复核 `observe_paths`。`loomr serve` 每 10 秒检查一次并为每个进入观察的 head 启动一次 [`scripts/observe.sh`](scripts/observe.sh)：**Boot Gate** 等 `/api/health` 跑上目标提交（或其后代）；**L1** 验 HTTP 接口、拒掉伪造 `Host` 头、跑 SQLite `PRAGMA quick_check` 与 FTS5、收活 SSE 帧并执行 CLI 查询；**L2** 在 diff 动到 `web/src/` 时跑无头 Playwright；随后 **30 秒 soak** 盯住 `errors_5xx` 与前端 `client_errors` 信标，通过交 `loomr observe ok`，异常交 `drift`（二次 drift 触发 `observe_breaker` 进 Inbox）。反复受挫由 [`core/ratchet.js`](core/ratchet.js) 压成先红后绿的回归测试。 |
-| **6. 一份纯核与两套驾驶舱** | 零 I/O 的 [`core/`](core)（1,631 行，10 文件）同驱 CLI、原生 Herdr 桌面 mod（[`mods/loomr`](mods/loomr)、[`mods/spec01-panel`](mods/spec01-panel)）与 Tailscale Web/移动台（Host 校验 + 跨源 403、双区 Radial Ring、Focus 模式、`obsidianmd/pele` 内联 Mermaid SVG、`Edit with Lead` 配置）。 |
+| **6. 一份纯核与两套驾驶舱** | 零 I/O 的 [`core/`](core)（1,630 行，10 文件）同驱 CLI、原生 Herdr 桌面 mod（[`mods/loomr`](mods/loomr)、[`mods/spec01-panel`](mods/spec01-panel)）与 Tailscale Web/移动台（Host 校验 + 跨源 403、双区 Radial Ring、Focus 模式、`obsidianmd/pele` 内联 Mermaid SVG、`Edit with Lead` 配置）。 |
 
 <details>
-<summary><b>仓库契约（<code>.loomr/contract.json</code> — 9 个字段、8 条关键路径、6 条观察路径）</b></summary>
+<summary><b>仓库契约（<code>.loomr/contract.json</code> — 9 个字段、8 条关键路径、5 条观察路径）</b></summary>
 
 [`cli/contract.js`](cli/contract.js) 永远只从 `main` 读这份文件，`.loomr/contract.json` 本身恒为 `critical`。`"require_setpoint": true` 要求每条线程都声明线上设定点；`"observe_fanin": true` 只约束依赖 2 个及以上线程的扇入任务；`"observe_paths"` 约束拥有或实际触及所列路径的线程（`loomr verify` 按真实 git diff 复核，`--setpoint` 把线程送入 `OBSERVING`）。`"observe": "./scripts/observe.sh"` 在每个已验 head 进入 `OBSERVING` 时自动启动一次。**Golden Path** 纪律：**Drift & Stop-the-line** 同提交修契约与测试，**Contract Ratcheting** 只紧不松，**Contract Pruning** 仅与测试同提交退场。
 
@@ -147,7 +147,6 @@ Loomr 把 Lauren Tan（`@poteto` / 土豆姐）的 `pstack` 铁律写成拦得�
     "cli/serve.js",
     "cli/orch-bridge.js",
     "cli/db.js",
-    "cli/migrate.js",
     "web/src/chat.jsx",
     "web/src/data.js"
   ]
@@ -161,14 +160,14 @@ Loomr 把 Lauren Tan（`@poteto` / 土豆姐）的 `pstack` 铁律写成拦得�
 
 | 数字 | 实测内容 | 由谁把关 |
 | --- | --- | --- |
-| **9,948 行纯 JS** | `core/`（1,631 行，10 文件，零 I/O/时钟/随机）+ `cli/`（8,317 行，35 文件）；全部状态落在一个内嵌 SQLite WAL 文件（`loomr.db`，`FOLD_VERSION = "5"`） | [`tests/purity.test.js`](tests/purity.test.js)、[`cli/db.js`](cli/db.js) |
+| **9,938 行纯 JS** | `core/`（1,630 行，10 文件，零 I/O/时钟/随机）+ `cli/`（8,308 行，35 文件）；全部状态落在一个内嵌 SQLite WAL 文件（`loomr.db`，`FOLD_VERSION = "5"`） | [`tests/purity.test.js`](tests/purity.test.js)、[`cli/db.js`](cli/db.js) |
 | **4 引擎，1 套 Harness** | Claude Code、Codex、AGY、Pi 共享 Lead 禁改守卫、80 行源码读片上限与 `dispatch --launch` worker 档案 | [`cli/guard.js`](cli/guard.js)、[`cli/launch.js`](cli/launch.js) |
 | **1,675 通过 · 189/189 冒烟** | 105 个测试文件（21 个环境门控跳过、17,833 条断言）、确定性 `web/dist/index.html` 构建与 189/189 浏览器冒烟，统一由 `./scripts/harness.sh check` 把关 | [`scripts/harness.sh`](scripts/harness.sh) |
 | **100 × 80 轮 DST 仿真** | 默认种子仿真覆盖真实 Lead、worker、人工与 `serve` 路径（`3,830` 条事件、14 个故障注入检测器、0 不变量违背、5 tick 内收敛；8 个种子逆序确定性重放） | [`tests/dst.test.js`](tests/dst.test.js) |
 | **不存副本的 FTS5 + CJK 2-gram** | 原生 C 级 `bm25()` + 干净 `snippet()` 检索 `events` 与 `blobs`，SQL 下推 `ls`（30 行上限）与无状态 `brief --after <seq>`（≤ 3 KB）——零 JS 全表扫描 | [`cli/db.js`](cli/db.js)、[`tests/search.test.js`](tests/search.test.js) |
 | **79 ms Biome lint** | 每次构建前扫完全部 229 个源文件（仅 correctness、suspicious、security 规则） | [`biome.json`](biome.json) |
 | **0 · 0 · 0** | 环依赖、重复辅助函数、不带 URL 的散文注释全为零 | [`tests/acyclic.test.js`](tests/acyclic.test.js)、[`tests/layers.test.js`](tests/layers.test.js)、[`tests/comments.test.js`](tests/comments.test.js) |
-| **8 条关键 · 6 条观察路径** | 关键路径仅在通道绑定人工批准该确切完整 commit SHA 后才可合入（`loomr approved --head <sha>`，过期或未绑定返回 HTTP 409）；`observe_paths` 与 `observe_fanin` 按真实 git diff 强制线上设定点 | [`.loomr/contract.json`](.loomr/contract.json)、[`core/contract.js`](core/contract.js) |
+| **8 条关键 · 5 条观察路径** | 关键路径仅在通道绑定人工批准该确切完整 commit SHA 后才可合入（`loomr approved --head <sha>`，过期或未绑定返回 HTTP 409）；`observe_paths` 与 `observe_fanin` 按真实 git diff 强制线上设定点 | [`.loomr/contract.json`](.loomr/contract.json)、[`core/contract.js`](core/contract.js) |
 | **2 次失败停验 · 3 轮熔断** | `loomr verify` 同一提交失败 2 次即停直到重交证据；返工熔断器 3 轮后拦截 Lead 返工（须附 `--rethink` ≥ 20 字符）；二次 drift 触发 `observe_breaker` | [`cli/commands.js`](cli/commands.js)、[`core/ratchet.js`](core/ratchet.js) |
 | **1 份纯核 · 2 套驾驶舱** | 同一份零 I/O `core/` 驱动 CLI、原生 Herdr 桌面 mod 与 Tailscale 移动/Web 工作台 | [`core/`](core) |
 

@@ -47,13 +47,14 @@ export function witnessProblem(v) {
   if (!isObj(v) || holdsList(v)) return "witness is a JSON object of aggregates: no array at any depth, so no raw rows reach the ledger";
   return Buffer.byteLength(JSON.stringify(v)) > WITNESS_BYTES ? "witness is at most " + WITNESS_BYTES + " bytes of JSON" : null;
 }
+function checkSetpoint(e) {
+  if (e.setpoint === undefined && e.observe_window_s === undefined) return;
+  if (e.setpoint === undefined || (e.kind !== "intent" && e.kind !== "verify")) fail("setpoint is set on intent and verify events only, and observe_window_s next to it");
+  if (e.kind === "verify" && e.observe_window_s !== undefined) fail("observe_window_s is set on intent events only");
+  const no = setpointProblem(e.setpoint) ?? (e.observe_window_s === undefined ? null : observeWindowProblem(e.observe_window_s));
+  if (no) fail(no);
+}
 function checkObserve(e) {
-  if (e.setpoint !== undefined || e.observe_window_s !== undefined) {
-    if (e.setpoint === undefined || (e.kind !== "intent" && e.kind !== "verify")) fail("setpoint is set on intent and verify events only, and observe_window_s next to it");
-    if (e.kind === "verify" && e.observe_window_s !== undefined) fail("observe_window_s is set on intent events only");
-    const no = setpointProblem(e.setpoint) ?? (e.observe_window_s === undefined ? null : observeWindowProblem(e.observe_window_s));
-    if (no) fail(no);
-  }
   if (!OBSERVE_KINDS.has(e.kind)) { for (const k of OBSERVE_FIELDS) if (e[k] !== undefined) fail(k + " is set on observe_ok and observe_drift events only"); return; }
   if (typeof e.head !== "string" || !OBSERVED_HEAD.test(e.head)) fail(e.kind + " names the head it observed: 7 to 64 letters and digits");
   if (!isText(e.summary) || e.summary.length > OBSERVE_SUMMARY_CHARS) fail(e.kind + " carries a summary of 1 to " + OBSERVE_SUMMARY_CHARS + " characters");
@@ -63,60 +64,74 @@ function checkObserve(e) {
   if (no) fail(no);
 }
 
+const isTexts = (v) => Array.isArray(v) && v.length > 0 && v.every(isText), onlyOn = (kind, set) => (e) => (e.kind === kind) === set(e);
+const COMMON = [
+  [(e) => isText(e.id), "id required"],
+  [(e) => isText(e.ts) && (ISO_FAST.test(e.ts) || !Number.isNaN(Date.parse(e.ts))), "ts must be an ISO time"],
+  [(e) => KIND_SET.has(e.kind), "kind must be one of " + KINDS.join("|")],
+  [(e) => ROLE_SET.has(e.role), "role must be one of " + ROLES.map(shownRole).join("|")],
+  [(e) => isText(e.repo), "repo required"], [(e) => isText(e.author), "author required"],
+  [(e) => e.kind === "verify" || isText(e.thread), (e) => e.kind + " needs a thread"],
+  [(e) => e.thread === null || isText(e.thread), "a verify's thread is null or a thread id"],
+  [(e) => [e.parent_thread, e.terminal, e.idempotency_key, e.body].every(isTextOrNull), "thread, parent_thread, terminal, idempotency_key, body are string|null"],
+  [(e) => Array.isArray(e.needs) && e.needs.every(isText), "needs must be string[]"],
+  [onlyOn("intent", (e) => isText(e.title)), "title is set on intent events and only there"],
+  [(e) => e.kind === "intent" || !e.needs.length, "needs are set on intent events only"],
+  [(e) => e.kind === "intent" || e.kind === "reparent" || e.parent_thread === null, "parent_thread is set on intent and reparent events only"],
+  [(e) => e.kind !== "handoff" || isText(e.terminal), "handoff names the Lead terminal it goes to"],
+  [onlyOn("blocked", (e) => e.blocked_kind !== null), "blocked_kind is set on blocked events and only there"],
+  [(e) => e.blocked_kind === null || BLOCKED_SET.has(e.blocked_kind), "blocked_kind must be " + BLOCKED_KINDS.join("|")],
+];
+const WHEN_SET = {
+  dead_ends: [isTexts, "dead_ends must be a non-empty string[] when set"],
+  owns: [(v, e) => (e.kind === "intent" || (e.kind === "decision" && e.role !== "worker")) && isTexts(v), "owns is a non-empty string[], on an intent or on a decision that is not a worker's only"],
+  attempt: [isText, "attempt is a non-empty string when set"],
+  blocked_head: [(v, e) => e.kind === "blocked" && isText(v), "blocked_head is a non-empty string, on blocked events only"],
+  approval_of: [(v, e) => e.kind === "reply" && e.role === "human" && isText(v), "approval_of is a non-empty string, on a human reply only"],
+  approved_head: [(v, e) => e.approval_of !== undefined && isText(v), "approved_head is a non-empty string, next to approval_of only"],
+  rethink: [(v, e) => ["reply", "decision", "dispatch"].includes(e.kind) && e.role === LEAD_ROLE && isText(v), "rethink is a non-empty string, on a lead's reply, decision or dispatch only"],
+  released: [(v, e) => v === true && e.kind === "progress" && e.role === "system", "released is true, on a system progress event only: the thread gave the main checkout back"],
+};
+const VERIFY_COMMITS = { tree: "evidence.tree is the commit a verify ran on", base: "evidence.base is the commit where the verified branch left main" };
+function checkBodyRef({ body_ref: ref, body }) {
+  const msg = "body_ref must be {sha256, bytes} next to a preview body, or null";
+  if (ref === null) return;
+  checkKeys(ref, BR_REQ, null, msg);
+  if (!SHA64.test(ref.sha256) || !Number.isInteger(ref.bytes) || ref.bytes < 1 || !isText(body)) fail(msg);
+}
+function checkOptions({ options, kind }) {
+  const msg = "options must be [{label, recommended}] with at most one recommended, or null";
+  if (options === null) return;
+  if (!Array.isArray(options) || !options.length) fail(msg);
+  for (const o of options) { checkKeys(o, OPT_REQ, null, msg); if (!isText(o.label) || typeof o.recommended !== "boolean") fail(msg); }
+  if (options.filter((o) => o.recommended).length > 1) fail(msg);
+  if (kind !== "blocked") fail("options are set on blocked events only");
+}
+function checkEvidence({ evidence: ev, kind }) {
+  if (ev !== null) {
+    checkKeys(ev, EV_REQ, EV_OPT, "evidence keys must be exactly cmd, exit, head, summary, and an optional url, tree or base");
+    if ("url" in ev && !isText(ev.url)) fail("evidence.url is a non-empty string when set");
+    for (const [k, what] of Object.entries(VERIFY_COMMITS)) if (k in ev && (kind !== "verify" || !isText(ev[k]))) fail(what + ": a non-empty string, on verify events only");
+    if (![ev.cmd, ev.head, ev.summary].every(isTextOrNull) || !isIntOrNull(ev.exit)) fail("evidence field types: cmd string|null, exit int|null, head string|null, summary string|null");
+  }
+  if (kind === "verify" && (!ev || !isText(ev.head) || !isText(ev.cmd) || ev.exit === null)) fail("verify needs evidence with cmd, exit and head");
+}
+function checkAssignee({ assignee: a, kind }) {
+  if ((kind === "dispatch") !== (a !== null)) fail("assignee is set on dispatch events and only there");
+  if (a === null) return;
+  const msg = "assignee must be {worker, terminal|null, runtime?: hc|rex, model?, effort?, profile?: text} and where it works: workspace readonly, workspace direct with worktree null and its checkout, or workspace worktree with its worktree";
+  checkKeys(a, AS_REQ, AS_OPT, msg);
+  if (!isText(a.worker) || !isTextOrNull(a.terminal) || ![undefined, "hc", "rex"].includes(a.runtime) || AS_TEXT.some((k) => a[k] !== undefined && !isText(a[k])) || !placed(a)) fail(msg);
+}
+
 export function checkEvent(e) {
-  if (!isText(e.id)) fail("id required");
-  if (!isText(e.ts) || (!ISO_FAST.test(e.ts) && Number.isNaN(Date.parse(e.ts)))) fail("ts must be an ISO time");
-  if (!KIND_SET.has(e.kind)) fail("kind must be one of " + KINDS.join("|"));
   e.role = storedRole(e.role);
-  if (!ROLE_SET.has(e.role)) fail("role must be one of " + ROLES.map(shownRole).join("|"));
-  if (!isText(e.repo)) fail("repo required");
-  if (!isText(e.author)) fail("author required");
-  if (e.kind !== "verify" && !isText(e.thread)) fail(e.kind + " needs a thread");
-  if (e.kind === "verify" && e.thread !== null && !isText(e.thread)) fail("a verify's thread is null or a thread id");
-  if (!isTextOrNull(e.thread) || !isTextOrNull(e.parent_thread) || !isTextOrNull(e.terminal) || !isTextOrNull(e.idempotency_key) || !isTextOrNull(e.body)) fail("thread, parent_thread, terminal, idempotency_key, body are string|null");
-  if (!Array.isArray(e.needs) || !e.needs.every(isText)) fail("needs must be string[]");
-  if ((e.kind === "intent") !== isText(e.title)) fail("title is set on intent events and only there");
-  if (e.kind !== "intent" && e.needs.length) fail("needs are set on intent events only");
-  if (e.kind !== "intent" && e.kind !== "reparent" && e.parent_thread !== null) fail("parent_thread is set on intent and reparent events only");
-  if (e.kind === "handoff" && !isText(e.terminal)) fail("handoff names the Lead terminal it goes to");
-  if ((e.kind === "blocked") !== (e.blocked_kind !== null)) fail("blocked_kind is set on blocked events and only there");
-  if (e.blocked_kind !== null && !BLOCKED_SET.has(e.blocked_kind)) fail("blocked_kind must be " + BLOCKED_KINDS.join("|"));
+  for (const [holds, msg] of COMMON) if (!holds(e)) fail(typeof msg === "string" ? msg : msg(e));
   e.body_ref ??= null; e.successor ??= null; e.options ??= null;
-  if (e.body_ref !== null) {
-    checkKeys(e.body_ref, BR_REQ, null, "body_ref must be {sha256, bytes} next to a preview body, or null");
-    if (!SHA64.test(e.body_ref.sha256) || !Number.isInteger(e.body_ref.bytes) || e.body_ref.bytes < 1 || !isText(e.body)) fail("body_ref must be {sha256, bytes} next to a preview body, or null");
-  }
-  if (e.options !== null) {
-    const msg = "options must be [{label, recommended}] with at most one recommended, or null";
-    if (!Array.isArray(e.options) || !e.options.length) fail(msg);
-    let recs = 0;
-    for (const o of e.options) { checkKeys(o, OPT_REQ, null, msg); if (!isText(o.label) || typeof o.recommended !== "boolean" || (o.recommended && ++recs > 1)) fail(msg); }
-    if (e.kind !== "blocked") fail("options are set on blocked events only");
-  }
-  if (e.dead_ends !== undefined && (!Array.isArray(e.dead_ends) || !e.dead_ends.length || !e.dead_ends.every(isText))) fail("dead_ends must be a non-empty string[] when set");
-  if (e.owns !== undefined && (!(e.kind === "intent" || (e.kind === "decision" && e.role !== "worker")) || !Array.isArray(e.owns) || !e.owns.length || !e.owns.every(isText))) fail("owns is a non-empty string[], on an intent or on a decision that is not a worker's only");
-  if (e.attempt !== undefined && !isText(e.attempt)) fail("attempt is a non-empty string when set");
-  if (e.blocked_head !== undefined && (e.kind !== "blocked" || !isText(e.blocked_head))) fail("blocked_head is a non-empty string, on blocked events only");
-  if (e.approval_of !== undefined && (e.kind !== "reply" || e.role !== "human" || !isText(e.approval_of))) fail("approval_of is a non-empty string, on a human reply only");
-  if (e.approved_head !== undefined && (e.approval_of === undefined || !isText(e.approved_head))) fail("approved_head is a non-empty string, next to approval_of only");
-  if (e.rethink !== undefined && ((e.kind !== "reply" && e.kind !== "decision" && e.kind !== "dispatch") || e.role !== LEAD_ROLE || !isText(e.rethink))) fail("rethink is a non-empty string, on a lead's reply, decision or dispatch only");
-  if (e.released !== undefined && (e.released !== true || e.kind !== "progress" || e.role !== "system")) fail("released is true, on a system progress event only: the thread gave the main checkout back");
+  checkBodyRef(e); checkOptions(e);
+  for (const [k, [holds, msg]] of Object.entries(WHEN_SET)) if (e[k] !== undefined && !holds(e[k], e)) fail(msg);
   if ((e.kind === "supersede") !== isText(e.successor)) fail("successor is set on supersede events and only there");
-  checkObserve(e);
-  if (e.evidence !== null) {
-    checkKeys(e.evidence, EV_REQ, EV_OPT, "evidence keys must be exactly cmd, exit, head, summary, and an optional url, tree or base");
-    if ("url" in e.evidence && !isText(e.evidence.url)) fail("evidence.url is a non-empty string when set");
-    if ("tree" in e.evidence && (e.kind !== "verify" || !isText(e.evidence.tree))) fail("evidence.tree is the commit a verify ran on: a non-empty string, on verify events only");
-    if ("base" in e.evidence && (e.kind !== "verify" || !isText(e.evidence.base))) fail("evidence.base is the commit where the verified branch left main: a non-empty string, on verify events only");
-    if (!isTextOrNull(e.evidence.cmd) || !isIntOrNull(e.evidence.exit) || !isTextOrNull(e.evidence.head) || !isTextOrNull(e.evidence.summary)) fail("evidence field types: cmd string|null, exit int|null, head string|null, summary string|null");
-  }
-  if (e.kind === "verify" && (!e.evidence || !isText(e.evidence.head) || !isText(e.evidence.cmd) || e.evidence.exit === null)) fail("verify needs evidence with cmd, exit and head");
-  if ((e.kind === "dispatch") !== (e.assignee !== null)) fail("assignee is set on dispatch events and only there");
-  if (e.assignee !== null) {
-    const a = e.assignee, msg = "assignee must be {worker, terminal|null, runtime?: hc|rex, model?, effort?, profile?: text} and where it works: workspace readonly, workspace direct with worktree null and its checkout, or workspace worktree with its worktree";
-    checkKeys(a, AS_REQ, AS_OPT, msg);
-    if (!isText(a.worker) || !isTextOrNull(a.terminal) || (a.runtime !== undefined && a.runtime !== "hc" && a.runtime !== "rex") || AS_TEXT.some((k) => a[k] !== undefined && !isText(a[k])) || !placed(a)) fail(msg);
-  }
+  checkSetpoint(e); checkObserve(e); checkEvidence(e); checkAssignee(e);
   return e;
 }
 
@@ -161,44 +176,25 @@ function lsSql(db, { filter = "current", repo = null, liveIds = [], limit = 0 } 
   if (!foldCurrent(db)) {
     const snaps = threadsOf(db), liveSet = new Set(liveIds);
     for (const t of snaps) if (!t.retired && !t.blocked_kind && t.terminal && liveSet.has(t.terminal)) t.status = "LIVE:" + t.terminal;
-    const all = selectThreads(snaps, { filter, repo });
-    const retiredHidden = filter === "all" ? 0 : snaps.filter((t) => (!repo || t.repo === repo) && t.retired).length;
+    const all = selectThreads(snaps, { filter, repo }), retiredHidden = filter === "all" ? 0 : snaps.filter((t) => (!repo || t.repo === repo) && t.retired).length;
     return { rows: limit > 0 ? all.slice(0, limit) : all, total: all.length, retiredHidden };
   }
   const retiredHidden = filter === "all" ? 0 : db.query("SELECT COUNT(*) AS n FROM threads WHERE (?1 IS NULL OR repo = ?1) AND retired = 1").get(repo).n;
-  const termExpr = "json_extract(snapshot, '$.terminal')";
-  const placeholders = liveIds.map(() => "?").join(",");
-  const hasLive = liveIds.length > 0;
+  const hasLive = liveIds.length > 0, termExpr = "json_extract(snapshot, '$.terminal')", placeholders = liveIds.map(() => "?").join(","), inLive = `${termExpr} IN (${placeholders})`;
   if (filter === "live" && !hasLive) return { rows: [], total: 0, retiredHidden };
-
-  const conds = [], params = [];
-  if (repo !== null) { conds.push("repo = ?"); params.push(repo); }
-  if (filter !== "all") conds.push("retired = 0");
-  if (filter === "open") {
-    if (hasLive) { conds.push(`(status NOT LIKE 'VERIFIED%' OR (blocked_kind IS NULL AND ${termExpr} IN (${placeholders})))`); params.push(...liveIds); }
-    else conds.push("status NOT LIKE 'VERIFIED%'");
-  } else if (filter === "blocked") {
-    conds.push("blocked_kind IS NOT NULL");
-  } else if (filter === "live") {
-    conds.push("blocked_kind IS NULL");
-    conds.push(`${termExpr} IN (${placeholders})`);
-    params.push(...liveIds);
-  } else if (filter === "ready") {
-    conds.push("status = 'OPEN'");
-    conds.push("json_extract(snapshot, '$.shell') = 0");
-    conds.push("json_array_length(json_extract(snapshot, '$.needs_open')) = 0");
-  } else if (filter === "stale") {
-    conds.push("status = 'STALE'");
-    if (hasLive) { conds.push(`(${termExpr} IS NULL OR ${termExpr} NOT IN (${placeholders}))`); params.push(...liveIds); }
-  }
-  const where = conds.length ? " WHERE " + conds.join(" AND ") : "";
-  const total = db.query("SELECT COUNT(*) AS n FROM threads" + where).get(...params).n;
+  const conds = [], params = [], want = (sql, ...bound) => { conds.push(sql); params.push(...bound); };
+  if (repo !== null) want("repo = ?", repo);
+  if (filter !== "all") want("retired = 0");
+  if (filter === "open") want(hasLive ? `(status NOT LIKE 'VERIFIED%' OR (blocked_kind IS NULL AND ${inLive}))` : "status NOT LIKE 'VERIFIED%'", ...liveIds);
+  else if (filter === "blocked") want("blocked_kind IS NOT NULL");
+  else if (filter === "live") want("blocked_kind IS NULL AND " + inLive, ...liveIds);
+  else if (filter === "ready") want("status = 'OPEN' AND json_extract(snapshot, '$.shell') = 0 AND json_array_length(json_extract(snapshot, '$.needs_open')) = 0");
+  else if (filter === "stale") want("status = 'STALE'" + (hasLive ? ` AND (${termExpr} IS NULL OR ${termExpr} NOT IN (${placeholders}))` : ""), ...liveIds);
+  const where = conds.length ? " WHERE " + conds.join(" AND ") : "", total = db.query("SELECT COUNT(*) AS n FROM threads" + where).get(...params).n;
   if (!total) return { rows: [], total: 0, retiredHidden };
 
-  const liveWhen = hasLive ? `WHEN blocked_kind IS NULL AND ${termExpr} IN (${placeholders}) THEN 1` : "";
-  const rankExpr = `CASE WHEN retired = 1 THEN 4 WHEN blocked_kind IS NOT NULL THEN 0 ${liveWhen} WHEN verified = 1 AND observing = 0 THEN 3 ELSE 2 END`;
-  const orderParams = [...params, ...(hasLive ? liveIds : []), ...(limit > 0 ? [limit] : [])];
-  const sql = `SELECT snapshot FROM threads${where} ORDER BY ${rankExpr} ASC, updated DESC, rowid ASC${limit > 0 ? " LIMIT ?" : ""}`;
+  const liveWhen = hasLive ? `WHEN blocked_kind IS NULL AND ${inLive} THEN 1` : "", rankExpr = `CASE WHEN retired = 1 THEN 4 WHEN blocked_kind IS NOT NULL THEN 0 ${liveWhen} WHEN verified = 1 AND observing = 0 THEN 3 ELSE 2 END`;
+  const orderParams = [...params, ...(hasLive ? liveIds : []), ...(limit > 0 ? [limit] : [])], sql = `SELECT snapshot FROM threads${where} ORDER BY ${rankExpr} ASC, updated DESC, rowid ASC${limit > 0 ? " LIMIT ?" : ""}`;
   return { rows: db.query(sql).all(...orderParams).map((r) => JSON.parse(r.snapshot)), total, retiredHidden };
 }
 
