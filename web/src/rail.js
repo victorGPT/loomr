@@ -57,7 +57,7 @@ export function spacesOf(terms, list = []) {
 }
 
 const leadIn = (leads, id) => leads.some((o) => o.id === id);
-export const ownerOf = (t, leads) => (leadIn(leads, t.dispatcher_terminal) ? t.dispatcher_terminal : leads[0]?.id ?? null);
+export const ownerOf = (t, leads) => (leadIn(leads, t.dispatcher_terminal) ? t.dispatcher_terminal : (leads.find((o) => o.workers?.some((x) => x.t.thread === t.thread)) ?? leads[0])?.id ?? null);
 export const projectLead = (leads, id) => (leadIn(leads, id) && leads[0].id !== id ? id : null);
 export const ownedBy = (threads, leads, id) => (leadIn(leads, id) ? threads.filter((t) => ownerOf(t, leads) === id) : threads);
 
