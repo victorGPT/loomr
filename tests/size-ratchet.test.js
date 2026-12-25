@@ -4,9 +4,10 @@ import { join, relative } from "node:path";
 import { FLAGS, VALUES, run } from "../cli/feed.js";
 
 const ROOT = join(import.meta.dir, "..");
-const CAPS = { lines: 9933, help: 19259, flags: 72 };
+const CAPS = { lines: 9933, help: 19257, flags: 72 };
 
-const jsIn = (dir) => readdirSync(join(ROOT, dir), { recursive: true }).filter((f) => f.endsWith(".js")).map((f) => join(ROOT, dir, f));
+const filesIn = (dir, kind) => readdirSync(join(ROOT, dir), { recursive: true }).filter((f) => kind.test(f)).map((f) => join(ROOT, dir, f));
+const jsIn = (dir) => filesIn(dir, /\.js$/);
 const linesOf = (path) => readFileSync(path, "utf8").split("\n").length - 1;
 
 test("size only goes down: cli/ and core/ JS lines, loomr --help bytes and the flags every command shares stay within their caps; lower a cap after a cut, never raise one", async () => {
@@ -17,6 +18,45 @@ test("size only goes down: cli/ and core/ JS lines, loomr --help bytes and the f
   };
   expect(files.length).toBeGreaterThan(30);
   for (const [name, cap] of Object.entries(CAPS)) expect([name, size[name] > 0, size[name] <= cap || size[name] + " is over the cap of " + cap]).toEqual([name, true, true]);
+});
+
+const DEFAULT_TEST_LINES = 800, DEFAULT_SMOKE_LINES = 1200;
+const KNOWN_LARGE_TESTS = {
+  "tests/feed-cli.test.js": 2186,
+  "tests/serve.test.js": 1553,
+  "tests/guard.test.js": 1674,
+  "tests/panel.test.mjs": 1203,
+  "tests/dst.test.js": 937,
+  "tests/harness.test.js": 885,
+  "tests/panel-outline.test.mjs": 838,
+};
+
+function testSizeBreaches(sizes, known) {
+  const limit = (at) => at.startsWith("web/") ? DEFAULT_SMOKE_LINES : DEFAULT_TEST_LINES;
+  const grown = Object.entries(sizes).filter(([at, lines]) => lines > (known[at] ?? limit(at))).map(([at, lines]) =>
+    `${at}: ${lines} lines, over its cap of ${known[at] ?? limit(at)}. Split the file by domain or move shared setup into a fixture; do not raise the cap`);
+  const stale = Object.keys(known).filter((at) => !(sizes[at] > limit(at))).map((at) =>
+    `${at}: ${at in sizes ? sizes[at] + " lines, within the default cap of " + limit(at) : "no such file"}. Remove it from KNOWN_LARGE_TESTS`);
+  return [...grown, ...stale];
+}
+
+test("the test size rule: a new file stops at the default cap, a known large one at its own, and one that fits or is gone must leave the list", () => {
+  const known = { "tests/big.test.js": 900, "tests/cut.test.js": 900, "tests/gone.test.js": 900 };
+  const at = (big, cut, fresh, smoke) => testSizeBreaches({ "tests/big.test.js": big, "tests/cut.test.js": cut, "tests/new.test.mjs": fresh, "web/smoke/new.js": smoke }, known);
+  expect(at(900, 801, 800, 1200)).toEqual(["tests/gone.test.js: no such file. Remove it from KNOWN_LARGE_TESTS"]);
+  expect(at(901, 800, 801, 1201).map((b) => b.replace(/ Split .*/, ""))).toEqual([
+    "tests/big.test.js: 901 lines, over its cap of 900.",
+    "tests/new.test.mjs: 801 lines, over its cap of 800.",
+    "web/smoke/new.js: 1201 lines, over its cap of 1200.",
+    "tests/cut.test.js: 800 lines, within the default cap of 800. Remove it from KNOWN_LARGE_TESTS",
+    "tests/gone.test.js: no such file. Remove it from KNOWN_LARGE_TESTS",
+  ]);
+});
+
+test("test files stay small: every one in tests/ and the web smoke keeps to its cap; a known large one never grows, and leaves the list once it fits", () => {
+  const files = [...filesIn("tests", /\.m?js$/), ...jsIn("web/smoke"), join(ROOT, "web/smoke.js")];
+  expect(files.length).toBeGreaterThan(50);
+  expect(testSizeBreaches(Object.fromEntries(files.map((f) => [relative(ROOT, f), linesOf(f)])), KNOWN_LARGE_TESTS)).toEqual([]);
 });
 
 const DEFAULT_SHAPE = [40,30], FILE_SHAPES = { "cli/feed.js": [33, 23], "cli/ledger.js": [27, 30], "cli/commands.js": [29, 27] };
