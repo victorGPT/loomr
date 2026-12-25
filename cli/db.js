@@ -124,10 +124,10 @@ function attach(file, query) {
   db.close();
   return null;
 }
-function connectReader(file) {
+function connectReader(file, queries = ["readonly_shm=1", "mode=ro"]) {
   try {
     for (let tries = 1, why; ; tries++) {
-      for (const query of ["readonly_shm=1", "mode=ro"]) try { return attach(file, query); } catch (e) { if (!NO_INDEX.test(e.code)) throw e; why = e; }
+      for (const query of queries) try { return attach(file, query); } catch (e) { if (!NO_INDEX.test(e.code)) throw e; why = e; }
       if (why.code !== "SQLITE_READONLY_RECOVERY" || tries >= WAL_TRIES) break;
       Bun.sleepSync(WAL_WAIT_MS);
     }
@@ -208,6 +208,11 @@ export function readTx(path, fn) {
     try { return db.transaction(() => { foldCurrent(db); pinned = true; return settled(fn(db)); }).deferred(); }
     catch (e) { if (pinned || tries > 1 || !NO_INDEX.test(e.code)) throw e; dropReader(slotOf(file)); }
   }
+}
+export function peekTx(path, fn) {
+  const file = storePath(path), db = inode(file) === null ? null : connectReader(file, ["readonly_shm=1"])?.db;
+  if (!db) return settled(fn(null));
+  try { MEMOS.set(db, {}); return db.transaction(() => settled(fn(db))).deferred(); } finally { db.close(); }
 }
 export function closeDb(path) {
   const file = storePath(path), slot = OPEN.get(file);

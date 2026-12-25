@@ -15,29 +15,23 @@ export function readMarker(path, { sweep = false } = {}) {
   return null;
 }
 export const writeMarker = (path, m) => { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, JSON.stringify(m) + "\n"); };
-function markers(feedFile) {
+function markers(feedFile, { sweep = true } = {}) {
   const dir = dirname(markerOf(feedFile, "x"));
-  return (existsSync(dir) ? readdirSync(dir) : []).map((key) => ({ key, path: dir + "/" + key, m: readMarker(dir + "/" + key, { sweep: true }) })).filter((x) => x.m);
+  return (existsSync(dir) ? readdirSync(dir) : []).map((key) => ({ key, path: dir + "/" + key, m: readMarker(dir + "/" + key, { sweep }) })).filter((x) => x.m);
 }
 export const isOrchestrator = (feedFile, session) => { const m = validSession(session) ? readMarker(markerOf(feedFile, session)) : null; return Boolean(m) && m.guard !== false; };
-export const terminalMarkers = (feedFile) => markers(feedFile).map((x) => x.m).filter((m) => typeof m.terminal === "string" && m.terminal);
+export const terminalMarkers = (feedFile, opts) => markers(feedFile, opts).map((x) => x.m).filter((m) => typeof m.terminal === "string" && m.terminal);
 
-export const NAME_MAX = 32;
-export function cleanName(value) {
-  if (typeof value !== "string") throw new Error("name must be a string");
-  const name = value.replace(/[\s\p{Cc}]+/gu, " ").replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
-  if ([...name].length > NAME_MAX) throw new Error("name must be at most " + NAME_MAX + " characters");
-  return /[^\s\p{C}]/u.test(name) ? name : "";
-}
-export const SCOPE_MAX = 160;
-export function cleanScope(value) {
-  if (typeof value !== "string") throw new Error("scope must be a string");
-  if (value.includes("\0")) throw new Error("scope must not contain NUL");
-  const scope = value.replace(/[\s\p{Cc}]+/gu, " ").replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
-  if ([...scope].length > SCOPE_MAX) throw new Error("scope must be at most " + SCOPE_MAX + " characters");
-  return /[^\s\p{C}]/u.test(scope) ? scope : "";
-}
-export const customNames = (feedFile) => new Map(markers(feedFile).filter((x) => typeof x.m.name === "string" && x.m.name).map((x) => [bare(x.m.terminal || x.key), x.m.name]));
+export const NAME_MAX = 32, SCOPE_MAX = 160;
+const cleaner = (what, max, nulOk) => (value) => {
+  if (typeof value !== "string") throw new Error(what + " must be a string");
+  if (!nulOk && value.includes("\0")) throw new Error(what + " must not contain NUL");
+  const text = value.replace(/[\s\p{Cc}]+/gu, " ").replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
+  if ([...text].length > max) throw new Error(what + " must be at most " + max + " characters");
+  return /[^\s\p{C}]/u.test(text) ? text : "";
+};
+export const cleanName = cleaner("name", NAME_MAX, true), cleanScope = cleaner("scope", SCOPE_MAX, false);
+export const customNames = (feedFile, opts) => new Map(markers(feedFile, opts).filter((x) => typeof x.m.name === "string" && x.m.name).map((x) => [bare(x.m.terminal || x.key), x.m.name]));
 export function nameTerminal(feedFile, terminal, name) {
   const id = bare(terminal), mine = markers(feedFile).filter((x) => bare(x.m.terminal || x.key) === id);
   for (const { path, m } of mine) {
@@ -70,9 +64,9 @@ export function scopeAfter(old, meta) {
   return (same && old?.scope) || "";
 }
 const byAge = (a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
-export function leadMarks(feedFile) {
+export function leadMarks(feedFile, opts) {
   const by = new Map();
-  for (const m of terminalMarkers(feedFile)) if (m.guard !== false) by.set(bare(m.terminal), [...(by.get(bare(m.terminal)) ?? []), { m }]);
+  for (const m of terminalMarkers(feedFile, opts)) if (m.guard !== false) by.set(bare(m.terminal), [...(by.get(bare(m.terminal)) ?? []), { m }]);
   return new Map([...by].map(([id, list]) => [id, newest(holders(list)).m]));
 }
 export function leadRoster(feedFile, { repo, self = null }) {

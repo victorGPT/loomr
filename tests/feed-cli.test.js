@@ -1,13 +1,14 @@
 import { test, expect } from "bun:test";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, realpathSync, existsSync, renameSync, rmSync } from "node:fs";
+import { Database } from "bun:sqlite";
+import { chmodSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync, realpathSync, existsSync, renameSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { makeEvent, appendEvent, readEvents, readThread, readThreads, INLINE_BYTES } from "../cli/ledger.js";
-import { reduceThreads, foldThreads } from "../core/ledger.js";
+import { reduceThreads, foldThreads, FOLD_VERSION } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
 import { formatBrief, unlockedBy, BRIEF_BYTES } from "../cli/commands.js";
 import { pidPath, buildDeltaDigest } from "../cli/notify-queue.js";
-import { closeDb } from "../cli/db.js";
+import { closeDb, openDb } from "../cli/db.js";
 import { startLoops } from "../cli/serve-loop.js";
 import { kvAll } from "../cli/store.js";
 import { markerOf, nameTerminal, writeMarker } from "../cli/registry.js";
@@ -2360,4 +2361,93 @@ test("a new worktree is cut from origin/main when local main is behind it, with 
     expect((await ctx.r(["dispatch", "T2", "--launch", "--runtime", "hc", "--repo-dir", ctx.repo, "--cmd", "true"])).code).toBe(0);
     expect([await headOf(ctx.repo + "-t2"), await g("for-each-ref", "--format=%(upstream)", "refs/heads/wt/t2")]).toEqual([mirror ? main : origin, ""]);
   }
+});
+
+const NOBODY = { terminal: null, role: "unknown", guarded: false, repo: null, thread: null, name: null, scope: null, cwd: null };
+const BARE_ENV = { PATH: process.env.PATH, HOME: "/nowhere", BUN_RUNTIME_TRANSPILER_CACHE_PATH: "0" };
+const deadPid = () => { const p = Bun.spawnSync(["true"]); return p.pid; };
+async function whoami(file, args = [], env = {}) {
+  const asked = [], exec = async (cmd) => { asked.push(cmd); return { code: 1, stdout: "", stderr: "" }; };
+  try { const { code, out } = await run(["whoami", ...args], { env: { FEED_FILE: file, ...env }, exec }); return { code, asked, out, me: args.includes("--json") ? JSON.parse(out) : null }; }
+  catch (e) { return { code: e.exit, asked, err: e.message }; }
+}
+const who = async (file, args, env) => { const r = await whoami(file, [...args, "--json"], env); expect([r.code, r.asked]).toEqual([0, []]); return r.me; };
+const onDisk = (dir) => readdirSync(dir, { recursive: true }).sort().map((f) => { const s = statSync(join(dir, f)); return [f, s.ino, s.mtimeMs, s.isFile() ? readFileSync(join(dir, f)).toString("base64") : null]; });
+
+test("whoami: a live guarded Lead, by --terminal, FEED_TERMINAL, HC_TERMINAL_ID or REX_BLOCK in that order, with or without hc:; an unguarded or dead marker is no Lead", async () => {
+  const file = tempFile(), mark = (terminal, more = {}) => writeMarker(markerOf(file, terminal), { terminal, repo: "app", cwd: "/w/app", agent: "claude", ts: "2026-12-25T00:00:00Z", pid: process.pid, ...more });
+  mark("t1", { scope: "the web page" }); mark("t2", { repo: "docs", cwd: "/w/docs" }); mark("t3", { guard: false }); mark("t4", { pid: deadPid() });
+  nameTerminal(file, "t1", "Atlas");
+  const atlas = { terminal: "t1", role: "lead", guarded: true, repo: "app", thread: null, name: "Atlas", scope: "the web page", cwd: "/w/app" }, docs = { ...atlas, terminal: "t2", repo: "docs", name: null, scope: null, cwd: "/w/docs" };
+  for (const [args, env, me] of [
+    [["--terminal", "t1"], { FEED_TERMINAL: "t2" }, atlas], [["--terminal", "hc:t1"], {}, atlas],
+    [[], { FEED_TERMINAL: "t1", HC_TERMINAL_ID: "t2", REX_BLOCK: "t3" }, atlas], [[], { HC_TERMINAL_ID: "t2", REX_BLOCK: "t1" }, docs], [[], { REX_BLOCK: "hc:t1" }, atlas],
+    [["--terminal", "t3"], {}, { ...NOBODY, terminal: "t3" }], [["--terminal", "t4"], {}, { ...NOBODY, terminal: "t4" }],
+  ]) expect([args, env, await who(file, args, env)]).toEqual([args, env, me]);
+  expect((await whoami(file, ["--terminal", "t1"])).out).toBe("role lead · terminal t1 · repo app · name Atlas · scope the web page\n");
+});
+
+test("whoami: the worker of an open thread, by its terminal, or by FEED_THREAD unless --terminal names another; a retired thread and an id nobody holds are unknown, exit 0", async () => {
+  const file = tempFile(), sent = (thread, terminal, more = {}) => appendEvent(file, null, () => makeEvent({ kind: "dispatch", role: "orchestrator", author: "a", thread, repo: "app", assignee: { worker: "claude-" + thread, terminal, runtime: "hc", ...more }, body: "go" }));
+  for (const t of ["TREE", "MAIN", "BARE", "GONE", "MORE"]) await feed(file, ["post", "--repo", "app", "--title", t, "--thread", t]);
+  sent("TREE", "w1", { workspace: "worktree", worktree: "/w/app-tree" }); sent("MAIN", "w2", { workspace: "direct", worktree: null, checkout: "/w/app" }); sent("BARE", "w3"); sent("GONE", "w4"); sent("MORE", "w1");
+  await feed(file, ["withdraw", "GONE"]);
+  const worker = (terminal, thread, cwd = null) => ({ ...NOBODY, terminal, role: "worker", repo: "app", thread, name: "claude-" + thread, cwd });
+  for (const [args, env, me] of [
+    [["--terminal", "w2"], {}, worker("w2", "MAIN", "/w/app")], [["--terminal", "hc:w3"], {}, worker("w3", "BARE")], [[], { FEED_TERMINAL: "w2" }, worker("w2", "MAIN", "/w/app")],
+    [[], { FEED_TERMINAL: "w1", FEED_THREAD: "TREE" }, worker("w1", "TREE", "/w/app-tree")], [[], { FEED_TERMINAL: "w1", FEED_THREAD: "MORE" }, worker("w1", "MORE")],
+    [[], { FEED_THREAD: "MAIN" }, worker(null, "MAIN", "/w/app")], [[], { FEED_TERMINAL: "t9", FEED_THREAD: "MAIN" }, worker("t9", "MAIN", "/w/app")],
+    [["--terminal", "t9"], { FEED_THREAD: "MAIN" }, { ...NOBODY, terminal: "t9" }], [["--terminal", "w4"], {}, { ...NOBODY, terminal: "w4" }], [[], { FEED_THREAD: "GONE" }, NOBODY], [[], {}, NOBODY],
+  ]) expect([args, env, await who(file, args, env)]).toEqual([args, env, me]);
+  expect((await whoami(file, ["--terminal", "w2"])).out).toBe("role worker · terminal w2 · repo app · thread MAIN · name claude-MAIN\n");
+  expect((await whoami(file)).out).toBe("role unknown\n");
+  writeMarker(markerOf(file, "w2"), { terminal: "w2", repo: "app", pid: process.pid });
+  expect(await who(file, ["--terminal", "w2"])).toMatchObject({ role: "lead", guarded: true, thread: null });
+});
+
+test("whoami takes no positional argument, and a home with no store stays without one", async () => {
+  const file = join(dirname(tempFile()), "none", "loomr.db");
+  for (const args of [["t1"], ["--terminal", "t1", "x"]]) expect([args, await whoami(file, args)]).toEqual([args, { code: 2, asked: [], err: expect.stringContaining("whoami takes no positional arguments") }]);
+  expect(await who(file, ["--terminal", "t1"], { FEED_THREAD: "T" })).toEqual({ ...NOBODY, terminal: "t1" });
+  expect(await who(file, [], { FEED_THREAD: "T" })).toEqual(NOBODY);
+  expect(existsSync(dirname(file))).toBe(false);
+});
+
+test("whoami writes nothing: a dead marker stays, a store of an older fold is read and not rebuilt, no -shm or -wal appears, and a read-only home answers the same", async () => {
+  const file = tempFile(), dir = dirname(file), loomr = (...args) => { const p = Bun.spawnSync([process.execPath, SRC, "whoami", ...args, "--json"], { env: { ...BARE_ENV, FEED_FILE: file } }); return [p.exitCode, p.stderr.toString(), JSON.parse(p.stdout.toString() || "null")]; };
+  await seed(file);
+  writeMarker(markerOf(file, "dead"), { terminal: "dead", repo: "app", pid: deadPid() });
+  writeMarker(markerOf(file, "t1"), { terminal: "t1", repo: "app", pid: process.pid });
+  openDb(file).run("UPDATE meta SET value = '1' WHERE key = 'fold_version'");
+  openDb(file).run("UPDATE threads SET snapshot = '{}'");
+  closeDb(file);
+  for (const end of ["-shm", "-wal"]) rmSync(file + end, { force: true });
+  const before = onDisk(dir), answers = () => [["w", "t9", { role: "worker", thread: "C", name: "w1", repo: "nawaban" }], ["l", "t1", { role: "lead", repo: "app" }], ["d", "dead", { role: "unknown" }]].map(([k, id, me]) => expect([k, ...loomr("--terminal", id)]).toEqual([k, 0, "", { ...NOBODY, terminal: id, guarded: me.role === "lead", ...me }]));
+  answers();
+  expect(onDisk(dir)).toEqual(before);
+  chmodSync(join(dir, "orchestrators"), 0o555); chmodSync(dir, 0o555);
+  try { answers(); expect(onDisk(dir)).toEqual(before); } finally { chmodSync(dir, 0o755); chmodSync(join(dir, "orchestrators"), 0o755); }
+});
+
+test("whoami sees a commit that is still in the live -wal and touches no file; without the -shm it says so instead of reading past that log", async () => {
+  const file = tempFile(), dir = dirname(file), ask = (at) => { const p = Bun.spawnSync([process.execPath, SRC, "whoami", "--terminal", "t9", "--json"], { env: { ...BARE_ENV, FEED_FILE: at } }); return [p.exitCode, p.stdout.toString(), p.stderr.toString()]; };
+  await seed(file);
+  expect(statSync(file + "-wal").size).toBeGreaterThan(0);
+  const before = onDisk(dir), [code, out] = ask(file);
+  expect([code, JSON.parse(out)]).toEqual([0, { ...NOBODY, terminal: "t9", role: "worker", repo: "nawaban", thread: "C", name: "w1" }]);
+  expect(onDisk(dir)).toEqual(before);
+  const copy = tempFile();
+  for (const end of ["", "-wal"]) writeFileSync(copy + end, readFileSync(file + end));
+  const held = onDisk(dirname(copy));
+  expect(ask(copy)).toEqual([1, "", expect.stringContaining("has a write-ahead log this process cannot index")]);
+  expect(onDisk(dirname(copy))).toEqual(held);
+});
+
+test("whoami leaves no old-fold reader behind: the next ordinary read of the same process still rebuilds the store", async () => {
+  const file = tempFile(), fold = () => { const db = new Database(file, { readonly: true }); try { return db.query("SELECT value FROM meta WHERE key = 'fold_version'").get().value; } finally { db.close(); } };
+  await seed(file);
+  openDb(file).run("UPDATE meta SET value = '1' WHERE key = 'fold_version'");
+  closeDb(file);
+  expect([await who(file, ["--terminal", "t9"]), fold()]).toEqual([expect.objectContaining({ role: "worker", thread: "C" }), "1"]);
+  expect([readThreads(file).length, fold()]).toEqual([2, FOLD_VERSION]);
 });

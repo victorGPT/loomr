@@ -1,6 +1,6 @@
 import { isLive, isReady, isStale, isObj } from "../core/view.js";
 import { foldThreads, isObserveWindow, isSetpoint, sameHead, shortHead, OBSERVE_WINDOW, SETPOINT_CHARS } from "../core/ledger.js";
-import { fail, foldCurrent, memoOf, openDb, readTx, recordEvents, searchFts, usage, writeTx, Exit } from "./db.js";
+import { fail, foldCurrent, memoOf, openDb, peekTx, readTx, recordEvents, searchFts, usage, writeTx, Exit } from "./db.js";
 export { DEFAULT_FILE, Exit, fail, usage } from "./db.js";
 
 export const ROLES = ["orchestrator", "worker", "human", "system"], LEAD_ROLE = "orchestrator";
@@ -260,6 +260,7 @@ const VOID = { db: null, seq: () => 0, tail: () => ({ id: null, n: 0 }), seqOf: 
 export const look = (path, fn) => readTx(path, (db) => fn(db ? viewOf(db) : VOID));
 export const readEvents = (path) => look(path, (feed) => feed.events());
 export const readThreads = (path) => look(path, (feed) => feed.threads());
+export const peekThreads = (path) => peekTx(path, (db) => (db ? threadsOf(db) : []));
 export const readFeed = (path) => look(path, (feed) => ({ events: feed.events(), threads: feed.threads() }));
 export const readThread = (path, id) => look(path, (feed) => feed.thread(id));
 export const feedSeq = (path) => readTx(path, (db) => db?.query("SELECT COALESCE(MAX(seq), 0) AS seq FROM events").get().seq ?? 0);

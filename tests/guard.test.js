@@ -6,7 +6,7 @@ import { readEvents } from "../cli/ledger.js";
 import { foldThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
 import { installPi, piExtension, hook, verdict, bashTargets, bareHcSend, install, asksHuman, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, STOP_REASON, preToolUse, stopGate, evidenceReason, questionReason, WAITING_REASON, EVIDENCE_WINDOW_MS, breakerAt, owedEvidence, ASK_QUESTION_REASON, brainBulkCopy, BRAIN_WATCH_REASON, installAgent, uninstall, homeBin, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER, LEAD_READ_REASON, LEAD_READ_SLICE_MAX, LEAD_OBSERVE_OK_REASON, leadObserveOk, LEAD_BG_REASONS, leadExec, checkpointAt, skillPathProblem, readyPhases, readyReason, READY_WINDOW_MS } from "../cli/guard.js";
-import { isOrchestrator, customNames, guardedTerminals, markerOf, nameTerminal, scopeTerminal, writeMarker } from "../cli/registry.js";
+import { isOrchestrator, customNames, guardedTerminals, leadMarks, markerOf, nameTerminal, scopeTerminal, writeMarker } from "../cli/registry.js";
 import { BRIEF_BYTES } from "../cli/commands.js";
 import { checkWaitingForHuman, WAITING_QUESTION } from "../cli/decide.js";
 import { kvGet, kvKeys } from "../cli/store.js";
@@ -794,6 +794,13 @@ test("a custom name outlives guard on, /clear and guard off, and never arms or d
   writeFileSync(markerOf(b.feed, "t5"), "junk");
   nameTerminal(b.feed, "t5", "Odd");
   expect([isOrchestrator(b.feed, "t5"), names()]).toEqual([true, { t5: "Odd" }]);
+});
+
+test("a marker whose process ended is no Lead to any reader; { sweep: false } leaves its file, the default removes it", () => {
+  const b = box(), path = markerOf(b.feed, "t9");
+  writeMarker(path, { terminal: "t9", name: "Gone", pid: Bun.spawnSync(["true"]).pid });
+  expect([leadMarks(b.feed, { sweep: false }).size, customNames(b.feed, { sweep: false }).size, existsSync(path)]).toEqual([0, 0, true]);
+  expect([leadMarks(b.feed).size, existsSync(path)]).toEqual([0, false]);
 });
 
 const agy = (b, name, args, extra = {}) => JSON.stringify({ toolCall: { id: "c1", name, args }, conversationId: "A1", rootConversationId: "A1", cwd: b.repo, hookEventName: "PreToolUse", workspacePaths: [b.repo], ...extra });
