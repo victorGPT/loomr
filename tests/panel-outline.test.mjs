@@ -30,28 +30,11 @@ const shape = (nodes) => nodes.map((n) => n.id + ":" + n.depth).join(" ");
 const tree = () => [node("a", 0), node("b", 1), node("c", 2), node("d", 1), node("e", 0)];
 const snap = (thread, status, extra = {}) => ({ thread, status, repo: "loomr", title: thread, updated: "2026-12-16T00:00:00Z", events: 1, terminal: null, needs: [], needs_open: [], verified: String(status).startsWith("VERIFIED"), ...extra });
 
-test("indent takes the subtree under the sibling above; outdent brings it out after the parent's subtree", () => {
-  expect(shape(C.indent(tree(), "d").nodes)).toBe("a:0 b:1 c:2 d:2 e:0");
-  expect(shape(C.indent(tree(), "e").nodes)).toBe("a:0 b:1 c:2 d:1 e:1");
-  expect(C.indent(tree(), "a")).toBeNull();
-  expect(C.indent(tree(), "b")).toBeNull();
-  const folded = tree().map((n) => (n.id === "a" ? { ...n, collapsed: true } : n));
-  expect(C.indent(folded, "e").nodes[0].collapsed).toBe(false);
-  expect(shape(C.outdent(tree(), "b").nodes)).toBe("a:0 d:1 b:0 c:1 e:0");
-  expect(C.outdent(tree(), "a")).toBeNull();
-  expect(C.outdent(tree(), "b", { floor: C.floorOf(tree(), "a") })).toBeNull();
-  expect(shape(C.outdent(tree(), "c", { floor: C.floorOf(tree(), "a") }).nodes)).toBe("a:0 b:1 c:1 d:1 e:0");
-});
-
-test("a promoted node is read-only: no text edit, no indent or outdent; it still folds and deletes", () => {
+test("a promoted node is read-only: no text edit; it still deletes", () => {
   const nodes = tree().map((n) => (n.id === "b" || n.id === "c" ? { ...n, promoted: sentMark } : n));
   expect(O.editable(nodes[1])).toBe(false);
   expect(O.editable(nodes[3])).toBe(true);
   expect(O.setText(nodes, "b", "forged")).toBeNull();
-  expect(C.indent(nodes, "b")).toBeNull();
-  expect(C.outdent(nodes, "b")).toBeNull();
-  expect(C.outdent(nodes, "c")).toBeNull();
-  expect(C.setCollapsed(nodes, "b", true).nodes[1].collapsed).toBe(true);
   expect(shape(O.remove(nodes, "b").nodes)).toBe("a:0 d:1 e:0");
   expect(O.setText(nodes, "d", "two\nlines ").nodes[3].text).toBe("two lines ");
   expect(O.setText(nodes, "d", "d")).toBeNull();
@@ -64,31 +47,14 @@ test("remove takes the subtree and lifts a deeper node so depth steps up by at m
   expect(O.remove(tree(), "nope")).toBeNull();
 });
 
-test("hoist: visible rows are the root's subtree from depth 0, breadcrumbs walk back up, a gone root drops the hoist", () => {
+test("hoist: breadcrumbs walk back up, a gone root drops the hoist", () => {
   const nodes = tree();
-  expect(C.visibleRows(nodes, "a").map((r) => r.node.id + ":" + r.depth)).toEqual(["b:0", "c:1", "d:0"]);
-  expect(C.visibleRows(nodes, "b").map((r) => r.node.id)).toEqual(["c"]);
   expect(O.breadcrumbs(nodes, "c")).toEqual([{ id: null, label: "Outline" }, { id: "a", label: "a" }, { id: "b", label: "b" }, { id: "c", label: "c" }]);
   expect(O.breadcrumbs(nodes, null)).toEqual([]);
   expect(O.breadcrumbs([node("x", 0, "")], "x").at(-1).label).toBe("Untitled");
   expect(O.breadcrumbs([node("x", 0, "y".repeat(60))], "x").at(-1).label.length).toBe(28);
   expect(O.liveRoot(nodes, "b")).toBe("b");
   expect(O.liveRoot(nodes, "gone")).toBeNull();
-  const folded = nodes.map((n) => (n.id === "b" ? { ...n, collapsed: true } : n));
-  expect(C.visibleRows(folded).map((r) => r.node.id)).toEqual(["a", "b", "d", "e"]);
-});
-
-test("a click on the empty end: a blank root line, or the hoisted node's last child (which opens), never a stack of blanks", () => {
-  const top = O.appendNode(tree(), null, "n");
-  expect([shape(top.nodes), top.focus]).toEqual(["a:0 b:1 c:2 d:1 e:0 n:0", { id: "n", caret: 0 }]);
-  const again = O.appendNode(top.nodes, null, "m");
-  expect([again.same, again.nodes, again.focus]).toEqual([true, top.nodes, { id: "n", caret: 0 }]);
-  const folded = tree().map((n) => (n.id === "b" ? { ...n, collapsed: true } : n));
-  const under = O.appendNode(folded, "b", "n").nodes;
-  expect(shape(under)).toBe("a:0 b:1 c:2 n:2 d:1 e:0");
-  expect(under[1].collapsed).toBe(false);
-  expect(O.appendNode([], null, "n").nodes).toEqual([node("n", 0, "")]);
-  expect(C.NODE_ID_RE.test(C.newId(Math.random, Date.now()))).toBe(true);
 });
 
 test("a line below a sent node: after its subtree at its depth, the sent node untouched, a blank one already there reused", () => {
@@ -102,6 +68,11 @@ test("a line below a sent node: after its subtree at its depth, the sent node un
   expect(shape(O.insertAfter([node("s", 0, "sent", { promoted: sentMark })], "s", "n", { floor: 1 }).nodes)).toBe("s:0 n:1");
   expect(O.split(r.nodes, "s", 0, "m")).toEqual(again);
   expect(O.insertAfter(nodes, "gone", "n")).toBeNull();
+});
+
+test("a click on the empty end reuses the blank line already there", () => {
+  const nodes = [...tree(), node("n", 0, "")];
+  expect(O.appendNode(nodes, null, "m")).toEqual({ nodes, focus: { id: "n", caret: 0 }, same: true });
 });
 
 test("Enter (split): mid-line, end of line, end of a line with open children, an empty nested line, the very start", () => {
@@ -120,10 +91,7 @@ test("Enter (split): mid-line, end of line, end of a line with open children, an
   expect([shape(above.nodes), above.focus]).toEqual(["a:0 b:1 n:0 c:0", { id: "c", caret: 0 }]);
 });
 
-test("move, the neighbor walk (sent lines skipped) and dropping an empty line", () => {
-  expect(shape(C.move(tree(), "d", -1).nodes)).toBe("a:0 d:1 b:1 c:2 e:0");
-  expect(shape(C.move(tree(), "a", 1).nodes)).toBe("e:0 a:0 b:1 c:2 d:1");
-  expect(C.move(tree(), "a", -1)).toBeNull();
+test("the neighbor walk (sent lines skipped) and dropping an empty line", () => {
   const nodes = [node("a", 0), node("s", 0, "sent", { promoted: sentMark }), node("b", 0), node("e", 0, "")];
   expect([O.neighbor(nodes, null, "b", -1), O.neighbor(nodes, null, "a", 1), O.neighbor(nodes, null, "a", -1)]).toEqual(["a", "b", null]);
   expect(O.dropEmpty(nodes, "e")).toEqual({ nodes: nodes.slice(0, 3), focus: { id: "b", caret: "end" } });
@@ -133,48 +101,10 @@ test("move, the neighbor walk (sent lines skipped) and dropping an empty line", 
   expect(O.dropEmpty([node("e", 0, ""), node("k", 1)], "e")).toBeNull();
 });
 
-test("undo / redo: a burst of typing is one step, the caret comes back with the outline, the server's marks stay", () => {
-  let h = C.createHistory();
-  const v0 = [node("a", 0, "")], v1 = [node("a", 0, "h")], v2 = [node("a", 0, "hi")];
-  h = C.record(h, { nodes: v0, focus: { id: "a", caret: 0 } }, { key: "text:a", at: 1000 });
-  h = C.record(h, { nodes: v1, focus: { id: "a", caret: 1 } }, { key: "text:a", at: 1500 });
-  expect(h.past.length).toBe(1);
-  const back = C.undo(h, { nodes: v2.map((n) => ({ ...n, queued: queuedMark })), focus: { id: "a", caret: 2 } });
-  expect([back.nodes[0].text, back.nodes[0].queued, back.focus]).toEqual(["", queuedMark, { id: "a", caret: 0 }]);
-  const fwd = C.redo(back.history, { nodes: back.nodes, focus: back.focus });
-  expect([fwd.nodes[0].text, fwd.focus]).toEqual(["hi", { id: "a", caret: 2 }]);
-  expect(C.undo(C.createHistory(), { nodes: v0 })).toBeNull();
-});
-
-test("#tmx references: each once, in order, with a live chip from the panel's threads", () => {
-  expect(C.threadRefs("see #tmxabc12 and #tmxdef34, again #tmxabc12; not a#tmxzzz99 nor ##tmxyyy11")).toEqual(["tmxabc12", "tmxdef34"]);
-  expect(C.threadRefs("no refs")).toEqual([]);
-  const threads = [snap("tmxlive1", "LIVE:t1", { terminal_status: "working" }), snap("tmxblk1", "BLOCKED:needs_input"), snap("tmxunv1", "OPEN"), snap("tmxver1", "VERIFIED:abc")];
-  expect(O.refChip("K", [snap("K", "LIVE:t2", { terminal_status: "blocked" })])).toMatchObject({ tone: "blocked", label: "Blocked" });
-  expect(O.refChips("#tmxlive1 #tmxblk1 #tmxunv1 #tmxver1 #tmxgone1", threads).map((c) => [c.thread, c.tone, c.label])).toEqual([
-    ["tmxlive1", "working", "Live"], ["tmxblk1", "blocked", "Blocked"], ["tmxunv1", "unverified", "Unverified"], ["tmxver1", "done", "Verified"], ["tmxgone1", "missing", "Not found"],
-  ]);
-});
-
-test("queued count: unpromoted queued nodes only", () => {
+test("the panel's counts and repo: unpromoted queued nodes only, a node with its sub-items, scope before workspace before the first repo", () => {
   expect(O.queuedCount([node("a", 0, "a", { queued: queuedMark }), node("b", 0, "b", { queued: queuedMark, promoted: sentMark }), node("c", 0)])).toBe(1);
-  expect(O.queuedCount(null)).toBe(0);
-});
-
-test("the server's marks win on a read; local text and structure stay; a save sends no marks", () => {
-  const local = [node("a", 0, "mine"), node("b", 0, "draft")];
-  const server = [node("a", 0, "theirs", { queued: queuedMark }), node("b", 0, "sent text", { promoted: sentMark, collapsed: true })];
-  const out = C.adoptMarks(local, server);
-  expect(out.map((n) => [n.text, n.queued?.repo ?? null, n.promoted?.repo ?? null, n.collapsed])).toEqual([["mine", "loomr", null, false], ["sent text", null, "loomr", true]]);
-  expect(C.adoptMarks(out, server)).toBe(out);
-  expect(C.toSave(out)).toEqual([{ id: "a", text: "mine", depth: 0, collapsed: false }, { id: "b", text: "sent text", depth: 0, collapsed: true }]);
-  expect(O.contextCount(tree(), "a")).toBe("1 node + 3 sub-items");
-  expect(O.contextCount(tree(), "c")).toBe("1 node");
-  expect(O.outlineRepo({ scope: "s", workspace: "w", repos: ["r"] })).toBe("s");
-  expect(O.outlineRepo({ scope: null, workspace: "w", repos: ["r"] })).toBe("w");
-  expect(O.outlineRepo({ repos: ["r"] })).toBe("r");
-  expect(O.outlineRepo({ scope: "", workspace: null, repos: [] })).toBeNull();
-  expect(C.promoteError("no live lead for repo x", "x")).toBe("No live Lead for x");
+  expect([O.contextCount(tree(), "a"), O.contextCount(tree(), "c")]).toEqual(["1 node + 3 sub-items", "1 node"]);
+  expect([{ scope: "s", workspace: "w", repos: ["r"] }, { workspace: "w", repos: ["r"] }, { repos: ["r"] }, { scope: "" }].map(O.outlineRepo)).toEqual(["s", "w", "r", null]);
 });
 
 test("state dir changes: the outlines dir and anything in it (a repo's file, its temp file, the lock), the snooze map, the feed", () => {

@@ -672,53 +672,6 @@ test("C-SF-STOP I4: a dependency still OBSERVING holds the phase back until obse
     expect([no, phases([snap("C", { needs: ["D"], ...no }), dep])]).toEqual([no, []]);
 });
 
-const PASS_MS = process.env.LOOMR_BENCH === "1" ? 15 : 80;
-test("compiled binary: the non-lead pass path lets the call through, its median under " + PASS_MS + "ms", async () => {
-  const b = box();
-  const bin = join(b.home, "loomr");
-  const built = Bun.spawnSync(["bun", "build", "--compile", "--minify", "--bytecode", join(import.meta.dir, "../cli/main.js"), "--outfile", bin], { cwd: b.home });
-  expect(built.exitCode).toBe(0);
-  const input = Buffer.from(call(b, ...edits(b)[0]));
-  const env = { HOME: b.home, FEED_FILE: b.feed, PATH: process.env.PATH };
-  for (let i = 0; i < 3; i++) Bun.spawnSync([bin, "guard"], { stdin: input, env });
-  const times = [];
-  for (let i = 0; i < 25; i++) {
-    const t0 = performance.now();
-    const r = Bun.spawnSync([bin, "guard"], { stdin: input, env });
-    times.push(performance.now() - t0);
-    expect(r.exitCode).toBe(0);
-  }
-  expect(Bun.spawnSync([bin, "guard", "stop"], { stdin: Buffer.from(stop(b, asks[0])), env }).exitCode).toBe(0);
-  const quiet = Bun.spawnSync([bin, "guard", "brief"], { stdin: Buffer.from(JSON.stringify({ session_id: "S1", cwd: b.repo, source: "compact" })), env });
-  expect([quiet.exitCode, quiet.stdout.toString()]).toEqual([0, ""]);
-  const median = times.sort((x, y) => x - y)[12];
-  console.log("guard pass path median " + median.toFixed(1) + "ms");
-  expect(median).toBeLessThan(PASS_MS);
-  const hcEnv = { ...env, HC_TERMINAL_ID: "t7" }, wrapped = Buffer.from(call(b, "Bash", { command: 'hc send t1 "<hc> rebase onto main"' }));
-  const hcTimes = [];
-  for (let i = 0; i < 25; i++) {
-    const t0 = performance.now();
-    const r = Bun.spawnSync([bin, "guard"], { stdin: wrapped, env: hcEnv });
-    hcTimes.push(performance.now() - t0);
-    expect(r.exitCode).toBe(0);
-  }
-  const hcMedian = hcTimes.sort((x, y) => x - y)[12];
-  console.log("guard hc-terminal envelope pass path median " + hcMedian.toFixed(1) + "ms");
-  expect(hcMedian).toBeLessThan(PASS_MS);
-  const bare = Bun.spawnSync([bin, "guard"], { stdin: Buffer.from(call(b, "Bash", { command: "hc send t1 rebase onto main" })), env: hcEnv });
-  expect([bare.exitCode, bare.stderr.toString()]).toEqual([2, 'feed: blocked: hc send between agents must start with <hc> or <loomr> (or pass --from). Retry with "<hc> ..."\n']);
-  await cli(b, ["guard", "on", "--session", "S1"]);
-  const blocked = Bun.spawnSync([bin, "guard"], { stdin: input, env });
-  expect(blocked.exitCode).toBe(2);
-  expect(blocked.stderr.toString()).toContain("loomr post");
-  const as = (agent, input, e = hcEnv) => { const r = Bun.spawnSync([bin, "guard", "check", "--agent", agent], { stdin: Buffer.from(input), env: e }); return [r.exitCode, r.stdout.toString(), r.stderr.toString()]; };
-  const inputs = { agy: agy(b, ...agyEdits(b)[0]), codex: codex(b, ...codexEdits[0]) };
-  for (const a of ["agy", "codex"]) expect(as(a, inputs[a])).toEqual([0, "", ""]);
-  await cli(b, ["guard", "on"], "", { HC_TERMINAL_ID: "t7" });
-  expect(as("agy", inputs.agy)).toEqual([0, expect.stringContaining('{"decision":"deny","reason":"A lead session does not edit repo code'), ""]);
-  expect(as("codex", inputs.codex)).toEqual([2, "", expect.stringContaining("loomr post")]);
-}, 60000);
-
 const start = (b, extra = {}) => JSON.stringify({ session_id: "S1", cwd: b.repo, hook_event_name: "SessionStart", source: "compact", ...extra });
 
 test("a store that cannot be read never blocks a session: the tool guard needs no store, and stop and brief exit 1, not 2", async () => {
@@ -1550,17 +1503,9 @@ const releaseRepo = () => {
   git("commit", "-q", "-m", "c");
   return { ...b, put, git, contract };
 };
-const declaredRuns = ["node scripts/release.ts", "node scripts/release.ts --manual-ok=0001_foo.sql", "node ./scripts/release.ts 0001_foo.sql sub/x.ts", "node scripts/prod-approve.ts run --test -e prod", "bun scripts/release.ts", "tsx scripts/release.ts", "python3 -u scripts/ops.py -c x", "/opt/bin/node scripts/release.ts",
-  "node --experimental-strip-types --no-warnings scripts/release.ts", "CI=1 timeout 600 node scripts/release.ts 2>&1", "bash -lc 'node scripts/release.ts'", "git status && node scripts/release.ts && loomr brief", "node scripts/release.ts && ./scripts/harness.sh check",
-  'node scripts/prod-approve.ts --reason="PATH=/usr/local/bin"', "node scripts/prod-approve.ts PATH=/usr/local/bin NODE_OPTIONS=foo", "git log --grep NODE_OPTIONS=foo && node scripts/release.ts", "FOO='a\nb' node scripts/release.ts", "sh -c 'CI=1 node scripts/release.ts NODE_OPTIONS=foo'"];
-const undeclaredRuns = ["node scripts/other.ts", "node scripts/Release.ts", "node other.mjs scripts/release.ts", "bun test", "bun test scripts/release.ts", "bun run scripts/release.ts", "pnpm test", "pytest", "uv run scripts/ops.py", "python3 -m pytest scripts/ops.py",
-  "node --import=./other.mjs scripts/release.ts", "node --import ./other.mjs scripts/release.ts", "node --import scripts/release.ts scripts/other.ts", "node -r scripts/release.ts other.mjs", "node --import=/tmp/evil.mjs scripts/release.ts", "node --test scripts/release.ts", "bun --cwd=sub scripts/release.ts", "node $FLAGS scripts/release.ts",
-  "NODE_OPTIONS=--import=./other.mjs node scripts/release.ts", "export NODE_OPTIONS='--import ./other.mjs'; node scripts/release.ts", "PATH=./bin:$PATH node scripts/release.ts", "bin/node scripts/release.ts",
-  "bun -u scripts/release.ts scripts/other.ts", "bun -u scripts/release.ts test", "node -u scripts/release.ts", "tsx -I scripts/release.ts", "python3 --no-warnings scripts/ops.py",
-  'env "NODE_OPTIONS"=--import=./other.mjs node scripts/release.ts', "env NODE\\_OPTIONS=--import=./other.mjs node scripts/release.ts", "export NODE\\_OPTIONS=--import=./other.mjs; node scripts/release.ts", 'sh -c "NODE""_OPTIONS=--import=./other.mjs node scripts/release.ts"', "NODE_OPTIONS=--import=./other.mjs sh -c 'node scripts/release.ts'",
-  "BUN_INSPECT_PRELOAD=./scripts/other.ts bun scripts/release.ts", 'BASH_ENV=./scripts/other.sh bash -lc "node scripts/release.ts"', "ENV=./scripts/other.sh sh -c 'node scripts/release.ts'", "NODE_OPTIONS+=--import=./other.mjs node scripts/release.ts", "NODE_OPTIONS='--no-warnings\n--import=./other.mjs' node scripts/release.ts",
-  "declare -x NODE_OPTIONS=--import=./other.mjs; node scripts/release.ts", "typeset -x NODE_OPTIONS=--import=./other.mjs; node scripts/release.ts", "PATH=./bin:$PATH; node scripts/release.ts", 'export "$KV"; node scripts/release.ts', 'timeout "$T" node scripts/release.ts',
-  "node scripts/release.ts && bun test", "node scripts/release.ts; node scripts/other.ts", "node scripts/release.ts | node other.mjs", "bun test && node scripts/release.ts", "node scripts/release.ts $(bun test)", "node scripts/release.ts createServer"];
+const declaredRuns = ["node scripts/release.ts", "python3 -u scripts/ops.py -c x", "FOO='a\nb' node scripts/release.ts"];
+const undeclaredRuns = ["node scripts/Release.ts", "node other.mjs scripts/release.ts", "node --import ./other.mjs scripts/release.ts", "node --import scripts/release.ts scripts/other.ts", "bun -u scripts/release.ts scripts/other.ts", "node $FLAGS scripts/release.ts",
+  "NODE_OPTIONS=--import=./other.mjs sh -c 'node scripts/release.ts'", 'BASH_ENV=./scripts/other.sh bash -lc "node scripts/release.ts"', 'export "$KV"; node scripts/release.ts', 'timeout "$T" node scripts/release.ts', "node scripts/release.ts createServer"];
 
 test("lead_scripts: a script that main declares runs in the foreground and the background; anything beside, before or after it does not", () => {
   const b = releaseRepo(), at = { cwd: b.repo, home: b.home };

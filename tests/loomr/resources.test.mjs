@@ -566,3 +566,205 @@ test("an ask that never comes back (its window closed while it waited) does not 
     assert.equal(R.dataFor("t1")?.items.length, 1);
   } finally { Date.now = realNow; }
 });
+
+const KINDS = [["doc", 436], ["artifact", 40], ["pr", 60], ["cmd", 75], ["link", 150]];
+function long(prefix = "") {
+  const out = []; let n = 0;
+  for (const [kind, c] of KINDS) for (let i = 0; i < c; i++, n++) {
+    out.push({ type: "res", id: `${prefix}id${n}`, kind, target: kind === "doc" ? `/home/u/p/docs/f${n}.md` : `https://example.com/a/${n}`,
+      title: `Title ${n}`, detail: "example.com", row: `r-${n}`, first_ts: 1e12 + n, last_ts: 1e12 + n * 1000, mentions: 1, exists: true });
+  }
+  return out;
+}
+
+function listHelper(lists, delta = {}) {
+  const asked = [];
+  fake.exec = (_cmd, args) => {
+    if (args[0] === "version") return jl(header("version"), { type: "version", commands: ["version", "feed", "resources"] }, end());
+    if (args[0] === "resources") {
+      asked.push(args);
+      const t = args[args.indexOf("--terminal") + 1];
+      const since = args.includes("--since");
+      return jl(header("resources"), ...(since ? delta[t] ?? [] : lists[t] ?? []), end(`c-${t}`, !since));
+    }
+    return jl(header(args[0]), { type: "end", ok: true, ms: 1 });
+  };
+  return asked;
+}
+const showAgent = (t) => { fake.agents = [agent(t, "idle", { tab: "tb-t1" })]; };
+
+test("flockbook.res.data is small: no items in the persisted value, the list only in memory", async () => {
+  listHelper({ t1: long() });
+  await R.pollResources(fakeCx(), true);
+  const d = fake.shared[R.KEY_DATA];
+  assert.equal(d.terminal, "t1");
+  assert.equal(d.items, undefined, "no items in shared");
+  assert.equal(d.count, 761);
+  assert.ok(JSON.stringify(d).length < 512, `${JSON.stringify(d).length} bytes`);
+  assert.equal(R.dataFor("t1").items.length, 761, "the list is in memory");
+  for (const [k, v] of log.shared) assert.ok(JSON.stringify(v ?? null).length < 1024, `${k}: ${JSON.stringify(v).length} bytes`);
+});
+
+test("back to an agent seen before: its list shows at once, and the ask is --since its cursor (no full read)", async () => {
+  const asked = listHelper({ t1: long("a"), t2: long("b").slice(0, 5) });
+  await R.pollResources(fakeCx(), true);
+  showAgent("t2");
+  await R.pollResources(fakeCx(), true);
+  assert.equal(R.dataFor("t2").items.length, 5);
+  showAgent("t1");
+  assert.equal(R.dataFor("t1")?.items.length, 761, "shown before any ask");
+  await R.pollResources(fakeCx(), true);
+  const last = asked.at(-1);
+  assert.equal(last[last.indexOf("--terminal") + 1], "t1");
+  assert.equal(last[last.indexOf("--since") + 1], "c-t1", "asked from its cursor");
+  assert.equal(R.dataFor("t1").items.length, 761, "a delta with nothing new keeps the list");
+  assert.equal(asked.filter((a) => !a.includes("--since")).length, 2, "one full read per agent");
+});
+
+test("a delta with nothing new writes nothing and does not redraw", async () => {
+  listHelper({ t1: long() });
+  await R.pollResources(fakeCx(), true);
+  const n = log.shared.filter(([k]) => k === R.KEY_DATA).length;
+  const cx = fakeCx();
+  await R.pollResources(cx, true);
+  assert.equal(log.shared.filter(([k]) => k === R.KEY_DATA).length, n);
+  assert.equal(cx.notified, 0);
+});
+
+test("the same full answer again (the window opened) writes nothing; a new item does", async () => {
+  const list = long();
+  listHelper({ t1: list });
+  await R.pollResources(fakeCx(), true, true);
+  const n = log.shared.filter(([k]) => k === R.KEY_DATA).length;
+  await R.pollResources(fakeCx(), true, true);
+  assert.equal(log.shared.filter(([k]) => k === R.KEY_DATA).length, n, "nothing changed");
+  list.push({ ...list[0], id: "new", last_ts: 2e12 });
+  const cx = fakeCx();
+  await R.pollResources(cx, true, true);
+  assert.equal(log.shared.filter(([k]) => k === R.KEY_DATA).length, n + 1);
+  assert.equal(fake.shared[R.KEY_DATA].count, 762);
+  assert.ok(cx.notified > 0);
+});
+
+test("after a restart (the cache is empty) the first ask is a full read, also with a cursor left in shared", async () => {
+  fake.shared[R.KEY_DATA] = { terminal: "t1", cursor: "c-old", count: 3, at: 1, items: [{ id: "stale", kind: "link", last_ts: 1 }] };
+  const asked = listHelper({ t1: long().slice(0, 4) });
+  assert.equal(R.dataFor("t1"), null, "the old items in shared are not shown");
+  await R.pollResources(fakeCx());
+  assert.ok(!asked[0].includes("--since"), "no cursor without the list it belongs to");
+  assert.equal(R.dataFor("t1").items.length, 4);
+  assert.equal(fake.shared[R.KEY_DATA].items, undefined, "the big value is replaced by the small one");
+});
+
+test("the cache keeps the last CACHE_MAX agents asked about (one asked about again is kept)", async () => {
+  listHelper(Object.fromEntries(Array.from({ length: R.CACHE_MAX + 1 }, (_, i) => [`t${i}`, long(`x${i}`).slice(0, 2)])));
+  for (let i = 0; i < R.CACHE_MAX; i++) { showAgent(`t${i}`); await R.pollResources(fakeCx(), true); }
+  showAgent("t0"); await R.pollResources(fakeCx(), true);
+  showAgent(`t${R.CACHE_MAX}`); await R.pollResources(fakeCx(), true);
+  assert.equal(R.dataFor("t0")?.items.length, 2, "asked about again: kept");
+  assert.equal(R.dataFor("t1"), null, "the one asked about longest ago went");
+  assert.equal(R.dataFor("t2").items.length, 2);
+  assert.equal(R.dataFor(`t${R.CACHE_MAX}`).items.length, 2);
+});
+
+test("the open window, back to an agent: its list at once, then a full read (a doc written meanwhile is there now) (Codex R1)", async () => {
+  const doc = { type: "res", id: "d", kind: "doc", target: "/home/u/p/plan.md", title: "plan.md", detail: "~/p", row: "r-d", first_ts: 5, last_ts: 5, mentions: 1, exists: false };
+  const lists = { t1: [doc], t2: long("b").slice(0, 2) };
+  const asked = listHelper(lists);
+  fake.props = { view: "resources", overlay: "o7" };
+  fake.shared[R.KEY_OPEN] = "o7"; fake.shared[R.KEY_RUN] = R.RUN;
+  const cx = fakeCx();
+  const v = new R.ResourcesView(cx);
+  await cx.settle();
+  assert.equal(R.dataFor("t1").items[0].exists, false);
+  showAgent("t2"); v.tick(cx); await cx.settle();
+  lists.t1 = [{ ...doc, exists: true }];
+  showAgent("t1"); v.tick(cx);
+  assert.equal(R.dataFor("t1")?.items.length, 1, "shown at once");
+  await cx.settle();
+  const last = asked.filter((a) => a.includes("t1")).at(-1);
+  assert.ok(!last.includes("--since"), "a full read");
+  assert.equal(R.dataFor("t1").items[0].exists, true);
+});
+
+test("a full read asked while a delta runs is done after it, not dropped (Codex R1)", async () => {
+  const lists = { t1: long().slice(0, 3) };
+  const asked = listHelper(lists);
+  await R.pollResources(fakeCx(), true);
+  lists.t1 = lists.t1.map((i) => ({ ...i, title: `${i.title} new` }));
+  const cx = fakeCx();
+  const delta = R.pollResources(cx, true);
+  const full = R.pollResources(cx, true, true);
+  await Promise.all([delta, full]); await cx.settle();
+  assert.deepEqual(asked.map((a) => a.includes("--since")), [false, true, false], "the full one after the delta");
+  assert.match(R.dataFor("t1").items[0].title, / new$/);
+  const was = fake.exec; let n = 0;
+  fake.exec = (c, args) => (args[0] === "resources" && n++ === 0 ? jl(header("resources"), { type: "error", code: "read", message: "x" }, { type: "end", ok: false, ms: 1 }) : was(c, args));
+  lists.t1 = lists.t1.map((i) => ({ ...i, title: "again" }));
+  R.forgetCache();
+  const d2 = R.pollResources(cx, true), f2 = R.pollResources(cx, true, true);
+  await Promise.all([d2, f2]);
+  assert.equal(R.dataFor("t1").items[0].title, "again");
+});
+
+const openLong = (items, extra = {}) => {
+  R.putData({ terminal: "t1", cursor: "c1", items: items.map(({ type: _t, ...r }) => r), at: 1 });
+  fake.shared[R.seenKey("t1")] = 0;
+  fake.props = { view: "resources", overlay: "o7", ...extra };
+  fake.shared[R.KEY_OPEN] = "o7"; fake.shared[R.KEY_RUN] = R.RUN;
+  fake.shared[R.KEY_WIN_W] = 1400; fake.shared["loomr.window.height"] = 900;
+  return new R.ResourcesView(fakeCx());
+};
+const rowsIn = (el) => (el?.kids ?? []).filter((k) => typeof k?._a?.id === "string" && /^res-(?!group|more|chev)/.test(k._a.id) && !k._a.id.startsWith("res-group"));
+
+test("at most ROW_LIMIT rows a group, then a Show N more row; a click shows the rest, also after a refit", () => {
+  assert.equal(R.ROW_LIMIT, 30);
+  const v = openLong(long());
+  fake.shared[R.KEY_FRAME] = R.placeNow();
+  let el = v.render(fakeCx());
+  const docs = byId(el, "res-group-markdown");
+  assert.equal(rowsIn(docs).length, 30);
+  assert.match(textOf(byId(el, "res-group-head-markdown")), /Markdown\s*436/, "the count is all of them");
+  assert.match(textOf(byId(el, "res-more-markdown")), /Show 406 more/);
+  assert.equal(byId(el, "res-more-artifacts")?._a?.id, "res-more-artifacts");
+  assert.match(textOf(byId(el, "res-more-artifacts")), /Show 10 more/);
+  byId(el, "res-more-markdown")._h.on_click(null, fakeCx());
+  el = v.render(fakeCx());
+  assert.equal(rowsIn(byId(el, "res-group-markdown")).length, 436);
+  assert.equal(byId(el, "res-more-markdown"), null);
+  fake.shared[R.KEY_FRAME] = R.placeNow();
+  assert.equal(R.placeNow(["markdown"]).height, R.placeNow().height);
+  const n = log.overlays.length;
+  v.refit();
+  assert.equal(log.overlays.length, n, "not opened again for it");
+  fake.shared[R.KEY_WIN_W] = 1600;
+  v.refit();
+  const spec = log.overlays.at(-1);
+  assert.deepEqual(spec.props.expanded, ["markdown"]);
+  fake.props = { ...spec.props, overlay: "o8" };
+  const again = new R.ResourcesView(fakeCx()).render(fakeCx());
+  assert.equal(rowsIn(byId(again, "res-group-markdown")).length, 436);
+});
+
+test("a group folds: a click on its title, a chevron, the count stays, kept for every agent and a restart", () => {
+  const v = openLong(long());
+  let el = v.render(fakeCx());
+  assert.match(byId(el, "res-chev-markdown")._a.path, /chevron-down\.svg$/);
+  byId(el, "res-group-head-markdown")._h.on_click(null, fakeCx());
+  assert.deepEqual(fake.shared[R.KEY_COLLAPSED], ["markdown"]);
+  el = v.render(fakeCx());
+  assert.equal(rowsIn(byId(el, "res-group-markdown")).length, 0, "no rows");
+  assert.equal(byId(el, "res-more-markdown"), null);
+  assert.match(textOf(byId(el, "res-group-head-markdown")), /Markdown\s*436/, "the count is still there");
+  assert.match(byId(el, "res-chev-markdown")._a.path, /chevron-right\.svg$/);
+  const w = openLong(long().filter((i) => i.kind === "pr").slice(0, 5).concat(long().filter((i) => i.kind === "link").slice(0, 5)));
+  fake.shared[R.KEY_COLLAPSED] = [];
+  byId(w.render(fakeCx()), "res-group-head-github")._h.on_click(null, fakeCx());
+  assert.deepEqual(fake.shared[R.KEY_COLLAPSED], ["github"]);
+  showAgent("t2");
+  R.putData({ terminal: "t2", cursor: "c", items: long().filter((i) => i.kind === "pr").slice(0, 2).map(({ type: _t, ...r }) => r), at: 1 });
+  const other = new R.ResourcesView(fakeCx()).render(fakeCx());
+  assert.equal(rowsIn(byId(other, "res-group-github")).length, 0, "folded for another agent too");
+  byId(other, "res-group-head-github")._h.on_click(null, fakeCx());
+  assert.deepEqual(fake.shared[R.KEY_COLLAPSED], []);
+});
