@@ -1616,11 +1616,11 @@ test("GET /api/orch/card asks modfeed once while the Lead's log and status stand
 });
 
 test("GET /api/state/stream carries an outside write at once while the fallback poll is far off", async () => {
-  const { base, file, hc } = await setup({ stateTickMs: 60_000, stateStampMs: 60_000 });
+  const { base, file } = await setup({ stateTickMs: 60_000, stateStampMs: 60_000 });
   const s = await listen(base);
   expect(await s.until(1)).toBe(1);
   await Bun.sleep(100);
-  await run(["reply", "B1", "--kind", "progress", "seen by the watch"], { env: noNotify(file), exec: hc.exec });
+  expect(await Bun.spawn(["bun", join(import.meta.dir, "../cli/main.js"), "reply", "B1", "--kind", "progress", "seen by the watch"], { env: { ...process.env, ...noNotify(file) }, stdout: "ignore" }).exited).toBe(0);
   expect(await s.until(2, 2000)).toBe(2);
   s.stop();
 });
@@ -1699,4 +1699,26 @@ test("POST /api/orch/primary makes a live guarded Lead the main one, pokes /api/
   expect(await post({ terminal: "t2" })).toEqual([200, { ok: true, repo: "alpha", terminal: "t2" }]);
   expect(await list()).toEqual([["t2", true], ["t1", false], ["t3", false]]);
   expect(hc.ls).toBeGreaterThan(before);
+});
+
+test("every route keeps its method and its guards: a read answers another method 404, a write answers 405, 415 and a cross-origin 403 before it reads the body", async () => {
+  const { base, file } = await setup(), before = readEvents(file).length;
+  const ask = async (path, method, headers = {}) => (await fetch(base + path, { method, headers, ...(method === "POST" ? { body: "{}" } : {}) })).status;
+  const json = { "content-type": "application/json" }, evil = { origin: "https://evil.example" };
+  const reads = ["/", "/api/health", "/api/state", "/api/state/stream", "/api/terminals", "/api/thread/B1", "/api/threads", "/api/body", "/api/skills", "/api/prompts", "/api/models", "/api/outline", "/api/terminal", "/api/orch/list", "/api/orch/feed", "/api/orch/pic", "/api/chat/history", "/api/chat/stream"];
+  for (const path of [...reads, "/api/chat/nope", "/constructor"]) expect([path, await ask(path, "POST", json), await ask(path, "PUT")]).toEqual([path, 404, 404]);
+  const writes = ["/api/prompts/save", "/api/config/handoff", "/api/terminal/send", "/api/orch/send", "/api/orch/interrupt", "/api/orch/keys", "/api/orch/answer", "/api/orch/approve", "/api/orch/rename", "/api/orch/primary", "/api/workspace/open", "/api/workspace/close", "/api/chat/send", "/api/chat/ipc", "/api/chat/reset", "/api/outline/save", "/api/outline/promote", "/api/reply", "/api/exec/stop"];
+  for (const path of writes) expect([path, await ask(path, "GET"), await ask(path, "POST", { "content-type": "text/plain" }), await ask(path, "POST", { ...json, ...evil })]).toEqual([path, 405, 415, 403]);
+  for (const path of ["/api/config", "/api/orch/card"]) expect([path, await ask(path, "PUT"), await ask(path, "POST", { "content-type": "text/plain" }), await ask(path, "POST", { ...json, ...evil })]).toEqual([path, 405, 415, 403]);
+  for (const path of ["/api/client-error", "/api/orch/upload"]) expect([path, await ask(path, "GET"), await ask(path, "POST", evil)]).toEqual([path, 405, 403]);
+  expect(readEvents(file).length).toBe(before);
+});
+
+test("POST /api/chat/reset refuses a bad repo or agent with a 400, and a body that is no object is a 400 on every object route", async () => {
+  const { base } = await setup();
+  const post = async (path, body) => { const r = await fetch(base + path, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }); return [r.status, (await r.json()).error]; };
+  expect((await post("/api/chat/reset", { repo: "../x" }))[0]).toBe(400);
+  expect(await post("/api/chat/reset", { repo: "alpha", agent: 7 })).toEqual([400, "agent must be a string"]);
+  for (const path of ["/api/orch/card", "/api/orch/answer", "/api/orch/approve", "/api/outline/save", "/api/outline/promote"])
+    for (const body of [null, [], 7]) expect([path, ...(await post(path, body))]).toEqual([path, 400, "needs a JSON object body"]);
 });

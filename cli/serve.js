@@ -35,14 +35,13 @@ const json = (v, status = 200, headers = {}) => Response.json(v, { status, heade
 const bad = (status, error) => json({ ok: false, error }, status);
 const str = (o, k, trim = false) => (typeof o?.[k] === "string" ? (trim ? o[k].trim() : o[k]) : "");
 
+const keep = (map, max, key, value) => { if (map.size >= max) map.clear(); map.set(key, value); return value; };
+
 const INDEX = new WeakMap(), READ = new Map();
 function feedNow(file) {
   const at = storeStamp(file), hit = READ.get(file);
   if (at !== null && hit?.at === at) return hit;
-  const box = { at, ...look(file, (feed) => ({ seq: feed.seq(), ix: indexOf(feed) })) };
-  if (READ.size >= 16) READ.clear();
-  READ.set(file, box);
-  return box;
+  return keep(READ, 16, file, { at, ...look(file, (feed) => ({ seq: feed.seq(), ix: indexOf(feed) })) });
 }
 const feedIndex = (file) => feedNow(file).ix;
 const indexOf = (feed) => {
@@ -124,7 +123,7 @@ export const defaultChat = (file, env, exec) => chatHub({ dir: dirname(file) + "
 const crossOrigin = (req) => { const origin = req.headers.get("origin"); return Boolean(origin && origin !== "null" && new URL(origin).host !== req.headers.get("host")); };
 async function jsonPost(req) {
   if (req.method !== "POST") return { error: bad(405, "POST only") };
-  if (!(req.headers.get("content-type") ?? "").startsWith("application/json")) return { error: bad(415, "content-type must be application/json") };
+  if (!typeOf(req).startsWith("application/json")) return { error: bad(415, "content-type must be application/json") };
   if (crossOrigin(req)) return { error: bad(403, "cross-origin request refused") };
   return { input: await req.json().catch(() => null) };
 }
@@ -139,10 +138,7 @@ async function readCapped(req, max) {
     if (n > max) { reader.cancel().catch(() => {}); return null; }
     parts.push(value);
   }
-  const out = new Uint8Array(n);
-  let at = 0;
-  for (const p of parts) { out.set(p, at); at += p.byteLength; }
-  return out;
+  return Buffer.concat(parts);
 }
 const packed = (view) => { const text = JSON.stringify(view); return { text, etag: '"' + Bun.hash(text).toString(36) + '"' }; };
 const tagged = (req, { text, etag }, { body = () => text, headers = {} } = {}) => (req.headers.get("if-none-match") === etag
@@ -169,7 +165,6 @@ export const BUILTIN_COMMANDS = Object.entries({
   plan: "Plan before making changes",
   schedule: "Run a task on a schedule",
 }).map(([name, description]) => ({ name, description, source: "builtin" }));
-
 
 export function listSkills({ cwd, home }) {
   const all = new Map(BUILTIN_COMMANDS.map((s) => [s.name, s]));
@@ -270,6 +265,290 @@ export async function configHandoff({ file, env, exec, repo = null, terminal = n
   return { ok: true, delivered: null, path, reason: repo ? "no live Lead, and no web Chat for " + repo : "no live Lead, and no project picked" };
 }
 
+const NO_STORE = { "cache-control": "no-store" };
+const fresh = (v, status = 200) => json(v, status, NO_STORE);
+const typeOf = (req) => req.headers.get("content-type") ?? "";
+const isObject = (v) => Boolean(v) && typeof v === "object" && !Array.isArray(v);
+const badRepo = () => bad(400, "repo must match " + REPO_RE.source);
+const badTerminal = (re = ORCH_TERMINAL_RE, what = "terminal") => bad(400, what + " must match " + re.source);
+const posted = (run) => async (q) => { const { input, error } = await jsonPost(q.req); return error ?? run({ ...q, input }); };
+const postedObject = (run) => posted((q) => (isObject(q.input) ? run(q) : bad(400, "needs a JSON object body")));
+const postedBytes = (max, over, refuse, run) => async ({ req }) => {
+  if (req.method !== "POST") return bad(405, "POST only");
+  if (crossOrigin(req)) return bad(403, "cross-origin request refused");
+  const no = refuse(req); if (no) return no;
+  const bytes = Number(req.headers.get("content-length")) > max ? null : await readCapped(req, max);
+  return bytes ? run({ req, bytes }) : bad(413, over);
+};
+
+const siteRoutes = ({ file, buildId, buildHeader, liveHead, loops, telemetry, recordTelemetry }) => ({
+  "GET /": () => new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8", ...NO_STORE, ...buildHeader } }),
+  "GET /api/health": () => {
+    const ix = feedIndex(file), running = loops(), { errors_5xx, client_errors, last_error } = telemetry;
+    return json({
+      ok: Object.values(running).every((l) => l.ok), version: VERSION, head: liveHead, build: buildId,
+      observing: ix.current.filter((t) => t.observing).length, errors_5xx, client_errors, last_error, loops: running,
+    }, 200, { "content-type": "application/json; charset=utf-8", ...NO_STORE });
+  },
+  "/api/client-error": postedBytes(CLIENT_ERROR_MAX, "client-error body over " + CLIENT_ERROR_MAX + " bytes", () => null, ({ bytes }) => {
+    let input = null;
+    try { input = JSON.parse(new TextDecoder().decode(bytes)); } catch {}
+    if (!isObject(input)) return bad(400, "client-error needs a JSON object");
+    const message = str(input, "message", true), build = str(input, "build"), stack = input.stack ?? null;
+    if (!message || !build || (stack !== null && typeof stack !== "string")) return bad(400, "client-error needs JSON {message, build, stack?}");
+    if (build === buildId) {
+      telemetry.client_errors++;
+      const entry = { ts: new Date().toISOString(), message: clipTelemetry(message, 240), stack: stack ? clipTelemetry(stack, 512) : null };
+      recordTelemetry(entry, "client: " + entry.message);
+    }
+    return new Response(null, { status: 204, headers: NO_STORE });
+  }),
+});
+
+const stateRoutes = ({ file, buildHeader, stateOf, terminalsOf, states }) => ({
+  "GET /api/state": async ({ req, get }) => {
+    const repo = get("repo") || null, hit = await stateOf(repo);
+    if (!hit) return bad(404, "unknown repo: " + repo);
+    return tagged(req, hit, { headers: buildHeader, body: () => hit.text.slice(0, -1) + ',"now":' + JSON.stringify(new Date().toISOString()) + "}" });
+  },
+  "GET /api/state/stream": () => states.response(),
+  "GET /api/terminals": async ({ req }) => tagged(req, await terminalsOf(), { headers: buildHeader }),
+  "GET /api/thread/": ({ req, path }) => {
+    let id = "";
+    try { id = decodeURIComponent(path.slice("/api/thread/".length)); } catch {}
+    const ix = feedIndex(file), t = ix.byId.get(id);
+    return t ? tagged(req, packed({ ok: true, thread: rowOf(file, ix, t), events: ix.eventsOf.get(id) })) : bad(404, "unknown thread: " + id);
+  },
+  "GET /api/threads": async ({ req, get }) => {
+    const group = get("group") || null, int = (k, d) => (get(k) === null ? d : /^\d{1,9}$/.test(get(k)) ? Number(get(k)) : null);
+    const offset = int("offset", 0), limit = int("limit", PAGE_ROWS);
+    if (group && group !== "verified" && group !== "active") return bad(400, "group must be verified or active");
+    if (offset === null || !limit) return bad(400, "offset and limit must be whole numbers, limit at least 1");
+    const page = await threadsPage(file, { repo: get("repo") || null, group, dispatcher: get("dispatcher") || null, q: get("q") ?? "", offset, limit: Math.min(limit, PAGE_MAX), ids: get("ids")?.split(",").filter(Boolean) ?? null });
+    return tagged(req, packed({ ok: true, ...page }));
+  },
+  "GET /api/body": ({ get }) => {
+    const id = get("id");
+    if (!id) return bad(400, "body needs ?id=<event_id>");
+    const e = look(file, (feed) => feed.event(id));
+    return e ? json({ ok: true, id, body: fullBody(file, e) ?? "" }) : bad(404, "unknown event: " + id);
+  },
+});
+
+const configRoutes = ({ file, env, exec, runExec, chat, getHc, dropFeed }) => {
+  let models = null;
+  const settings = (status, act) => {
+    try { return fresh({ ok: true, ...act() }); }
+    catch (e) { if (e instanceof Exit) return fresh({ ok: false, error: e.message }, status); throw e; }
+  };
+  return {
+    "GET /api/models": async ({ get }) => {
+      if (get("refresh") === "1" || !models || Date.now() - models.at > MODELS_TTL_MS) models = { at: Date.now(), p: discoverModels({ env, ...(exec ? { exec } : {}) }) };
+      return fresh(await models.p);
+    },
+    "GET /api/config": () => settings(500, () => readWebConfig(env)),
+    "/api/config": posted(({ input }) => settings(400, () => saveWebConfig(env, input))),
+    "/api/config/handoff": posted(async ({ input }) => {
+      const repo = input?.repo ?? null, terminal = input?.terminal ?? null;
+      if (repo !== null && (typeof repo !== "string" || !REPO_RE.test(repo))) return badRepo();
+      if (terminal !== null && (typeof terminal !== "string" || !ORCH_TERMINAL_RE.test(terminal.replace(/^hc:/, "")))) return badTerminal();
+      const hc = await getHc(), r = await configHandoff({ file, env, exec: runExec, repo, terminal, terminals: hc.list, dark: hc.ok ? null : noAnswer("hc", hc.why), chat });
+      if (r.delivered?.terminal) dropFeed(r.delivered.terminal);
+      return fresh(r);
+    }),
+  };
+};
+
+const terminalRoutes = ({ file, env, runExec, hcNow, states, dropFeed }) => {
+  const workspace = (go) => posted(async ({ input }) => {
+    const { code, ...r } = await go({ file, env, exec: runExec, terminals: await hcNow(), input });
+    runExec.drop();
+    states.poke();
+    return fresh(r, r.ok ? 200 : code ?? 500);
+  });
+  return {
+    "GET /api/terminal": async ({ get }) => {
+      const id = get("id") ?? "";
+      if (!TERMINAL_RE.test(id)) return badTerminal(TERMINAL_RE, "terminal id");
+      const r = await runExec(["hc", "read", id]);
+      return r.code !== 0 ? bad(502, firstLine(r.stderr || r.stdout) || "hc read exited " + r.code) : json({ ok: true, id, text: r.stdout });
+    },
+    "/api/terminal/send": posted(async ({ req, input }) => {
+      const id = str(input, "id"), text = str(input, "text", true);
+      if (!TERMINAL_RE.test(id)) return badTerminal(TERMINAL_RE, "terminal id");
+      if (!text) return bad(400, "send needs JSON {id, text, key} with a non-empty text");
+      const idem = idempotencyKey(req, { idempotency_key: input.key }, "@" + id); if (idem.error) return bad(400, idem.error);
+      let r;
+      try { r = await executeTalk({ file, caller: humanCaller(env), terminal: id, text, key: idem.key, env, exec: runExec }); }
+      catch (e) { if (!e?.stale) throw e; return json({ ok: false, step: "send", stale: true, error: e.message }, 409); }
+      const on = r.thread ? { thread: r.thread } : {};
+      if (r.thread) states.poke();
+      if (!r.ok) return json({ ok: false, step: "send", ...on, ...(r.kind ? { kind: r.kind } : {}), error: r.error }, sendCode(r.kind));
+      if (r.sent) dropFeed(id);
+      return json({ ok: true, ...on, sent: r.sent, ...(r.duplicate ? { duplicate: true } : {}) });
+    }),
+    "/api/workspace/open": workspace(openWorkspace),
+    "/api/workspace/close": workspace(closeWorkspace),
+  };
+};
+
+const refused = (r, headers) => json({ ok: false, terminal: r.terminal, ...(r.kind ? { kind: r.kind } : {}), error: r.error }, r.code ?? 502, headers);
+const orchRoutes = ({ file, env, runExec, getHc, live, orchFeed, dropFeed, relabeled }) => {
+  const sent = (r, said) => { if (!r.ok) return refused(r); dropFeed(r.terminal); return json({ ok: true, terminal: r.terminal, ...said }); };
+  const press = (act) => posted(async ({ input }) => {
+    const r = await act({ terminal: input?.terminal, timeout: input?.timeout, keys: input?.keys, ...(await live()) });
+    return sent(r, { result: r.result, keys: r.keys });
+  });
+  const mark = (act) => posted(async ({ input }) => {
+    const { code, ...r } = await act({ terminal: input?.terminal, name: input?.name, file, ...(await live()) });
+    if (r.ok) relabeled();
+    return json(r, r.ok ? 200 : code);
+  });
+  return {
+    "GET /api/orch/list": async ({ get }) => {
+      const repo = get("repo") || null, hc = await getHc(), dark = hc.ok ? null : noAnswer("hc", hc.why);
+      if (hc.never) return fresh({ ok: false, repo, error: dark });
+      const orchestrators = await listLiveOrchestrators({ file, env, exec: runExec, repo, terminals: hc.list });
+      const workspaces = repo ? null : await workspaceList({ file, env, exec: runExec, terminals: hc.list, leads: orchestrators });
+      return fresh({ ok: true, repo, orchestrators, ...(workspaces ? { workspaces } : {}), ...(dark ? { unknown: dark } : {}) });
+    },
+    "GET /api/orch/feed": async ({ req, get }) => {
+      const terminal = get("terminal") ?? "", limit = Number.parseInt(get("limit") ?? "", 10) || FEED_LIMIT;
+      return ORCH_TERMINAL_RE.test(terminal) ? tagged(req, await orchFeed(terminal, limit), { headers: NO_STORE }) : badTerminal();
+    },
+    "/api/orch/send": posted(async ({ input }) => {
+      const r = await sendToOrch({ terminal: input?.terminal, text: input?.text, files: input?.files, ...(await live()), feed: file, interrupt: input?.interrupt === true });
+      return sent(r, { synced: r.synced ?? [] });
+    }),
+    "/api/orch/interrupt": press(interruptOrch),
+    "/api/orch/keys": press(sendKeysOrch),
+    "/api/orch/rename": mark(renameOrch),
+    "/api/orch/primary": mark(primaryLead),
+  };
+};
+
+const cardRoutes = ({ modfeedTimeoutMs, live, orchCard, dropFeed }) => {
+  const carded = ({ code, ...r }) => (r.ok ? fresh(r) : refused({ ...r, code }, NO_STORE));
+  const decide = (act) => postedObject(async ({ input }) => {
+    const { terminal, request, answers, allow } = input, r = await act({ terminal, request, answers, allow, ...(await live()), timeoutMs: modfeedTimeoutMs });
+    dropFeed(r.terminal ?? String(terminal));
+    return carded(r);
+  });
+  return {
+    "GET /api/orch/card": async ({ get }) => {
+      const terminal = get("terminal") ?? "";
+      return ORCH_TERMINAL_RE.test(terminal) ? carded(await orchCard({ terminal, answers: null, question: null })) : badTerminal();
+    },
+    "/api/orch/card": postedObject(async ({ input }) => {
+      const { terminal, all } = input, ask = { terminal, all, answers: input.answers ?? null, question: input.question ?? null };
+      const r = all === true ? await readOrchCard({ ...ask, ...(await live()), timeoutMs: modfeedTimeoutMs }) : await orchCard(ask);
+      if (r.ok && all === true) dropFeed(r.terminal ?? String(terminal));
+      return carded(r);
+    }),
+    "/api/orch/answer": decide(answerOrch),
+    "/api/orch/approve": decide(approveOrch),
+  };
+};
+
+const pictureRoutes = ({ env, picture, pics }) => ({
+  "/api/orch/upload": postedBytes(UPLOAD_MAX, "picture over " + UPLOAD_MAX / 1048576 + " MB",
+    (req) => (IMAGE_TYPES[typeOf(req).split(";")[0].trim().toLowerCase()] ? null : bad(415, "content-type must be image/png, image/jpeg, image/webp or image/gif")),
+    ({ req, bytes }) => { const r = saveUpload({ bytes, type: typeOf(req), env }); return r.ok ? json(r) : bad(r.code, r.error); }),
+  "GET /api/orch/pic": async ({ get }) => {
+    const p = get("path"), t = get("t"), shown = (path) => new Response(Bun.file(path), { headers: { "content-type": typeOfPath(path), ...PIC_HEADERS } });
+    if (p !== null) { const found = pasteFile(p, env); return found ? shown(found) : bad(403, "not an uploaded picture"); }
+    if (t === null) return bad(400, "pic needs ?path= or ?t=");
+    const entry = pics.get(t); if (!entry) return bad(403, "unknown picture");
+    const r = await picture(t, get("size") === "view" ? "view" : "thumb", entry);
+    return r.ok ? shown(r.path) : bad(r.code ?? 502, r.error);
+  },
+});
+
+const composerRoutes = ({ file, env, runExec, chat, hcNow, dropFeed, skillsOf }) => ({
+  "GET /api/skills": async ({ get }) => {
+    const repo = get("repo") ?? "";
+    return repo && !REPO_RE.test(repo) ? badRepo() : fresh({ ok: true, skills: await skillsOf(repo) });
+  },
+  "GET /api/prompts": () => fresh({ ok: true, prompts: readPrompts(file) }),
+  "/api/prompts/save": posted(({ input }) => {
+    try { return fresh({ ok: true, prompts: writePrompts(file, input?.prompts) }); }
+    catch (e) { return bad(e?.code === 400 ? 400 : 500, String(e?.message ?? e)); }
+  }),
+  "GET /api/outline": ({ get }) => {
+    const r = outlineView(file, get("repo") ?? "");
+    return r.ok ? fresh(r) : bad(r.code, r.error);
+  },
+  "/api/outline/save": postedObject(async ({ input }) => outlined(await saveOutline({ file, repo: input.repo, nodes: input.nodes }))),
+  "/api/outline/promote": postedObject(async ({ input }) => {
+    const mode = input.mode ?? "now";
+    const r = await promoteOutlineNode({ file, repo: input.repo, nodeId: input.nodeId, targetRepo: input.targetRepo ?? null, terminal: input.terminal ?? null, includeAncestors: input.includeAncestors ?? true,
+      mode, env, exec: runExec, terminals: mode === "now" ? await hcNow() : null, chat });
+    if (r.ok && r.delivered?.terminal) dropFeed(r.delivered.terminal);
+    return outlined(r);
+  }),
+});
+const outlined = ({ code, ...r }) => (r.ok ? fresh(r) : json({ ok: false, error: r.error, ...(r.kind ? { kind: r.kind } : {}) }, code ?? 500));
+
+const chatRoutes = ({ chat }) => {
+  const reads = (view) => ({ get }) => { const repo = get("repo") ?? ""; return REPO_RE.test(repo) ? view(repo) : badRepo(); };
+  const writes = (run) => posted(({ input }) => { const repo = str(input, "repo"); return REPO_RE.test(repo) ? run(repo, input) : bad(400, "chat needs JSON {repo} matching " + REPO_RE.source); });
+  const history = (repo) => json({ ok: true, ...chat.history(repo) });
+  const says = (action) => writes(async (repo, input) => {
+    const text = str(input, "text", true);
+    if (!text) return bad(400, action + " needs JSON {repo, text} with non-empty strings");
+    try { await chat[action](repo, text); } catch (e) { return bad(502, String(e?.message ?? e)); }
+    return json({ ok: true, repo });
+  });
+  return {
+    "GET /api/chat/history": reads(history),
+    "GET /api/chat/stream": reads((repo) => sse(chat, repo)),
+    "/api/chat/send": says("send"),
+    "/api/chat/ipc": says("ipc"),
+    "/api/chat/reset": writes(async (repo, { agent }) => {
+      if (agent !== undefined && typeof agent !== "string") return bad(400, "agent must be a string");
+      try { await chat.reset(repo, agent); } catch (e) { return bad(400, String(e?.message ?? e)); }
+      return history(repo);
+    }),
+  };
+};
+
+const replyAsk = (req, input) => {
+  const no = (why) => ({ error: bad(400, why) }), dismiss = input?.dismiss, thread = str(input, "thread"), text = str(input, "text", true);
+  if (dismiss !== undefined && dismiss !== true) return no("dismiss is true when set");
+  if (dismiss && input.text !== undefined) return no("dismiss takes no text");
+  if (!thread || (!dismiss && !text)) return no("reply needs JSON {thread, text} or {thread, dismiss: true} with non-empty strings");
+  const { key, error } = idempotencyKey(req, input, thread); if (error) return no(error);
+  for (const k of ["expected_event_id", "expected_head"]) if (input[k] != null && !str(input, k)) return no(k + " is a non-empty string when set");
+  return { dismiss, thread, key, says: dismiss ? { kind: "decision", body: DISMISS_TEXT } : { kind: "reply", body: text }, pins: { forEvent: input.expected_event_id ?? null, forHead: input.expected_head ?? null, unasked: input.expected_event_id === null } };
+};
+const humanReply = ({ file, env, runExec, states }) => async ({ req, input }) => {
+  const { error, dismiss, thread, key, says, pins } = replyAsk(req, input); if (error) return error;
+  const { before, t } = look(file, (feed) => ({ before: key ? feed.keyed(key) : null, t: feed.thread(thread) }));
+  const said = (e, asked) => (dismiss ? { dismissed: true } : e.approval_of ? { approved: true } : asked === "awaiting_approval" ? { approved: false } : {});
+  if (before) return json({ ok: true, thread, ...said(before), sent: null, duplicate: true });
+  if (!t || t.retired) return bad(404, "unknown or retired thread: " + thread);
+  if (dismiss && !t.blocked_kind) return json({ ok: false, stale: true, error: "dismiss: " + thread + " asks nothing now" }, 409);
+  let r;
+  try { r = await executeReply({ file, caller: humanCaller(env), thread: t.thread, role: "human", ...pins, idempotencyKey: key, env, exec: runExec, ...says }); }
+  catch (e) { return json({ ok: false, step: dismiss ? "dismiss" : "reply", ...(e?.stale ? { stale: true } : {}), error: String(e?.message ?? e) }, e?.stale ? 409 : 500); }
+  states.poke();
+  const untold = r.notes.find((note) => /^(?:lead not told|notice failed): /.test(note));
+  return json({ ok: true, thread, ...said(r.event, r.thread?.blocked_kind), sent: r.delivered, ...(untold ? { warning: untold } : {}), ...(r.duplicate ? { duplicate: true } : {}) });
+};
+const threadRoutes = ({ file, env, runExec, sys, states }) => ({
+  "/api/reply": posted(humanReply({ file, env, runExec, states })),
+  "/api/exec/stop": posted(async ({ input }) => {
+    const thread = str(input, "thread");
+    if (!thread) return bad(400, "stop needs JSON {thread} with a non-empty string");
+    if (!look(file, (feed) => feed.thread(thread))) return bad(404, "unknown thread: " + thread);
+    let r;
+    try { r = await stopExec({ file, thread, caller: humanCaller(env), role: "human", env, exec: runExec, sys }); }
+    catch (e) { if (!(e instanceof Exit)) throw e; return bad(e.usage ? 400 : 409, e.message); }
+    states.poke();
+    return json({ ok: true, thread, event: r.event.id, said: firstLine(r.event.body), ...(r.duplicate ? { duplicate: true } : {}) });
+  }),
+});
+
 export function handler({ env = process.env, exec, hc = null, sys, chat, modfeedTimeoutMs, stateTickMs = STATE_TICK_MS, stateStampMs = STATE_STAMP_MS, buildId = BUILD_ID, liveHead = LIVE_HEAD, update = () => null, loops = () => ({}) } = {}) {
   const buildHeader = { "x-loomr-build": buildId };
   const telemetry = { errors_5xx: 0, client_errors: 0, last_error: null, ring: [], get loops() { return loops(); } };
@@ -279,7 +558,6 @@ export function handler({ env = process.env, exec, hc = null, sys, chat, modfeed
     telemetry.last_error = clipTelemetry(summary, 240);
   };
   const file = env.FEED_FILE || DEFAULT_FILE, runExec = hc ?? shareHc(exec ?? spawnExec, { idleMs: HC_IDLE_TICKS * stateTickMs }), respCache = new Map();
-  let models = null;
   chat ??= defaultChat(file, env, exec);
   let hcGood = null, hcSeen = null, hcFrom = null;
   const seeHc = (entry) => {
@@ -306,9 +584,7 @@ export function handler({ env = process.env, exec, hc = null, sys, chat, modfeed
     let hit = respCache.get(repo ?? "");
     if (!hit || hit.sig !== sig) {
       if (repo && !repos.has(repo) && !feedIndex(file).snapshots.some((t) => t.repo === repo)) return null;
-      hit = { ...packed({ ...(await state(file, { repo, held })), update: notice }), sig };
-      if (respCache.size >= 32) respCache.clear();
-      respCache.set(repo ?? "", hit);
+      hit = keep(respCache, 32, repo ?? "", { ...packed({ ...(await state(file, { repo, held })), update: notice }), sig });
     }
     return hit;
   };
@@ -342,7 +618,7 @@ export function handler({ env = process.env, exec, hc = null, sys, chat, modfeed
     if (hit?.flight) return hit.flight;
     if (hit?.path && (() => { try { return statSync(hit.path).isFile(); } catch { return false; } })()) return Promise.resolve({ ok: true, path: hit.path });
     const flight = readPicture({ ...entry, size, env, exec: runExec }).then((r) => {
-      if (r.ok) { if (picFiles.size >= 2000) picFiles.clear(); picFiles.set(key, { path: r.path }); } else picFiles.delete(key);
+      if (r.ok) keep(picFiles, 2000, key, { path: r.path }); else picFiles.delete(key);
       return r;
     });
     picFiles.set(key, { flight });
@@ -360,8 +636,7 @@ export function handler({ env = process.env, exec, hc = null, sys, chat, modfeed
     const r = await readOrchCard({ ...input, all: input.all ?? false, env, exec: feedExec, terminals: hc.list, timeoutMs: modfeedTimeoutMs });
     if (!r.ok || !sig || turn !== drops) return r;
     const at = Date.now(), text = JSON.stringify(r), firm = stamp !== null && r.card !== null && !r.card.unread && !String(r.card.request).startsWith("screen-");
-    if (orchCards.size >= 64) orchCards.clear();
-    orchCards.set(key, { r, sig, text, at, firm, since: hit?.sig === sig && hit.text === text ? hit.since : at });
+    keep(orchCards, 64, key, { r, sig, text, at, firm, since: hit?.sig === sig && hit.text === text ? hit.since : at });
     return r;
   };
   const orchFeed = (terminal, limit) => {
@@ -376,16 +651,13 @@ export function handler({ env = process.env, exec, hc = null, sys, chat, modfeed
       let since = Date.now();
       const exec = (cmd) => { const run = feedExec(cmd); since = Math.min(since, run.at ?? since); return run; };
       const { log, ...view } = await readOrchFeed({ terminal, limit, env, exec, terminals: hc.list, timeoutMs: modfeedTimeoutMs, pictures });
-      if (view.ok && log) { if (orchLogs.size >= 64) orchLogs.clear(); orchLogs.set(terminal, log); }
+      if (view.ok && log) keep(orchLogs, 64, terminal, log);
       if (view.ok) view.rows = attachPics(view.rows, { log, registry: pics, env });
       const seen = view.ok && log && sig ? logStamp(log) : null, stamp = seen && seen.mtimeMs < since - STAMP_SLACK_MS ? seen.key : null;
-      const text = JSON.stringify(view);
-      return { at: Date.now(), text, ok: view.ok, etag: '"' + Bun.hash(text).toString(36) + '"', log, sig, stamp };
+      return { at: Date.now(), ...packed(view), ok: view.ok, log, sig, stamp };
     };
     const flight = read().then((box) => {
-      if (orchFeeds.get(key)?.flight !== flight) return box;
-      if (orchFeeds.size >= 64) orchFeeds.clear();
-      orchFeeds.set(key, box);
+      if (orchFeeds.get(key)?.flight === flight) keep(orchFeeds, 64, key, box);
       return box;
     }, (e) => { if (orchFeeds.get(key)?.flight === flight) orchFeeds.delete(key); throw e; });
     orchFeeds.set(key, { flight });
@@ -404,303 +676,26 @@ export function handler({ env = process.env, exec, hc = null, sys, chat, modfeed
         .sort((a, b) => Number(Boolean(a.parent || a.thread)) - Number(Boolean(b.parent || b.thread)));
       cwd = here[0]?.cwd ?? (isDir(join(home, repo)) ? join(home, repo) : null);
     }
-    const skills = listSkills({ cwd, home });
-    if (skillLists.size >= 32) skillLists.clear();
-    skillLists.set(repo, { at: Date.now(), skills });
-    return skills;
+    return keep(skillLists, 32, repo, { at: Date.now(), skills: listSkills({ cwd, home }) }).skills;
   };
 
+  const ctx = { file, env, exec, runExec, sys, chat, buildId, buildHeader, liveHead, modfeedTimeoutMs, loops, telemetry, recordTelemetry, getHc, hcNow, terminalsOf, stateOf, states, skillsOf, orchFeed, orchCard, dropFeed, picture, pics,
+    live: async () => ({ env, exec: runExec, terminals: await hcNow() }),
+    relabeled: () => { runExec.drop(); termBox = null; states.poke(); } };
+  const table = Object.assign({}, ...[siteRoutes, stateRoutes, configRoutes, terminalRoutes, orchRoutes, cardRoutes, pictureRoutes, composerRoutes, chatRoutes, threadRoutes].map((routes) => routes(ctx)));
   const route = async (req, url, path) => {
     if (!hostOk(req.headers.get("host"))) return bad(403, "host not allowed");
-    try {
-      if (req.method === "GET" && path === "/") return new Response(PAGE, { headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store", ...buildHeader } });
-      if (req.method === "GET" && path === "/api/health") {
-        const ix = feedIndex(file), running = loops();
-        return json({
-          ok: Object.values(running).every((l) => l.ok),
-          version: VERSION,
-          head: liveHead,
-          build: buildId,
-          observing: ix.current.filter((t) => t.observing).length,
-          errors_5xx: telemetry.errors_5xx,
-          client_errors: telemetry.client_errors,
-          last_error: telemetry.last_error,
-          loops: running,
-        }, 200, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
-      }
-      if (path === "/api/client-error") {
-        if (req.method !== "POST") return bad(405, "POST only");
-        if (crossOrigin(req)) return bad(403, "cross-origin request refused");
-        if (Number(req.headers.get("content-length")) > CLIENT_ERROR_MAX) return bad(413, "client-error body over " + CLIENT_ERROR_MAX + " bytes");
-        const bytes = await readCapped(req, CLIENT_ERROR_MAX);
-        if (!bytes) return bad(413, "client-error body over " + CLIENT_ERROR_MAX + " bytes");
-        let input = null;
-        try { input = JSON.parse(new TextDecoder().decode(bytes)); } catch {}
-        if (!input || typeof input !== "object" || Array.isArray(input)) return bad(400, "client-error needs a JSON object");
-        const message = typeof input.message === "string" ? input.message.trim() : "";
-        const build = typeof input.build === "string" ? input.build : "";
-        const stack = input.stack === undefined || input.stack === null ? null : typeof input.stack === "string" ? input.stack : false;
-        if (!message || !build || stack === false) return bad(400, "client-error needs JSON {message, build, stack?}");
-        if (build !== buildId) return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
-        telemetry.client_errors++;
-        const entry = { ts: new Date().toISOString(), message: clipTelemetry(message, 240), stack: stack ? clipTelemetry(stack, 512) : null };
-        recordTelemetry(entry, "client: " + entry.message);
-        return new Response(null, { status: 204, headers: { "cache-control": "no-store" } });
-      }
-      if (req.method === "GET" && path === "/api/state") {
-        const repo = url.searchParams.get("repo") || null, hit = await stateOf(repo);
-        if (!hit) return bad(404, "unknown repo: " + repo);
-        return tagged(req, hit, { headers: buildHeader, body: () => hit.text.slice(0, -1) + ',"now":' + JSON.stringify(new Date().toISOString()) + "}" });
-      }
-      if (req.method === "GET" && path === "/api/terminals") return tagged(req, await terminalsOf(), { headers: buildHeader });
-      if (req.method === "GET" && path.startsWith("/api/thread/")) {
-        let id = "";
-        try { id = decodeURIComponent(path.slice("/api/thread/".length)); } catch {}
-        const ix = feedIndex(file), t = ix.byId.get(id);
-        return t ? tagged(req, packed({ ok: true, thread: rowOf(file, ix, t), events: ix.eventsOf.get(id) })) : bad(404, "unknown thread: " + id);
-      }
-      if (req.method === "GET" && path === "/api/threads") {
-        const get = (k) => url.searchParams.get(k), group = get("group") || null, int = (k, d) => (get(k) === null ? d : /^\d{1,9}$/.test(get(k)) ? Number(get(k)) : null);
-        const offset = int("offset", 0), limit = int("limit", PAGE_ROWS);
-        if (group && group !== "verified" && group !== "active") return bad(400, "group must be verified or active");
-        if (offset === null || !limit) return bad(400, "offset and limit must be whole numbers, limit at least 1");
-        const page = await threadsPage(file, { repo: get("repo") || null, group, dispatcher: get("dispatcher") || null, q: get("q") ?? "", offset, limit: Math.min(limit, PAGE_MAX), ids: get("ids")?.split(",").filter(Boolean) ?? null });
-        return tagged(req, packed({ ok: true, ...page }));
-      }
-      if (req.method === "GET" && path === "/api/state/stream") return states.response();
-      if (req.method === "GET" && path === "/api/skills") {
-        const repo = url.searchParams.get("repo") ?? "";
-        if (repo && !REPO_RE.test(repo)) return bad(400, "repo must match " + REPO_RE.source);
-        return json({ ok: true, skills: await skillsOf(repo) }, 200, { "cache-control": "no-store" });
-      }
-      if (req.method === "GET" && path === "/api/prompts") return json({ ok: true, prompts: readPrompts(file) }, 200, { "cache-control": "no-store" });
-      if (path === "/api/prompts/save") {
-        const { input, error } = await jsonPost(req); if (error) return error;
-        try { return json({ ok: true, prompts: writePrompts(file, input?.prompts) }, 200, { "cache-control": "no-store" }); }
-        catch (e) { return bad(e?.code === 400 ? 400 : 500, String(e?.message ?? e)); }
-      }
-      if (req.method === "GET" && path === "/api/models") {
-        if (url.searchParams.get("refresh") === "1" || !models || Date.now() - models.at > MODELS_TTL_MS) models = { at: Date.now(), p: discoverModels({ env, ...(exec ? { exec } : {}) }) };
-        return json(await models.p, 200, { "cache-control": "no-store" });
-      }
-      if (path === "/api/config") {
-        const headers = { "cache-control": "no-store" }, read = req.method === "GET", { input, error } = read ? {} : await jsonPost(req);
-        if (error) return error;
-        try { return json({ ok: true, ...(read ? readWebConfig(env) : saveWebConfig(env, input)) }, 200, headers); }
-        catch (e) { if (e instanceof Exit) return json({ ok: false, error: e.message }, read ? 500 : 400, headers); throw e; }
-      }
-      if (path === "/api/config/handoff") {
-        const { input, error } = await jsonPost(req); if (error) return error;
-        const repo = input?.repo ?? null, terminal = input?.terminal ?? null;
-        if (repo !== null && (typeof repo !== "string" || !REPO_RE.test(repo))) return bad(400, "repo must match " + REPO_RE.source);
-        if (terminal !== null && (typeof terminal !== "string" || !ORCH_TERMINAL_RE.test(terminal.replace(/^hc:/, "")))) return bad(400, "terminal must match " + ORCH_TERMINAL_RE.source);
-        const hc = await getHc(), r = await configHandoff({ file, env, exec: runExec, repo, terminal, terminals: hc.list, dark: hc.ok ? null : noAnswer("hc", hc.why), chat });
-        if (r.delivered?.terminal) dropFeed(r.delivered.terminal);
-        return json(r, 200, { "cache-control": "no-store" });
-      }
-      if (req.method === "GET" && path === "/api/body") {
-        const id = url.searchParams.get("id");
-        if (!id) return bad(400, "body needs ?id=<event_id>");
-        const e = look(file, (feed) => feed.event(id));
-        return e ? json({ ok: true, id, body: fullBody(file, e) ?? "" }) : bad(404, "unknown event: " + id);
-      }
-      if (req.method === "GET" && path === "/api/terminal") {
-        const id = url.searchParams.get("id") ?? "";
-        if (!TERMINAL_RE.test(id)) return bad(400, "terminal id must match " + TERMINAL_RE.source);
-        const r = await runExec(["hc", "read", id]);
-        return r.code !== 0 ? bad(502, firstLine(r.stderr || r.stdout) || "hc read exited " + r.code) : json({ ok: true, id, text: r.stdout });
-      }
-      if (path === "/api/terminal/send") {
-        const { input, error } = await jsonPost(req); if (error) return error;
-        const id = str(input, "id"), text = str(input, "text", true);
-        if (!TERMINAL_RE.test(id)) return bad(400, "terminal id must match " + TERMINAL_RE.source);
-        if (!text) return bad(400, "send needs JSON {id, text, key} with a non-empty text");
-        const idem = idempotencyKey(req, { idempotency_key: input.key }, "@" + id); if (idem.error) return bad(400, idem.error);
-        let r;
-        try { r = await executeTalk({ file, caller: humanCaller(env), terminal: id, text, key: idem.key, env, exec: runExec }); }
-        catch (e) { if (!e?.stale) throw e; return json({ ok: false, step: "send", stale: true, error: e.message }, 409); }
-        const on = r.thread ? { thread: r.thread } : {};
-        if (r.thread) states.poke();
-        if (!r.ok) return json({ ok: false, step: "send", ...on, ...(r.kind ? { kind: r.kind } : {}), error: r.error }, sendCode(r.kind));
-        if (r.sent) dropFeed(id);
-        return json({ ok: true, ...on, sent: r.sent, ...(r.duplicate ? { duplicate: true } : {}) });
-      }
-      if (req.method === "GET" && path === "/api/orch/list") {
-        const repo = url.searchParams.get("repo") || null, hc = await getHc(), dark = hc.ok ? null : noAnswer("hc", hc.why);
-        if (hc.never) return json({ ok: false, repo, error: dark }, 200, { "cache-control": "no-store" });
-        const orchestrators = await listLiveOrchestrators({ file, env, exec: runExec, repo, terminals: hc.list });
-        const workspaces = repo ? null : await workspaceList({ file, env, exec: runExec, terminals: hc.list, leads: orchestrators });
-        return json({ ok: true, repo, orchestrators, ...(workspaces ? { workspaces } : {}), ...(dark ? { unknown: dark } : {}) }, 200, { "cache-control": "no-store" });
-      }
-      if (req.method === "GET" && path === "/api/orch/feed") {
-        const terminal = url.searchParams.get("terminal") ?? "", limit = Number.parseInt(url.searchParams.get("limit") ?? "", 10) || FEED_LIMIT;
-        if (!ORCH_TERMINAL_RE.test(terminal)) return bad(400, "terminal must match " + ORCH_TERMINAL_RE.source);
-        const box = await orchFeed(terminal, limit), headers = { "cache-control": "no-store", etag: box.etag };
-        if (req.headers.get("if-none-match") === box.etag) return new Response(null, { status: 304, headers });
-        return new Response(box.text, { status: 200, headers: { "content-type": "application/json", ...headers } });
-      }
-      if (path === "/api/orch/send") {
-        const { input, error } = await jsonPost(req); if (error) return error;
-        const r = await sendToOrch({ terminal: input?.terminal, text: input?.text, files: input?.files, env, exec: runExec, terminals: await hcNow(), feed: file, interrupt: input?.interrupt === true });
-        if (!r.ok) return json({ ok: false, terminal: r.terminal, ...(r.kind ? { kind: r.kind } : {}), error: r.error }, r.code ?? 502);
-        dropFeed(r.terminal);
-        return json({ ok: true, terminal: r.terminal, synced: r.synced ?? [] });
-      }
-      if (path === "/api/orch/interrupt" || path === "/api/orch/keys") {
-        const { input, error } = await jsonPost(req); if (error) return error;
-        const act = path === "/api/orch/keys" ? sendKeysOrch : interruptOrch;
-        const r = await act({ terminal: input?.terminal, timeout: input?.timeout, keys: input?.keys, env, exec: runExec, terminals: await hcNow() });
-        if (!r.ok) return json({ ok: false, terminal: r.terminal, error: r.error }, r.code ?? 502);
-        dropFeed(r.terminal);
-        return json({ ok: true, terminal: r.terminal, result: r.result, keys: r.keys });
-      }
-      if (path === "/api/orch/card" || path === "/api/orch/answer" || path === "/api/orch/approve") {
-        const card = path === "/api/orch/card", headers = { "cache-control": "no-store" };
-        let input = {};
-        if (card && req.method === "GET") {
-          input = { terminal: url.searchParams.get("terminal") ?? "" };
-          if (!ORCH_TERMINAL_RE.test(input.terminal)) return bad(400, "terminal must match " + ORCH_TERMINAL_RE.source);
-        } else {
-          const got = await jsonPost(req); if (got.error) return got.error;
-          if (!got.input || typeof got.input !== "object" || Array.isArray(got.input)) return bad(400, "needs a JSON object body");
-          input = got.input;
-        }
-        const reads = card && input.all !== true, common = reads ? null : { terminal: input.terminal, env, exec: runExec, terminals: await hcNow(), timeoutMs: modfeedTimeoutMs };
-        const r = reads ? await orchCard({ terminal: input.terminal, all: input.all, answers: input.answers ?? null, question: input.question ?? null })
-          : card ? await readOrchCard({ ...common, all: true, answers: input.answers ?? null, question: input.question ?? null })
-          : path === "/api/orch/answer" ? await answerOrch({ ...common, request: input.request, answers: input.answers })
-          : await approveOrch({ ...common, request: input.request, allow: input.allow });
-        if (!card || (r.ok && input.all === true)) dropFeed(r.terminal ?? String(input.terminal));
-        if (!r.ok) return json({ ok: false, terminal: r.terminal, error: r.error }, r.code ?? 502, headers);
-        const { code, ...out } = r;
-        return json(out, 200, headers);
-      }
-      if (path === "/api/workspace/open" || path === "/api/workspace/close") {
-        const { input, error } = await jsonPost(req); if (error) return error;
-        const go = path === "/api/workspace/open" ? openWorkspace : closeWorkspace;
-        const { code, ...r } = await go({ file, env, exec: runExec, terminals: await hcNow(), input });
-        runExec.drop();
-        states.poke();
-        return json(r, r.ok ? 200 : code ?? 500, { "cache-control": "no-store" });
-      }
-      if (path === "/api/orch/rename" || path === "/api/orch/primary") {
-        const { input, error } = await jsonPost(req); if (error) return error;
-        const mark = path === "/api/orch/rename" ? renameOrch : primaryLead;
-        const { code, ...r } = await mark({ terminal: input?.terminal, name: input?.name, file, env, exec: runExec, terminals: await hcNow() });
-        if (r.ok) { runExec.drop(); termBox = null; states.poke(); }
-        return json(r, r.ok ? 200 : code);
-      }
-      if (path === "/api/orch/upload") {
-        if (req.method !== "POST") return bad(405, "POST only");
-        if (crossOrigin(req)) return bad(403, "cross-origin request refused");
-        const type = req.headers.get("content-type") ?? "";
-        if (!IMAGE_TYPES[type.split(";")[0].trim().toLowerCase()]) return bad(415, "content-type must be image/png, image/jpeg, image/webp or image/gif");
-        if (Number(req.headers.get("content-length")) > UPLOAD_MAX) return bad(413, "picture over " + UPLOAD_MAX / 1048576 + " MB");
-        const bytes = await readCapped(req, UPLOAD_MAX);
-        if (!bytes) return bad(413, "picture over " + UPLOAD_MAX / 1048576 + " MB");
-        const r = saveUpload({ bytes, type, env });
-        return r.ok ? json(r) : bad(r.code, r.error);
-      }
-      if (req.method === "GET" && path === "/api/orch/pic") {
-        const p = url.searchParams.get("path"), t = url.searchParams.get("t");
-        let found = null;
-        if (p !== null) {
-          found = pasteFile(p, env);
-          if (!found) return bad(403, "not an uploaded picture");
-        } else if (t !== null) {
-          const entry = pics.get(t);
-          if (!entry) return bad(403, "unknown picture");
-          const r = await picture(t, url.searchParams.get("size") === "view" ? "view" : "thumb", entry);
-          if (!r.ok) return bad(r.code ?? 502, r.error);
-          found = r.path;
-        } else return bad(400, "pic needs ?path= or ?t=");
-        return new Response(Bun.file(found), { headers: { "content-type": typeOfPath(found), ...PIC_HEADERS } });
-      }
-      if (path.startsWith("/api/chat/")) {
-        const action = path.slice(10);
-        if (req.method === "GET" && (action === "history" || action === "stream")) {
-          const repo = url.searchParams.get("repo") ?? "";
-          if (!REPO_RE.test(repo)) return bad(400, "repo must match " + REPO_RE.source);
-          return action === "history" ? json({ ok: true, ...chat.history(repo) }) : sse(chat, repo);
-        }
-        if (!["send", "ipc", "reset"].includes(action)) return bad(404, "not found");
-        const { input, error } = await jsonPost(req); if (error) return error;
-        const repo = str(input, "repo"), text = str(input, "text", true);
-        if (!REPO_RE.test(repo)) return bad(400, "chat needs JSON {repo} matching " + REPO_RE.source);
-        if (action === "reset") {
-          if (input.agent !== undefined && typeof input.agent !== "string") return bad(400, "agent must be a string");
-          try { await chat.reset(repo, input.agent); } catch (e) { return bad(400, String(e?.message ?? e)); }
-          return json({ ok: true, ...chat.history(repo) });
-        }
-        if (!text) return bad(400, action + " needs JSON {repo, text} with non-empty strings");
-        try { await chat[action](repo, text); } catch (e) { return bad(502, String(e?.message ?? e)); }
-        return json({ ok: true, repo });
-      }
-      if (req.method === "GET" && path === "/api/outline") {
-        const r = outlineView(file, url.searchParams.get("repo") ?? "");
-        return r.ok ? json(r, 200, { "cache-control": "no-store" }) : bad(r.code, r.error);
-      }
-      if (path === "/api/outline/save" || path === "/api/outline/promote") {
-        const { input, error } = await jsonPost(req); if (error) return error;
-        if (!input || typeof input !== "object" || Array.isArray(input)) return bad(400, "needs a JSON object body");
-        const r = path === "/api/outline/save" ? await saveOutline({ file, repo: input.repo, nodes: input.nodes })
-          : await promoteOutlineNode({ file, repo: input.repo, nodeId: input.nodeId, targetRepo: input.targetRepo ?? null, terminal: input.terminal ?? null, includeAncestors: input.includeAncestors ?? true,
-            mode: input.mode ?? "now", env, exec: runExec, terminals: (input.mode ?? "now") === "now" ? await hcNow() : null, chat });
-        if (!r.ok) return json({ ok: false, error: r.error, ...(r.kind ? { kind: r.kind } : {}) }, r.code ?? 500);
-        if (r.delivered?.terminal) dropFeed(r.delivered.terminal);
-        const { code, ...out } = r;
-        return json(out, 200, { "cache-control": "no-store" });
-      }
-      if (path === "/api/reply") {
-        const { input, error } = await jsonPost(req); if (error) return error;
-        const dismiss = input?.dismiss, thread = str(input, "thread"), text = str(input, "text", true);
-        if (dismiss !== undefined && dismiss !== true) return bad(400, "dismiss is true when set");
-        if (dismiss && input.text !== undefined) return bad(400, "dismiss takes no text");
-        if (!thread || (!dismiss && !text)) return bad(400, "reply needs JSON {thread, text} or {thread, dismiss: true} with non-empty strings");
-        const idem = idempotencyKey(req, input, thread); if (idem.error) return bad(400, idem.error);
-        const pin = {};
-        for (const k of ["expected_event_id", "expected_head"]) if (input[k] != null) { if (!str(input, k)) return bad(400, k + " is a non-empty string when set"); pin[k] = input[k]; }
-        const { before, t } = look(file, (feed) => ({ before: idem.key ? feed.keyed(idem.key) : null, t: feed.thread(thread) }));
-        const said = (e, asked) => (dismiss ? { dismissed: true } : e.approval_of ? { approved: true } : asked === "awaiting_approval" ? { approved: false } : {});
-        if (before) return json({ ok: true, thread, ...said(before), sent: null, duplicate: true });
-        if (!t || t.retired) return bad(404, "unknown or retired thread: " + thread);
-        if (dismiss && !t.blocked_kind) return json({ ok: false, stale: true, error: "dismiss: " + thread + " asks nothing now" }, 409);
-        const reply = { file, caller: humanCaller(env), thread: t.thread, role: "human", forEvent: pin.expected_event_id ?? null, forHead: pin.expected_head ?? null, unasked: input.expected_event_id === null, idempotencyKey: idem.key, env, exec: runExec };
-        let r;
-        try { r = await executeReply(dismiss ? { ...reply, kind: "decision", body: DISMISS_TEXT } : { ...reply, kind: "reply", body: text }); }
-        catch (e) { return json({ ok: false, step: dismiss ? "dismiss" : "reply", ...(e?.stale ? { stale: true } : {}), error: String(e?.message ?? e) }, e?.stale ? 409 : 500); }
-        states.poke();
-        const untold = r.notes.find((note) => /^(?:lead not told|notice failed): /.test(note));
-        return json({ ok: true, thread, ...said(r.event, r.thread?.blocked_kind), sent: r.delivered, ...(untold ? { warning: untold } : {}), ...(r.duplicate ? { duplicate: true } : {}) });
-      }
-      if (path === "/api/exec/stop") {
-        const { input, error } = await jsonPost(req); if (error) return error;
-        const thread = str(input, "thread");
-        if (!thread) return bad(400, "stop needs JSON {thread} with a non-empty string");
-        if (!look(file, (feed) => feed.thread(thread))) return bad(404, "unknown thread: " + thread);
-        let r;
-        try { r = await stopExec({ file, thread, caller: humanCaller(env), role: "human", env, exec: runExec, sys }); }
-        catch (e) { if (!(e instanceof Exit)) throw e; return bad(e.usage ? 400 : 409, e.message); }
-        states.poke();
-        return json({ ok: true, thread, event: r.event.id, said: firstLine(r.event.body), ...(r.duplicate ? { duplicate: true } : {}) });
-      }
-      return bad(404, "not found");
-    } catch (e) { return bad(e instanceof NoAnswer ? 502 : 500, String(e?.message ?? e)); }
+    const at = path.startsWith("/api/thread/") ? "/api/thread/" : path, run = table[req.method + " " + at] ?? table[at];
+    try { return run ? await run({ req, path, get: (k) => url.searchParams.get(k) }) : bad(404, "not found"); }
+    catch (e) { return bad(e instanceof NoAnswer ? 502 : 500, String(e?.message ?? e)); }
   };
   const answer = async (req) => {
     const url = new URL(req.url), path = url.pathname;
     const res = await route(req, url, path);
     if (res.status >= 500 && res.status < 600) {
       telemetry.errors_5xx++;
-      let detail = "";
-      if ((res.headers.get("content-type") ?? "").includes("application/json")) {
-        const body = await res.clone().json().catch(() => null);
-        if (typeof body?.error === "string" && body.error) detail = ": " + body.error;
-      }
-      recordTelemetry(
-        { ts: new Date().toISOString(), method: req.method, path, status: res.status },
-        `HTTP ${res.status} ${req.method} ${path}${detail}`,
-      );
+      const error = str(await res.clone().json().catch(() => null), "error"), detail = error && ": " + error;
+      recordTelemetry({ ts: new Date().toISOString(), method: req.method, path, status: res.status }, `HTTP ${res.status} ${req.method} ${path}${detail}`);
     }
     return res;
   };

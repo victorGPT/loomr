@@ -4,7 +4,7 @@ import { join, relative } from "node:path";
 import { FLAGS, VALUES, run } from "../cli/feed.js";
 
 const ROOT = join(import.meta.dir, "..");
-const CAPS = { lines: 9938, help: 19259, flags: 72 };
+const CAPS = { lines: 9933, help: 19259, flags: 72 };
 
 const jsIn = (dir) => readdirSync(join(ROOT, dir), { recursive: true }).filter((f) => f.endsWith(".js")).map((f) => join(ROOT, dir, f));
 const linesOf = (path) => readFileSync(path, "utf8").split("\n").length - 1;
@@ -21,7 +21,7 @@ test("size only goes down: cli/ and core/ JS lines, loomr --help bytes and the f
 
 const DEFAULT_SHAPE = [40,30], FILE_SHAPES = { "cli/feed.js": [33, 23], "cli/ledger.js": [27, 30], "cli/commands.js": [29, 27] };
 const KNOWN_SHAPES = {
-  "cli/serve.js handler": [436, 377],
+  "cli/serve.js handler": [152, 99],
   "cli/chat.js chatHub": [112, 63],
   "core/ledger.js foldEvent": [41, 54],
   "cli/guard.js leadExec": [37, 47],

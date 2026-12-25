@@ -532,100 +532,24 @@ test("I4_L1_REAL_INVARIANTS: fault-injected SSE, CLI, corrupted/missing DB, miss
   }
 });
 
-test("I5_WEB_DIFF_GATED: non-web commit skips L2; web/src/* commit runs live Playwright L2 and catches console.error, pageerror, and empty body", async () => {
-  const repo = makeGitRepo();
-  const nonWebHead = repo.commit("cli/demo.js", "export const x = 1;\n", "chore: non-web change");
-  const webHead = repo.commit("web/src/demo.jsx", "export const y = 2;\n", "feat(web): touch web/src");
-
-  {
-    const sb = makeSandbox();
-    const mock = startMock(
-      {
-        root: () =>
-          new Response("<!doctype html><html><body><div>ok</div><script>throw new Error('ignored when skipped')</script></body></html>", {
-            status: 200,
-            headers: { "content-type": "text/html" },
-          }),
-      },
-      { head: nonWebHead },
-    );
-    const r = await runScript(
-      {
-        ...sb.baseEnv,
-        LOOMR_OBSERVE_URL: mock.url,
-        LOOMR_THREAD: "T-L2-SKIP",
-        LOOMR_HEAD: nonWebHead,
-      },
-      { cwd: repo.dir },
-    );
-    expect(r.code).toBe(0);
-    const args = sb.readCalls();
-    expect(args.slice(0, 2)).toEqual(["observe", "ok"]);
-    expect(JSON.parse(flagValue(args, "--witness")).l2).toBe("skipped");
-  }
-
-  {
-    const sb = makeSandbox();
-    const mock = startMock(
-      {
-        root: () =>
-          new Response("<!doctype html><html><body><div id='root'>Loomr Ready</div></body></html>", {
-            status: 200,
-            headers: { "content-type": "text/html" },
-          }),
-      },
-      { head: webHead },
-    );
-    const r = await runScript(
-      {
-        ...sb.baseEnv,
-        LOOMR_OBSERVE_URL: mock.url,
-        LOOMR_THREAD: "T-L2-PASS",
-        LOOMR_HEAD: webHead,
-      },
-      { cwd: repo.dir },
-    );
-    expect(r.code).toBe(0);
-    const args = sb.readCalls();
-    expect(args.slice(0, 2)).toEqual(["observe", "ok"]);
-    expect(JSON.parse(flagValue(args, "--witness")).l2).toBe("pass");
-  }
-
-  for (const [label, html, expectedMsg] of [
-    [
-      "console-error",
-      "<!doctype html><html><body><div>ok</div><script>console.error('injected console boom')</script></body></html>",
-      "console.error",
-    ],
-    [
-      "pageerror",
-      "<!doctype html><html><body><div>ok</div><script>throw new Error('injected uncaught boom')</script></body></html>",
-      "pageerror",
-    ],
-    ["empty-body", "<!doctype html><html><body>   </body></html>", "empty document.body.innerText"],
-  ]) {
-    const sb = makeSandbox();
-    const mock = startMock(
-      {
-        root: () => new Response(html, { status: 200, headers: { "content-type": "text/html" } }),
-      },
-      { head: webHead },
-    );
-    const r = await runScript(
-      {
-        ...sb.baseEnv,
-        LOOMR_OBSERVE_URL: mock.url,
-        LOOMR_THREAD: "T-L2-" + label,
-        LOOMR_HEAD: webHead,
-      },
-      { cwd: repo.dir },
-    );
-    expect(r.code).toBe(0);
-    const args = sb.readCalls();
-    expect([label, args.slice(0, 2)]).toEqual([label, ["observe", "drift"]]);
-    expect(flagValue(args, "--dead-end")).toContain("l2 (");
-    expect(flagValue(args, "--dead-end")).toContain(expectedMsg);
-  }
+const page = (body) => "<!doctype html><html><body>" + body + "</body></html>";
+for (const { label, touches = "web/src/demo.jsx", html, l2, deadEnd } of [
+  { label: "skip: a non-web commit", touches: "cli/demo.js", html: page("<div>ok</div><script>throw new Error('ignored when skipped')</script>"), l2: "skipped" },
+  { label: "pass: a clean page", html: page("<div id='root'>Loomr Ready</div>"), l2: "pass" },
+  { label: "console-error", html: page("<div>ok</div><script>console.error('injected console boom')</script>"), deadEnd: "console.error" },
+  { label: "pageerror", html: page("<div>ok</div><script>throw new Error('injected uncaught boom')</script>"), deadEnd: "pageerror" },
+  { label: "empty-body", html: page("   "), deadEnd: "empty document.body.innerText" },
+]) test("I5_WEB_DIFF_GATED: only a web/src/* commit runs the live Playwright L2, " + label, async () => {
+  const repo = makeGitRepo(), commit = (path) => repo.commit(path, "export const x = 1;\n", "feat: touch " + path), head = commit(touches);
+  commit(touches.startsWith("web/src/") ? "cli/later.js" : "web/src/later.jsx");
+  const sb = makeSandbox(), mock = startMock({ root: () => new Response(html, { status: 200, headers: { "content-type": "text/html" } }) }, { head });
+  const r = await runScript({ ...sb.baseEnv, LOOMR_OBSERVE_URL: mock.url, LOOMR_THREAD: "T-L2", LOOMR_HEAD: head }, { cwd: repo.dir });
+  expect(r.code).toBe(0);
+  const args = sb.readCalls();
+  expect(args.slice(0, 2)).toEqual(["observe", l2 ? "ok" : "drift"]);
+  if (l2) return expect(JSON.parse(flagValue(args, "--witness")).l2).toBe(l2);
+  expect(flagValue(args, "--dead-end")).toContain("l2 (");
+  expect(flagValue(args, "--dead-end")).toContain(deadEnd);
 }, 25_000);
 
 test("reports unreachable server on Boot Gate failure and propagates non-zero LOOMR_BIN exit", async () => {
