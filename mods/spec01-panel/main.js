@@ -684,7 +684,7 @@ export default class Spec01Panel extends View {
       const threads = inScope(this.threads, this.repo);
       const chips = scopeChips(this.threads, this.repo).map((c) => {
         if (!c.blocked) return c;
-        const snz = this.threads.filter((t) => (!c.repo || t.repo === c.repo) && t.status.startsWith("BLOCKED") && this.snoozed[t.thread] > now).length;
+        const snz = this.threads.filter((t) => (!c.repo || t.repo === c.repo) && isPending(t) && this.snoozed[t.thread] > now).length;
         return snz ? { ...c, blocked: Math.max(0, c.blocked - snz) } : c;
       });
       const pending = pendingOf(threads).filter((t) => !(this.snoozed[t.thread] > now)).length;

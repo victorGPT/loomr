@@ -48,7 +48,7 @@ const drawMove = ({ pick, int, chance, weigh }) => {
   if (op === "work") return { op, i, away: chance(0.2) ? pick(REPOS) : null, status: pick(STATUS) };
   if (op === "talk") return { op, i, agent: pick(["claude-code", "zsh"]), status: pick(STATUS) };
   if (op === "status" || op === "exit") return { op, i, ...(op === "status" && { status: pick(STATUS) }) };
-  if (op === "ask") return { op, i, kind: pick(["needs_input", "awaiting_approval"]) };
+  if (op === "ask") return { op, i, kind: pick(["needs_input", "awaiting_approval"]), role: pick([LEAD_ROLE, LEAD_ROLE, "worker"]) };
   if (op === "handoff") return { op, i, to: int(60) };
   if (op === "rename") return { op, i, name: pick(["", "RAG", "Zed"]) };
   return { op, i };
@@ -77,7 +77,7 @@ function world(dir) {
       },
       talk({ i, agent, status }) { const boss = at(bosses(), i); if (boss) open({ parent: boss.address, cwd: boss.cwd, agent, status }); },
       status({ i, status }) { const t = at(live(), i); if (t) t.status = status; },
-      ask({ i, kind }) { const t = at(open_(), i); if (t) log({ kind: "blocked", thread: t.thread, repo: t.repo, blocked_kind: kind, body: "which one?" }); },
+      ask({ i, kind, role }) { const t = at(open_(), i); if (t) log({ kind: "blocked", role, thread: t.thread, repo: t.repo, blocked_kind: kind, body: "which one?" }); },
       answer({ i }) { const t = at(open_(), i); if (t) log({ kind: "reply", role: "human", thread: t.thread, repo: t.repo, body: "go on" }); },
       withdraw({ i }) { const t = at(open_(), i); if (t) { t.retired = true; log({ kind: "withdraw", role: LEAD_ROLE, thread: t.thread, repo: t.repo }); } },
       handoff({ i, to }) { const t = at(open_(), i), next = t && at(leads().filter((l) => guarded.get(l.address) === t.repo), to); if (next) log({ kind: "handoff", role: LEAD_ROLE, thread: t.thread, repo: t.repo, terminal: next.address }); },
@@ -143,11 +143,11 @@ function checkOwners(v, saw) {
 }
 
 function checkBlocked(v, saw) {
-  const { threads, terms, spaces, byId } = v, tone = (t) => t.status === "blocked" || t.status === "error", asks = (t) => byId.get(t.thread)?.status.startsWith("BLOCKED") ?? false;
+  const { threads, terms, spaces, byId } = v, tone = (t) => t.status === "blocked" || t.status === "error", open = (th) => th?.status.startsWith("BLOCKED") ?? false, forHuman = (th) => open(th) && th.blocked_role === LEAD_ROLE, asks = (t) => forHuman(byId.get(t.thread));
   const keyOf = (t) => (asks(t) ? t.thread : tone(t) ? t.address : null), repos = sorted(spaces.keys()), ring = (here, lead) => radialItems({ repos, spaces, label: (r) => r, threads, here, lead });
   const items = ring("", null), needs = needsOf(spaces, byId);
   for (const repo of repos) {
-    const s = spaces.get(repo), orchs = s.orchs, rows = threads.filter((t) => t.repo === repo), mine = items.filter((i) => i.repo === repo), pending = rows.filter((t) => t.status.startsWith("BLOCKED")), cards = new Map(), solo = orchs.length < 2;
+    const s = spaces.get(repo), orchs = s.orchs, rows = threads.filter((t) => t.repo === repo), mine = items.filter((i) => i.repo === repo), pending = rows.filter(forHuman), held = rows.filter((t) => open(t) && !forHuman(t)).map((t) => t.thread), cards = new Map(), solo = orchs.length < 2;
     same(mine.map((i) => i.terminal), solo ? [null] : orchs.map((o) => o.id), "ring_items_differ", repo);
     const whole = new Set(pending.map((t) => t.thread));
     for (const o of orchs) {
@@ -158,7 +158,7 @@ function checkBlocked(v, saw) {
       same(sorted(inbox), sorted(stuck), "inbox_differs", o.id);
       const side = blockedKeys(ownedBy(rows, orchs, o.id), leadWorkers(s, o.id).map((x) => x.t), byId);
       same(sorted(side), sorted(want), "sidebar_differs", o.id);
-      same(sorted(side), sorted(new Set([...ownedBy(rows, orchs, o.id).filter((t) => t.status.startsWith("BLOCKED")).map((t) => t.thread), ...inbox, ...away])), "sidebar_and_inbox_differ", o.id);
+      same(sorted(side), sorted(new Set([...ownedBy(rows, orchs, o.id).filter(forHuman).map((t) => t.thread), ...inbox, ...away])), "sidebar_and_inbox_differ", o.id);
       if (terminalState(o.t).tone === "blocked") side.add(needKey(o.t, byId) ?? o.id);
       if (tone(self)) { want.add(o.id); saw("the Lead itself is blocked"); }
       if (!solo) { const item = mine.find((i) => i.terminal === o.id); same([item.blocked, item.tone === "blocked"], [side.size, side.size > 0], "ring_and_sidebar_differ", o.id); }
@@ -171,6 +171,8 @@ function checkBlocked(v, saw) {
     if (loose.length) saw("blocked session of no Lead");
     for (const key of loose) whole.add(key);
     same(sorted(needs.get(repo) ?? []), sorted(whole), "repo_total_differs", repo);
+    if (held.length) saw("a worker asks its Lead");
+    for (const id of held) hold(![...needs.values()].some((keys) => keys.has(id)), "worker_ask_reaches_the_human", id);
     if (solo) same(mine[0].blocked, whole.size, "ring_misses_the_repo_total", repo);
     for (const i of mine) if (i.tone !== "blocked") same(repoTone(0, solo ? s : { ...s, orchs: orchs.filter((o) => o.id === i.terminal), sessions: [] }, byId) === "blocked", false, "tone_hides_a_block", i.key);
   }
@@ -253,12 +255,13 @@ async function playChat(ops, saw) {
 }
 
 const LEADS = "every worker has one Lead, the Leads keep one order, and sidebar, ring, red dot and Inbox count the same blocks";
-test(LEADS, () => sweep(LEADS, { rounds: 40, steps: 24, draw: drawMove, play: playLeads, reaches: ["several Leads", "a guarded Lead before an older one", "t9 before t10", "handed off", "fell back to the main Lead", "away worker", "no Lead", "the Lead itself is blocked", "stuck worker", "thread asks", "away worker asks", "stuck and asking is one key", "blocked session of no Lead", "red dot"] }), LIMIT_MS);
+test(LEADS, () => sweep(LEADS, { rounds: 40, steps: 24, draw: drawMove, play: playLeads, reaches: ["several Leads", "a guarded Lead before an older one", "t9 before t10", "handed off", "fell back to the main Lead", "away worker", "no Lead", "the Lead itself is blocked", "stuck worker", "thread asks", "a worker asks its Lead", "away worker asks", "stuck and asking is one key", "blocked session of no Lead", "red dot"] }), LIMIT_MS);
 
-const lead = { op: "lead", repo: "alpha", name: null }, asks = { op: "ask", i: 0, kind: "needs_input" }, PINNED = {
+const lead = { op: "lead", repo: "alpha", name: null }, asks = { op: "ask", i: 0, kind: "needs_input", role: LEAD_ROLE }, PINNED = {
   "seed 52, a Lead that lost its guard and still runs its worker's workers": [{ ...lead, name: "RAG" }, { op: "work", i: 0, away: null, status: "error" }, { op: "unguard", i: 45 }, { op: "work", i: 37, away: null, status: "error" }, lead],
   "a session under the second Lead sends a thread, and it asks": [lead, lead, { op: "talk", i: 1, agent: "claude-code", status: "idle" }, { op: "work", i: 2, away: null, status: "idle" }, asks],
   "a thread handed to a Lead that then turns its guard off, and it asks": [lead, lead, lead, { op: "work", i: 1, away: null, status: "idle" }, { op: "handoff", i: 0, to: 2 }, { op: "unguard", i: 2 }, asks],
+  "a stuck worker asks its Lead: its terminal still counts, its question does not": [lead, { op: "work", i: 0, away: null, status: "blocked" }, { ...asks, role: "worker" }],
 };
 for (const [name, ops] of Object.entries(PINNED)) test("one Lead for the thread and its worker: " + name, async () => expect((await outcome(playLeads, ops, () => {}))?.why ?? null).toBe(null));
 

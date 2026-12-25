@@ -124,7 +124,7 @@ test("against the real feed CLI, loadFeed reads 20 pending threads and the expan
   const counted = (args) => { calls++; return feed(args); };
   try {
     for (let i = 0; i < 46; i++) assert.equal((await feed(["post", "--repo", "r", "--title", "T" + i, "--thread", "T" + i])).code, 0);
-    for (let i = 26; i < 46; i++) assert.equal((await feed(["reply", "T" + i, "--kind", "blocked", "--blocked-kind", "needs_input", "q" + i])).code, 0);
+    for (let i = 26; i < 46; i++) assert.equal((await feed(["reply", "T" + i, "--kind", "blocked", "--role", "lead", "--blocked-kind", "needs_input", "q" + i])).code, 0);
     assert.equal((await feed(["withdraw", "T1"])).code, 0);
     const expanded = ["T0", "T2", "T1", "NOPE"];
     const got = await loadFeed(counted, new Map(), expanded);
@@ -204,13 +204,13 @@ async function panelDesk(use) {
     catch (e) { return { code: e.exit ?? 2, stdout: "", stderr: e.message }; }
   };
   const ok = async (...args) => { const r = await feed(args); assert.equal(r.code, 0, r.stderr); };
-  const ask = (id, head) => ok("reply", id, "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--head", head, "--option", "Approve", "--option", "Hold", "--recommend", "Approve", "Ship " + head.slice(0, 7) + "?");
+  const ask = (id, head) => ok("reply", id, "--kind", "blocked", "--role", "lead", "--blocked-kind", "awaiting_approval", "--head", head, "--option", "Approve", "--option", "Hold", "--recommend", "Approve", "Ship " + head.slice(0, 7) + "?");
   const said = async (id) => JSON.parse((await feed(["show", id, "--json"])).stdout).events.filter((e) => e.role === "human").map((e) => [e.kind, e.author, e.body]);
   const web = panelServe(file), wire = { base: NOWHERE, held: null };
   try {
     const { default: Panel } = await import(join(stageMod(new URL("../", import.meta.url).pathname, "spec01-panel", join(dir, "mod")), "main.js"));
     for (const id of ["ASK", "SHIP"]) await ok("post", "--repo", "r", "--title", id, "--thread", id);
-    await ok("reply", "ASK", "--kind", "blocked", "--blocked-kind", "needs_input", "A or B?");
+    await ok("reply", "ASK", "--kind", "blocked", "--role", "lead", "--blocked-kind", "needs_input", "A or B?");
     await ok("reply", "SHIP", "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", H1, "green");
     await ask("SHIP", H1);
     reset();
@@ -309,7 +309,7 @@ test("unsent words outlive their question: the thread stays in the Inbox, asking
   await load();
   assert.deepEqual([listed(), panel.inputs.has("ASK")], [["SHIP"], false]);
 
-  await ok("reply", "ASK", "--kind", "blocked", "--blocked-kind", "needs_input", "And now?"); await load();
+  await ok("reply", "ASK", "--kind", "blocked", "--role", "lead", "--blocked-kind", "needs_input", "And now?"); await load();
   let letGo;
   wire.held = new Promise((r) => (letGo = r));
   type("ASK", "still B"); box("ASK")._h.submit({}, cx);
@@ -329,7 +329,7 @@ test("words left from a closed question never answer one the panel has not read:
   type("ASK", "B, because it is smaller");
   await ok("reply", "ASK", "--kind", "decision", "--role", "lead", "A"); await load();
   assert.deepEqual([await enter("ASK"), receipt()], ["B, because it is smaller", [false, "Not sent → ASK · the question closed while you typed"]]);
-  await ok("reply", "ASK", "--kind", "blocked", "--blocked-kind", "needs_input", "And now?");
+  await ok("reply", "ASK", "--kind", "blocked", "--role", "lead", "--blocked-kind", "needs_input", "And now?");
   assert.equal(await enter("ASK"), "B, because it is smaller");
   assert.match(panel.receipt.text, /^Send failed → ASK · reply stale: ASK now asks e\w+, and this was sent as if it asked nothing$/);
   assert.deepEqual([await said("ASK"), panel.dirty], [[], true]);
@@ -1173,32 +1173,33 @@ test("exhaustive truth table from real events: three states, MECE, no Done; only
   const OLD_WORDS = /^(Done|Stalled|Queued|Recent|Older|Active|Retired|Idle|Open)$/;
   let rows = 0;
   for (const alive of [false, true]) for (const rt of alive ? [null, "working", "idle", "done", "blocked", "error"] : [null])
-  for (const evidence of [false, true]) for (const verify of ["none", "fail", "pass", "other-head"]) for (const blocked of [null, "before", "after"]) for (const retired of [false, true]) {
+  for (const evidence of [false, true]) for (const verify of ["none", "fail", "pass", "other-head"]) for (const blocked of [null, "before", "after"]) for (const by of blocked ? ["orchestrator", "worker"] : [null]) for (const retired of [false, true]) {
     const e = (n, kind, extra = {}) => ({ id: "e" + n, ts: at(n), thread: "X", repo: "r", role: "worker", author: "w", terminal: "t1", body: kind, evidence: null, ...extra, kind });
     const events = [
       e(1, "intent", { role: "orchestrator", title: "x", needs: [], parent_thread: null }),
       e(2, "dispatch", { role: "orchestrator", assignee: { worker: "w", terminal: "t1", runtime: "hc" } }),
       ...(evidence ? [e(3, "evidence", { evidence: { cmd: "check", exit: 0, head: HEAD } })] : []),
-      ...(blocked === "before" ? [{ ...e(3, "blocked", { blocked_kind: "awaiting_approval", options: null }), id: "b3", ts: at(3.5) }] : []),
+      ...(blocked === "before" ? [{ ...e(3, "blocked", { role: by, blocked_kind: "awaiting_approval", options: null }), id: "b3", ts: at(3.5) }] : []),
       ...(verify === "none" ? [] : [{ id: "v4", ts: at(4), kind: "verify", repo: "r", role: "system", evidence: { cmd: "check", exit: verify === "fail" ? 1 : 0, head: verify === "other-head" ? "fff9999aaa" : HEAD } }]),
-      ...(blocked === "after" ? [e(5, "blocked", { blocked_kind: "awaiting_approval", options: null })] : []),
+      ...(blocked === "after" ? [e(5, "blocked", { role: by, blocked_kind: "awaiting_approval", options: null })] : []),
       ...(retired ? [e(6, "withdraw", { role: "orchestrator", successor: null })] : []),
     ];
     const [t] = withStatus(foldThreads(events), alive ? new Map([["t1", rt]]) : new Map());
     const g = deliverableGroups([t], new Map(), { now }), where = ["needsYou", "snoozed", "live", "unverified", "verified"].filter((k) => g[k].length);
-    const name = JSON.stringify({ alive, rt, evidence, verify, blocked, retired });
+    const name = JSON.stringify({ alive, rt, evidence, verify, blocked, by, retired });
     rows++;
     if (retired) { assert.deepEqual(where, [], name + " retired stays hidden"); continue; }
     const state = threadState(t), badge = taskStatus(t);
     assert.ok(Object.hasOwn(STATES, state), name);
     assert.ok(!OLD_WORDS.test(badge.label) && !OLD_WORDS.test(STATES[state].label), name + " " + badge.label);
-    const attested = evidence && verify === "pass", working = rt === "working", asks = blocked === "after" || (blocked === "before" && !attested);
+    const attested = evidence && verify === "pass", working = rt === "working", open = blocked === "after" || (blocked === "before" && !attested), asks = open && by === "orchestrator";
     assert.equal(isVerified(t), attested, name + " only a passing verify naming the evidence head attests it");
     assert.equal(state, working ? "live" : attested ? "verified" : "unverified", name + " Live is working now, then Verified, else Unverified");
-    assert.deepEqual(where, [asks ? "needsYou" : state], name + " one group: the Inbox flag (not for an ask the verify outdated), else the state");
-    assert.equal(badge.label, asks || rt === "blocked" || rt === "error" ? "Blocked" : STATES[state].label, name);
+    assert.deepEqual(where, [asks ? "needsYou" : state], name + " one group: the Inbox flag (not for an ask the verify outdated, nor for one the Lead settles), else the state");
+    assert.equal(isSettled(t), attested && !open, name + " an open ask of either role is not settled");
+    assert.equal(badge.label, asks || rt === "blocked" || rt === "error" ? "Blocked" : open ? "Lead handling" : STATES[state].label, name);
   }
-  assert.equal(rows, 7 * 2 * 4 * 3 * 2);
+  assert.equal(rows, 7 * 2 * 4 * 5 * 2);
 });
 
 test("a question raised after the passing verify asks again: Inbox, counts, badge and the page row, even once verified", async () => {
@@ -1231,7 +1232,7 @@ test("a passing verify clears earlier questions in the ledger: awaiting_approval
   const asks = (thread) => [
     e(thread, 1, "intent", { role: "orchestrator", title: thread, needs: [], parent_thread: null }),
     e(thread, 2, "evidence", { evidence: { cmd: "check", exit: 0, head: HEAD } }),
-    e(thread, 3, "blocked", { blocked_kind: "awaiting_approval", blocked_head: HEAD, options: null }),
+    e(thread, 3, "blocked", { role: "orchestrator", blocked_kind: "awaiting_approval", blocked_head: HEAD, options: null }),
   ];
   const events = [...asks("V"), { id: "v4", ts: at(4), kind: "verify", repo: "r", role: "system", evidence: { cmd: "check", exit: 0, head: HEAD } }, ...asks("Q").map((x) => ({ ...x, repo: "q" }))];
   const threads = withStatus(foldThreads(events), new Map()), v = threads.find((t) => t.thread === "V"), q = threads.find((t) => t.thread === "Q");
@@ -1294,6 +1295,23 @@ test("Unverified colours: an amber dot on every Herdr skin and the web, set apar
       const parked = panel.foldedRow({ thread: snap("V", "BLOCKED:needs_input"), event: null, count: 0, snoozedUntil: now + SNOOZE_1D_MS }, now, false, "snoozed");
       assert.ok([INK.ledOff, INK.dim].includes(bgs(parked).find((c) => [INK.ledOff, INK.dim, INK.blocked, "offline"].includes(c))), name + ": a snoozed row's dot is off");
     }
+  } finally { await rm(dir, { recursive: true, force: true }); }
+});
+
+test("a worker's block on a snoozed thread takes nothing off the scope chips: they count what waits on the human and is not snoozed", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "spec01-panel-chips-"));
+  try {
+    const { default: Panel } = await import(join(stageMod(new URL("../", import.meta.url).pathname, "spec01-panel", dir), "main.js"));
+    reset();
+    fake.exec = () => ({ code: 0, stdout: "[]", stderr: "" });
+    const cx = fakeCx(), panel = new Panel(), later = Date.now() + SNOOZE_1D_MS;
+    panel.init({}, cx);
+    await cx.settle();
+    panel.threads = [snap("ASK", "BLOCKED:needs_input", { blocked_role: "orchestrator" }), snap("PARKED", "BLOCKED:needs_input", { blocked_role: "orchestrator" }), snap("OWN", "BLOCKED:needs_input", { blocked_role: "worker" })];
+    panel.snoozed = { PARKED: later, OWN: later };
+    panel.dataRev++;
+    panel.render(cx);
+    assert.deepEqual([panel.viewCache.chips.map((c) => [c.label, c.blocked]), panel.viewCache.pending], [[["All", 1], ["r", 1]], 1]);
   } finally { await rm(dir, { recursive: true, force: true }); }
 });
 

@@ -242,13 +242,13 @@ await feed(["reply", "WEB-PERM", "--kind", "progress", "-"], "正在改 web/src/
 await feed(["post", "--repo", "alpha", "--parent", "WEB-UI", "--thread", "WEB-MD", "--title", "对话气泡支持 Markdown、代码横向滚动与超长外链安全换行"]);
 await feed(["post", "--repo", "alpha", "--parent", "O-WEB", "--thread", "WEB-DIST", "--title", "确认构建产物入库方式"]);
 await feed(["dispatch", "WEB-DIST", "--worker", "claude-web-dist", "--terminal", "t7", "--accept", "给出方案"]);
-await feed(["reply", "WEB-DIST", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "提交 web/dist/index.html", "--option", "install.sh 现场构建", "--recommend", "提交 web/dist/index.html", "-"],
+await feed(["reply", "WEB-DIST", "--kind", "blocked", "--role", "lead", "--blocked-kind", "awaiting_approval", "--option", "提交 web/dist/index.html", "--option", "install.sh 现场构建", "--recommend", "提交 web/dist/index.html", "-"],
   "构建产物要不要入库？\n\n- **提交产物**：`bun test` 与 `bin/loomr` 不依赖 node_modules\n- **现场构建**：仓库更干净，但 install.sh 需要联网装依赖", worker("t7"));
 // Realistic long-copy blocked decision to lock down multi-line CJK + English option geometry and zero overlap.
 const LONG_OPT_A = "A: 上同 VPC 常驻 GPU (AWS g6.xlarge 1xL4, 东京按需约 $847/月, 1年预留约 $500-590/月), CPU 兜底";
 const LONG_OPT_B = "B: 先不上常驻 GPU，做零成本优化（线上 8188 调小 -c、预热高频标签组合、监控内测自由文本比例后再决定）";
 await feed(["post", "--repo", "alpha", "--parent", "O-WEB", "--thread", "WEB-GPU", "--title", "向量模型要不要上常驻 GPU（含超长中文英文混排待决选项回归用例）"]);
-await feed(["reply", "WEB-GPU", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", LONG_OPT_A, "--option", LONG_OPT_B, "--recommend", LONG_OPT_B, "-"],
+await feed(["reply", "WEB-GPU", "--kind", "blocked", "--role", "lead", "--blocked-kind", "awaiting_approval", "--option", LONG_OPT_A, "--option", LONG_OPT_B, "--recommend", LONG_OPT_B, "-"],
   "影响面：冷轮的 21% 受益，整体冷轮 P50 只再降约 95ms、P95 约 113ms；现在整轮 P50 1.9s、P95 2.9s。每月 $500–850 换这点收益，现阶段不划算；内测后自由文本查询明显增多再上，迁移不用重算向量。");
 await feed(["post", "--repo", "alpha", "--parent", "O-WEB", "--thread", "WEB-API", "--title", "HTTP API 契约回归"]);
 await feed(["reply", "WEB-API", "--kind", "evidence", "--cmd", "bun test tests/serve.test.js", "--exit", "0", "--head", "abc1234def5678", "--summary", "12 pass", "ok"], "", worker("t3"));
@@ -283,7 +283,7 @@ let refuseOrch = false; // set: hc refuses every send there, as it does over a h
 const execOrch = async (cmd) => (cmd[0] === "hc" && cmd[1] === "send" ? refuseOrch ? { code: 1, stdout: JSON.stringify({ error: { kind: "box_not_empty", message: "text in the box" } }), stderr: "" } : { code: 0, stdout: "", stderr: "" } : readOrch(cmd));
 copyLog(file, fileOrch);
 await feed(["post", "--repo", "beta", "--thread", "BETA-ASK", "--title", "beta 没有 Lead 的待决"], "", { FEED_FILE: fileOrch }, execOrch);
-await feed(["reply", "BETA-ASK", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "发", "--option", "不发", "--recommend", "发", "-"], "要不要发？", { FEED_FILE: fileOrch }, execOrch);
+await feed(["reply", "BETA-ASK", "--kind", "blocked", "--role", "lead", "--blocked-kind", "awaiting_approval", "--option", "发", "--option", "不发", "--recommend", "发", "-"], "要不要发？", { FEED_FILE: fileOrch }, execOrch);
 setRole(fileOrch, "S-guard", true, { terminal: "t1", agent: "antigravity", repo: "alpha" });
 const serverOrch = serve({ port: 0, env: { ...serveEnv, FEED_FILE: fileOrch }, exec: execOrch, chat });
 await feed(["post", "--repo", "gamma", "--thread", "GAMMA-IDEA", "--title", "gamma has no agent yet"], "later", { FEED_FILE: fileOrch }, execOrch);
@@ -295,7 +295,7 @@ const fileDeck = join(dir, "chat-pending", "loomr.db"), deckEnv = { FEED_FILE: f
 const execDeck = async (cmd) => { if (cmd[0] === "hc" && cmd[1] === "send") { deckSends.push([cmd[2], cmd[3]]); return { code: 0, stdout: "", stderr: "" }; } return readDeck(cmd); };
 copyLog(fileOrch, fileDeck);
 await feed(["post", "--repo", "alpha", "--thread", "WEB-NAME", "--title", "新入口叫什么名字"], "", deckEnv, execDeck);
-await feed(["reply", "WEB-NAME", "--kind", "blocked", "--blocked-kind", "needs_input", "-"], "没有候选项，直接写一个名字就行。", deckEnv, execDeck);
+await feed(["reply", "WEB-NAME", "--kind", "blocked", "--role", "lead", "--blocked-kind", "needs_input", "-"], "没有候选项，直接写一个名字就行。", deckEnv, execDeck);
 setRole(fileDeck, "S-guard", true, { terminal: "t1", agent: "antigravity", repo: "alpha" });
 const serverDeck = serve({ port: 0, env: { ...serveEnv, FEED_FILE: fileDeck }, exec: execDeck, chat });
 const baseDeck = "http://127.0.0.1:" + serverDeck.port;
@@ -2889,7 +2889,7 @@ scenes.phone = async () => {
     await phone.waitForTimeout(300);
     await phone.screenshot({ path: join(out, "phone-picked.png") });
     await pickThenConfirm(phone.locator('[data-pending-card="WEB-DIST"]'), /提交 web\/dist\/index.html/);
-    await phone.getByText(/Delivered → t7/).waitFor();
+    await phone.getByText(/Delivered → WEB-DIST/).waitFor();
     await pickThenConfirm(phone.locator('[data-pending-card="WEB-GPU"]'), /先不上常驻 GPU/);
     await phone.getByText(/Delivered → WEB-GPU/).waitFor();
     await phone.locator('[data-stuck-card="t6"]').waitFor();
@@ -3353,7 +3353,7 @@ scenes.deckConfirm = async () => {
     letGo();
     await deck.getByText(/Delivered → /).waitFor();
     await deck.unroute("**/api/reply");
-    if (!deckSends.some(([t, text]) => t === "t7" && text.includes("提交 web/dist/index.html"))) throw new Error("the worker never got the answer: " + JSON.stringify(deckSends));
+    if (!deckSends.some(([t, text]) => t === "t1" && text.includes("WEB-DIST human answered (提交 web/dist/index.html)"))) throw new Error("the Lead that asked never got the answer: " + JSON.stringify(deckSends));
     await deck.evaluate(() => localStorage.setItem("loomr.repo", ""));
     await deck.reload();
     await laneIs(deck, { ids: "WEB-GPU" }, "after a reload");
@@ -3367,7 +3367,7 @@ scenes.deckConfirm = async () => {
     await next; await deck.waitForTimeout(200);
     await picksAre(card("WEB-GPU"), LONG_OPT_B, "a pick after a new state");
     next = arrives("asked again");
-    await feed(["reply", "WEB-GPU", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", LONG_OPT_A, "--option", LONG_OPT_B, "--recommend", LONG_OPT_B, "-"], "asked again", deckEnv, execDeck);
+    await feed(["reply", "WEB-GPU", "--kind", "blocked", "--role", "lead", "--blocked-kind", "awaiting_approval", "--option", LONG_OPT_A, "--option", LONG_OPT_B, "--recommend", LONG_OPT_B, "-"], "asked again", deckEnv, execDeck);
     await next; await deck.waitForTimeout(200);
     await picksAre(card("WEB-GPU"), null, "the question asked again");
     await humanReply(baseDeck, "WEB-GPU", "先不上"); // only a human settles an approval question
@@ -3383,7 +3383,7 @@ scenes.deckConfirm = async () => {
     const w = p.locator('section[data-worker="t7"]');
     for (const [head, typed, text, note] of [["1".repeat(40), false, "Approve", "approved"], ["2".repeat(40), true, "Approve", "approved"], ["3".repeat(40), true, "Approve it, once the docs are in", "not an approval"]]) {
       const question = "Ship " + head.slice(0, 7) + "?";
-      await feed(["reply", "WEB-DIST", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--head", head, "--option", "Approve", "--option", "Hold", "--recommend", "Approve", "-"], question, { ...deckEnv, ...worker("t7") }, execDeck);
+      await feed(["reply", "WEB-DIST", "--kind", "blocked", "--role", "lead", "--blocked-kind", "awaiting_approval", "--head", head, "--option", "Approve", "--option", "Hold", "--recommend", "Approve", "-"], question, { ...deckEnv, ...worker("t7") }, execDeck);
       const ask = w.locator('[data-kind="blocked"]').filter({ hasText: question }), card = (await readEvents(fileDeck)).at(-1);
       await ask.getByRole("radio", { name: /Approve/ }).waitFor();
       const answered = p.waitForResponse((r) => new URL(r.url()).pathname === "/api/reply");
@@ -3407,7 +3407,7 @@ scenes.deckConfirm = async () => {
     let letGo;
     const held = new Promise((r) => (letGo = r));
     await p.route("**/api/state", async (route) => { await held; await route.continue(); });
-    await feed(["reply", "WEB-DIST", "--kind", "blocked", "--blocked-kind", "needs_input", "-"], question, { ...deckEnv, ...worker("t7") }, execDeck);
+    await feed(["reply", "WEB-DIST", "--kind", "blocked", "--role", "lead", "--blocked-kind", "needs_input", "-"], question, { ...deckEnv, ...worker("t7") }, execDeck);
     const card = (await readEvents(fileDeck)).at(-1);
     expectStatus = 409;
     const [status, { key, ...talk }] = await send("/api/terminal/send");
@@ -3419,6 +3419,19 @@ scenes.deckConfirm = async () => {
     await w.locator('[data-kind="blocked"]').filter({ hasText: question }).waitFor();
     same(await send("/api/reply"), [200, { thread: "WEB-DIST", text, expected_event_id: card.id }], "what the next Enter sent");
     await p.getByText("logged as your reply").waitFor();
+    await p.context().close();
+  });
+  await step("a worker's question to its Lead reads Lead handling in the worker view while it is open, with no options, no red dot and no Inbox card; once the Lead decides it reads Answered", async () => {
+    const p = await open({ url: baseDeck, viewport: { width: 1440, height: 900 }, colorScheme: "light" });
+    await p.locator('[data-terminal="t7"]').click();
+    const w = p.locator('section[data-worker="t7"]'), question = "Widen OWNS to a.js?", ask = w.locator('[data-kind="blocked"]').filter({ hasText: question });
+    await feed(["reply", "WEB-DIST", "--kind", "blocked", "--role", "worker", "--blocked-kind", "needs_input", "--option", "Widen", "--option", "Hold", "-"], question, { ...deckEnv, ...worker("t7") }, execDeck);
+    await ask.getByText("Lead handling · Needs input").waitFor();
+    same([await ask.getAttribute("data-open"), await ask.getByRole("radio").count(), await ask.getByText(/Answered|Waiting on you/).count(), await ask.locator(".tl-dot.red").count()], ["true", 0, 0, 0], "the open question");
+    if ((await deckInbox(p)).split(" ").includes("WEB-DIST")) throw new Error("the worker's question is in the Inbox");
+    await feed(["reply", "WEB-DIST", "--kind", "decision", "--role", "lead", "-"], "widened", deckEnv, execDeck);
+    await ask.getByText("Answered").waitFor();
+    same(await ask.getAttribute("data-open"), null, "the closed question");
     await p.context().close();
   });
 };
@@ -3815,7 +3828,7 @@ const outlineDesk = async (name) => {
   copyLog(file, fileT);
   await feed(["post", "--repo", "alpha", "--thread", "tmxsmoke1", "--title", "Outline chip target"], "", tEnv, execT);
   await feed(["dispatch", "tmxsmoke1", "--worker", "chip", "--terminal", "t2qm", "--accept", "x"], "", tEnv, exec);
-  await feed(["reply", "tmxsmoke1", "--kind", "blocked", "--blocked-kind", "needs_input", "-"], "Which name?", tEnv, execT);
+  await feed(["reply", "tmxsmoke1", "--kind", "blocked", "--role", "lead", "--blocked-kind", "needs_input", "-"], "Which name?", tEnv, execT);
   setRole(fileT, "S-guard", true, { terminal: "t1", agent: "antigravity", repo: "alpha" });
   const srv = serve({ port: 0, env: { ...serveEnv, FEED_FILE: fileT }, exec: execT, chat, outlineFlushMs: 0 });
   return { srv, url: "http://127.0.0.1:" + srv.port, outlineSends, noTerminal, fileT };
@@ -4243,7 +4256,7 @@ scenes.peers = async () => {
   receipt(fileP, "bbbb11112222");
   for (const [lead, id] of [["t1", "M"], ["t2", "P"]]) {
     await post(lead, id + "-ASK", "peerword question of " + lead);
-    await feed(["reply", id + "-ASK", "--kind", "blocked", "--blocked-kind", "needs_input", "-"], "Which one?", by("gone-" + id + "-ASK"), execP);
+    await feed(["reply", id + "-ASK", "--kind", "blocked", "--role", "lead", "--blocked-kind", "needs_input", "-"], "Which one?", by("gone-" + id + "-ASK"), execP);
     await post(lead, id + "-DONE", "peerword result of " + lead);
     await deliver(id + "-DONE", id === "M" ? "cccc11112222" : "dddd11112222");
   }
@@ -4389,7 +4402,7 @@ scenes.peers = async () => {
     });
     await step("Two Leads in alpha, desk and phone, from alpha and from beta: with the project Lead picked, an Outline chip of the main Lead's question opens the repo and that Lead", async () => {
       await post("t1", "tmxpeerask", "asked from the Outline");
-      await feed(["reply", "tmxpeerask", "--kind", "blocked", "--blocked-kind", "needs_input", "-"], "Which one?", by("gone-tmxpeerask"), execP);
+      await feed(["reply", "tmxpeerask", "--kind", "blocked", "--role", "lead", "--blocked-kind", "needs_input", "-"], "Which one?", by("gone-tmxpeerask"), execP);
       for (const repo of ["alpha", "beta"]) await outlineApi(page, "/api/outline/save", { repo, nodes: [{ id: "peer-" + repo, text: "See #tmxpeerask", depth: 0 }] });
       for (const phone of [false, true]) for (const from of ["alpha", "beta"]) {
         const at = (phone ? "phone" : "desk") + " from " + from + ": ";
@@ -5427,7 +5440,7 @@ scenes.radial = async () => {
   mkdirSync(join(dir, "radial-pair"));
   const filePair = join(dir, "radial-pair", "loomr.db"), execPair = hcExec({ terminals: HC.terminals.filter((t) => ["t1", "t2"].includes(t.address)) });
   for (const [lead, id] of [["t1", "PAIR-MAIN"], ["t2", "PAIR-SUB"], ["t2", "PAIR-ASK"]]) await feed(["post", "--repo", "alpha", "--thread", id, "--title", id + " of " + lead], "", { FEED_FILE: filePair, FEED_TERMINAL: lead }, execPair);
-  await feed(["reply", "PAIR-ASK", "--kind", "blocked", "--blocked-kind", "needs_input", "-"], "Which one?", { FEED_FILE: filePair, ...worker("gone-pair") }, execPair);
+  await feed(["reply", "PAIR-ASK", "--kind", "blocked", "--role", "lead", "--blocked-kind", "needs_input", "-"], "Which one?", { FEED_FILE: filePair, ...worker("gone-pair") }, execPair);
   setRole(filePair, "S-main", true, { terminal: "t1", agent: "antigravity", repo: "alpha" });
   setRole(filePair, "S-peer", true, { terminal: "t2", agent: "claude", repo: "alpha" });
   const serverPair = serve({ port: 0, env: { ...serveEnv, FEED_FILE: filePair }, exec: execPair, chat });
@@ -5851,7 +5864,7 @@ scenes.dock = async () => {
       await page.locator("[data-dock]").getByRole("tab", { name: /Inbox/ }).click();
       await page.locator("[data-dock-alert]").waitFor();
       await pickThenConfirm(page.locator('[data-pending-card="WEB-DIST"]'), /提交 web\/dist\/index.html/);
-      await page.getByText(/Delivered → t7/).waitFor();
+      await page.getByText(/Delivered → WEB-DIST/).waitFor();
       await pickThenConfirm(page.locator('[data-pending-card="WEB-GPU"]'), /先不上常驻 GPU/);
       await page.getByText(/Delivered → WEB-GPU/).waitFor();
       await page.locator('[data-stuck-card="t6"]').waitFor();

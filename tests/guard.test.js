@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { readEvents } from "../cli/ledger.js";
 import { foldThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
-import { installPi, piExtension, hook, verdict, bashTargets, bareHcSend, install, asksHuman, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, STOP_REASON, preToolUse, stopGate, evidenceReason, WAITING_REASON, EVIDENCE_WINDOW_MS, breakerAt, owedEvidence, ASK_QUESTION_REASON, brainBulkCopy, BRAIN_WATCH_REASON, installAgent, uninstall, homeBin, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER, LEAD_READ_REASON, LEAD_READ_SLICE_MAX, LEAD_OBSERVE_OK_REASON, leadObserveOk, LEAD_BG_REASONS, leadExec, checkpointAt, skillPathProblem, readyPhases, readyReason, READY_WINDOW_MS } from "../cli/guard.js";
+import { installPi, piExtension, hook, verdict, bashTargets, bareHcSend, install, asksHuman, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, STOP_REASON, preToolUse, stopGate, evidenceReason, questionReason, WAITING_REASON, EVIDENCE_WINDOW_MS, breakerAt, owedEvidence, ASK_QUESTION_REASON, brainBulkCopy, BRAIN_WATCH_REASON, installAgent, uninstall, homeBin, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER, LEAD_READ_REASON, LEAD_READ_SLICE_MAX, LEAD_OBSERVE_OK_REASON, leadObserveOk, LEAD_BG_REASONS, leadExec, checkpointAt, skillPathProblem, readyPhases, readyReason, READY_WINDOW_MS } from "../cli/guard.js";
 import { isOrchestrator, customNames, guardedTerminals, markerOf, nameTerminal, scopeTerminal, writeMarker } from "../cli/registry.js";
 import { BRIEF_BYTES } from "../cli/commands.js";
 import { checkWaitingForHuman, WAITING_QUESTION } from "../cli/decide.js";
@@ -213,7 +213,7 @@ test("stop: a fresh blocked card that is still blocked lets the lead stop; stale
   const msg = stop(b, "\u5df2\u6302\u5f85\u51b3\uff0c\u7b49\u4f60\u62cd\u677f\uff1aA \u8fd8\u662f B\u3002");
   await cli(b, ["post", "--repo", "r", "--title", "t", "--thread", "T1"]);
   expect((await cli(b, ["guard", "stop"], msg)).code).toBe(2);
-  expect((await cli(b, ["reply", "T1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "A", "--option", "B", "--recommend", "A", "pick"])).code).toBe(0);
+  expect((await cli(b, ["reply", "T1", "--role", "lead", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "A", "--option", "B", "--recommend", "A", "pick"])).code).toBe(0);
   expect((await cli(b, ["guard", "stop"], msg)).code).toBe(0);
   const later = Date.now() + 11 * 60 * 1000;
   const env = { HOME: b.home, FEED_FILE: b.feed };
@@ -309,7 +309,7 @@ test("momentum L1: a verify naming the head, a lead's rework reply, a human's an
   expect(await verified.gate("Done.", m)).toEqual(["L1_STRUCTURE", false]);
   for (const [how, answer] of Object.entries({
     rework: (p) => p.cli("reply", "T1", "--kind", "reply", "--role", "lead", "redo the migration"), human: (p) => human(p.b.feed, "T1", "B"),
-    dispatch: (p) => p.cli("dispatch", "T1", "--worker", "w", "--terminal", "w2", "--accept", "go"), blocked: (p) => p.cli("reply", "T1", "--kind", "blocked", "--blocked-kind", "needs_input", "which db?"),
+    dispatch: (p) => p.cli("dispatch", "T1", "--worker", "w", "--terminal", "w2", "--accept", "go"), blocked: (p) => p.cli("reply", "T1", "--role", "lead", "--kind", "blocked", "--blocked-kind", "needs_input", "which db?"),
   })) {
     const p = await momentum();
     await p.evidence("a".repeat(40));
@@ -325,6 +325,43 @@ test("momentum L1: a verify naming the head, a lead's rework reply, a human's an
   await p.cli("post", "--repo", "elsewhere", "--title", "X", "--thread", "X1");
   await p.evidence("d".repeat(40), "X1");
   expect((await p.gate("Done.", m))[0]).not.toBe("L1_STRUCTURE");
+});
+
+test("momentum S5: a worker's open question is the Lead's: no INBOX_PRESENT, fresh or old, it holds the stop until it is answered, dropped or passed on to the human", async () => {
+  const m = model(true), later = 11 * 60_000, ask = (p, kind, role) => p.cli("reply", "T1", "--kind", "blocked", "--blocked-kind", kind, "--role", role, "widen OWNS?");
+  const gates = async (p, want, says = ["Done.", SOFT_WAIT, ""]) => { for (const wait of [0, later, 2 * EVIDENCE_WINDOW_MS]) for (const msg of says) expect([wait, msg, await p.gate(msg, m, Date.now() + wait)]).toEqual([wait, msg, want]); };
+  for (const [kind, ways] of [["needs_input", ["decision", "withdraw", "lead"]], ["awaiting_approval", ["withdraw", "lead"]]]) for (const way of ways) {
+    const p = await momentum();
+    await ask(p, kind, "worker");
+    await gates(p, ["L1_STRUCTURE", false], ["Done.", SOFT_WAIT, "Which one do you want?", ""]);
+    if (way === "decision") await p.cli("reply", "T1", "--kind", "decision", "--role", "lead", "yes, widened");
+    if (way === "withdraw") await p.cli("withdraw", "T1", "dropped");
+    if (way === "lead") { await ask(p, "needs_input", "lead"); await gates(p, ["INBOX_PRESENT", true]); }
+    else expect([kind, way, (await p.gate("Done.", m, Date.now() + later))]).toEqual([kind, way, ["PURE_CHAT", true]]);
+  }
+  expect(m.calls.length).toBe(0);
+  const p = await momentum();
+  await ask(p, "awaiting_approval", "worker");
+  await p.cli("reply", "T1", "--kind", "decision", "--role", "lead", "yes");
+  expect(await p.gate("Done.", m)).toEqual(["L1_STRUCTURE", false]);
+  const r = await cli(p.b, ["guard", "stop"], stop(p.b, "Done."));
+  expect([r.code, r.err]).toEqual([2, questionReason(["T1"])]);
+  for (const part of ["T1", "--kind decision", "loomr withdraw <T>", "--kind blocked --blocked-kind awaiting_approval --role lead", "A decision does not close a worker's awaiting_approval"]) expect(r.err).toContain(part);
+  expect((await cli(p.b, ["guard", "stop"], stop(p.b, "Done.", { stop_hook_active: true }))).code).toBe(0);
+});
+
+test("momentum S5: evidence and a question owed on two threads are told in one stop; a question in another repo, or a Lead's card beside it, changes neither", async () => {
+  const p = await momentum(), m = model(true), ask = (t, role) => p.cli("reply", t, "--kind", "blocked", "--blocked-kind", "needs_input", "--role", role, "which?");
+  await p.cli("post", "--repo", "elsewhere", "--title", "X", "--thread", "X1");
+  await ask("X1", "worker");
+  expect((await p.gate("Done.", m))[0]).not.toBe("L1_STRUCTURE");
+  expect(await p.gate("Which one do you want?", m)).toEqual(["KEYWORD", false]);
+  await p.evidence("a".repeat(40));
+  for (const t of ["Q1", "C1"]) await p.cli("post", "--repo", "proj", "--title", t, "--thread", t);
+  await ask("Q1", "worker");
+  await ask("C1", "lead");
+  const v = await stopVerdict(stop(p.b, "ok"), p.b.feed, p.env, Date.now(), null, { fetch: m.fetch });
+  expect(v).toEqual({ reason: evidenceReason(["T1"]) + "\n" + questionReason(["Q1"]), agy: false, layer: "L1_STRUCTURE" });
 });
 
 test("momentum S1 + S6: a declarative soft wait after a recent verify, with no Inbox card, blocks once at L2; the same ledger cursor then lets it stop", async () => {
@@ -427,7 +464,7 @@ console.log(JSON.stringify(pairs));`);
 test("momentum S2: an open blocked card on the lead's repo lets it stop, however old, with no model call", async () => {
   const p = await momentum(), m = model(true);
   await p.verify("a".repeat(40));
-  await p.cli("reply", "T1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "A", "--option", "B", "--recommend", "A", "drop the table?");
+  await p.cli("reply", "T1", "--role", "lead", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "A", "--option", "B", "--recommend", "A", "drop the table?");
   expect(await p.gate(SOFT_WAIT, m)).toEqual(["INBOX_PRESENT", true]);
   expect(await p.gate(SOFT_WAIT, m, Date.now() + 11 * 60 * 1000)).toEqual(["INBOX_PRESENT", true]);
   expect(m.calls.length).toBe(0);
@@ -482,7 +519,7 @@ async function plan({ parentRepo = "proj", setpoint = [] } = {}) {
   return { ...p, m, ok, unlock, at, stop: (msg = "Phase one is merged.", now) => p.gate(msg, m, now) };
 }
 const ledgerOf = async (feed) => { const events = await readEvents(feed); return { events, threads: foldThreads(events) }; };
-const BLOCK = ["--kind", "blocked", "--blocked-kind", "needs_input", "hold it"];
+const BLOCK = ["--role", "lead", "--kind", "blocked", "--blocked-kind", "needs_input", "hold it"];
 
 test("C-SF-STOP I1: an unlocked --needs phase blocks the stop once, pure chat or not; the same cursor then lets it stop, a new event reminds again", async () => {
   const p = await plan();

@@ -1,6 +1,6 @@
 import { For, Match, Show, Switch, createEffect, createMemo, createSignal, flush, onSettled } from "solid-js";
 import { ArrowLeft, ChevronRight, Layers, PanelLeftClose, Pencil, Plus, LoomrMark, LoomrWordmark, Settings, SquareTerminal, X } from "./icons.jsx";
-import { plain, clip, isPending, taskStatus, terminalState, leadState, LED_COLOR, age, handleOf, withLive, askEventOf, blockedTag, eventBodyText } from "../../core/view.js";
+import { plain, clip, isBlocked, isPending, LEAD_HANDLING, taskStatus, terminalState, leadState, LED_COLOR, age, handleOf, withLive, askEventOf, blockedTag, eventBodyText } from "../../core/view.js";
 import { isValidWorkspaceSlug } from "../../core/herd.js";
 import { Dialog, Input, ScrollArea, Skeleton, TabsList, TabsTrigger, cn } from "./ui.jsx";
 import { Bang, Body, ConfirmPick, DecisionOptions, Dot, createPick } from "./bits.jsx";
@@ -411,10 +411,12 @@ function Step(props) {
   const e = () => props.e;
   const role = () => roleName(e().role);
   const options = () => e().options ?? [];
+  const yours = () => props.open && isPending(props.th);
+  const asks = (kind, closed) => (props.open ? (yours() ? "Waiting on you" : LEAD_HANDLING.label) + " · " + blockedTag(kind) : closed);
   const pick = createPick(() => e().id, options, (label) => props.act.send(props.th.thread, label));
   return (
     <li data-kind={e().kind} data-open={props.open ? "true" : undefined}>
-      <span class={cn("tl-dot", e().kind === "blocked" && !props.open ? "" : TL_DOT[e().kind])} />
+      <span class={cn("tl-dot", e().kind !== "blocked" || yours() ? TL_DOT[e().kind] : props.open ? "ink" : "")} />
       <Switch fallback={
         <>
           <Top e={e()} act={props.act} by={e().kind.toUpperCase()} action={role()} />
@@ -434,9 +436,9 @@ function Step(props) {
           <div class="mt-1.5 w-fit max-w-[88%] min-w-0 rounded-[18px_18px_18px_6px] bg-bubble px-3.5 py-2 text-[13.5px] leading-relaxed break-words text-ink"><Body e={e()} shown={e().body ?? ""} act={props.act} mdClass="md-sm" /></div>
         </Match>
         <Match when={e().kind === "blocked"}>
-          <Top e={e()} act={props.act} action={props.open ? "Waiting on you · " + blockedTag(e().blocked_kind) : "Answered"} />
+          <Top e={e()} act={props.act} action={asks(e().blocked_kind, "Answered")} />
           <div class="tl-txt"><Body e={e()} shown={e().body ?? ""} act={props.act} mdClass="md-sm text-ink-2" /></div>
-          <Show when={props.open && options().length}>
+          <Show when={yours() && options().length}>
             <DecisionOptions choices={options()} disabled={props.act.busy} pick={pick} class="mt-1" />
             <div class="own-row"><ConfirmPick pick={pick} disabled={props.act.busy} /></div>
           </Show>
@@ -446,7 +448,7 @@ function Step(props) {
           <div class="tl-txt"><Body e={e()} shown={e().body ?? ""} act={props.act} mdClass="md-sm text-ink-2" /></div>
         </Match>
         <Match when={OBSERVED[e().kind]}>
-          <Top e={e()} act={props.act} action={props.open ? "Waiting on you · " + blockedTag(props.th.blocked_kind) : OBSERVED[e().kind]} />
+          <Top e={e()} act={props.act} action={asks(props.th.blocked_kind, OBSERVED[e().kind])} />
           <div class="tl-txt"><Body e={e()} shown={eventBodyText(e())} act={props.act} mdClass="md-sm text-ink-2" /></div>
         </Match>
         <Match when={STEP_LABEL[e().kind]}>
@@ -475,7 +477,7 @@ export function WorkerView(props) {
   createEffect(() => { const id = row()?.thread ?? named(); return id ? JSON.stringify([id, row() ? stampOf(row()) : null, Boolean(record())]) : ""; }, (want) => { if (want) props.act.history.load(...JSON.parse(want)); });
   const events = createMemo(() => record()?.events ?? []);
   const intent = createMemo(() => events().find((e) => e.kind === "intent"));
-  const open = createMemo(() => (th() && isPending(th()) ? askEventOf(th(), events()) : null));
+  const open = createMemo(() => (th() && isBlocked(th()) ? askEventOf(th(), events()) : null));
   const asked = () => Boolean(th()?.blocked_event_id);
   const st = createMemo(() => terminalState(live(), th())), goal = createMemo(() => (th() ? taskStatus(th()) : null));
   const talk = createConversation(() => props.id, () => Boolean(live()));

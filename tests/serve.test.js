@@ -51,7 +51,7 @@ async function setup(opts = {}) {
   await feed(["post", "--repo", "alpha", "--title", "Parent", "--thread", "O1"]);
   await feed(["post", "--repo", "alpha", "--title", "Blocked child", "--thread", "B1", "--parent", "O1", "--body", "-"], "x".repeat(3000) + "\nTAIL");
   await feed(["dispatch", "B1", "--worker", "w1", "--terminal", "t9", "--accept", "go"]);
-  await feed(["reply", "B1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "A", "--option", "B", "--recommend", "A", "--role", "worker", "A or B? <script>alert(1)</script>"]);
+  await feed(["reply", "B1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "A", "--option", "B", "--recommend", "A", "--role", opts.asker ?? "worker", "A or B? <script>alert(1)</script>"]);
   await Bun.sleep(3);
   await feed(["post", "--repo", "beta", "--title", "Beta task", "--thread", "L1"]);
   await feed(["post", "--repo", "beta", "--title", "Gone", "--thread", "G1"]);
@@ -80,7 +80,7 @@ test("GET / serves the built web/dist page whole: scripts, styles and fonts inli
 });
 
 test("GET /api/state returns non-retired threads, each with its latest event only, and repos, with no okr, and ?repo= scopes them", async () => {
-  const { base } = await setup();
+  const { base } = await setup({ asker: "lead" });
   const r = await fetch(base + "/api/state");
   expect(r.status).toBe(200);
   const s = await r.json();
@@ -203,8 +203,15 @@ test("loomr serve rejects a bad --port", async () => {
   await expect(run(["serve", "--port", "abc"], { env: {} })).rejects.toThrow("--port must be 0-65535");
 });
 
+test("GET /api/state: a repo's blocked count holds what waits on the human: a worker's question is served as open but not counted, until the Lead passes it on", async () => {
+  const { base, file } = await setup(), look = async () => { const s = await (await fetch(base + "/api/state")).json(), t = s.threads.find((x) => x.thread === "B1"); return [s.repos.find((r) => r.repo === "alpha").blocked, t.status, t.blocked_role, t.ask.body]; };
+  expect(await look()).toEqual([0, "BLOCKED:awaiting_approval", "worker", "A or B? <script>alert(1)</script>"]);
+  await run(["reply", "B1", "--kind", "blocked", "--blocked-kind", "needs_input", "--role", "lead", "A or B, please?"], { env: { FEED_FILE: file } });
+  expect(await look()).toEqual([1, "BLOCKED:needs_input", "orchestrator", "A or B, please?"]);
+});
+
 test("GET /api/state carries each thread's pinned artifacts, and the page renders them safely", async () => {
-  const { base, file } = await setup();
+  const { base, file } = await setup({ asker: "lead" });
   const env = { FEED_FILE: file, FEED_AUTHOR: "w", FEED_TERMINAL: "t2" };
   const feed = (args) => run(args, { env, exec: fakeHc().exec, stdin: () => "" });
   expect((await feed(["reply", "B1", "--kind", "evidence", "--summary", "官网", "--url", "https://ok.example/", "ok"])).code).toBe(0);
@@ -1111,7 +1118,7 @@ test("GET /api/state: a card raised after the verify is counted, and served with
   await loomr("reply", "B1", "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", "1234567abc", "delivered");
   await loomr("verify", "--thread", "B1", "--", "true");
   await Bun.sleep(5);
-  await loomr("reply", "B1", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "Ship", "--option", "Hold", "--recommend", "Ship", "merge it?");  const s = await (await fetch(base + "/api/state")).json();
+  await loomr("reply", "B1", "--kind", "blocked", "--role", "lead", "--blocked-kind", "awaiting_approval", "--option", "Ship", "--option", "Hold", "--recommend", "Ship", "merge it?");  const s = await (await fetch(base + "/api/state")).json();
   expect(s.repos.find((x) => x.repo === "alpha").blocked).toBe(1);
   expect(deliverableGroups(s.threads, new Map(), { now: Date.now() }).needsYou.map((c) => c.thread.thread)).toEqual(["B1"]);
   const page = await (await fetch(base + "/api/threads?group=active")).json();

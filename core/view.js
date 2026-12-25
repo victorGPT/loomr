@@ -27,7 +27,8 @@ export function clip(text, max) {
   return done ? s : s.slice(0, cut) + "…";
 }
 
-export const isPending = (t) => t.status.startsWith("BLOCKED");
+export const isBlocked = (t) => t.status.startsWith("BLOCKED");
+export const isPending = (t) => isBlocked(t) && t.blocked_role !== "worker";
 export const isLive = (t) => t.status.startsWith("LIVE");
 export const isReady = (t) => !t.retired && !t.shell && t.status === "OPEN" && t.needs_open.length === 0;
 export const isStale = (t) => !t.retired && t.status === "STALE";
@@ -79,6 +80,7 @@ export const STATES = Object.freeze({
   observing: Object.freeze({ label: "Observing", tone: "unverified" }),
   verified: Object.freeze({ label: "Verified", tone: "done", mark: "✓" }),
 });
+export const LEAD_HANDLING = Object.freeze({ label: "Lead handling", tone: "unverified" });
 export const isWorking = (t) => t?.terminal_status === "working";
 export const isVerified = (t) => t?.verified === true && !t.observing;
 export const threadState = (t) => (isWorking(t) ? "live" : isVerified(t) ? "verified" : "unverified");
@@ -87,6 +89,7 @@ export const terminalAlert = (t) => (t.terminal_status === "error" ? "Terminal e
 export function taskStatus(t) {
   if (isPending(t)) return { label: "Blocked", tone: "blocked" };
   if (terminalBlocked(t)) return { label: "Blocked", tone: "blocked", terminal: true };
+  if (isBlocked(t)) return LEAD_HANDLING;
   return STATES[t?.observing && !isWorking(t) ? "observing" : threadState(t)];
 }
 export function cardStatus(c, group, now) {
@@ -441,7 +444,7 @@ export function compactEvent(e) {
   const { text, clipped } = eventSummary(e);
   return present({ id: e.id, kind: e.kind, role: e.role, author: e.author, terminal: e.terminal, ts: e.ts, summary: text, clipped: clipped || null, body_ref: refOf(e), evidence: compactEvidence(e.evidence) });
 }
-export const isSettled = (t) => isVerified(t) && !isPending(t);
+export const isSettled = (t) => isVerified(t) && !isBlocked(t);
 export const askEventOf = (t, list) => list.findLast((e) => (t.blocked_event_id ? e.id === t.blocked_event_id : e.kind === "blocked" && e.role !== "system")) ?? null;
 export const engineLabel = (x) => [x?.model, x?.effort].filter(Boolean).join(" \u00b7 ");
 export const execRow = (m) => present({ started_ms: m.started_ms, last_line: m.last_line, last_output_ms: m.last_output_ms, url: hrefOf(m.url), ttl_s: m.ttl_s });
@@ -450,16 +453,16 @@ export const senderTerminal = (t, list = []) => bareTerminal(t.dispatcher_termin
 export function compactThread(t, list = [], hit = null, exec = null) {
   const by = list.findLast((e) => e.kind === "dispatch")?.assignee;
   const latest = compactEvent(latestEventOf(list)), shown = latest?.evidence && evidenceUrl(latest.evidence);
-  const ask = isPending(t) ? askEventOf(t, list) : null;
+  const ask = isBlocked(t) ? askEventOf(t, list) : null;
   return present({
     thread: t.thread, title: t.title, repo: t.repo, status: t.status, terminal: t.terminal, dispatcher_terminal: senderTerminal(t, list), updated: t.updated, event_count: list.length || t.events || 0,
     needs: t.needs, needs_open: t.needs_open, verified: isVerified(t) || null, observing: t.observing || null, verify: isVerified(t) && t.verify ? { ts: t.verify.ts, exit: t.verify.exit } : null,
-    blocked_kind: t.blocked_kind, blocked_at: t.blocked_at, blocked_options: t.blocked_options, blocked_event_id: t.blocked_event_id, blocked_head: t.blocked_head, ask: ask && present({ id: ask.id, body: ask.body ?? eventBodyText(ask), body_ref: refOf(ask) }),
+    blocked_kind: t.blocked_kind, blocked_at: t.blocked_at, blocked_options: t.blocked_options, blocked_event_id: t.blocked_event_id, blocked_head: t.blocked_head, blocked_role: t.blocked_role ?? null, ask: ask && present({ id: ask.id, body: ask.body ?? eventBodyText(ask), body_ref: refOf(ask) }),
     artifacts: artifactsOf(t, list).filter((a) => a.url !== shown).slice(0, 2).map((a) => present({ url: a.url, label: a.label || null })), past_worker: t.terminal ? null : pastWorker(t, null, list), model: by?.model, effort: by?.effort, latest, hit: compactEvent(hit), exec,
   });
 }
 export const withLive = (threads, live) => threads.map((t) => (!t.terminal || !Object.hasOwn(live, t.terminal) ? t
-  : { ...t, status: isPending(t) ? t.status : "LIVE:" + t.terminal, terminal_status: live[t.terminal] }));
+  : { ...t, status: isBlocked(t) ? t.status : "LIVE:" + t.terminal, terminal_status: live[t.terminal] }));
 export const activityMs = (t) => Math.max(parseMs(t.updated), isVerified(t) && t.verify?.exit === 0 ? parseMs(t.verify.ts) : 0);
 export const byActivity = (a, b) => activityMs(b) - activityMs(a) || (a.updated < b.updated ? 1 : a.updated > b.updated ? -1 : 0);
 

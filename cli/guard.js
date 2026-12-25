@@ -7,6 +7,7 @@ import { readFeed, repoOfCwd } from "./ledger.js";
 import { decisionOf } from "./config.js";
 import { frontmatter } from "./skills.js";
 import { loadContractSync } from "./contract.js";
+import { isBlocked, isPending } from "../core/view.js";
 
 export const HOOK_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash|Read|Grep|Glob";
 export const BRIEF_MATCHER = "compact|clear";
@@ -15,8 +16,8 @@ export const AGENT_HOOKS = {
   codex: { key: "hooks", matcher: "apply_patch|Bash", events: [] },
 };
 export const STOP_WINDOW_MS = 600_000;
-export const STOP_REASON = "You asked the human in chat, but nothing is in the Inbox. Make reversible decisions yourself and keep going. If the human must decide, run loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\" first, then stop.";
-export const ASK_QUESTION_REASON = "A lead does not ask the human through ask_question: the web and mobile Inbox cannot reliably answer an AGY terminal picker (flockbook-modfeed rejects multi-question and wrapped prompts). Make reversible decisions yourself and keep going. If the human must decide, put it in the Loomr Inbox: loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option \"<A>\" --option \"<B>\" --recommend \"<A>\" \"<context>\" (no thread fits: loomr post one first), then stop.";
+export const STOP_REASON = "You asked the human in chat, but nothing is in the Inbox. Make reversible decisions yourself and keep going. If the human must decide, run loomr reply <T> --kind blocked --blocked-kind awaiting_approval --role lead --option <A> --option <B> --recommend <A> \"<context>\" first, then stop.";
+export const ASK_QUESTION_REASON = "A lead does not ask the human through ask_question: the web and mobile Inbox cannot reliably answer an AGY terminal picker (flockbook-modfeed rejects multi-question and wrapped prompts). Make reversible decisions yourself and keep going. If the human must decide, put it in the Loomr Inbox: loomr reply <T> --kind blocked --blocked-kind awaiting_approval --role lead --option \"<A>\" --option \"<B>\" --recommend \"<A>\" \"<context>\" (no thread fits: loomr post one first), then stop.";
 export const LEAD_READ_SLICE_MAX = 80;
 export const LEAD_READ_REASON = "A lead's context is for decisions, not source code. Delegate source investigation to a lightweight read-only subagent (e.g. flash/haiku) and have it return only the conclusion. To check one spot yourself, read a slice of at most " + LEAD_READ_SLICE_MAX + " lines (Read with limit, read_file with StartLine and EndLine). Docs, logs and manifests such as package.json stay open in full.";
 const MANIFESTS = new Set(["package.json", "mod.json", "tsconfig.json", "jsconfig.json", "biome.json"]);
@@ -431,8 +432,9 @@ function stopping(text, feedFile, env, agent) {
 }
 
 export const EVIDENCE_WINDOW_MS = 86_400_000;
-export const evidenceReason = (threads) => "Worker evidence on " + threads.join(", ") + " is still unaddressed. Before you stop, verify it (in a checkout that holds the commit: loomr verify --thread <T> -- <acceptance command>), reply with the rework it needs, put the decision in the Inbox: loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\", or, for a finished exec job, which has no commit to verify, use its result and run loomr withdraw <T>.";
-export const WAITING_REASON = "You are holding the work for a human, but nothing is in the Inbox. Make reversible decisions yourself and keep going. If the human must decide, run loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\" on the thread it concerns (none fits: loomr post a thread for it first), then stop.";
+export const evidenceReason = (threads) => "Worker evidence on " + threads.join(", ") + " is still unaddressed. Before you stop, verify it (in a checkout that holds the commit: loomr verify --thread <T> -- <acceptance command>), reply with the rework it needs, put the decision in the Inbox: loomr reply <T> --kind blocked --blocked-kind awaiting_approval --role lead --option <A> --option <B> --recommend <A> \"<context>\", or, for a finished exec job, which has no commit to verify, use its result and run loomr withdraw <T>.";
+export const questionReason = (threads) => "Open worker questions on " + threads.join(", ") + ": a worker's blocked, a failed exec job's too, waits on you and is in no Inbox. Before you stop, settle each one: answer it with loomr reply <T> --kind decision --role lead \"<answer>\", drop it with loomr withdraw <T> \"<reason>\", or, if the human must decide, pass it on: loomr reply <T> --kind blocked --blocked-kind awaiting_approval --role lead --option <A> --option <B> --recommend <A> \"<context>\". A decision does not close a worker's awaiting_approval question: withdraw it or pass it on.";
+export const WAITING_REASON = "You are holding the work for a human, but nothing is in the Inbox. Make reversible decisions yourself and keep going. If the human must decide, run loomr reply <T> --kind blocked --blocked-kind awaiting_approval --role lead --option <A> --option <B> --recommend <A> \"<context>\" on the thread it concerns (none fits: loomr post a thread for it first), then stop.";
 const TRANSITIONS = new Set(["intent", "dispatch", "verify", "decision", "reply", "withdraw", "supersede", "reparent"]);
 const ANSWERS = new Set(["reply", "decision", "dispatch"]);
 
@@ -447,6 +449,8 @@ export function owedEvidence(events, threads, repo, now) {
   return [...owed.values()].filter((e) => now - Date.parse(e.ts) <= EVIDENCE_WINDOW_MS).map((e) => e.thread);
 }
 
+export const owedAnswers = (threads, repo) => threads.filter((t) => t.repo === repo && !t.retired && isBlocked(t) && !isPending(t)).map((t) => t.thread);
+
 function transitioned(events, { repo, terminal }, now) {
   for (let i = events.length - 1; i >= 0; i--) {
     const e = events[i];
@@ -459,7 +463,7 @@ function transitioned(events, { repo, terminal }, now) {
 
 export const READY_WINDOW_MS = 86_400_000;
 const PARENT_DEPTH = 16;
-export const readyReason = (threads) => "Ready phases with no worker yet: " + threads.join(", ") + ". Every step they need is done, so the plan goes on. Before you stop, dispatch each one: loomr dispatch <T> --launch --model <m> --repo-dir <path>, put what holds it in the Inbox: loomr reply <T> --kind blocked --blocked-kind awaiting_approval --option <A> --option <B> --recommend <A> \"<context>\", or drop it: loomr withdraw <T> \"<reason>\" (on the parent thread, that pauses the whole plan).";
+export const readyReason = (threads) => "Ready phases with no worker yet: " + threads.join(", ") + ". Every step they need is done, so the plan goes on. Before you stop, dispatch each one: loomr dispatch <T> --launch --model <m> --repo-dir <path>, put what holds it in the Inbox: loomr reply <T> --kind blocked --blocked-kind awaiting_approval --role lead --option <A> --option <B> --recommend <A> \"<context>\", or drop it: loomr withdraw <T> \"<reason>\" (on the parent thread, that pauses the whole plan).";
 
 function parentHalted(t, byId) {
   const seen = new Set([t.thread]);
@@ -499,12 +503,13 @@ export async function stopGate(text, feedFile, env, now, agent = null, { setting
   const peers = peerLeads(feedFile, lead), senders = peers.size ? sendersOf(threads, events) : new Map();
   const mine = (id) => !peers.has(senders.get(id));
   const owed = lead.repo ? owedEvidence(events, threads, lead.repo, now).filter(mine) : [];
-  if (owed.length) return block("L1_STRUCTURE", evidenceReason(owed));
+  const asked = lead.repo ? owedAnswers(threads, lead.repo).filter(mine) : [];
+  if (owed.length || asked.length) return block("L1_STRUCTURE", [owed.length && evidenceReason(owed), asked.length && questionReason(asked)].filter(Boolean).join("\n"));
   const fresh = new Set(events.filter((e) => e.kind === "blocked" && now - Date.parse(e.ts) <= STOP_WINDOW_MS).map((e) => e.thread));
-  if (threads.some((t) => fresh.has(t.thread) && t.blocked_kind && !t.retired && mine(t.thread))) return allow("INBOX_PRESENT");
+  if (threads.some((t) => fresh.has(t.thread) && isPending(t) && !t.retired && mine(t.thread))) return allow("INBOX_PRESENT");
   if (asksHuman(said)) return block("KEYWORD", STOP_REASON);
   if (!lead.repo) return allow("NO_REPO");
-  if (threads.some((t) => t.repo === lead.repo && !t.retired && t.blocked_kind && mine(t.thread))) return allow("INBOX_PRESENT");
+  if (threads.some((t) => t.repo === lead.repo && !t.retired && isPending(t) && mine(t.thread))) return allow("INBOX_PRESENT");
   const key = lead.repo + "@" + bare(lead.terminal || s.ids.find(Boolean) || ""), cursor = events.at(-1)?.id ?? "";
   const ready = readyPhases(events, threads, lead.repo, now).filter(mine);
   if (ready.length) {
