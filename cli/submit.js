@@ -2,7 +2,7 @@ import { spawn, spawnSync } from "node:child_process";
 import { accessSync, closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, rmSync } from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
 import { join } from "node:path";
-import { executeReply, outboxMeta } from "./commands.js";
+import { executeReply, outboxMeta, ownsBreach, ownsOf } from "./commands.js";
 import { loadContract } from "./contract.js";
 import { Exit, readThread, usage } from "./ledger.js";
 
@@ -12,7 +12,7 @@ const HEAD_BYTES = 300, TAIL_BYTES = 1200;
 function gitIn(dir, env) {
   return (...args) => {
     const r = spawnSync("git", ["-C", dir, ...args], { env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
-    return { code: r.status ?? 1, out: (r.stdout ?? "").trim(), err: (r.stderr ?? "").trim() || r.error?.message || "" };
+    return { code: r.status ?? 1, raw: r.stdout ?? "", out: (r.stdout ?? "").trim(), err: (r.stderr ?? "").trim() || r.error?.message || "" };
   };
 }
 
@@ -52,8 +52,8 @@ export async function executeSubmit({ file, caller, thread = null, message = nul
   if (!thread) usage("submit needs <thread>, or FEED_THREAD");
   if (!summary?.trim()) usage("submit needs --summary <outcome>");
   if (url !== null && !url.trim()) usage("--url needs a non-empty url or path");
-  if (caller.outbox) await outboxMeta(caller, thread);
-  else if (!readThread(file, thread)) usage("unknown thread: " + thread);
+  if (!caller.outbox && !readThread(file, thread)) usage("unknown thread: " + thread);
+  const owns = caller.outbox ? outboxMeta(caller, thread).owns ?? null : ownsOf(file, thread);
   const top = gitIn(cwd, env)("rev-parse", "--show-toplevel");
   if (top.code !== 0) usage("submit runs inside a git repo: " + cwd);
   const root = top.out, git = gitIn(root, env);
@@ -67,11 +67,24 @@ export async function executeSubmit({ file, caller, thread = null, message = nul
   const dirty = () => must("status", "--porcelain") !== "";
   if (dirty() && !message?.trim()) usage("submit needs -m <commit message>: the worktree has uncommitted changes");
   if (!dirty() && !headNow()) usage("submit: nothing to commit and no commit to check");
+  const paths = (...args) => { const r = git(...args); if (r.code !== 0) throw new Error("git " + args[0] + ": " + r.err); return r.raw.split("\0").filter(Boolean).map((p) => p.replace(/\/$/, "")); };
+  const delivered = async () => {
+    if (!headNow()) return paths("ls-files", "-z", "--cached", "--others", "--exclude-standard");
+    return [...paths("diff", "--name-only", "--no-renames", "-z", must("merge-base", "refs/heads/main", "HEAD")), ...paths("ls-files", "-z", "--others", "--exclude-standard")].sort();
+  };
+  const stayInside = async () => {
+    if (!owns) return;
+    const files = await delivered().catch((e) => usage("submit refused, nothing committed: cannot tell which files it would deliver, and " + thread + " has OWNS (" + e.message + ")"));
+    const breach = ownsBreach(thread, owns, files);
+    if (breach) usage("submit refused, nothing committed: " + breach + "\nRevert them, or raise blocked and let the lead widen OWNS with a decision --owns");
+  };
+  await stayInside();
   const check = cmd ?? await detectCheck(root, env);
 
   if (pre !== null) {
     const r = await shell(pre, root, env);
     if (r.code !== 0) throw red(r.code, "--pre", "nothing committed, nothing written", r);
+    await stayInside();
   }
   const before = headNow(), committed = dirty();
   if (committed) {

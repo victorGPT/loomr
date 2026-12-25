@@ -7,7 +7,7 @@ export const SANDBOX_EXEC = "/usr/bin/sandbox-exec", SERVE_PORT = 4200, DRAFT_BY
 export const OUTBOX_KINDS = ["progress", "evidence", "blocked", "reply"], ENGINES = ["claude", "agy", "pi", "codex"];
 const DRAFT_FIELDS = ["body", "evidence", "options", "blocked_kind", "blocked_head", "dead_ends"];
 const MAY_PASS = /^(?:EAGAIN|EINTR|EIO|EMFILE|ENFILE|ENOMEM)$/, STORE_LOCKED = /^SQLITE_BUSY/;
-const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/, META_KEYS = ["thread", "attempt", "author", "repo"], META_BYTES = 4096;
+const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/, META_KEYS = ["thread", "attempt", "author", "repo"], META_BYTES = 64 * 1024;
 const BRANCH = /^(?!\/|.*\/\/|.*\/$|.*\.\.|.*\.lock$|.*@\{)[A-Za-z0-9._\/-]+$/;
 const isText = (v) => typeof v === "string" && v.length > 0;
 export const HOST_SECRET_ENV = ["GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN", "GITLAB_TOKEN", "NPM_TOKEN", "NODE_AUTH_TOKEN", "LOOMR_DECISION_API_KEY", "JEV_API_KEY", "JEV_OMNI_API_KEY",
@@ -156,15 +156,21 @@ function checkMeta(meta) {
   if (meta === null || typeof meta !== "object" || Array.isArray(meta)) throw new Error("outbox meta must be an object");
   for (const k of META_KEYS) if (!isText(meta[k])) throw new Error("outbox meta needs " + k);
   if (meta.role !== undefined && meta.role !== "worker") throw new Error("an outbox belongs to a worker, not " + JSON.stringify(meta.role));
-  return { thread: meta.thread, attempt: meta.attempt, author: meta.author, repo: meta.repo, role: "worker" };
+  if (meta.owns !== undefined && (!Array.isArray(meta.owns) || !meta.owns.length || !meta.owns.every(isText))) throw new Error("outbox meta owns is a non-empty string[] when set");
+  return { thread: meta.thread, attempt: meta.attempt, author: meta.author, repo: meta.repo, role: "worker", ...(meta.owns === undefined ? {} : { owns: meta.owns }) };
+}
+function saveMeta(root, attemptId, meta) {
+  const text = JSON.stringify(checkMeta(meta)) + "\n", bytes = Buffer.byteLength(text), tmp = join(root, "." + attemptId + "." + process.pid + ".meta.tmp");
+  if (bytes > META_BYTES) throw new Error("outbox meta is " + bytes + " bytes, over the " + META_BYTES + " cap: name fewer paths in OWNS");
+  mkdirSync(root, { recursive: true, mode: 0o700 });
+  writeFileSync(tmp, text, { mode: 0o600 });
+  renameSync(tmp, metaPath(root, attemptId));
 }
 
 export function prepareOutbox(root, attemptId, meta) {
   if (!NAME.test(attemptId ?? "") || attemptId.endsWith(".meta.json")) throw new Error("bad outbox attempt id: " + JSON.stringify(attemptId));
-  const trusted = checkMeta(meta), dir = join(root, attemptId), path = metaPath(root, attemptId), tmp = join(root, "." + attemptId + "." + process.pid + ".meta.tmp");
-  mkdirSync(root, { recursive: true, mode: 0o700 });
-  writeFileSync(tmp, JSON.stringify(trusted) + "\n", { mode: 0o600 });
-  renameSync(tmp, path);
+  const dir = join(root, attemptId);
+  saveMeta(root, attemptId, meta);
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   if (!lstatSync(dir).isDirectory()) throw new Error(dir + " is not a directory");
   return dir;
@@ -173,6 +179,13 @@ export function prepareOutbox(root, attemptId, meta) {
 export function readOutboxMeta(outboxDir) {
   const path = metaPath(dirname(outboxDir), basename(outboxDir));
   try { const st = lstatSync(path); if (!st.isFile() || st.size > META_BYTES) return null; return checkMeta(JSON.parse(readFileSync(path, "utf8"))); } catch { return null; }
+}
+
+export function refreshOutboxOwns(root, thread, owns) {
+  if (!existsSync(root)) return 0;
+  const held = readdirSync(root).filter((n) => NAME.test(n) && n.endsWith(".meta.json")).map((n) => n.slice(0, -".meta.json".length)).map((id) => [id, readOutboxMeta(join(root, id))]).filter(([, meta]) => meta?.thread === thread);
+  for (const [id, meta] of held) saveMeta(root, id, { ...meta, owns });
+  return held.length;
 }
 
 export function writeOutboxDraft(outboxDir, draft) {

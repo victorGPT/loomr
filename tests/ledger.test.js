@@ -32,3 +32,17 @@ test("only loomr's own progress event releases the main checkout, and the stored
   expect(readThread(file, "T1")).toMatchObject({ workspace: null, checkout: null, terminal: "t9" });
   for (const over of [{ role: "worker" }, { kind: "reply" }, { released: "yes" }, { released: false }]) expect(() => freed(over)).toThrow("released is true");
 });
+
+test("owns are set by an intent and widened by a decision, never a worker's: the new paths join the old ones, once each", () => {
+  const decision = (owns, over = {}) => makeEvent({ kind: "decision", role: "orchestrator", thread: "T1", repo: "app", author: "lead", body: "ok", owns, ...over });
+  const owned = makeEvent({ ...goal(), id: undefined, owns: ["a.js", "b/"] }), owns = (...events) => foldThreads(events)[0].owns;
+  expect(owns(owned, decision(["c.js", "a.js"]), decision(["d.js"], { role: "human" }))).toEqual(["a.js", "b/", "c.js", "d.js"]);
+  expect([owns(goal(), decision(["c.js"])), owns(owned, decision(undefined))]).toEqual([["c.js"], ["a.js", "b/"]]);
+  for (const [bad, over] of [[["c.js"], { role: "worker" }], [[]], ["c.js"], [[""]], [["c.js"], { kind: "reply" }], [["c.js"], { kind: "progress" }]]) expect(() => decision(bad, over)).toThrow("owns is a non-empty string[]");
+});
+
+test("evidence.base is a verify's own finding: no worker's evidence can say where its branch began", () => {
+  const said = (kind, base) => makeEvent({ kind, role: kind === "verify" ? "system" : "worker", author: "w", repo: "app", thread: "T", body: "x", evidence: { cmd: "c", exit: 0, head: "a".repeat(40), summary: null, base } });
+  expect(said("verify", "b".repeat(40)).evidence.base).toBe("b".repeat(40));
+  for (const [kind, base] of [["evidence", "b".repeat(40)], ["verify", ""], ["verify", 7]]) expect(() => said(kind, base)).toThrow("evidence.base is the commit");
+});

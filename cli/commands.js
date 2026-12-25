@@ -2,18 +2,19 @@ import { closeSync, existsSync, mkdtempSync, openSync, rmSync, statSync } from "
 import { constants as osConstants, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { makeRuntime, runtimeOf, selfArgv, spawnExec, spawnGroup } from "./runtime.js";
-import { SAFE_GIT, drainOutbox, outboxFields, outboxRoot, readOutboxMeta, realPath, writeOutboxDraft } from "./confine.js";
+import { SAFE_GIT, drainOutbox, outboxFields, outboxRoot, prepareOutbox, readOutboxMeta, realPath, refreshOutboxOwns, writeOutboxDraft } from "./confine.js";
 import { openDb, tryLock, withLock } from "./db.js";
 import { doneKey, endGroup, endOf, jobFiles, jobNameProblem, jobNames, lastBytes, lastLines, launchJob, machine, readMeta, vitals, watchJob, writeMeta, PS_WAIT_MS } from "./exec.js";
 import { loadContract } from "./contract.js";
 import { configPath, profileSkills, readConfig, workerProfiles } from "./config.js";
+import { CONTRACT_PATH, coversPath, criticalOwned, parseOwns } from "../core/contract.js";
 import { classifyFiles } from "../core/policy.js";
 import { kvAll, kvClaim, kvDrop, kvGet, kvKeys, kvUpdate } from "./store.js";
 import { armWatchdog, batches, deliverToLead, enqueueNotification, flushNotifyQueue, holds, liveSnapshot, serveAlive, undeliveredKey, workerNotice } from "./notify-queue.js";
 import { leadRepo, leadRoster, SCOPE_MAX, terminalMarkers } from "./registry.js";
 import { gitRepoName } from "./terminals.js";
 import { quoted } from "../core/herd.js";
-import { age, clip, execTerminal, execThread, firstLine, hrefOf } from "../core/view.js";
+import { age, clip, execTerminal, execThread, firstLine, hrefOf, oneLine } from "../core/view.js";
 import { evaluateRatchet, reworkRoundsOf, breakerRefusal, WINDOW_DAYS } from "../core/ratchet.js";
 import { fail, usage, WITNESS_BYTES, OBSERVE_SUMMARY_CHARS, witnessProblem, appendEvents, LEAD_ROLE, storedRole, shownRole, IDLE_MS, Exit, look, makeEvent, readThread, readThreads, externalize, appendEvent, liveCandidates, selectThreads, sortThreads, relTime, fullBody, repoOfCwd, staleApproval } from "./ledger.js";
 import { askedHead, awaitsObservation, withStatus, saysApprove, sameHead, shortHead } from "../core/ledger.js";
@@ -245,6 +246,53 @@ export async function runCheck(argv, { cwd, env = process.env, limitMs = VERIFY_
     if (!exit) rmSync(dirname(log), { recursive: true, force: true });
   }
 }
+const askGit = (dir, exec) => async (...args) => { const r = await exec(["git", "-C", dir, ...args]); if (r.code !== 0) throw new Error("git " + args[0] + ": " + (oneLine(r.stderr || r.stdout) || "exited " + r.code)); return String(r.stdout); };
+export async function forkOf({ file, repo, dir, head, exec }) {
+  const git = askGit(dir, exec), main = "refs/heads/main", since = async (tip, commit) => (await git("merge-base", tip, commit)).trim();
+  const commit = (await git("rev-parse", "--verify", "--end-of-options", head + "^{commit}")).trim(), base = await since(main, commit);
+  if (base !== commit) return { commit, base };
+  const merges = (await git("rev-list", "--first-parent", "--merges", "--format=%P", commit + ".." + main)).split("\n").filter((l) => l && !l.startsWith("commit ")).map((l) => l.split(" "));
+  const merge = merges.findLast(([, ...merged]) => merged.includes(commit));
+  if (merge) return { commit, base: await since(merge[0], commit) };
+  return { commit, base: look(file, (feed) => feed.forkBase(repo, commit)) };
+}
+export async function touchedFiles(dir, { commit, base }, exec) {
+  const range = base === null ? ["--no-commit-id", "--root", "--diff-merges=first-parent", commit] : [base, commit];
+  return (await askGit(dir, exec)("diff-tree", "-r", "--name-only", "--no-renames", "-z", ...range)).split("\0").filter(Boolean);
+}
+
+export function ownsIn(feed, file, thread) {
+  const t = feed.thread(thread), intent = t?.owns ? null : feed.timeline(thread).findLast((e) => e.kind === "intent");
+  const owns = parseOwns({ owns: t?.owns, body: intent ? fullBody(file, intent) : null });
+  return owns?.length ? owns : null;
+}
+export const ownsOf = (file, thread) => look(file, (feed) => ownsIn(feed, file, thread));
+export function ownsBreach(thread, owns, files) {
+  const out = files.filter((f) => f !== f.trim() || !owns.some((p) => coversPath(p, f)));
+  return out.length ? out.length + " path(s) outside the OWNS of " + thread + ":\n" + out.map((f) => "  " + (/\s/.test(f) ? JSON.stringify(f) : f) + "\n").join("") + "OWNS: " + owns.join(", ") : null;
+}
+const ownsLock = (thread) => "owns:" + thread;
+export const openOutbox = (file, attemptId, meta) => withLock(file, ownsLock(meta.thread), () => prepareOutbox(outboxRoot(file), attemptId, { ...meta, owns: ownsOf(file, meta.thread) ?? undefined }));
+const tellOwns = (file, thread) => withLock(file, ownsLock(thread), () => {
+  const owns = ownsOf(file, thread);
+  refreshOutboxOwns(outboxRoot(file), thread, owns);
+  return "OWNS of " + thread + ": " + owns.join(", ");
+}).catch((e) => "OWNS recorded, but a confined worker's submit does not see them yet (" + clip(e?.message ?? e, 160) + "): send this decision again");
+async function widenOwns({ file, caller, thread, kind, role, owns, exec }) {
+  if (kind !== "decision" || role === "worker") usage("--owns on a reply goes with a lead's --kind decision only: a worker that needs another path raises blocked");
+  const own = () => usage("a worker cannot widen its own OWNS: raise blocked on " + thread + " and its lead decides");
+  if (caller.outbox) own();
+  const added = parseOwns({ owns }), t = look(file, (feed) => threadIn(feed, thread));
+  if (!added.length) usage("--owns needs at least one path");
+  if (caller.thread === t.thread || (caller.terminal && t.terminal && bareId(caller.terminal) === bareId(t.terminal))) own();
+  if (t.workspace === "direct") {
+    const read = await loadContract(t.checkout, { exec });
+    if (!read.ok && !read.missing) usage("nothing was written, " + t.thread + " works in the main checkout and its critical paths cannot be read: " + read.error);
+    const hit = criticalOwned(added, read.contract?.critical ?? [CONTRACT_PATH]);
+    if (hit) usage("nothing was written: --owns reaches critical " + hit + ", and " + t.thread + " works direct in the main checkout. Post that work as its own thread and launch it with --worktree");
+  }
+  return { workspace: t.workspace, owns: [...new Set([...(t.owns ? [] : ownsOf(file, t.thread) ?? []), ...added])] };
+}
 function elsewhere(cwd, worktrees) {
   const here = realPath(cwd), away = [...new Set(worktrees)].filter((dir) => dir && existsSync(dir) && !(here + "/").startsWith(realPath(dir) + "/"));
   return away.length ? ". Go where that commit is checked out: " + away.map((dir) => "cd " + quoted(dir)).join(" or ") : "";
@@ -278,11 +326,25 @@ export async function executeVerify({ file, caller, key = null, thread = null, r
     if (prior.kind !== "verify" || prior.thread !== thread || prior.repo !== repo || !sameHead(prior.evidence.head, head)) fail("verify refused, nothing ran: " + spent(prior) + ", which is no verify of " + shortHead(head));
     return { event: prior, duplicate: true, changes: [], log: null };
   }
-  const tree = await standingTree({ exec, cwd, head, no, named }), gate = await admit();
+  const tree = await standingTree({ exec, cwd, head, no, named });
+  const touched = await forkOf({ file, repo, dir: cwd, head, exec }).then(async (fork) => {
+    if (fork.base === null) throw new Error("main already holds it, and neither a merge commit nor a verify made before the merge says where its branch began: verify a head before main takes it");
+    return { base: fork.base, files: await touchedFiles(cwd, fork, exec) };
+  }).catch((e) => ({ base: null, files: null, why: e.message }));
+  const stayInside = (feed, so) => {
+    const bound = thread === null ? feed.repoThreads(repo).filter((t) => !t.retired && sameHead(t.evidence_head, head)).map((t) => t.thread) : [thread];
+    const scoped = bound.map((id) => [id, ownsIn(feed, file, id)]).filter(([, owns]) => owns);
+    if (scoped.length && !touched.files) fail("verify refused, " + so + ": " + scoped.map(([id]) => id).join(", ") + " has OWNS, and the files " + shortHead(head) + " touches cannot be read in " + cwd + " (" + touched.why + ")");
+    const breaches = scoped.map(([id, owns]) => ownsBreach(id, owns, touched.files)).filter(Boolean);
+    if (breaches.length) fail("verify refused, " + so + ": " + shortHead(head) + " touches " + breaches.join("\n") + "\nHand it back to be reverted, or widen OWNS with loomr reply <t> --kind decision --owns <paths>");
+  };
+  look(file, (feed) => stayInside(feed, "nothing ran"));
+  const gate = await admit();
   const allowed = (feed, so) => {
     const failed = feed.failedVerifies(repo, head);
     if (failed.length >= VERIFY_FAILS) fail("verify refused, " + so + ": " + failed.length + " verifies of " + shortHead(head) + " failed since its last evidence (" + failed.map((f) => f.id + " exit " + f.exit).join(", ") + "). Hand it back with loomr reply: once its worker posts evidence again, verify again");
     gate(feed, so);
+    stayInside(feed, so);
   };
   appendEvents(file, (feed) => { allowed(feed, "nothing ran"); return []; });
   const ran = await runCheck(argv, { cwd, env, limitMs });
@@ -292,7 +354,7 @@ export async function executeVerify({ file, caller, key = null, thread = null, r
     const said = [ran.expired && "killed after " + limitMs / 1000 + "s", summary].filter(Boolean).join(" · ") || null;
     const { event, duplicate, changes } = appendAs({ file, caller, key, now: now ?? Date.now() }, (feed) => {
       allowed(feed, "nothing was written");
-      return { kind: "verify", role: "system", thread, repo, evidence: { cmd: ran.cmd, exit: ran.exit, head, tree, summary: said }, setpoint, body: ran.exit === 0 ? null : ran.tail || null };
+      return { kind: "verify", role: "system", thread, repo, evidence: { cmd: ran.cmd, exit: ran.exit, head, tree, ...(touched.base ? { base: touched.base } : {}), summary: said }, setpoint, body: ran.exit === 0 ? null : ran.tail || null };
     });
     if (duplicate) fail("verify refused, nothing was written: " + spent(event) + ", written while this command ran (exit " + ran.exit + ")");
     return { event, duplicate, changes, log: ran.log };
@@ -332,7 +394,7 @@ export function outboxMeta(caller, thread) {
   return meta;
 }
 
-export async function executeReply({ file, caller, thread, kind, role, body, blockedKind = null, blockedHead = null, options = null, recommend = null, deadEnds = null, evidence = null,
+export async function executeReply({ file, caller, thread, kind, role, body, blockedKind = null, blockedHead = null, options = null, recommend = null, deadEnds = null, evidence = null, owns = null,
   forEvent = null, forHead = null, unasked = false, idempotencyKey = null, rethink = null, noNotify = false, env, exec, now = Date.now() }) {
   if ((role === undefined || role === null) && caller.terminal && !caller.outbox && thread) {
     const t = readThread(file, thread);
@@ -347,6 +409,7 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
   if (rethink && !rework) usage("--rethink goes with a lead's --kind reply or decision only");
   const blocking = kind === "blocked", opts = replyOptions(kind, options, recommend), dead = replyDeadEnds(kind, deadEnds);
   if (!body) usage("reply needs a body (text or -)");
+  const wider = owns === null ? null : await widenOwns({ file, caller, thread, kind, role, owns, exec });
   if (caller.outbox) {
     if (role !== "worker") usage("an outbox posts as its worker: drop --role " + shownRole(role));
     const draft = { kind, body, evidence, options: opts, dead_ends: dead, idempotency_key: idempotencyKey, blocked_kind: blockedKind ?? null, blocked_head: blocking ? blockedHead : null };
@@ -359,6 +422,7 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
   const written = appendAs({ file, caller, key: idempotencyKey, now }, (feed) => {
     target = threadIn(feed, thread); prevUpdated = target.updated;
     if (rework) reworkGate(feed.trail(target.thread), target.thread, rethink);
+    if (wider && target.workspace === "direct" && wider.workspace !== "direct") throw new Stale("nothing was written: " + target.thread + " was launched in the main checkout meanwhile. Send this decision again");
     const stale = staleApproval(target, forEvent, forHead);
     if (stale) throw new Stale(stale);
     if (unasked && target.blocked_event_id) throw new Stale("reply stale: " + target.thread + " now asks " + target.blocked_event_id + ", and this was sent as if it asked nothing");
@@ -366,9 +430,9 @@ export async function executeReply({ file, caller, thread, kind, role, body, blo
     if (approves && !(forEvent && (forHead || !target.blocked_head))) throw new Stale("approval unbound: " + target.thread + " now asks " + target.blocked_event_id + (target.blocked_head ? " about " + shortHead(target.blocked_head) : "") + ", and this answer does not say it is for that. Approve it on its card");
     return { kind, role, thread: target.thread, repo: target.repo, blocked_kind: blockedKind ?? null, body, evidence, options: opts, dead_ends: dead,
       blocked_head: askedHead(blockedKind, target, blockedHead),
-      approval_of: approves ? target.blocked_event_id : null, approved_head: approves ? target.blocked_head : null, rethink };
+      approval_of: approves ? target.blocked_event_id : null, approved_head: approves ? target.blocked_head : null, rethink, owns: wider?.owns };
   });
-  const notes = [];
+  const notes = wider ? [await tellOwns(file, target?.thread ?? written.event.thread)] : [];
   let delivered = null;
   if (!written.duplicate && target && !noNotify && env.LOOM_NO_NOTIFY !== "1") {
     const snap = liveSnapshot({ file, env, exec }), summary = evidence?.summary || body;

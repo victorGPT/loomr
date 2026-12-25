@@ -7,7 +7,7 @@ import { closeDb } from "../cli/db.js";
 import { appendEvent, fullBody, makeEvent, readEvents, readThread } from "../cli/ledger.js";
 import { logText, refuse, rows, seed } from "./store-fixture.js";
 import { run } from "../cli/feed.js";
-import { DRAFT_BYTES, HOST_SECRET_ENV, SANDBOX_EXEC, bwrapArgv, scrubbedEnv, claudeSlug, confineArgv, darwinProfile, detectSandbox, drainOutbox, engineState, outboxRoot, prepareOutbox, readOutboxMeta, realPath, writeOutboxDraft } from "../cli/confine.js";
+import { DRAFT_BYTES, HOST_SECRET_ENV, SANDBOX_EXEC, bwrapArgv, scrubbedEnv, claudeSlug, confineArgv, darwinProfile, detectSandbox, drainOutbox, engineState, outboxRoot, prepareOutbox, readOutboxMeta, realPath, refreshOutboxOwns, writeOutboxDraft } from "../cli/confine.js";
 import { detectContract } from "../cli/contract.js";
 import { drainOutboxes } from "../cli/commands.js";
 import { serve } from "../cli/serve.js";
@@ -219,6 +219,21 @@ test("outbox: the meta lives outside the worker's dir, a dir without meta is nev
   expect(() => prepareOutbox(r.root, "a2", { ...META, role: "human" })).toThrow("belongs to a worker");
   expect(() => prepareOutbox(r.root, "../a2", META)).toThrow("bad outbox attempt id");
   expect(() => prepareOutbox(r.root, "a2", { ...META, author: "" })).toThrow("needs author");
+});
+
+test("outbox: the meta carries the thread's OWNS when it has some, however long, and a refresh rewrites them for that thread alone", async () => {
+  const r = await feedRig(), owns = Array.from({ length: 300 }, (_, i) => "src/some/folder/file-" + i + ".js"), box = prepareOutbox(r.root, "a2", { ...META, attempt: "a2", owns });
+  expect([readOutboxMeta(box).owns, "owns" in readOutboxMeta(r.box)]).toEqual([owns, false]);
+  for (const bad of [[], "src/", [""], [1], null]) expect(() => prepareOutbox(r.root, "a3", { ...META, owns: bad })).toThrow("owns");
+  expect(() => prepareOutbox(r.root, "a3", { ...META, owns: ["x".repeat(70000)] })).toThrow("bytes");
+  expect(existsSync(join(r.root, "a3.meta.json"))).toBe(false);
+  const other = prepareOutbox(r.root, "b1", { ...META, thread: "T2", owns: ["b.js"] });
+  expect([refreshOutboxOwns(r.root, "T1", ["n.js"]), refreshOutboxOwns(r.root, "NONE", ["n.js"]), refreshOutboxOwns(join(r.dir, "no-root"), "T1", ["n.js"])]).toEqual([2, 0, 0]);
+  expect([readOutboxMeta(r.box), readOutboxMeta(box).owns, readOutboxMeta(other).owns]).toEqual([{ ...META, role: "worker", owns: ["n.js"] }, ["n.js"], ["b.js"]]);
+  expect(readdirSync(r.root).filter((n) => n.endsWith(".tmp"))).toEqual([]);
+  writeOutboxDraft(r.box, { kind: "progress", body: "x", owns: ["*"] });
+  await r.drain();
+  expect(r.events().at(-1).owns).toBeUndefined();
 });
 
 test("outbox: a draft drained twice (a crash between append and unlink) is posted once", async () => {

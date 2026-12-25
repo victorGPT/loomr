@@ -50,7 +50,7 @@ async function rig() {
 test("a passing command is the proof: one receipt of what ran, on which tree and how it ended; the thread is VERIFIED, or OBSERVING with a setpoint", async () => {
   const r = await rig(), ok = await r.cli(["verify", "--thread", "T", "--summary", "all green", "--", "sh", "-c", "echo fine; test -f b.txt"]);
   expect([ok.code, ok.err, r.status()]).toEqual([0, "", "VERIFIED:" + short(r.head)]);
-  expect(r.receipts()).toEqual([expect.objectContaining({ thread: "T", repo: "app", role: "system", author: "lead", body: null, evidence: { cmd: "sh -c 'echo fine; test -f b.txt'", exit: 0, head: r.head, tree: r.head, summary: "all green" } })]);
+  expect(r.receipts()).toEqual([expect.objectContaining({ thread: "T", repo: "app", role: "system", author: "lead", body: null, evidence: { cmd: "sh -c 'echo fine; test -f b.txt'", exit: 0, head: r.head, tree: r.head, base: r.base, summary: "all green" } })]);
   await r.evidence();
   const watched = await r.cli(["verify", "--thread", "T", "--setpoint", "no 5xx", "--json", "--", "true"]);
   expect([watched.code, JSON.parse(watched.out), r.status()]).toEqual([0, expect.objectContaining({ id: r.receipts()[1].id, duplicate: false, repo: "app", head: r.head, tree: r.head, exit: 0, threads: ["T"], log: null }), "OBSERVING:" + short(r.head)]);
@@ -100,6 +100,16 @@ test("I4: verify stands only where the commit is: on main an unmerged branch is 
   const merged = r.git(r.repo, "rev-parse", "HEAD");
   expect(r.receipts().map((e) => [e.evidence.head, e.evidence.tree])).toEqual([[r.head, r.head], [r.head, merged]]);
   expect(merged).not.toBe(r.head);
+});
+
+test("OWNS that cover the head verify it, and any other path refuses it before the command runs, even once main holds the head", async () => {
+  const r = await rig();
+  await r.cli(["reply", "T", "--kind", "decision", "--role", "lead", "--owns", "c.txt", "scope"]);
+  expect(await r.refused(["--thread", "T", ...r.touch])).toStartWith("verify refused, nothing ran: " + short(r.head) + " touches 1 path(s) outside the OWNS of T:\n  b.txt\nOWNS: c.txt");
+  r.git(r.repo, "merge", "-q", "--no-ff", "--no-edit", "wt/t");
+  expect(await r.refused(["--thread", "T", ...r.touch], { cwd: r.repo })).toContain("\n  b.txt\n");
+  await r.cli(["reply", "T", "--kind", "decision", "--role", "lead", "--owns", "b.txt", "scope"]);
+  expect([(await r.verify(["true"])).code, r.status()]).toEqual([0, "VERIFIED:" + short(r.head)]);
 });
 
 test("I4: a head that is no commit sha is refused, given or in the evidence, even a branch whose name reads like one: a name moves, so its receipt would hold for no commit", async () => {
