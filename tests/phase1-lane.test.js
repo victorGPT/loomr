@@ -49,7 +49,7 @@ function rig() {
   mkdirSync(repo);
   git(repo, "init", "-q", "-b", "main");
   const files = Object.fromEntries(["package.json", "bun.lock", "biome.json", "web/package.json", "web/bun.lock", "web/smoke.js", "tests/public-surface.test.js"].map((f) => [f, "{}\n"]));
-  commit(repo, { ...files, "README.md": "one\n", "web/dist/index.html": "page\n", ".gitignore": "node_modules/\n", "install.sh": 'echo install >> "$BOX/effects"\n' });
+  commit(repo, { ...files, "README.md": "one\n", "web/dist/index.html": "page\n", ".gitignore": "node_modules/\n", "install.sh": 'pwd -P >> "$BOX/install-cwd"\necho install >> "$BOX/effects"\n' });
   git(repo, "worktree", "add", "-q", "-b", "feat", wt);
   const server = Bun.serve({ hostname: "127.0.0.1", port: 0, fetch: (req) => { gets.push(req.method); return new Response("page\n"); } });
   servers.push(server);
@@ -128,6 +128,29 @@ test("a main checkout that changes while the candidate is gated is red at main, 
     if (breach === LEFT) expect([how, r.git(r.repo, "rev-parse", "main")]).toEqual([how, base]);
     else expect([how, r.git(r.repo, "rev-parse", "main~1")]).toEqual([how, tip]);
     if (how === "switch") expect(r.git(r.repo, "rev-parse", "other")).toBe(base);
+  }
+}, 60000);
+
+test("install.sh runs in main's checkout, never in the candidate the gate ran in and ship has removed", async () => {
+  for (const [how, files, diverged] of [["fast-forward", CODE, false], ["merge", CODE, true], ["docs", { "README.md": "two\n" }, true]]) {
+    const r = rig();
+    r.commit(r.wt, files);
+    if (diverged) r.commit(r.repo, { "tests/b.test.js": "main\n" });
+    const shipped = await r.run(SHIP);
+    expect([how, shipped.code, shipped.err, r.lines("install-cwd")]).toEqual([how, 0, "", [r.repo]]);
+    expect([how, existsSync(r.lines("suites")[0].split(" ")[2])]).toEqual([how, false]);
+  }
+}, 60000);
+
+test("a red ship checks the direct worker's branch out again only while main's checkout is as ship left it", async () => {
+  for (const [fault, at, status] of [["red", "feat", ""], ["switch", "other", ""], ["dirty", "main", "M package.json"], ["untracked", "main", "?? new.txt"]]) {
+    const r = rig();
+    r.commit(r.wt, CODE);
+    r.git(r.repo, "worktree", "remove", r.wt);
+    r.git(r.repo, "checkout", "-q", "feat");
+    const red = await r.run(SHIP, { FAULT: fault });
+    expect([fault, red.code, r.git(r.repo, "symbolic-ref", "--short", "HEAD"), r.state().status, r.lines("effects")]).toEqual([fault, 1, at, status, []]);
+    expect(red.err).toContain(at === "feat" ? "restored: feat is checked out again" : "NOT RESTORED: " + r.repo + " is no longer a clean checkout of main");
   }
 }, 60000);
 

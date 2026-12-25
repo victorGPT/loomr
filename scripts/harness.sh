@@ -106,7 +106,9 @@ finish() {
   ROOT=$MAIN_ROOT
   drop_candidate
   if [ -n "$LEFT" ] && [ -z "$MERGED" ]; then
-    if git_ checkout -q "$LEFT" 2> /dev/null; then echo "restored: $LEFT is checked out again" >&2
+    # Whoever switched or edited this checkout meanwhile keeps it as it is.
+    if ! on_main; then echo "NOT RESTORED: $ROOT is no longer a clean checkout of main; once it is free, run git -C $ROOT checkout $LEFT" >&2; [ "$code" -ne 0 ] || code=1
+    elif git_ checkout -q "$LEFT" 2> /dev/null; then echo "restored: $LEFT is checked out again" >&2
     else echo "NOT RESTORED: run git -C $ROOT checkout $LEFT" >&2; [ "$code" -ne 0 ] || code=1; fi
   fi
   [ -z "$LOCK" ] || rm -rf "$LOCK"
@@ -122,8 +124,9 @@ sealed() {
   for v in $(compgen -e | grep -E '^(FEED_|HC_|LOOM_|LOOMR_)'); do drop+=(-u "$v"); done
   (cd "$ROOT" && env ${drop[@]+"${drop[@]}"} "$@")
 }
-install_in() { cd "$1" && bun install --frozen-lockfile; }
-build_to() { cd "$ROOT/web" && bun run build --outDir "$1" --emptyOutDir; }
+# Subshells: run calls these in this shell, which must not stay in a candidate that ship is about to remove.
+install_in() (cd "$1" && bun install --frozen-lockfile)
+build_to() (cd "$ROOT/web" && bun run build --outDir "$1" --emptyOutDir)
 
 # What a verdict is about: the commit, the uncommitted paths and their content.
 tree_state() { git_ rev-parse HEAD && git_ status --porcelain && git_ diff --binary HEAD | shasum -a 1; }
@@ -381,7 +384,13 @@ candidate() {
   ROOT=$(cd "$CAND" && pwd -P)
   run "git merge $BRANCH failed" git_ merge --ff -m "Merge branch '$BRANCH'" "$TIP"
 }
-drop_candidate() { [ -z "$CAND" ] || git_ worktree remove --force "$CAND" > /dev/null 2>&1; CAND=''; }
+# From here on this shell is in main's checkout, whatever directory it was in: install.sh needs one that exists.
+drop_candidate() {
+  [ -n "$CAND" ] || return 0
+  cd "$MAIN_ROOT"
+  git_ worktree remove --force "$CAND" > /dev/null 2>&1
+  CAND=''
+}
 # The gate saw only the candidate, and may have run for long: main's own checkout is what install.sh builds from.
 on_main() { local dirty; [ "$(git_ symbolic-ref -q HEAD)" = refs/heads/main ] && dirty=$(git_ status --porcelain 2> /dev/null) && [ -z "$dirty" ]; }
 # The reflog names the branch, for already_shipped, and tells a merge commit from the branch's own tip.
@@ -417,7 +426,7 @@ live() {
 }
 
 # The gate and live have just passed on what main holds, so the receipt for a thread is only that main holds its commit. loomr
-# measures that itself, from the main checkout: an earlier stage may have left this shell elsewhere.
+# measures that itself, from the main checkout, wherever ship was started.
 landed() {
   (cd "$ROOT" && loomr verify --repo "$REPO" --head "$1" --retire --summary "shipped: gate green, page live" -- git merge-base --is-ancestor "$1" refs/heads/main)
 }
