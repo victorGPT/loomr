@@ -4,7 +4,7 @@ const lines = (s) => String(s ?? "").split("\n").map((l) => l.trim()).filter(Boo
 
 export async function fixHistory(dir, { exec, now = Date.now(), windowDays = WINDOW_DAYS } = {}) {
   const since = new Date(now - windowDays * DAY_MS).toISOString();
-  const r = await Promise.resolve().then(() => exec(["git", "-C", dir, "-c", "core.quotepath=false", "log", "--no-merges", "--since=" + since, "--format=%x1e%H%x1f%cI%x1f%s", "--name-only"])).catch(() => null);
+  const r = await Promise.resolve().then(() => exec(["git", "-C", dir, "-c", "core.quotepath=false", "log", "--no-merges", "--since=" + since, "--format=%x1e%H%x1f%cI%x1f%s", "--name-only", "--ignore-submodules=none"])).catch(() => null);
   if (r?.code !== 0) return [];
   return String(r.stdout).split("\x1e").slice(1).flatMap((chunk) => {
     const [meta, ...rest] = chunk.split("\n"), [ref, ts, subject] = meta.split("\x1f");
@@ -13,7 +13,7 @@ export async function fixHistory(dir, { exec, now = Date.now(), windowDays = WIN
 }
 
 export async function filesOf(dir, head, { exec } = {}) {
-  const r = await Promise.resolve().then(() => exec(["git", "-C", dir, "-c", "core.quotepath=false", "diff-tree", "-r", "-m", "--first-parent", "--root", "--no-commit-id", "--name-only", head])).catch(() => null);
+  const r = await Promise.resolve().then(() => exec(["git", "-C", dir, "-c", "core.quotepath=false", "diff-tree", "-r", "-m", "--first-parent", "--root", "--no-commit-id", "--name-only", "--ignore-submodules=none", head])).catch(() => null);
   return r?.code === 0 ? [...new Set(lines(r.stdout))] : [];
 }
 

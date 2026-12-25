@@ -135,3 +135,21 @@ test("diffOf: what head changed since it forked from base, a rename naming both 
     expect(bad.exitCode).toBe(1);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
+
+test("diffOf: a gitlink added on a critical path is seen and critical, whether diff.ignoreSubmodules or .gitmodules hides it", () => {
+  const link = "cli/confine.js", hide = {
+    config: (git) => git("config", "diff.ignoreSubmodules", "all"),
+    gitmodules: (git, dir) => { writeFileSync(join(dir, ".gitmodules"), '[submodule "x"]\n\tpath = ' + link + "\n\turl = ./x\n\tignore = all\n"); git("add", ".gitmodules"); git("commit", "-qm", "modules"); },
+  };
+  for (const [name, hidden] of Object.entries(hide)) {
+    const dir = mkdtempSync(join(tmpdir(), "policy-link-")), env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@e", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@e" };
+    const git = (...a) => { const r = Bun.spawnSync(["git", "-C", dir, ...a], { env }); if (r.exitCode) throw new Error(String(r.stderr)); return r.stdout.toString().trim(); };
+    try {
+      git("init", "-q", "-b", "main"); git("commit", "-q", "--allow-empty", "-m", "one"); hidden(git, dir);
+      git("checkout", "-qb", "feat"); git("update-index", "--add", "--cacheinfo", "160000," + git("rev-parse", "HEAD") + "," + link); git("commit", "-qm", "link");
+      const d = diffOf("main", "feat", dir);
+      expect([name, d.files, classifyFiles(d.files)]).toEqual([name, [link], "critical"]);
+      expect([name, d.diffStat]).toEqual([name, expect.stringContaining(link)]);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});

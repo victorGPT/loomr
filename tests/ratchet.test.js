@@ -3,6 +3,7 @@ import { mkdtempSync, mkdirSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { run } from "../cli/feed.js";
+import { filesOf, fixHistory } from "../cli/ratchet.js";
 import { spawnExec } from "../cli/runtime.js";
 import { evaluateRatchet, isFixThread, isProduction, reworkTrippedEver } from "../core/ratchet.js";
 import { CRITICAL as HARD_SET } from "../core/contract.js";
@@ -171,4 +172,21 @@ test("loomr verify run inside the verified repo reads its fix history for the cr
   const elsewhere = join(dirname(d.repo), "elsewhere");
   expect((await spawnExec(["git", "clone", "-q", d.repo, elsewhere])).code).toBe(0);
   expect(await d.out(args, elsewhere)).not.toContain("ratchet");
+});
+
+test("filesOf and fixHistory see a gitlink, whether diff.ignoreSubmodules or .gitmodules hides it", async () => {
+  const link = "cli/confine.js", hide = {
+    config: (git) => git(["config", "diff.ignoreSubmodules", "all"]),
+    gitmodules: (_, commit) => commit(".gitmodules", '[submodule "x"]\n\tpath = ' + link + "\n\turl = ./x\n\tignore = all"),
+  };
+  for (const [name, hidden] of Object.entries(hide)) {
+    const { repo, commit } = desk();
+    const git = (args) => { const r = Bun.spawnSync(["git", "-C", repo, ...args]); if (r.exitCode) throw new Error(r.stderr.toString()); return r.stdout.toString().trim(); };
+    const base = commit("README.md", "feat: start"); hidden(git, commit);
+    git(["update-index", "--add", "--cacheinfo", "160000," + base + "," + link]);
+    git(["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "-m", "fix(cli): link"]);
+    const head = git(["rev-parse", "HEAD"]);
+    expect([name, await filesOf(repo, head, { exec: spawnExec })]).toEqual([name, [link]]);
+    expect([name, (await fixHistory(repo, { exec: spawnExec })).map((c) => [c.ref, c.files])]).toEqual([name, [[head, [link]]]]);
+  }
 });

@@ -46,9 +46,9 @@ function git(args, cwd) {
 
 export function diffOf(base, head, cwd = process.cwd()) {
   const mb = git(["merge-base", base, head], cwd), from = mb.ok ? mb.out.trim() : base;
-  const names = git(["diff", "--name-only", "--no-renames", "-z", from, head], cwd);
+  const names = git(["diff", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", from, head], cwd);
   if (!names.ok) throw new Error("git diff " + from + " " + head + " failed: " + names.err);
-  const stat = git(["diff", "--stat", "--no-renames", from, head], cwd);
+  const stat = git(["diff", "--stat", "--no-renames", "--ignore-submodules=none", from, head], cwd);
   return { files: names.out.split("\0").filter(Boolean), diffStat: stat.ok ? stat.out.trim() : "" };
 }
 
