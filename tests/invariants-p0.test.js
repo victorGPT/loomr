@@ -25,12 +25,14 @@ async function desk(...threads) {
   }
   const worker = async (t, ...args) => { await cli(["reply", t, ...args], { LOOMR_OUTBOX: boxes[t], FEED_THREAD: t, FEED_AUTHOR: "w-" + t, FEED_TERMINAL: "t-" + t }); return drainOutboxes(file); };
   const evidence = (t, head) => worker(t, "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", head, "done");
-  const ask = (t, question = "approve?", ...options) => cli(["reply", t, "--kind", "blocked", "--role", "lead", "--blocked-kind", "awaiting_approval", ...options.flatMap((o) => ["--option", o]), question]);
+  const card = (question, options) => ["--kind", "blocked", "--blocked-kind", "awaiting_approval", ...options.flatMap((o) => ["--option", o]), question];
+  const ask = (t, question = "approve?", ...options) => cli(["reply", t, "--role", "lead", ...card(question, options)]);
+  const workerAsk = (t, question = "approve?") => seed(file, makeEvent({ kind: "blocked", blocked_kind: "awaiting_approval", blocked_head: thread(t).evidence_head, role: "worker", author: "w-" + t, repo: "app", thread: t, body: question }));
   const thread = (t) => foldThreads(readEvents(file)).find((x) => x.thread === t), bodies = () => readEvents(file).map((e) => e.body);
-  return { file, env, boxes, cli, worker, evidence, ask, human: (t, said) => human(file, t, said), thread, bodies };
+  return { file, env, boxes, cli, worker, evidence, ask, workerAsk, human: (t, said) => human(file, t, said), thread, bodies };
 }
 
-test("R-d: a worker's reply under the Lead's approval question, and the Lead's own, leave it open: only a human approves, and for the head it asks about", async () => {
+test("R-d: a worker's reply under a Lead's approval card, and a Lead's own reply or decision, leave it open: only a human approves, and for the head it asks about", async () => {
   const d = await desk("G");
   await d.evidence("G", H1);
   await d.ask("G", "touches billing: approve?");
@@ -59,17 +61,76 @@ test("R-a and R-b: an approval is of one head: a new head is asked about anew, a
   expect(d.thread("G")).toMatchObject({ blocked_kind: null, approval: { head: H2 } });
 });
 
-test("F-b: a verify clears an earlier approval question (preserving approval_asked), a post-verify approval stays in Inbox, and a refusal records no approval", async () => {
+test("F-b: a passing verify leaves a Lead's approval card in the Inbox, asked before it or after, until a human answers, and a refusal records no approval", async () => {
   const d = await desk("G");
   await d.evidence("G", H1); await d.ask("G");
   await d.cli(["verify", "--thread", "G", "--", "true"]);
-  expect(d.thread("G")).toMatchObject({ verified: true, status: "VERIFIED:" + H1.slice(0, 7), blocked_kind: null, approval_asked: true, approval: null });
-  await d.cli(["reply", "G", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "post-verify approve?"]);
-  expect(d.thread("G")).toMatchObject({ verified: true, status: "BLOCKED:awaiting_approval", blocked_head: H1 });
-  await d.human("G", "do NOT merge this yet");
-  const last = readEvents(d.file).at(-1);
-  expect([last.approval_of, last.approved_head]).toEqual([undefined, undefined]);
-  expect(d.thread("G")).toMatchObject({ blocked_kind: null, approval: null });
+  for (const asked of ["before the verify", "after it"]) {
+    if (asked === "after it") await d.ask("G", "post-verify approve?");
+    expect([asked, d.thread("G")]).toMatchObject([asked, { verified: true, status: "BLOCKED:awaiting_approval", blocked_head: H1, blocked_role: "orchestrator", approval_asked: true, approval: null }]);
+    await d.human("G", "do NOT merge this yet");
+    const last = readEvents(d.file).at(-1);
+    expect([last.approval_of, last.approved_head]).toEqual([undefined, undefined]);
+    expect([asked, d.thread("G")]).toMatchObject([asked, { status: "VERIFIED:" + H1.slice(0, 7), blocked_kind: null, approval: null }]);
+  }
+});
+
+test("a Lead's approval card a verify left open is still approved for its head, dismissed by a human, or withdrawn with its thread", async () => {
+  for (const [end, close, want] of [
+    ["approve", (d) => d.human("G", "Approve"), { status: "VERIFIED:" + H1.slice(0, 7), approval: { head: H1 } }],
+    ["dismiss", (d) => d.human("G", null), { status: "VERIFIED:" + H1.slice(0, 7), approval: null }],
+    ["withdraw", (d) => d.cli(["withdraw", "G", "dropped"]), { status: "WITHDRAWN", approval: null }],
+  ]) {
+    const d = await desk("G");
+    await d.evidence("G", H1); await d.ask("G");
+    await d.cli(["verify", "--thread", "G", "--", "true"]);
+    await d.cli(["reply", "G", "--kind", "decision", "--role", "lead", "go"]);
+    expect([end, d.thread("G")]).toMatchObject([end, { verified: true, status: "BLOCKED:awaiting_approval" }]);
+    await close(d);
+    expect([end, d.thread("G")]).toMatchObject([end, { blocked_kind: null, blocked_role: null, ...want }]);
+  }
+});
+
+test("a worker's awaiting_approval already in the log is the Lead's to settle: a Lead's decision or reply closes it, a passing verify clears it, and none of them approves", async () => {
+  for (const [way, settle] of [
+    ["decision", (d) => d.cli(["reply", "G", "--kind", "decision", "--role", "lead", "Approve"])],
+    ["reply", (d) => d.cli(["reply", "G", "--kind", "reply", "--role", "lead", "Approve"])],
+    ["verify", (d) => d.cli(["verify", "--thread", "G", "--", "true"])],
+  ]) {
+    const d = await desk("G");
+    await d.evidence("G", H1); d.workerAsk("G");
+    expect([way, d.thread("G")]).toMatchObject([way, { status: "BLOCKED:awaiting_approval", blocked_role: "worker" }]);
+    await settle(d);
+    expect([way, d.thread("G")]).toMatchObject([way, { verified: way === "verify", blocked_kind: null, blocked_event_id: null, blocked_role: null, approval_asked: true, approval: null }]);
+  }
+});
+
+test("a worker's blocked never replaces a Lead's approval card: the event is logged, the card still asks, and only a Lead's newer card takes its place", async () => {
+  const d = await desk("G");
+  await d.evidence("G", H1); await d.ask("G", "ship it?", "Approve", "Hold");
+  const card = d.thread("G");
+  for (const kind of ["needs_input", "awaiting_approval"]) {
+    if (kind === "needs_input") await d.worker("G", "--kind", "blocked", "--blocked-kind", kind, "--dead-end", "tried it; failed because of X", "which way?");
+    else d.workerAsk("G");
+    expect([kind, readEvents(d.file).at(-1)]).toMatchObject([kind, { kind: "blocked", role: "worker", blocked_kind: kind }]);
+    const t = d.thread("G");
+    for (const field of Object.keys(card).filter((f) => f.startsWith("blocked_"))) expect([kind, field, t[field]]).toEqual([kind, field, card[field]]);
+    expect(t.dead_ends.map((x) => x.text)).toEqual(["tried it; failed because of X"]);
+  }
+  await d.ask("G", "ship it now?");
+  const newer = d.thread("G");
+  expect([newer.blocked_event_id === card.blocked_event_id, newer.blocked_reason]).toEqual([false, "ship it now?"]);
+  await d.human("G", "Approve");
+  expect(d.thread("G")).toMatchObject({ blocked_kind: null, approval: { event_id: newer.blocked_event_id, head: H1 } });
+  d.workerAsk("G");
+  expect(d.thread("G")).toMatchObject({ blocked_kind: "awaiting_approval", blocked_role: "worker" });
+});
+
+test("a snapshot whose question names no role is a human's card: neither a Lead's decision nor a verify closes it", () => {
+  const e = (n, kind, extra) => ({ id: "e" + n, ts: new Date(1_700_000_000_000 + n * 1000).toISOString(), thread: "G", repo: "app", role: "orchestrator", author: "a", terminal: null, body: kind, needs: [], parent_thread: null, evidence: null, options: null, ...extra, kind });
+  const [t] = foldThreads([e(1, "intent", { title: "G" }), e(2, "evidence", { role: "worker", evidence: { cmd: "check", exit: 0, head: H1 } }), e(3, "blocked", { role: undefined, blocked_kind: "awaiting_approval" }),
+    e(4, "decision", {}), e(5, "verify", { thread: null, role: "system", evidence: { cmd: "check", exit: 0, head: H1 } })]);
+  expect(t).toMatchObject({ verified: true, status: "BLOCKED:awaiting_approval", blocked_role: null });
 });
 
 test("a worker's awaiting_approval, by the CLI or a hand-written draft, is a question to the Lead: a human's Approve on it approves no commit", async () => {

@@ -1765,12 +1765,12 @@ test("blocked survives orchestrator/worker progress and worker evidence; decisio
   expect(await status()).toMatch(/^VERIFIED:abc1234/);
 });
 
-test("an awaiting_approval question is a human's: worker/lead replies, decisions and dispatch leave it open; a later verify clears it while preserving approval_asked; a refusal closes it approving nothing", async () => {
+test("a Lead's awaiting_approval card is a human's: worker/lead replies, decisions, dispatch and a later verify leave it open; a refusal closes it approving nothing", async () => {
   const file = tempFile();
   await seed(file);
   const snap = async (live = "t9") => JSON.parse((await feed(file, ["ls", "--json"], { live })).out).find((t) => t.thread === "C");
   await feed(file, ["reply", "C", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--head", "abc1234def", "done"], { author: "w1", terminal: "t9" });
-  const ask = () => feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "ship it?"], { author: "w1", terminal: "t9" });
+  const ask = () => feed(file, ["reply", "C", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--role", "lead", "ship it?"], { author: "lead", terminal: "t1" });
   await ask();
   for (const args of [["reply", "C", "--kind", "reply", "one more detail"], ["reply", "C", "--kind", "reply", "--role", "lead", "fine by me"], ["reply", "C", "--kind", "decision", "--role", "lead", "go"],
     ["dispatch", "C", "--worker", "w1", "--terminal", "t9", "--force", "--accept", "x"]]) {
@@ -1778,6 +1778,8 @@ test("an awaiting_approval question is a human's: worker/lead replies, decisions
     expect(await snap()).toMatchObject({ status: "BLOCKED:awaiting_approval", blocked_head: "abc1234def", approval: null, approval_asked: true });
   }
   expect((await feed(file, ["verify", "--repo", "nawaban", "--head", "abc1234def", "--", "true"], { author: "w1", terminal: "t9" })).code).toBe(0);
+  expect(await snap("")).toMatchObject({ status: "BLOCKED:awaiting_approval", verified: true, blocked_head: "abc1234def", approval: null, approval_asked: true });
+  await human(file, "C", "Hold");
   expect(await snap("")).toMatchObject({ status: "VERIFIED:abc1234", verified: true, blocked_kind: null, approval: null, approval_asked: true });
   for (const no of ["Not now", "no", "Deny", "reject", "cancel", "do NOT merge this yet"]) {
     await ask();
@@ -2050,7 +2052,7 @@ test("loomr approved: exit 0 names the approval of that very commit; anything el
   expect(existsSync(file)).toBe(false);
   await seed(file);
   await evidence(H);
-  await missing("C is not verified there", "verify C first, since a passing verify closes a card filed before it, then: ");
+  await missing("C is not verified there", "verify C first, so the human approves a verified commit, then: ");
   expect((await verify()).code).toBe(0);
   const card = await missing("C holds no approval of it", "");
   const ask = await feed(file, card);

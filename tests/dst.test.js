@@ -643,7 +643,9 @@ function leadHand(w) {
     [14, judged.filter((t) => reworkOracle(events, t.thread).submitted && !execThread(t)), (t) => rework(w, t)],
     [0.6, judged, (t) => rework(w, t, "any news?")],
     [4, open.filter((t) => t.blocked_kind === "needs_input"), (t) => rework(w, t, "go left")],
-    [0.8, open.filter((t) => t.blocked_kind === "awaiting_approval"), (t) => rework(w, t, "the human decides this one")],
+    [1.2, open.filter((t) => t.evidence_head && !t.blocked_kind && !execThread(t)), (t) => order(w, asLead(w, t.repo), ["reply", t.thread, "--role", "lead", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "Approve", "--option", "Not now", "--recommend", "Approve", "may this ship?"])],
+    [0.8, open.filter((t) => t.blocked_kind === "awaiting_approval" && t.blocked_role !== "worker"), (t) => rework(w, t, "the human decides this one")],
+    [2, open.filter((t) => t.blocked_kind === "awaiting_approval" && t.blocked_role === "worker"), (t) => rework(w, t, "yes, go on")],
     [3, open.filter((t) => t.evidence_head && (t.observing || t.blocked_kind === "observe_timeout" || (t.setpoint && !t.verified && w.chance(0.1)))), (t) => observe(w, t)],
     [0.6, open.filter((t) => t.verified && !t.blocked_kind), (t) => retire(w, t)],
     [0.4, open, (t) => { if (needed(t)) w.fault("withdrawn_need"); return order(w, asLead(w, t.repo), ["withdraw", t.thread, "no longer needed"]); }],
@@ -702,12 +704,14 @@ function approvalOracle(events, thread) {
     if (e.thread !== thread || e.role === "system") continue;
     if (e.kind === "evidence") head = e.evidence?.head ?? head;
     if (e.kind === "observe_drift" && sameHead(e.head, head)) { drifts.add(shortHead(e.head)); if (drifts.size > 1) q = approved = null; }
-    if (e.kind === "blocked") { q = e.blocked_kind === "awaiting_approval" ? [e.id, e.blocked_head ?? null] : null; approved = null; asked ||= Boolean(q); }
-    if (!q || (e.kind !== "withdraw" && e.kind !== "supersede" && (e.role !== "human" || (e.kind !== "reply" && e.kind !== "decision")))) continue;
-    if (e.kind === "reply" && e.approval_of === q[0] && (e.approved_head ?? null) === q[1] && e.body === "Approve") approved = q;
+    if (e.kind === "blocked" && e.role === "worker" && q?.[2]) continue;
+    if (e.kind === "blocked") { q = e.blocked_kind === "awaiting_approval" ? [e.id, e.blocked_head ?? null, e.role !== "worker"] : null; approved = null; asked ||= Boolean(q); continue; }
+    const ends = e.kind === "withdraw" || e.kind === "supersede", says = e.kind === "reply" || e.kind === "decision";
+    if (!q || !(ends || (says && e.role === "human") || (!q[2] && (says || e.kind === "dispatch")))) continue;
+    if (e.kind === "reply" && e.role === "human" && e.approval_of === q[0] && (e.approved_head ?? null) === q[1] && e.body === "Approve") approved = q.slice(0, 2);
     q = null;
   }
-  return { asked, approved, head, open: q && q[0] };
+  return { asked, approved, head, open: q && q[0], forHuman: Boolean(q?.[2]) };
 }
 function reworkOracle(events, thread) {
   let rounds = 0, submitted = false, repo = null, head = null;
@@ -763,7 +767,8 @@ function checkState(w) {
     if (rounds > REWORK_LIMIT) viol(w, "rework_past_the_breaker", t.thread + " " + rounds);
     if (text([t.approval_asked, t.approval && [t.approval.event_id, t.approval.head]]) !== text([human.asked, human.approved])) viol(w, "approval_not_the_humans", t.thread);
     if (human.head && Boolean(approvedBy([t], human.head)) !== Boolean(!t.retired && human.approved?.[1] === human.head)) viol(w, "head_approved_by_no_human", t.thread + " " + human.head);
-    if (!t.verified && (t.blocked_kind === "awaiting_approval" ? t.blocked_event_id : null) !== human.open) viol(w, "question_closed_without_the_human", t.thread);
+    const asks = t.blocked_kind === "awaiting_approval" ? t.blocked_event_id : null, outdated = t.verified && !human.forHuman && asks === null;
+    if (asks !== human.open && !outdated) viol(w, human.forHuman ? "question_closed_without_the_human" : "worker_approval_out_of_step", t.thread);
     if (proven !== null && t.verified !== proven) viol(w, "verified_without_its_proof", t.thread);
     if (text(t.needs_open) !== text(t.needs.filter((id) => !holdsStill(byId.get(id))))) viol(w, "needs_open_out_of_step", t.thread + " needs " + t.needs + ", open " + t.needs_open);
   }

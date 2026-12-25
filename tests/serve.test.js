@@ -1161,22 +1161,35 @@ test("POST /api/reply {dismiss: true}: a human decision closes the awaiting_appr
   expect((await readEvents(file)).length).toBe(before + 1);
 });
 
-test("GET /api/state: a verify after an earlier awaiting_approval unblocks the thread cleanly in ledger, SQLite, and Web UI while preserving approval_asked", async () => {
-  const { base, file, hc, post } = await setup();
+async function verifiedAsk(asker) {
+  const s = await setup({ asker }), { file, hc } = s;
   const w = { FEED_FILE: file, FEED_AUTHOR: "w1", FEED_TERMINAL: "t9", LOOM_NO_NOTIFY: "1" };
   await run(["reply", "B1", "--kind", "evidence", "--cmd", "check", "--exit", "0", "--head", "abc1234def5678", "done"], { env: w, exec: hc.exec, stdin: () => "" });
   const verify = ["verify", "--thread", "B1", "--", "true"];
   await run(verify, { env: w, ...stand(verify, hc.exec), stdin: () => "" });
-  const b1 = foldThreads(await readEvents(file)).find((t) => t.thread === "B1");
-  expect(b1).toMatchObject({ status: "VERIFIED:abc1234", verified: true, blocked_kind: null, approval: null, approval_asked: true });
-  const s = await (await fetch(base + "/api/state")).json();
-  expect(s.repos.find((x) => x.repo === "alpha")).toMatchObject({ blocked: 0, verified: 2 });
-  expect(deliverableGroups(s.threads, new Map(), { now: Date.now() }).needsYou).toEqual([]);
-  expect(s.threads.find((t) => t.thread === "B1")).toMatchObject({ status: "VERIFIED:abc1234", verified: true });
-  expect(s.threads.find((t) => t.thread === "B1").blocked_kind).toBeUndefined();
   hc.calls.length = 0;
+  const state = async () => { const all = await (await fetch(s.base + "/api/state")).json(); return { alpha: all.repos.find((x) => x.repo === "alpha"), row: all.threads.find((t) => t.thread === "B1"), needsYou: deliverableGroups(all.threads, new Map(), { now: Date.now() }).needsYou.map((c) => c.thread.thread) }; };
+  return { ...s, state, b1: async () => foldThreads(await readEvents(file)).find((t) => t.thread === "B1") };
+}
+
+test("GET /api/state: a verify after a worker's awaiting_approval unblocks the thread cleanly in ledger, SQLite, and Web UI while preserving approval_asked", async () => {
+  const { hc, post, state, b1 } = await verifiedAsk("worker");
+  expect(await b1()).toMatchObject({ status: "VERIFIED:abc1234", verified: true, blocked_kind: null, approval: null, approval_asked: true });
+  const s = await state();
+  expect(s).toMatchObject({ alpha: { blocked: 0, verified: 2 }, needsYou: [], row: { status: "VERIFIED:abc1234", verified: true } });
+  expect(s.row.blocked_kind).toBeUndefined();
   expect((await post({ thread: "B1", dismiss: true })).status).toBe(409);
   expect(hc.calls.filter((c) => c[1] === "send")).toEqual([]);
+});
+
+test("GET /api/state: a Lead's awaiting_approval card outlives a passing verify in ledger, SQLite, and Web UI, and leaves the Inbox when a human dismisses it", async () => {
+  const { post, state, b1 } = await verifiedAsk("lead");
+  const asked = await b1();
+  expect(asked).toMatchObject({ status: "BLOCKED:awaiting_approval", verified: true, blocked_role: "orchestrator", approval: null });
+  expect(await state()).toMatchObject({ alpha: { blocked: 1 }, needsYou: ["B1"], row: { status: "BLOCKED:awaiting_approval", verified: true, blocked_event_id: asked.blocked_event_id } });
+  expect((await post({ thread: "B1", dismiss: true, expected_event_id: asked.blocked_event_id })).status).toBe(200);
+  expect(await b1()).toMatchObject({ status: "VERIFIED:abc1234", verified: true, blocked_kind: null, approval: null, approval_asked: true });
+  expect(await state()).toMatchObject({ alpha: { blocked: 0 }, needsYou: [] });
 });
 
 function handoffRig({ terminals = [], sendFails = false, chat = { watch: () => {}, close: async () => {} } } = {}) {

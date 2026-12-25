@@ -641,7 +641,7 @@ test("I2: an approval of one head ships no other: work added to the branch after
   expect((await b.state()).head).toBe(h2);
 }, 60000);
 
-test("I2: verify first, then ask: a card filed before the verify closes with it, its late approval is a 409, and ship still refuses", async () => {
+test("I2: a card filed before the verify outlives it: ship refuses until a human answers that very card, and the answer lets the tip through", async () => {
   const b = await sandbox(), l = ledger(b), wt = await b.branchWith("risky", { "cli/policy.js": "1\n" }), tip = await b.git(wt, "rev-parse", "HEAD");
   const refused = (says) => refusedShip(b, l, ["--merge", "risky"], { branch: "risky", tip, why: "cli/policy.js is in the critical set", says });
   await l.post("T");
@@ -649,9 +649,8 @@ test("I2: verify first, then ask: a card filed before the verify closes with it,
   await l.shell(await refused("T is not verified there"));
   const pin = questionPin(readThread(l.file, "T"));
   await l.verify("T", wt);
-  expect(await postReply(l.file, { thread: "T", text: "Approve", ...pin })).toMatchObject({ status: 409, stale: true });
-  await l.shell(await refused("T holds no approval of it"));
-  await human(l.file, "T", "Approve");
+  await refused("T asks and waits for the answer");
+  expect(await postReply(l.file, { thread: "T", text: "Approve", ...pin })).toMatchObject({ status: 200, approved: true });
   expectGreen(await l.ship(["--merge", "risky"]), "ship");
   expect((await b.state()).head).toBe(tip);
 }, 60000);

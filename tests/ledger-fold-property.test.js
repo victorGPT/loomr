@@ -46,7 +46,7 @@ const drawEvents = (d) => Array.from({ length: d.chance(0.2) ? 2 + d.int(2) : 1 
     dispatch: () => ({ role: LEAD_ROLE, terminal: chance(0.8) ? pick(LEADS) : null, assignee: { worker: "w" + int(4), terminal: chance(0.8) ? pick(["t7", "t8", "block:2"]) : null, ...pick(PLACES) } }),
     evidence: () => ({ role: "worker", evidence: check({ head: chance(0.85) ? pick(HEADS) : null }) }),
     decision: () => ({ role: pick([LEAD_ROLE, "human"]), ...(chance(0.7) && { owns: some(PATHS) }) }),
-    blocked: () => ({ role: pick(["worker", "worker", "system"]), blocked_kind: pick(["needs_input", "awaiting_approval", "awaiting_approval", "observe_timeout"]), ...(chance(0.4) && { blocked_head: pick(HEADS) }), ...(chance(0.6) && { options: [{ label: "Approve A", recommended: true }, { label: pick(["Hold", "Approve B"]), recommended: false }] }) }),
+    blocked: () => ({ role: pick(["worker", LEAD_ROLE, "worker", LEAD_ROLE, "system"]), blocked_kind: pick(["needs_input", "awaiting_approval", "awaiting_approval", "observe_timeout"]), ...(chance(0.4) && { blocked_head: pick(HEADS) }), ...(chance(0.6) && { options: [{ label: "Approve A", recommended: true }, { label: pick(["Hold", "Approve B"]), recommended: false }] }) }),
     reply: () => ({ role: pick(["human", "human", LEAD_ROLE, "worker"]), answers: chance(0.8), body: pick(["Approve", "Approve A", "no"]) }),
     verify: () => ({ thread: chance(0.6) ? at.thread : null, evidence: check(), ...(chance(0.2) && { setpoint: "verified holds" }) }),
     observe_ok: () => seen, observe_drift: () => ({ ...seen, ...(chance(0.4) && { dead_end: "dead " + int(4) }) }),
@@ -74,13 +74,25 @@ function agrees(stored, whole, at) {
   same(stored.map((t) => t.thread), whole.map((t) => t.thread), "threads_differ", at);
   stored.forEach((t, i) => { for (const k of new Set([...Object.keys(t), ...Object.keys(whole[i])])) same(t[k], whole[i][k], "field_differs:" + k, at + " " + t.thread); });
 }
+const CLOSES = new Set(["reply", "decision", "dispatch", "withdraw", "supersede"]);
+function nextCard(card, e, log, saw) {
+  if (e.kind === "observe_drift") return foldThreads(log).find((t) => t.thread === e.thread).blocked_kind === "observe_breaker" ? null : card;
+  if (e.role === "system") return card;
+  if (e.kind === "blocked" && e.role === "worker" && card?.human) { saw("a Lead's card outlives a worker's blocked"); return card; }
+  if (e.kind === "blocked") return e.blocked_kind === "awaiting_approval" ? { id: e.id, human: e.role !== "worker" } : null;
+  if (!card || !CLOSES.has(e.kind)) return card;
+  const ends = e.kind === "withdraw" || e.kind === "supersede", answered = e.role === "human" && e.kind !== "dispatch";
+  if (card.human && !ends && !answered) { saw("a Lead's card outlives " + e.kind); return card; }
+  if (!card.human && e.role === LEAD_ROLE && !ends) saw("a Lead's " + e.kind + " settles a worker's approval");
+  return null;
+}
 function playFold(steps, saw) {
-  const db = memoryStore(), log = [], owns = new Map();
+  const db = memoryStore(), log = [], owns = new Map(), cards = new Map();
   try {
     eventsOf(steps).forEach((batch, i) => {
       const was = new Map(parsed(db, "SELECT snapshot FROM threads").map((t) => [t.thread, t]));
       writeTx(db, () => recordEvents(db, batch));
-      log.push(...batch);
+      for (const e of batch) { log.push(e); if (e.thread && e.kind !== "verify") cards.set(e.thread, nextCard(cards.get(e.thread) ?? null, e, log, saw)); }
       const stored = parsed(db, "SELECT snapshot FROM threads ORDER BY rowid");
       agrees(stored, JSON.parse(JSON.stringify(foldThreads(log))), "after step " + (i + 1));
       for (const e of batch) {
@@ -98,6 +110,10 @@ function playFold(steps, saw) {
         same(t.owns, owns.get(t.thread), "owns_not_the_union", "after step " + (i + 1) + " " + t.thread);
         const lost = reposted.has(t.thread) ? [] : (was.get(t.thread)?.owns ?? []).filter((p) => !t.owns?.includes(p));
         hold(!lost.length, "owns_shrank", { thread: t.thread, lost });
+        const card = cards.get(t.thread) ?? null, asks = t.blocked_kind === "awaiting_approval" ? t.blocked_event_id : null, cleared = card && !card.human && t.verified && asks === null;
+        if (!cleared) same(asks, card?.id ?? null, card?.human ? "human_card_closed_by_no_human" : "approval_out_of_step", "after step " + (i + 1) + " " + t.thread);
+        if (cleared) saw("a verify clears a worker's approval");
+        if (card?.human && t.verified) saw("a Lead's card outlives a verify");
         saw(t.status.split(":")[0]);
         if (t.approval) saw("approved");
         if (t.verified && !t.evidence_head) saw("verified by its children");
@@ -107,5 +123,5 @@ function playFold(steps, saw) {
   } finally { db.close(); }
 }
 
-const FOLD = "the fold SQLite keeps after each write is the whole fold of the log, and a decision only adds to OWNS";
-test(FOLD, () => sweep(FOLD, { rounds: 100, steps: 30, draw: drawEvents, play: playFold, reaches: [...KINDS, "retire", "decision widens owns", "decision repeats a path", "several events in one write", "approved", "verified by its children", "OPEN", "STALE", "BLOCKED", "OBSERVING", "VERIFIED", "WITHDRAWN", "SUPERSEDED"] }), LIMIT_MS);
+const FOLD = "the fold SQLite keeps after each write is the whole fold of the log, a decision only adds to OWNS, and only a human or the thread's end closes a Lead's approval card";
+test(FOLD, () => sweep(FOLD, { rounds: 100, steps: 30, draw: drawEvents, play: playFold, reaches: [...KINDS, "retire", "decision widens owns", "decision repeats a path", "several events in one write", "approved", "a Lead's card outlives a verify", "a Lead's card outlives a worker's blocked", "a Lead's card outlives decision", "a Lead's card outlives reply", "a Lead's card outlives dispatch", "a Lead's decision settles a worker's approval", "a Lead's reply settles a worker's approval", "a verify clears a worker's approval", "verified by its children", "OPEN", "STALE", "BLOCKED", "OBSERVING", "VERIFIED", "WITHDRAWN", "SUPERSEDED"] }), LIMIT_MS);

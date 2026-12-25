@@ -9,7 +9,7 @@ export function saysApprove(body, options) {
   return APPROVE_ALONE.test(said) || (yes.length === 1 && yes[0] === said);
 }
 const LINK = /https?:\/\/[^\s"'<>()[\]{}\uff0c\u3002\u3001\uff1b\uff01\uff1f]+/i;
-export const FOLD_VERSION = "7";
+export const FOLD_VERSION = "8";
 
 export const shortHead = (h) => (h ?? "").slice(0, 7);
 export const sameHead = (a, b) => Boolean(a && b) && (a.startsWith(b) || b.startsWith(a)) && Math.min(a.length, b.length) >= 7;
@@ -48,21 +48,20 @@ const blankThread = (thread, e) => ({
   blocked_seq: 0, evidence_seq: 0, last_seq: 0,
 });
 
-const closesQuestion = (t, e) => t.blocked_kind !== "awaiting_approval" || RETIRE_SET.has(e.kind) || ((e.kind === "reply" || e.kind === "decision") && e.role === "human");
+const isHumanApproval = (t) => t.blocked_kind === "awaiting_approval" && t.blocked_role !== "worker";
+const closesQuestion = (t, e) => !isHumanApproval(t) || RETIRE_SET.has(e.kind) || ((e.kind === "reply" || e.kind === "decision") && e.role === "human");
 const approves = (t, e) => e.kind === "reply" && e.role === "human" && t.blocked_kind === "awaiting_approval" && Boolean(t.blocked_event_id) && e.approval_of === t.blocked_event_id
   && (e.approved_head ?? null) === t.blocked_head && saysApprove(e.body, t.blocked_options);
 const unblock = (t) => Object.assign(t, { blocked_kind: null, blocked_reason: null, blocked_options: null, blocked_event_id: null, blocked_head: null, blocked_role: null });
 const pinDeadEnd = (t, e, text) => { if (text && !t.dead_ends.some((d) => d.text === text)) t.dead_ends = [...t.dead_ends, { id: e.id, ts: e.ts, author: e.author, text }]; };
 
 function foldObserve(t, e, seq) {
-  if (!sameHead(e.head, t.evidence_head)) return;
+  if (!sameHead(e.head, t.evidence_head) || drifted(t)) return;
   if (e.kind === "observe_ok") {
-    if (drifted(t)) return;
     t.observed_ok_head = e.head;
     if (t.blocked_kind === "observe_timeout") unblock(t);
     return;
   }
-  if (drifted(t)) return;
   t.observe_drift_heads = [...t.observe_drift_heads, shortHead(e.head)];
   t.observed_ok_head = null;
   pinDeadEnd(t, e, e.dead_end || e.summary);
@@ -95,7 +94,7 @@ export function foldEvent(store, e, seq) {
   else if (k === "handoff" && e.terminal != null) t.dispatcher_terminal = e.terminal;
   else if (RETIRE_SET.has(k)) t.retired = { event: e.id, ts: e.ts, successor: e.successor };
   if (e.role !== "system") {
-    if (k === "blocked") {
+    if (k === "blocked" && !(e.role === "worker" && isHumanApproval(t))) {
       Object.assign(t, { blocked_kind: e.blocked_kind, blocked_reason: e.body, blocked_options: e.options, blocked_at: e.ts, blocked_event_id: e.id, blocked_head: e.blocked_head ?? null, blocked_role: e.role ?? null, approval: null, blocked_seq: seq });
       if (e.blocked_kind === "awaiting_approval") t.approval_asked = true;
     } else if (UNBLOCK_SET.has(k) && closesQuestion(t, e)) {
@@ -131,7 +130,7 @@ export function projector(store) {
       t.verify = (hit ?? latest).verify;
       t.verified = Boolean(hit && hit.verify.exit === 0 && hit.seq > evidence_seq) && !drifted(t);
       if (t.verified) t.verified_at = hit.verify.ts;
-      if (t.verified && t.blocked_kind && t.blocked_kind !== "observe_breaker" && hit.seq > blocked_seq) unblock(t);
+      if (t.verified && t.blocked_kind && t.blocked_kind !== "observe_breaker" && !isHumanApproval(t) && hit.seq > blocked_seq) unblock(t);
     }
     for (const kid of store.children(t.thread)) { t.children.push(kid.thread); if (!kid.retired) t.shell = true; }
     return t;

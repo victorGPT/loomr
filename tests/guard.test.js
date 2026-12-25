@@ -331,7 +331,7 @@ test("momentum L1: a verify naming the head, a lead's rework reply, a human's an
 test("momentum S5: a worker's open question is the Lead's: no INBOX_PRESENT, fresh or old, it holds the stop until it is answered, dropped or passed on to the human", async () => {
   const m = model(true), later = 11 * 60_000, ask = (p, kind, role) => p.cli("reply", "T1", "--kind", "blocked", "--blocked-kind", kind, "--role", role, "widen OWNS?");
   const gates = async (p, want, says = ["Done.", SOFT_WAIT, ""]) => { for (const wait of [0, later, 2 * EVIDENCE_WINDOW_MS]) for (const msg of says) expect([wait, msg, await p.gate(msg, m, Date.now() + wait)]).toEqual([wait, msg, want]); };
-  for (const [kind, ways] of [["needs_input", ["decision", "withdraw", "lead"]], ["awaiting_approval", ["withdraw", "lead"]]]) for (const way of ways) {
+  for (const [kind, ways] of [["needs_input", ["decision", "withdraw", "lead"]], ["awaiting_approval", ["decision", "withdraw", "lead"]]]) for (const way of ways) {
     const p = await momentum();
     await ask(p, kind, "worker");
     await gates(p, ["L1_STRUCTURE", false], ["Done.", SOFT_WAIT, "Which one do you want?", ""]);
@@ -343,11 +343,11 @@ test("momentum S5: a worker's open question is the Lead's: no INBOX_PRESENT, fre
   expect(m.calls.length).toBe(0);
   const p = await momentum();
   await ask(p, "awaiting_approval", "worker");
-  await p.cli("reply", "T1", "--kind", "decision", "--role", "lead", "yes");
   expect(await p.gate("Done.", m)).toEqual(["L1_STRUCTURE", false]);
   const r = await cli(p.b, ["guard", "stop"], stop(p.b, "Done."));
   expect([r.code, r.err]).toEqual([2, questionReason(["T1"])]);
-  for (const part of ["T1", "--kind decision", "loomr withdraw <T>", "--kind blocked --blocked-kind awaiting_approval --role lead", "A decision does not close a worker's awaiting_approval"]) expect(r.err).toContain(part);
+  for (const part of ["T1", "--kind decision", "loomr withdraw <T>", "--kind blocked --blocked-kind awaiting_approval --role lead"]) expect(r.err).toContain(part);
+  expect(r.err).not.toContain("does not close");
   expect((await cli(p.b, ["guard", "stop"], stop(p.b, "Done.", { stop_hook_active: true }))).code).toBe(0);
 });
 
