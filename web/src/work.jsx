@@ -535,7 +535,7 @@ function FullCard(props) {
   );
 }
 
-const KEYPAD = [["\u2191", "up"], ["\u2193", "down"], ["Enter", "enter"], ["1", "1"], ["2", "2"], ["Tab", "tab"], ["Esc", "esc"], ["Ctrl+C", "ctrl+c"]];
+const KEYPAD = [["\u2191", "up"], ["\u2193", "down"], ["Enter", "enter"], ["1", "1"], ["2", "2"], ["Tab", "tab"], ["Esc", "esc"], ["Ctrl+C", "ctrl+c"], ["/login", "/login"]];
 
 export function TerminalSheet(props) {
   const s = createTerminal(() => props.id);

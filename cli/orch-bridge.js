@@ -193,14 +193,26 @@ export async function interruptOrch({ terminal, timeout = INTERRUPT_TIMEOUT, env
 
 export const ALLOWED_KEYS = new Set(["up", "down", "left", "right", "enter", "esc", "tab", "space", "backspace", "ctrl+c", "ctrl+d", "1", "2", "3", "4", "5", "y", "n"]);
 export const SEND_KEYS_MAX = 8;
+export const LOGIN_COMMAND = "/login";
+
+async function typeLogin(id, exec) {
+  const r = await exec(["hc", "send", "--force", "--json", id, LOGIN_COMMAND]);
+  if (r?.code === 0) return { ok: true, terminal: id, keys: [LOGIN_COMMAND] };
+  const raw = String(r?.stderr || r?.stdout || "").trim();
+  let said = null;
+  try { said = JSON.parse(raw)?.error ?? null; } catch {}
+  return { ok: false, code: sendCode(said?.kind), terminal: id, error: said?.message || raw.split("\n")[0] || "hc send exited " + r?.code };
+}
 
 export async function sendKeysOrch({ terminal, keys, env = process.env, exec = spawnExec, terminals = null } = {}) {
   const id = typeof terminal === "string" ? bare(terminal) : "", no = (code, error) => ({ ok: false, code, terminal: id, error });
   if (!ORCH_TERMINAL_RE.test(id)) return no(400, "terminal must match " + ORCH_TERMINAL_RE.source);
-  if (!Array.isArray(keys) || !keys.length || keys.length > SEND_KEYS_MAX || !keys.every((k) => ALLOWED_KEYS.has(k))) return no(400, "keys must be 1 to " + SEND_KEYS_MAX + " of: " + [...ALLOWED_KEYS].join(", "));
+  const login = Array.isArray(keys) && keys.length === 1 && keys[0] === LOGIN_COMMAND;
+  if (!login && (!Array.isArray(keys) || !keys.length || keys.length > SEND_KEYS_MAX || !keys.every((k) => ALLOWED_KEYS.has(k)))) return no(400, "keys must be 1 to " + SEND_KEYS_MAX + " of: " + [...ALLOWED_KEYS].join(", ") + "; or " + LOGIN_COMMAND + " alone");
   try {
     const list = terminals ?? (await hcTerminals(exec));
     if (!list.some((t) => t?.state === "live" && (bare(t.address) === id || t.name === id))) return no(404, "terminal not live in hc: " + id);
+    if (login) return await typeLogin(id, exec);
     const r = await exec(["hc", "keys", "--json", id, ...keys]);
     if (r?.code === 0) return { ok: true, terminal: id, keys };
     return no(502, String(r?.stderr || r?.stdout || "").trim().split("\n")[0] || "hc keys exited " + r?.code);

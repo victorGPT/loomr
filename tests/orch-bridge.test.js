@@ -695,6 +695,18 @@ test("sendKeysOrch: whitelisted keys reach hc keys on a live terminal; 400 bad i
   expect(await sendKeysOrch({ terminal: "t11", keys: Array(8).fill("up"), exec: failing.exec })).toEqual({ ok: false, code: 502, terminal: "t11", error: "hc: no such pane" });
 });
 
+test("sendKeysOrch: /login alone is typed by hc send, past a blocked status; anything else typed is refused", async () => {
+  const box = fakeExec();
+  expect(await sendKeysOrch({ terminal: "hc:t11", keys: ["/login"], exec: box.exec })).toEqual({ ok: true, terminal: "t11", keys: ["/login"] });
+  expect(box.sends).toEqual([["--force", "--json", "t11", "/login"]]);
+  for (const keys of [["/evil"], ["/login", "enter"], ["/login", "/login"], ["/login now"]]) expect(await sendKeysOrch({ terminal: "t11", keys, exec: box.exec })).toMatchObject({ ok: false, code: 400 });
+  expect(await sendKeysOrch({ terminal: "t77", keys: ["/login"], exec: box.exec })).toMatchObject({ ok: false, code: 404 });
+  expect(box.sends.length).toBe(1);
+  expect(box.calls.filter((c) => c[1] === "keys")).toEqual([]);
+  const failing = fakeExec({ send: { code: 1, stdout: "", stderr: JSON.stringify({ error: { kind: "box_not_empty", message: "text in the box" } }) } });
+  expect(await sendKeysOrch({ terminal: "t11", keys: ["/login"], exec: failing.exec })).toEqual({ ok: false, code: 409, terminal: "t11", error: "text in the box" });
+});
+
 test("serve: POST /api/orch/keys sends the keys and drops the cached feed, behind the POST guards", async () => {
   const file = await feedFile(), box = fakeExec();
   const server = serve({ port: 0, env: { FEED_FILE: file, FLOCKBOOK_MODFEED: MODFEED, HOME: "/h" }, exec: box.exec, chat: quietChat, nudgeEveryMs: 0, notifyFlushMs: 0 });

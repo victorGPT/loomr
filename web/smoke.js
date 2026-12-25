@@ -183,6 +183,7 @@ const orchSend = (t, text) => {
 const interrupts = [], hcOrder = [];
 const keySends = []; // every hc keys, as [terminal, ...keys]; the screen hc read answers then shows the last one
 let failKeys = false; // the next hc keys fails once
+const loginSends = []; // the argv after "hc send" of every /login typed from the keypad
 let queueNextSend = false; // the next hc send to an orchestrator is only queued in the agent: no echo, and a stop drops it
 let failNextSend = false, expectStatus = 0; // failNextSend: the next hc send to an orchestrator fails once (an offline Herdr), so the inline Retry shows
 // t6 waits on a permission prompt from the start, so it has a card in t1's Inbox and Chat until someone answers it there.
@@ -197,6 +198,7 @@ const hcExec = (hc) => async (cmd) => {
     return { code: 0, stdout: JSON.stringify({ terminal: t, effect: "stopped", status: "idle" }), stderr: "" };
   }
   if (cmd[0] === "hc" && cmd[1] === "send" && cmd.length === 4 && ORCH_ROWS[cmd[2]]) { hcOrder.push("send " + cmd[2]); if (queueNextSend) queueNextSend = false; else orchSend(cmd[2], cmd[3]); }
+  if (cmd[0] === "hc" && cmd[1] === "send" && cmd.at(-1) === "/login") { loginSends.push(cmd.slice(2)); return { code: 0, stdout: "", stderr: "" }; }
   if (cmd[0] === "hc" && cmd[1] === "keys") {
     if (failKeys) { failKeys = false; return { code: 1, stdout: "", stderr: "hc: the pane refused the key" }; }
     keySends.push(cmd.slice(3));
@@ -5322,11 +5324,11 @@ scenes.keys = async () => {
   const page = await open({ viewport: { width: 1440, height: 900 }, colorScheme: "light" });
   const sheet = page.getByRole("dialog"), pad = sheet.locator("[data-keypad]");
   const key = (name) => pad.getByRole("button", { name, exact: true });
-  await step("TerminalSheet renders the keypad: \u2191 \u2193 Enter 1 2 Tab Esc Ctrl+C, paper and ink only", async () => {
+  await step("TerminalSheet renders the keypad: \u2191 \u2193 Enter 1 2 Tab Esc Ctrl+C /login, paper and ink only", async () => {
     await page.locator('[data-terminal="t9"]').click();
     await page.locator('section[data-worker="t9"]').getByRole("button", { name: "Terminal", exact: true }).click();
     await sheet.getByText("158 pass").waitFor();
-    same(await pad.getByRole("button").allInnerTexts(), ["\u2191", "\u2193", "Enter", "1", "2", "Tab", "Esc", "Ctrl+C"], "the keys");
+    same(await pad.getByRole("button").allInnerTexts(), ["\u2191", "\u2193", "Enter", "1", "2", "Tab", "Esc", "Ctrl+C", "/login"], "the keys");
     await assertInkOnly(page, "1440 keypad");
     await page.screenshot({ path: join(out, "desktop-terminal-keys.png") });
   });
@@ -5343,6 +5345,13 @@ scenes.keys = async () => {
     await key("Esc").click();
     await sheet.getByText("pressed esc").waitFor();
     await pad.getByRole("alert").waitFor({ state: "detached" });
+  });
+  await step("/login posts /api/orch/keys and is typed by hc send, not pressed as a key", async () => {
+    const pressed = keySends.length;
+    const [res] = await Promise.all([page.waitForResponse((r) => r.url().endsWith("/api/orch/keys")), key("/login").click()]);
+    same({ status: res.status(), body: res.request().postDataJSON() }, { status: 200, body: { terminal: "t9", keys: ["/login"] } }, "the /login request");
+    same(loginSends, [["--force", "--json", "t9", "/login"]], "hc send");
+    same(keySends.length, pressed, "hc keys");
   });
   await step("the keypad fits the sheet at 390px and 320px with 40px touch targets", async () => {
     for (const width of [390, 320]) {
