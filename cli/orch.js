@@ -70,9 +70,9 @@ export async function startOrch(plan, { file, env, now = Date.now(), spawn = sta
     process.off("SIGINT", ignore);
     if (made.length) nameTerminal(file, g.terminal ?? g.session, "");
     for (const key of made) setRole(file, key, false);
-    for (const [key, { name: _, ...old }] of held) {
+    for (const [key, { name: _, primary: __, ...old }] of held) {
       const now = readMarker(markerOf(file, key));
-      if (now && now.guard !== false) writeMarker(markerOf(file, key), { ...old, ...(now.name ? { name: now.name } : {}) });
+      if (now && now.guard !== false) writeMarker(markerOf(file, key), { ...old, ...(now.name ? { name: now.name } : {}), ...(now.primary === true && now.repo === old.repo ? { primary: true } : {}) });
     }
   }
 }

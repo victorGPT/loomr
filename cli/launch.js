@@ -156,14 +156,14 @@ export async function judgeDirect(main, { thread, owns, holds = false, occupant 
 export async function takeMain(main, { branch, resumed = false }) {
   if (resumed) return { branch, created: false };
   const hasBranch = await hasRef(main, "refs/heads/" + branch);
-  const cut = await calm(main, ["checkout", "-q", ...(hasBranch ? [branch] : ["--no-track", "-b", branch, MAIN])]);
+  const cut = await calm(main, ["checkout", "-q", ...(hasBranch ? [branch] : ["--no-track", "-b", branch, (await trunkRef(main)) ?? MAIN])]);
   if (cut.code !== 0) throw new Error("git checkout " + branch + " in " + main + " failed: " + firstLine(cut.stderr || cut.stdout));
   return { branch, created: true, newBranch: !hasBranch };
 }
 
 export async function undoMain(main, { branch, created, newBranch }) {
   if (!created || (await calm(main, ["checkout", "-q", "main"])).code !== 0) return;
-  if (newBranch) await calm(main, ["branch", "-d", branch]);
+  if (newBranch && (await calm(main, ["merge-base", "--is-ancestor", "refs/heads/" + branch, (await trunkRef(main)) ?? MAIN])).code === 0) await calm(main, ["branch", "-D", branch]);
 }
 
 export async function ensureWorktree(repo, thread) {

@@ -2465,3 +2465,31 @@ test("the main Lead: starred and first in LEADS, and heir to a thread whose Lead
   expect(await leads()).toBe("LEADS (app):\n- t2 [main] ★\n- t1 [claude] (you)\n- t3 [claude]\n");
   expect([await heir("gone"), await heir(null), await heir("t1")]).toEqual(["t2", "t2", "t1"]);
 });
+
+test("an owner Lead whose hc terminal is back to a bare shell is offline: its notices go to the main Lead, else the newest, however late the thread was dispatched", async () => {
+  const file = tempFile(), at = (n) => new Date(Date.parse("2026-01-01T00:00:00Z") + n * 1000).toISOString();
+  ["t2", "t3"].forEach((terminal, i) => writeMarker(markerOf(file, terminal), { terminal, repo: "app", agent: "claude", cwd: "/x/app", ts: at(i), pid: process.pid }));
+  const heir = async (agent, runtime = "hc") => {
+    const terminals = [{ address: "t1", name: "owner", agent }, ...["t2", "t3"].map((address) => ({ address, agent: "claude-code" }))].map((t) => ({ cwd: "/x/app", state: "live", status: "idle", ...t }));
+    const exec = async (cmd) => ({ code: 0, stdout: cmd[1] === "ls" ? JSON.stringify({ terminals }) : "", stderr: "" }), snap = liveSnapshot({ file, env: {}, exec });
+    return Promise.all(["t1", "hc:t1", "owner"].map(async (preferred) => (await snap.lead({ repo: "app", preferred, runtime, since: at(60) }))?.to));
+  };
+  const shells = ["zsh", "bash", "sh", "fish", "nu", "pwsh", "tmux", "ZSH", "", null];
+  for (const agent of shells) expect([agent, await heir(agent)]).toEqual([agent, ["t3", "t3", "t3"]]);
+  primaryTerminal(file, "t2");
+  for (const agent of shells) expect([agent, await heir(agent)]).toEqual([agent, ["t2", "t2", "t2"]]);
+  expect(await heir("claude-code")).toEqual(["t1", "hc:t1", "owner"]);
+});
+
+test("a direct launch cuts its branch from origin/main when local main is behind it, from local main when origin/main is a squashed mirror, and a failed one leaves no branch", async () => {
+  for (const mirror of [false, true]) {
+    const r = directRig(), main = r.git("rev-parse", "main"), origin = r.git("commit-tree", "main^{tree}", ...(mirror ? [] : ["-p", "main"]), "-m", "public");
+    r.git("update-ref", "refs/remotes/origin/main", origin);
+    await r.post("T1");
+    const down = async (cmd) => (cmd[1] === "run" ? { code: 1, stdout: "", stderr: "hc: server down" } : r.exec(cmd));
+    expect((await r.go(["dispatch", "T1", "--launch", "--runtime", "hc", "--repo-dir", r.repo, "--cmd", "true"], down)).code).toBe(1);
+    expect([r.on(), r.branches()]).toEqual(["main", ["main"]]);
+    expect((await r.launch("T1")).out).toContain("workspace direct on wt/t1\n");
+    expect([r.on(), r.git("rev-parse", "wt/t1"), r.git("rev-parse", "main"), r.git("for-each-ref", "--format=%(upstream)", "refs/heads/wt/t1")]).toEqual(["wt/t1", mirror ? main : origin, main, ""]);
+  }
+});

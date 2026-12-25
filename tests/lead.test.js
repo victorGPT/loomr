@@ -6,7 +6,7 @@ import { readEvents } from "../cli/ledger.js";
 import { rows } from "./store-fixture.js";
 import { run } from "../cli/feed.js";
 import { setRole } from "../cli/guard.js";
-import { cleanScope, customNames, guardedTerminals, isOrchestrator, leadRoster, markerOf, SCOPE_MAX } from "../cli/registry.js";
+import { cleanScope, customNames, guardedTerminals, isOrchestrator, leadRoster, markerOf, primaryTerminal, SCOPE_MAX } from "../cli/registry.js";
 import { listLiveOrchestrators } from "../cli/terminals.js";
 import { goalTurn, startOrch } from "../cli/orch.js";
 
@@ -389,4 +389,40 @@ test("loomr lead main: a Lead names itself, or another by terminal, the main one
   setRole(file, "t10", true, { terminal: "t10" });
   await expect(loomr("lead", "main")).rejects.toMatchObject({ exit: 1, message: expect.stringMatching(/^t10 has no repo on its marker/) });
   expect(main()).toEqual([["t11", true], ["t77", false]]);
+});
+
+test("the marker a Lead found comes back with the main mark as it stands when the Lead ends: one moved away stays away, one set meanwhile stays, and none crosses to another repo", async () => {
+  const env = { HC_TERMINAL_ID: "t10" };
+  const after = async ({ held, repo = "alpha", main }) => {
+    const { dir, file, loomr } = desk(env), raw = (t) => JSON.parse(readFileSync(markerOf(file, t), "utf8"));
+    for (const t of ["t10", "t11"]) setRole(file, t, true, { terminal: t, agent: "claude", repo: "alpha", cwd: dir, ts: "2026-01-01T00:00:00.000Z" });
+    if (held) primaryTerminal(file, held);
+    const plan = JSON.parse((await loomr("lead", "--force", "--dir", dir, "--repo", repo, "--agent", "claude", "--print-cmd")).out);
+    await startOrch(plan, { file, env, spawn: async () => { if (main) primaryTerminal(file, main); return 0; } });
+    expect(raw("t10")).toMatchObject({ terminal: "t10", repo: "alpha" });
+    return ["t10", "t11"].filter((t) => raw(t).primary === true);
+  };
+  expect(await after({ held: "t10", main: "t11" })).toEqual(["t11"]);
+  expect(await after({ held: "t11", main: "t10" })).toEqual(["t10"]);
+  expect(await after({ held: null, main: "t10" })).toEqual(["t10"]);
+  expect(await after({ held: "t10" })).toEqual(["t10"]);
+  expect(await after({ held: "t11", repo: "beta", main: "t10" })).toEqual(["t11"]);
+});
+
+test("leadRoster: a main Lead that starts again in its repo and folder is still the main one in its own brief, and in another repo or folder it is not", () => {
+  const file = join(tmp(), "loomr.db");
+  for (const t of ["t9", "t10"]) setRole(file, t, true, { terminal: t, agent: "claude", repo: "alpha", cwd: "/w/alpha", pid: process.pid });
+  primaryTerminal(file, "t10");
+  const roster = (at = {}) => { const self = { terminal: "t10", session: "t10", repo: "alpha", cwd: "/w/alpha", agent: "agy", starting: process.pid, ...at }; return leadRoster(file, { repo: self.repo, self }).map((l) => [l.terminal, l.primary, l.you ?? false]); };
+  expect(roster()).toEqual([["t10", true, true], ["t9", false, false]]);
+  expect(roster({ cwd: "/w/other" })).toEqual([["t9", false, false], ["t10", false, true]]);
+  expect(roster({ repo: "beta" })).toEqual([["t10", false, true]]);
+});
+
+test("a live Lead guarded only through its terminal's name has no marker to scope: scope says no live guarded lead, and only main speaks of the repo", async () => {
+  const d = hcDesk();
+  d.box.terms = [{ ...TERMS[0], name: "desk" }];
+  setRole(d.file, "desk", true, { terminal: "desk", agent: "agy", repo: "alpha", pid: process.pid });
+  await expect(d.loomr(["lead", "scope", "t10", "x"])).rejects.toMatchObject({ exit: 1, message: "no live guarded lead in hc: t10" });
+  await expect(d.loomr(["lead", "main", "t10"])).rejects.toMatchObject({ exit: 1, message: expect.stringMatching(/^t10 has no repo on its marker/) });
 });

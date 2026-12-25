@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 
@@ -209,6 +209,8 @@ test("the copy scan finds same-named, same-bodied top-level symbols and nothing 
 
 test("cli/commands.js bundles as bytecode, as install.sh builds it: no module it loads awaits at its top level", () => {
   const out = mkdtempSync(join(tmpdir(), "commands-build-"));
-  const built = Bun.spawnSync(["bun", "build", "--compile", "--minify", "--bytecode", join(ROOT, "cli/commands.js"), "--outfile", join(out, "commands")], { cwd: out });
-  expect([built.exitCode, built.stderr.toString()]).toEqual([0, expect.not.stringContaining("error:")]);
+  try {
+    const built = Bun.spawnSync(["bun", "build", "--compile", "--minify", "--bytecode", join(ROOT, "cli/commands.js"), "--outfile", join(out, "commands")], { cwd: out });
+    expect([built.exitCode, built.stderr.toString()]).toEqual([0, expect.not.stringContaining("error:")]);
+  } finally { rmSync(out, { recursive: true, force: true }); }
 });

@@ -75,18 +75,18 @@ export async function launchPeer({ file, env, exec, repo, dir, agent, model = nu
   return r.ok ? { ok: true, repo, dir, terminal: r.id, name, scope } : refuse(502, "the Lead of " + repo + " did not start: " + r.note);
 }
 
-async function markLead({ file, env, exec, terminal, terminals = null }, mark) {
+async function markLead({ file, env, exec, terminal, terminals = null }, mark, unmarked = null) {
   const id = bare(terminal);
   if (!validSession(id)) return refuse(400, "not a terminal id: " + terminal, { terminal: id });
   const live = (await listLiveOrchestrators({ file, env, exec, terminals })).some((o) => o.guarded && o.terminal === id), done = live && mark(id);
-  return done ? { ok: true, ...done, terminal: id } : refuse(404, live ? id + " has no repo on its marker: start it with loomr lead, which records one" : "no live guarded lead in hc: " + id, { terminal: id });
+  return done ? { ok: true, ...done, terminal: id } : refuse(404, live && unmarked ? id + unmarked : "no live guarded lead in hc: " + id, { terminal: id });
 }
 export async function scopeLead({ scope, ...at }) {
   let text;
   try { text = cleanScope(scope); } catch (e) { return refuse(400, e.message); }
   return markLead(at, (id) => scopeTerminal(at.file, id, text) && { scope: text || null });
 }
-export const primaryLead = (at) => markLead(at, (id) => { const repo = primaryTerminal(at.file, id); return repo && { repo }; });
+export const primaryLead = (at) => markLead(at, (id) => { const repo = primaryTerminal(at.file, id); return repo && { repo }; }, " has no repo on its marker: start it with loomr lead, which records one");
 
 export async function closeLead({ file, env, exec, terminal }) {
   const id = bare(terminal), leads = (await listLiveOrchestrators({ file, env, exec })).filter((o) => o.guarded), own = leads.find((o) => o.terminal === id);

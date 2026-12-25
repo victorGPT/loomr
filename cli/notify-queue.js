@@ -6,7 +6,7 @@ import { claimGone, dropClaim, newClaim, openDb, readTx, writeTx } from "./db.js
 import { foldEvent, memoryStore, sameHead } from "../core/ledger.js";
 import { kvAdvance, kvAll, kvGet, kvPin, kvPut, kvUpdate } from "./store.js";
 import { bare, customNames, leadRoster, markerOf, terminalMarkers } from "./registry.js";
-import { listLiveOrchestrators, queryHc } from "./terminals.js";
+import { listLiveOrchestrators, queryHc, SHELLS } from "./terminals.js";
 
 export const patience = (quietMs, least, most) => Math.max(least, Math.min(most, quietMs / 4));
 export const STAMP_SLACK_MS = 50;
@@ -89,6 +89,7 @@ export function ownerLabels(file, repo, roster = leadRoster(file, { repo })) {
   return (terminal) => (terminal ? known.get(terminal) ?? names.get(terminal) ?? terminal : null);
 }
 const mtimeOf = (p) => { try { return statSync(p).mtimeMs; } catch { return Number.NaN; } };
+const onlyShell = (rows, id) => rows.some((t) => t.state === "live" && (bare(t.address) === bare(id) || t.name === id) && t.agent !== undefined && (!t.agent || SHELLS.has(String(t.agent).toLowerCase())));
 
 export function liveSnapshot({ file, env = process.env, exec = spawnExec } = {}) {
   const asked = new Map(), leads = new Map(), silent = new Map();
@@ -133,10 +134,8 @@ export function liveSnapshot({ file, env = process.env, exec = spawnExec } = {})
     }
     if (preferred) {
       const rt = runtime ?? runtimeOf(preferred), map = await live(rt), key = [preferred, bare(preferred)].find((k) => map.has(k));
-      if (key !== undefined) {
-        const began = (await startOf(preferred)) ?? (Date.parse(since ?? "") || Infinity);
-        if (!newest || !(top > began)) return { to: preferred, runtime: rt, status: map.get(key) ?? null };
-      }
+      const began = (await startOf(preferred)) ?? (Date.parse(since ?? "") || Infinity);
+      if (key !== undefined && !onlyShell(await ask(rt), key) && !(top > began)) return { to: preferred, runtime: rt, status: map.get(key) ?? null };
     }
     const heir = guarded.find((l) => l.primary === true) ?? newest;
     return heir ? { to: heir.terminal, runtime: "hc", status: heir.status ?? null } : null;
