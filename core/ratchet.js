@@ -3,7 +3,7 @@ import { CRITICAL } from "./contract.js";
 export const WINDOW_DAYS = 14, MIN_FIXES = 3, MIN_REJECTIONS = 2;
 export const DAY_MS = 864e5;
 const LEAD_ROLE = "orchestrator";
-const IGNORED = [/(^|\/)tests?\//, /\.test\.[cm]?[jt]sx?$/, /^web\/smoke\.js$/, /^web\/dist\//, /\.md$/i, /^docs\//, /(^|\/)preview\.png$/];
+const IGNORED = [/(^|\/)tests?\//, /\.test\.[cm]?[jt]sx?$/, /^web\/smoke(\.js$|\/)/, /^web\/dist\//, /\.md$/i, /^docs\//, /(^|\/)preview\.png$/];
 const FIX = /^(fix|hotfix|revert)\b/i, FIX_THREAD = /\b(fix|hotfix|revert|bug)\b|\u4fee\u590d?/i;
 
 export const isProduction = (f) => !IGNORED.some((re) => re.test(f));

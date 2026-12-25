@@ -46,9 +46,10 @@ test("the rework breaker having tripped once triggers, even after a human ruling
 test("hot files: on a fix thread, three fixes to one of its production files within 14 days trigger; ignored paths and older fixes never do", () => {
   const hot = verdict({ thread: FIX, changedFiles: ["cli/feed.js", "tests/x.test.js"], fileHistory: [...fixes("cli/feed.js", [1, 5, 13]), ...fixes("cli/other.js", [1, 2, 3])] });
   expect([hot.trigger, hot.hotFiles, hot.reasons]).toEqual([true, ["cli/feed.js"], ["cli/feed.js fixed 3 times in 14d"]]);
-  for (const f of ["tests/feed-cli.test.js", "web/smoke.js", "web/dist/index.html", "README.md", "skills/lead/SKILL.md", "docs/a.js", "preview.png", "docs/plan/\u4e2d\u6587.md"]) {
+  for (const f of ["tests/feed-cli.test.js", "web/smoke.js", "web/smoke/phone.js", "web/dist/index.html", "README.md", "skills/lead/SKILL.md", "docs/a.js", "preview.png", "docs/plan/\u4e2d\u6587.md"]) {
     expect([f, isProduction(f), verdict({ thread: FIX, changedFiles: [f], fileHistory: fixes(f, [1, 2, 3]) }).trigger]).toEqual([f, false, false]);
   }
+  expect(["web/smokey.js", "web/src/smoke/a.js"].map(isProduction)).toEqual([true, true]);
   expect(verdict({ thread: FIX, changedFiles: ["cli/feed.js"], fileHistory: fixes("cli/feed.js", [1, 2, 15]) }).trigger).toBe(false);
   expect(verdict({ thread: FIX, changedFiles: ["cli/feed.js"], fileHistory: fixes("cli/feed.js", [1, 2]), windowDays: 14 }).trigger).toBe(false);
   expect(verdict({ thread: FIX, changedFiles: [], fileHistory: fixes("cli/feed.js", [1, 2, 3]) }).trigger).toBe(false);
