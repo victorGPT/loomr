@@ -4,12 +4,14 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { run } from "../cli/feed.js";
 import { orchPlan, startOrch } from "../cli/orch.js";
-import { liveSnapshot } from "../cli/notify-queue.js";
+import { flushNotifyQueue, liveSnapshot, pidPath } from "../cli/notify-queue.js";
 import { readEvents, readThread } from "../cli/ledger.js";
 import { evidenceReason, stopVerdict } from "../cli/guard.js";
 import { eventBodyText, postByline } from "../core/view.js";
 import { spacesOf } from "../web/src/rail.js";
 import { human } from "./human.js";
+import { queued } from "./store-fixture.js";
+import { stand } from "./verify-fixture.js";
 
 function fakeHc(terms = {}) {
   const calls = [];
@@ -271,4 +273,71 @@ test("liveSnapshot.lead: one hc ls per snapshot; preferred kept, superseded, or 
   expect(await snap.lead({ repo: "none", preferred: "gone" })).toBeNull();
   expect(await snap.lead({ repo: null, preferred: "t1" })).toEqual({ to: "t1", runtime: "hc", status: "working" });
   expect(hc.calls.filter((c) => c[0] === "ls").length).toBe(1);
+});
+
+test("an owner marked with no pid (loomr guard on) whose terminal is back to a bare shell gets nothing: the live Lead does, and a shell never inherits, even as the main one", async () => {
+  const s = await setup({ t1: { status: "idle", agent: "zsh" }, t2: { status: "idle", agent: "claude-code" }, t3: { status: "idle", agent: "zsh" }, w1: "working" });
+  mark(s.file, "t1", iso(FUTURE)); mark(s.file, "t2", iso(PAST));
+  writeFileSync(join(dirname(s.file), "orchestrators", "t3"), JSON.stringify({ terminal: "t3", repo: "app", agent: "claude", ts: iso(FUTURE), primary: true }) + "\n");
+  expect((await s.evidence()).out).toContain("notified t2");
+  expect((await s.blocked()).out).toContain("notified t2");
+  s.hc.terms.t1.agent = "claude-code";
+  expect((await s.evidence()).out).toContain("notified t1");
+  s.hc.terms.t1.agent = s.hc.terms.t2.agent = "zsh";
+  expect((await s.evidence()).out).not.toContain("notified");
+  expect(to(s.hc)).toEqual(["t2", "t2", "t1"]);
+});
+
+test("a marker whose Lead process still runs keeps its notices, whatever program hc names in its terminal", async () => {
+  const s = await setup({ t1: { status: "idle", agent: null }, t2: { status: "idle", agent: "claude-code" }, w1: "working" });
+  mark(s.file, "t2", iso(FUTURE));
+  writeFileSync(join(dirname(s.file), "orchestrators", "t1"), JSON.stringify({ terminal: "t1", repo: "app", agent: "claude", ts: iso(PAST), pid: process.pid }) + "\n");
+  expect((await s.evidence()).out).toContain("notified t1");
+});
+
+test("a queued evidence notice is dropped once the Lead answered that evidence, and only then: not for a worker's note, nor for evidence posted after the answer", async () => {
+  const lead = (s, ...args) => run(args, { env: { FEED_FILE: s.file, FEED_AUTHOR: "x", FEED_TERMINAL: "t1" }, ...stand(args, s.hc.exec), stdin: () => "" });
+  const reply = (kind) => (s) => lead(s, "reply", "T", "--kind", kind, "--role", "lead", "seen");
+  const acts = {
+    reply: reply("reply"), decision: reply("decision"),
+    dispatch: (s) => lead(s, "dispatch", "T", "--worker", "w", "--terminal", "w1", "--runtime", "hc", "--accept", "again", "--force"),
+    "failed verify": (s) => lead(s, "verify", "--thread", "T", "--", "false"),
+  };
+  for (const [name, act] of Object.entries(acts)) {
+    const s = await setup({ t1: "working", w1: "working" }), flush = () => flushNotifyQueue({ file: s.file, exec: s.hc.exec, idleBatchMs: 0 });
+    writeFileSync(pidPath(s.file), String(process.pid));
+    expect((await s.evidence("e1")).out).toContain("queued t1");
+    await s.as("w1")(["reply", "T", "--kind", "progress", "still here"]);
+    expect([name, await flush()]).toEqual([name, { sent: 0, dropped: 0, pending: 1 }]);
+    await act(s);
+    s.hc.terms.t1 = "idle"; s.hc.calls.length = 0;
+    expect([name, await flush(), queued(s.file)]).toEqual([name, { sent: 0, dropped: 1, pending: 0 }, []]);
+    await s.evidence("e2");
+    expect([name, await flush()]).toEqual([name, { sent: 1, dropped: 0, pending: 0 }]);
+    expect(s.hc.sends()).toEqual([["send", "t1", expect.stringContaining("T evidence ready (e2)")]]);
+  }
+});
+
+test("a failed verify answers only the evidence before it, on its own thread: later evidence with no head is told, and so is another thread's evidence on the same head; one bound to no thread answers both", async () => {
+  const rig = async () => {
+    const s = await setup({ t1: "working", w1: "working" });
+    writeFileSync(pidPath(s.file), String(process.pid));
+    const verify = (...at) => { const args = ["verify", ...at, "--", "false"]; return run(args, { env: { FEED_FILE: s.file, FEED_AUTHOR: "x", FEED_TERMINAL: "t1" }, ...stand(args, s.hc.exec), stdin: () => "" }); };
+    const flush = async () => { s.hc.terms.t1 = "idle"; s.hc.calls.length = 0; return [await flushNotifyQueue({ file: s.file, exec: s.hc.exec, idleBatchMs: 0 }), s.hc.sends().map((c) => c[2])]; };
+    return { ...s, verify, flush };
+  };
+  const a = await rig();
+  await a.evidence("e1");
+  expect((await a.verify("--thread", "T")).code).toBe(1);
+  await a.as("w1")(["reply", "T", "--kind", "evidence", "--cmd", "bun test", "--exit", "0", "--summary", "e2", "done"]);
+  expect(await a.flush()).toEqual([{ sent: 1, dropped: 1, pending: 0 }, [expect.stringContaining("T evidence ready (e2)")]]);
+  for (const [at, out] of [[["--thread", "OTHER"], [{ sent: 1, dropped: 1, pending: 0 }, [expect.stringContaining("T evidence ready (mine)")]]], [["--repo", "app", "--head", "abc1234"], [{ sent: 0, dropped: 2, pending: 0 }, []]]]) {
+    const b = await rig();
+    await b.as("t1")(["post", "--repo", "app", "--title", "O", "--thread", "OTHER"]);
+    expect((await b.as("t1")(["dispatch", "OTHER", "--worker", "v", "--terminal", "w2", "--runtime", "hc", "--accept", "go"])).code).toBe(0);
+    await b.evidence("mine");
+    await b.as("w2")(["reply", "OTHER", "--kind", "evidence", "--role", "worker", "--cmd", "x", "--exit", "0", "--head", "abc1234", "--summary", "theirs", "done"]);
+    expect((await b.verify(...at)).code).toBe(1);
+    expect([at, await b.flush()]).toEqual([at, out]);
+  }
 });

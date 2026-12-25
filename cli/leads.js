@@ -3,7 +3,7 @@ import { lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
 import { look, readThreads } from "./ledger.js";
 import { makeRuntime, selfArgv } from "./runtime.js";
 import { cleanScope, primaryTerminal, scopeTerminal, terminalMarkers, validSession } from "./registry.js";
-import { bare, gitRepoName, hcTerminals, homeCheckouts, listLiveOrchestrators, SHELLS } from "./terminals.js";
+import { bare, gitRepoName, hcTerminals, homeCheckouts, isShell, listLiveOrchestrators } from "./terminals.js";
 import { readWorkspaceRoot } from "./config.js";
 import { initContract } from "./contract.js";
 import { kvAll, kvPut } from "./store.js";
@@ -30,7 +30,7 @@ function workersOf({ repo, leads, threads, terminals }) {
   for (const t of threads) if (t.repo === repo && !t.retired && t.terminal && live.has(bare(t.terminal)) && !heads.has(bare(t.terminal))) out.add(bare(t.terminal));
   for (const t of terminals ?? []) {
     if (t?.state !== "live" || !t.address || !t.parent || !heads.has(bare(t.parent)) || heads.has(bare(t.address))) continue;
-    if (t.agent && !SHELLS.has(String(t.agent).toLowerCase())) out.add(bare(t.address));
+    if (!isShell(t.agent)) out.add(bare(t.address));
   }
   return [...out].sort();
 }

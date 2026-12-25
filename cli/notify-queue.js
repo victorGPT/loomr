@@ -6,7 +6,7 @@ import { claimGone, dropClaim, newClaim, openDb, readTx, writeTx } from "./db.js
 import { foldEvent, memoryStore, sameHead } from "../core/ledger.js";
 import { kvAdvance, kvAll, kvGet, kvPin, kvPut, kvUpdate } from "./store.js";
 import { bare, customNames, leadRoster, markerOf, terminalMarkers } from "./registry.js";
-import { listLiveOrchestrators, queryHc, SHELLS } from "./terminals.js";
+import { isShell, listLiveOrchestrators, queryHc } from "./terminals.js";
 
 export const patience = (quietMs, least, most) => Math.max(least, Math.min(most, quietMs / 4));
 export const STAMP_SLACK_MS = 50;
@@ -89,7 +89,14 @@ export function ownerLabels(file, repo, roster = leadRoster(file, { repo })) {
   return (terminal) => (terminal ? known.get(terminal) ?? names.get(terminal) ?? terminal : null);
 }
 const mtimeOf = (p) => { try { return statSync(p).mtimeMs; } catch { return Number.NaN; } };
-const onlyShell = (rows, id) => rows.some((t) => t.state === "live" && (bare(t.address) === bare(id) || t.name === id) && t.agent !== undefined && (!t.agent || SHELLS.has(String(t.agent).toLowerCase())));
+function onlyShell(file, rows, id) {
+  const running = new Set(terminalMarkers(file).filter((m) => m.pid).map((m) => bare(m.terminal)));
+  return rows.some((t) => t.state === "live" && (bare(t.address) === bare(id) || t.name === id) && t.agent !== undefined && isShell(t.agent) && !running.has(bare(t.address)) && !running.has(bare(t.name)));
+}
+
+function startsOf(file) {
+  try { return new Map(terminalMarkers(file).map((m) => [bare(m.terminal), Date.parse(m.ts ?? "") || mtimeOf(markerOf(file, m.terminal))]).filter(([, at]) => Number.isFinite(at)).sort((a, b) => a[1] - b[1])); } catch { return new Map(); }
+}
 
 export function liveSnapshot({ file, env = process.env, exec = spawnExec } = {}) {
   const asked = new Map(), leads = new Map(), silent = new Map();
@@ -102,40 +109,26 @@ export function liveSnapshot({ file, env = process.env, exec = spawnExec } = {})
   };
   const hcList = () => ask("hc"), live = async (runtime) => new Map(RUNTIMES[runtime].live(await ask(runtime)));
   const leadsOf = async (repo) => {
-    if (!leads.has(repo)) leads.set(repo, repo ? await listLiveOrchestrators({ file, env, exec, repo, terminals: await hcList() }) : []);
+    const terminals = repo ? await hcList() : [];
+    if (!leads.has(repo)) leads.set(repo, repo ? (await listLiveOrchestrators({ file, env, exec, repo, terminals })).filter((l) => l.guarded && !onlyShell(file, terminals, l.terminal)) : []);
     return leads.get(repo);
   };
-  const startOf = async (id) => {
-    if (!starts) {
-      starts = new Map();
-      try {
-        for (const m of terminalMarkers(file)) {
-          const t = bare(m.terminal), s = Date.parse(m.ts ?? "") || mtimeOf(markerOf(file, m.terminal));
-          if (Number.isFinite(s) && !(starts.get(t) >= s)) starts.set(t, s);
-        }
-      } catch {}
-    }
-    return starts.get(bare(id)) ?? null;
-  };
+  const startOf = (id) => (starts ??= startsOf(file)).get(bare(id)) ?? null;
   async function ownLead(id, repo) {
-    const marked = (await leadsOf(repo)).some((l) => l.guarded && bare(l.terminal) === bare(id)) || terminalMarkers(file).some((m) => m.guard !== false && m.repo === repo && bare(m.terminal) === bare(id));
+    const marked = (await leadsOf(repo)).some((l) => bare(l.terminal) === bare(id)) || terminalMarkers(file).some((m) => m.guard !== false && m.repo === repo && bare(m.terminal) === bare(id));
     if (!marked) return null;
     const runtime = runtimeOf(id), map = await live(runtime), key = [id, bare(id)].find((k) => map.has(k));
-    return key === undefined ? null : { to: id, runtime, status: map.get(key) ?? null };
+    return key === undefined || onlyShell(file, await ask(runtime), key) ? null : { to: id, runtime, status: map.get(key) ?? null };
   }
   async function lead({ repo = null, thread = null, preferred = null, runtime = null, since = null } = {}) {
     const sender = (thread && senderOf(file, thread)) ?? preferred, own = sender && repo ? await ownLead(sender, repo) : null;
     if (own) return own;
-    let newest = null, top = -Infinity;
-    const guarded = (await leadsOf(repo)).filter((l) => l.guarded);
-    for (const l of guarded) {
-      const s = (await startOf(l.terminal)) ?? -Infinity;
-      if (!newest || s > top) { newest = l; top = s; }
-    }
+    const guarded = await leadsOf(repo), began = (l) => startOf(l.terminal) ?? -Infinity;
+    const newest = guarded.reduce((a, l) => (a && began(a) >= began(l) ? a : l), null);
     if (preferred) {
       const rt = runtime ?? runtimeOf(preferred), map = await live(rt), key = [preferred, bare(preferred)].find((k) => map.has(k));
-      const began = (await startOf(preferred)) ?? (Date.parse(since ?? "") || Infinity);
-      if (key !== undefined && !onlyShell(await ask(rt), key) && !(top > began)) return { to: preferred, runtime: rt, status: map.get(key) ?? null };
+      const from = startOf(preferred) ?? (Date.parse(since ?? "") || Infinity);
+      if (key !== undefined && !onlyShell(file, await ask(rt), key) && !(newest && began(newest) > from)) return { to: preferred, runtime: rt, status: map.get(key) ?? null };
     }
     const heir = guarded.find((l) => l.primary === true) ?? newest;
     return heir ? { to: heir.terminal, runtime: "hc", status: heir.status ?? null } : null;
@@ -257,24 +250,27 @@ export async function deliverToLead({ file, repo, terminal, msg, send }) {
   return { ok: Boolean(result?.ok), result, synced: result?.ok ? digest.items : [] };
 }
 
-export const WORKING_WAIT_MS = 15_000;
-export const BLOCKED_WAIT_MS = 300_000;
+export const WORKING_WAIT_MS = 120_000, BLOCKED_WAIT_MS = 300_000, IDLE_BATCH_MS = 15_000;
 export const waitLimit = (status, { workingWaitMs = WORKING_WAIT_MS, blockedWaitMs = BLOCKED_WAIT_MS } = {}) => (status === "blocked" ? blockedWaitMs : status === "working" ? workingWaitMs : 0);
 export const holds = (status) => waitLimit(status) > 0;
-export const IDLE_BATCH_MS = 5000;
 export const batches = (kind = "evidence") => kind === "evidence";
 
+const steers = (e) => e.role === LEAD_ROLE && ["reply", "decision", "dispatch"].includes(e.kind);
 const askedUnderCard = (file, t) => look(file, (feed) => {
   const store = memoryStore();
   let at = null;
   for (const [i, e] of feed.timeline(t.thread).entries()) {
     foldEvent(store, e, i + 1);
     if (e.kind === "blocked" && e.role === "worker") at = store.raw(t.thread).blocked_event_id === e.id ? null : e.ts;
-    else if (e.role === LEAD_ROLE && ["reply", "decision", "dispatch"].includes(e.kind)) at = null;
+    else if (steers(e)) at = null;
   }
   return at !== null && !(t.verified_at > at);
 });
-const moot = (file, t, kind = "evidence") => Boolean(t && (t.retired || (kind === "evidence" && t.verified) || (kind === "blocked" && !t.blocked_kind && !askedUnderCard(file, t))));
+const answered = (file, t) => look(file, (feed) => {
+  const events = feed.trail(t.thread), at = events.findLastIndex((e) => e.kind === "evidence");
+  return at >= 0 && events.slice(at + 1).some((e) => steers(e) || (e.kind === "verify" && e.repo === t.repo && e.evidence.exit !== 0 && sameHead(e.evidence.head, t.evidence_head)));
+});
+const moot = (file, t, kind = "evidence") => Boolean(t && (t.retired || (kind === "evidence" && (t.verified || answered(file, t))) || (kind === "blocked" && !t.blocked_kind && !askedUnderCard(file, t))));
 
 const RELEASED = "state = 'pending', claim_owner_pid = NULL, claim_token = NULL, claimed_at = NULL";
 const heldSig = (n, last) => n + ":" + last;

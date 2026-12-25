@@ -272,7 +272,6 @@ async function once(w, act) {
 }
 const order = (w, who, args, odds) => once(w, (key) => cli(w, who, key ? [args[0], "--idempotency-key", key, ...args.slice(1)] : args, odds));
 const answer = (w, body) => once(w, (key) => web(w, key ? { ...body, idempotency_key: key } : body));
-
 const leadsOf = (w, repo) => [...w.leads].filter(([id, r]) => r === repo && w.terms.has(id)).map(([id]) => id);
 const asLead = (w, repo) => ({ FEED_AUTHOR: "lead", FEED_TERMINAL: leadsOf(w, repo).at(-1) });
 function unanswered(w, t) {
@@ -288,7 +287,8 @@ function unanswered(w, t) {
   }
   return at !== null && !(t.verified_at > at);
 }
-const moot = (w, t, kind) => Boolean(t.retired || (kind === "evidence" && t.verified) || (kind === "blocked" && !t.blocked_kind && !unanswered(w, t)));
+const answered = (w, t) => readEvents(w.file).reduce((done, e) => (e.thread === t.thread && e.kind === "evidence" ? false : done || (e.thread === t.thread && e.role === LEAD_ROLE && ["reply", "decision", "dispatch"].includes(e.kind)) || (e.kind === "verify" && (!e.thread || e.thread === t.thread) && e.repo === t.repo && e.evidence.exit !== 0 && sameHead(e.evidence.head, t.evidence_head))), false);
+const moot = (w, t, kind) => Boolean(t.retired || (kind === "evidence" && (t.verified || answered(w, t))) || (kind === "blocked" && !t.blocked_kind && !unanswered(w, t)));
 const threadsOf = (w) => new Map(readThreads(w.file).map((t) => [t.thread, t]));
 const FACTS = [
   ["retired since", /^thread (\S+) is retired|^retired: (\S+) is /, (t) => t.retired],

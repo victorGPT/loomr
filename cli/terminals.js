@@ -7,7 +7,8 @@ import { customNames, guardedTerminals, leadMarks, terminalMarkers } from "./reg
 import { readThreads, repoOfCwd, DEFAULT_FILE } from "./ledger.js";
 import { REPO_RE } from "./chat.js";
 
-export const SHELLS = new Set(["zsh", "bash", "fish", "sh", "shell", "nu", "pwsh", "tmux"]);
+const SHELLS = new Set(["zsh", "bash", "fish", "sh", "shell", "nu", "pwsh", "tmux"]);
+export const isShell = (agent) => !agent || SHELLS.has(String(agent).toLowerCase());
 export const bare = (a) => String(a ?? "").replace(/^hc:/, "");
 
 export const queryHc = (exec = spawnExec) => makeRuntime("hc", { exec }).query();
@@ -115,7 +116,7 @@ export async function listLiveOrchestrators({ file = DEFAULT_FILE, env = process
   for (const t of list) {
     if (t?.state !== "live" || !t.address || t.parent) continue;
     const id = bare(t.address), agent = t.agent ? String(t.agent) : null, g = guarded.has(id) || (t.name != null && guarded.has(bare(t.name)));
-    if (!g && (!agent || SHELLS.has(agent.toLowerCase()) || workers.has(id))) continue;
+    if (!g && (isShell(agent) || workers.has(id))) continue;
     const { repo: r, workspace } = identity(t);
     if (repo && r !== repo) continue;
     const custom = customName(t, names), mark = markOf(marks, t), model = word(mark?.model), effort = word(mark?.effort), lead = markOf(held, t), scope = word(lead?.scope);

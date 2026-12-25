@@ -153,10 +153,10 @@ test("holds: working and blocked wait; idle, done and unknown statuses take the 
   expect(["working", "blocked", "idle", "done", null, undefined, "live"].map(holds)).toEqual([true, true, false, false, false, false, false]);
 });
 
-test("C-NOTIFY-HOLD waitLimit: 15s for working, 5m for blocked, none otherwise; each limit is set alone", () => {
-  expect(["working", "blocked", "idle", "done", null, undefined].map((s) => waitLimit(s))).toEqual([15_000, 300_000, 0, 0, 0, 0]);
+test("C-NOTIFY-HOLD waitLimit: 2m for working, 5m for blocked, none otherwise; each limit is set alone", () => {
+  expect(["working", "blocked", "idle", "done", null, undefined].map((s) => waitLimit(s))).toEqual([120_000, 300_000, 0, 0, 0, 0]);
   expect(["working", "blocked", "idle"].map((s) => waitLimit(s, { workingWaitMs: 1 }))).toEqual([1, 300_000, 0]);
-  expect(["working", "blocked", "idle"].map((s) => waitLimit(s, { blockedWaitMs: 2 }))).toEqual([15_000, 2, 0]);
+  expect(["working", "blocked", "idle"].map((s) => waitLimit(s, { blockedWaitMs: 2 }))).toEqual([120_000, 2, 0]);
 });
 
 const heldFor = (status) => {
@@ -167,28 +167,28 @@ const heldFor = (status) => {
 };
 const HELD = { sent: 0, dropped: 0, pending: 1 }, SENT = { sent: 1, dropped: 0, pending: 0 };
 
-test("C-NOTIFY-HOLD I5: a working lead's notice is held at 10s and goes out at 15s, merged with what came meanwhile", async () => {
+test("C-NOTIFY-HOLD I5: a working lead's notice is held at 15s and goes out at 2m, merged with what came meanwhile", async () => {
   const q = heldFor("working");
-  for (const ms of [0, 10_000, 14_999]) expect([ms, await q.at(ms)]).toEqual([ms, HELD]);
+  for (const ms of [0, 15_000, 119_999]) expect([ms, await q.at(ms)]).toEqual([ms, HELD]);
   expect(q.hc.sends()).toEqual([]);
-  q.add("B", 12_000);
-  expect(await q.at(15_000)).toEqual({ sent: 2, dropped: 0, pending: 0 });
+  q.add("B", 100_000);
+  expect(await q.at(120_000)).toEqual({ sent: 2, dropped: 0, pending: 0 });
   expect(q.hc.sends()).toEqual([["send", "t1", "<loomr> 2 threads evidence ready: A (s) · B (s) · loomr show <T>"]]);
 });
 
-test("C-NOTIFY-BATCH an idle or done lead's evidence waits 5s from the oldest, then goes out as one line with what came meanwhile", async () => {
+test("C-NOTIFY-BATCH an idle or done lead's evidence waits 15s from the oldest, then goes out as one line with what came meanwhile", async () => {
   for (const status of ["idle", "done"]) {
     const q = heldFor(status);
-    for (const ms of [0, 4_999]) expect([ms, await q.at(ms)]).toEqual([ms, HELD]);
-    q.add("B", 4_500);
+    for (const ms of [0, 5_000, 14_999]) expect([ms, await q.at(ms)]).toEqual([ms, HELD]);
+    q.add("B", 14_000);
     expect(q.hc.sends()).toEqual([]);
-    expect(await q.at(5_000)).toEqual({ sent: 2, dropped: 0, pending: 0 });
+    expect(await q.at(15_000)).toEqual({ sent: 2, dropped: 0, pending: 0 });
     expect(q.hc.sends()).toEqual([["send", "t1", "<loomr> 2 threads evidence ready: A (s) · B (s) · loomr show <T>"]]);
   }
 });
 
 test("C-NOTIFY-BATCH evidence posted again on one thread replaces the older notice but never restarts the wait, also across flushes", async () => {
-  for (const [status, limit] of [["idle", 5_000], ["working", 15_000]]) {
+  for (const [status, limit] of [["idle", 15_000], ["working", 120_000]]) {
     const q = heldFor(status);
     q.add("A", limit - 1_000, { summary: "again" });
     expect([status, await q.at(limit - 900)]).toEqual([status, { sent: 0, dropped: 1, pending: 1 }]);
@@ -215,15 +215,15 @@ test("C-NOTIFY-HOLD I6: a blocked lead's notice is still held at 60s and goes ou
   expect(q.hc.sends().length).toBe(1);
 });
 
-test("C-NOTIFY-HOLD I7: a send at 15s that meets text in the input box keeps the notice, with no fault, and the next flush delivers it once", async () => {
+test("C-NOTIFY-HOLD I7: a send at 2m that meets text in the input box keeps the notice, with no fault, and the next flush delivers it once", async () => {
   const q = heldFor("working");
   let tries = 0;
   const full = async (cmd) => (cmd[1] === "send" ? (tries++, { code: 1, stdout: "", stderr: JSON.stringify({ error: { kind: "box_not_empty", message: "no" } }) }) : q.hc.exec(cmd));
-  for (const ms of [15_000, 17_000]) expect([ms, await q.at(ms, full)]).toEqual([ms, HELD]);
+  for (const ms of [120_000, 122_000]) expect([ms, await q.at(ms, full)]).toEqual([ms, HELD]);
   expect(tries).toBe(2);
   expect(queued(q.file).map((i) => i.thread)).toEqual(["A"]);
-  expect(await q.at(19_000)).toEqual(SENT);
-  expect(await q.at(21_000)).toEqual({ sent: 0, dropped: 0, pending: 0 });
+  expect(await q.at(124_000)).toEqual(SENT);
+  expect(await q.at(126_000)).toEqual({ sent: 0, dropped: 0, pending: 0 });
   expect(q.hc.sends().length).toBe(1);
 });
 
