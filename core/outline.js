@@ -81,7 +81,7 @@ export function setCollapsed(nodes, id, collapsed) {
   if (i < 0 || !hasChildren(nodes, i) || nodes[i].collapsed === collapsed) return null;
   return { nodes: put(nodes, i, { collapsed }), focus: { id, caret: null } };
 }
-export const REF_RE = /(^|[^\w#])#(tmx[a-z0-9]{3,40})(?![\w-])/gi;
+export const REF_RE = /(^|[^\w#])#(tm[a-z0-9]{4,40})(?![\w-])/gi;
 export const threadRefs = (text) => [...new Set([...String(text ?? "").matchAll(REF_RE)].map((m) => m[2]))];
 export function promoteError(message, repo) {
   const m = String(message ?? "");

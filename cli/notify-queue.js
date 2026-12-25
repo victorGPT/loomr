@@ -3,7 +3,7 @@ import { dirname, join } from "node:path";
 import { RUNTIMES, SEND_NOTE, makeRuntime, noAnswer, runtimeOf, spawnExec } from "./runtime.js";
 import { LEAD_ROLE, look, readThreads } from "./ledger.js";
 import { claimGone, dropClaim, newClaim, openDb, readTx, writeTx } from "./db.js";
-import { sameHead } from "../core/ledger.js";
+import { foldEvent, memoryStore, sameHead } from "../core/ledger.js";
 import { kvAdvance, kvAll, kvGet, kvPin, kvPut, kvUpdate } from "./store.js";
 import { customNames, leadRoster, markerOf, terminalMarkers } from "./registry.js";
 import { listLiveOrchestrators, queryHc } from "./terminals.js";
@@ -51,13 +51,11 @@ export function enqueueNotification(file, { to, runtime, thread, repo = null, ro
 }
 
 export function formatMergedNotification(items) {
-  if (items.some((i) => (i.kind ?? "evidence") !== "evidence")) return formatMixed(items);
+  if (items.some((i) => (i.kind ?? "evidence") !== "evidence") || new Set(items.map((i) => i.thread)).size === 1) return formatMixed(items);
   const by = new Map();
   for (const i of items) by.set(i.thread, { summary: i.summary, n: (by.get(i.thread)?.n ?? 0) + 1 });
   const part = ([t, { summary, n }]) => `${t} (${summary})${n > 1 ? " ×" + n : ""}`;
-  const all = [...by];
-  if (all.length === 1) { const [t, { summary, n }] = all[0]; return `<loomr> ${t} evidence ready (${summary})${n > 1 ? " ×" + n : ""} · loomr show ${t}`; }
-  return `<loomr> ${all.length} threads evidence ready: ${all.map(part).join(" · ")} · loomr show <T>`;
+  return `<loomr> ${by.size} threads evidence ready: ${[...by].map(part).join(" · ")} · loomr show <T>`;
 }
 
 function formatMixed(items) {
@@ -267,7 +265,17 @@ export const holds = (status) => waitLimit(status) > 0;
 export const IDLE_BATCH_MS = 5000;
 export const batches = (kind = "evidence") => kind === "evidence";
 
-const moot = (t, kind = "evidence") => Boolean(t && (t.retired || (kind === "evidence" && t.verified) || (kind === "blocked" && !t.blocked_kind)));
+const askedUnderCard = (file, t) => look(file, (feed) => {
+  const store = memoryStore();
+  let at = null;
+  for (const [i, e] of feed.timeline(t.thread).entries()) {
+    foldEvent(store, e, i + 1);
+    if (e.kind === "blocked" && e.role === "worker") at = store.raw(t.thread).blocked_event_id === e.id ? null : e.ts;
+    else if (e.role === LEAD_ROLE && ["reply", "decision", "dispatch"].includes(e.kind)) at = null;
+  }
+  return at !== null && !(t.verified_at > at);
+});
+const moot = (file, t, kind = "evidence") => Boolean(t && (t.retired || (kind === "evidence" && t.verified) || (kind === "blocked" && !t.blocked_kind && !askedUnderCard(file, t))));
 
 const RELEASED = "state = 'pending', claim_owner_pid = NULL, claim_token = NULL, claimed_at = NULL";
 const heldSig = (n, last) => n + ":" + last;
@@ -314,7 +322,7 @@ async function deliverBatch(rows, { file, env, exec, now, workingWaitMs, blocked
   for (const { id, item } of rows) {
     const i = batches(item.kind) ? { ...item, ts: waitingSince.get(item.thread) } : item, row = { id, item: i }, toLead = (i.role ?? "lead") === "lead";
     const t = threads.get(i.thread);
-    if (moot(t, i.kind) || (batches(i.kind) && lastEvidence.get(i.thread) !== id)) { dropped++; continue; }
+    if (moot(file, t, i.kind) || (batches(i.kind) && lastEvidence.get(i.thread) !== id)) { dropped++; continue; }
     let dest;
     try {
       snap ??= liveSnapshot({ file, env, exec });
@@ -369,11 +377,12 @@ const workerMoved = (file, arm) => look(file, (feed) => { const at = feed.seqOf(
 const QUIET = new Set(["done", "idle"]);
 export function evaluateWatchdog(arm, { term = null, hasNewEvent = false, headNow = null, now = Date.now(), graceMs = WATCHDOG_GRACE_MS } = {}) {
   if (hasNewEvent || (headNow && arm.headAtSend && headNow !== arm.headAtSend)) return "HEALTHY_DISARM";
-  const status = term?.status ?? null;
+  const status = term?.status ?? null, early = now - arm.sentAt < graceMs;
   if (!term || status === "offline" || status === "error") return "ESCALATE";
+  if (status === "blocked") return early ? "WAIT" : "ESCALATE";
   if (!QUIET.has(status)) return "WAIT";
   const turn = Number.isInteger(term.turn) ? term.turn : 0, armed = Number.isInteger(arm.turnAtSend) ? arm.turnAtSend : 0;
-  if (turn <= armed && now - arm.sentAt < graceMs) return "WAIT";
+  if (turn <= armed && early) return "WAIT";
   return arm.kicks >= 1 || (arm.kickAttempts ?? 0) >= KICK_TRIES ? "ESCALATE" : "KICK_ONCE";
 }
 
@@ -389,14 +398,10 @@ export async function tickWorkerWatchdog({ file, env = process.env, exec, now = 
   for (const arm of arms) {
     const t = threads.get(arm.thread);
     if (!t || t.retired || bare(t.terminal) !== bare(arm.terminal)) { advanceArm(file, arm, null); out.disarmed.push(arm.thread); continue; }
-    const hasNewEvent = workerMoved(file, arm);
-    let headNow = null;
-    if (t.worktree && arm.headAtSend) {
-      const r = await exec(["git", "-C", t.worktree, "rev-parse", "HEAD"]).catch(() => null);
-      headNow = r?.code === 0 ? String(r.stdout ?? "").trim() || null : null;
-    }
+    const head = t.worktree && arm.headAtSend ? await exec(["git", "-C", t.worktree, "rev-parse", "HEAD"]).catch(() => null) : null;
+    const headNow = head?.code === 0 ? String(head.stdout ?? "").trim() || null : null;
     const term = terminals.find((x) => x.state === "live" && (bare(x.address) === bare(arm.terminal) || x.name === arm.terminal)) ?? null;
-    const verdict = evaluateWatchdog(arm, { term, hasNewEvent, headNow, now, graceMs });
+    const verdict = evaluateWatchdog(arm, { term, hasNewEvent: workerMoved(file, arm), headNow, now, graceMs });
     if (verdict === "HEALTHY_DISARM") { advanceArm(file, arm, null); out.disarmed.push(arm.thread); continue; }
     if (verdict === "WAIT") { out.waiting.push(arm.thread); continue; }
     if (verdict === "KICK_ONCE") {
@@ -405,7 +410,7 @@ export async function tickWorkerWatchdog({ file, env = process.env, exec, now = 
       if (sent.ok) out.kicked.push(arm.thread);
       continue;
     }
-    const why = !term ? "is offline" : term.status === "error" ? "is in error" : arm.kicks >= 1 ? "stopped again after a kick" : `could not be kicked (${arm.kickAttempts} sends failed)`;
+    const why = !term ? "is offline" : term.status === "error" ? "is in error" : term.status === "blocked" ? "is blocked at a prompt" : arm.kicks >= 1 ? "stopped again after a kick" : `could not be kicked (${arm.kickAttempts} sends failed)`;
     enqueueNotification(file, { to: t.dispatcher_terminal ?? null, runtime: "hc", thread: arm.thread, repo: arm.repo ?? t.repo ?? null, role: "lead", kind: "hold",
       summary: why, text: `watchdog: worker ${arm.terminal} ${why}, with no progress/evidence after ${arm.eventId}`, ts: new Date(now).toISOString() });
     advanceArm(file, arm, null);

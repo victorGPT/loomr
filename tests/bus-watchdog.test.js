@@ -171,7 +171,14 @@ test("evaluateWatchdog: the whole table", () => {
   expect(ev({ status: "idle", turn: 3 })).toBe("WAIT");
   expect(ev({ status: "done", turn: 2 }, { after: 14_999 })).toBe("WAIT");
   expect(ev({ status: "working", turn: 9 }, { after: 3_600_000 })).toBe("WAIT");
-  expect(ev({ status: "blocked", turn: 9 }, { after: 3_600_000, arm: { kicks: 1 } })).toBe("WAIT");
+  expect(ev({ status: "blocked", turn: 9 }, { after: 3_600_000, arm: { kicks: 1 } })).toBe("ESCALATE");
+  for (const turn of [3, 9]) {
+    expect(ev({ status: "blocked", turn }, { after: WATCHDOG_GRACE_MS - 1 })).toBe("WAIT");
+    expect(ev({ status: "blocked", turn }, { after: WATCHDOG_GRACE_MS })).toBe("ESCALATE");
+  }
+  expect(ev({ status: "blocked", turn: 9 }, { after: 3_600_000, news: true })).toBe("HEALTHY_DISARM");
+  expect(ev({ status: "blocked", turn: 9 }, { after: 3_600_000, head: "bbb" })).toBe("HEALTHY_DISARM");
+  expect(ev({ status: "working", turn: 3 }, { after: 3_600_000 })).toBe("WAIT");
   expect(ev({ status: "done", turn: 4 }, { news: true })).toBe("HEALTHY_DISARM");
   expect(ev({ status: "done", turn: 4 }, { head: "bbb" })).toBe("HEALTHY_DISARM");
   expect(ev(null, { news: true })).toBe("HEALTHY_DISARM");
@@ -275,6 +282,24 @@ test("tick KICK_ONCE -> ESCALATE: the 4 s silent stall is kicked exactly once; t
   expect((await w.tick(60_000)).escalated).toEqual([]);
   expect(await flushNotifyQueue({ file: w.file, exec: w.hc.exec })).toEqual({ sent: 1, dropped: 0, pending: 0 });
   expect(w.hc.sends()).toEqual([["t1", `<loomr> T watchdog: worker w1 stopped again after a kick, with no progress/evidence after ${w.eventId} · loomr show T`]]);
+});
+
+test("tick ESCALATE: a worker blocked at a prompt goes to the Lead after the grace, and nothing is typed into its prompt", async () => {
+  const w = await armed();
+  w.hc.terms.w1 = { status: "blocked", turn: 9 };
+  expect((await w.tick(WATCHDOG_GRACE_MS - 1)).waiting).toEqual(["T"]);
+  expect(await w.tick(WATCHDOG_GRACE_MS)).toEqual({ kicked: [], escalated: ["T"], disarmed: [], waiting: [] });
+  expect(w.hc.sends()).toEqual([]);
+  expect(readArms(w.file)).toEqual([]);
+  expect(queued(w.file)).toEqual([expect.objectContaining({ to: "t1", thread: "T", role: "lead", kind: "hold", summary: "is blocked at a prompt", text: `watchdog: worker w1 is blocked at a prompt, with no progress/evidence after ${w.eventId}` })]);
+});
+
+test("tick WAIT: hc counts a turn when it ends, so a worker in one long turn keeps its arm and its Lead hears nothing", async () => {
+  const w = await armed();
+  expect((await w.tick(3_600_000)).waiting).toEqual(["T"]);
+  expect([w.hc.sends(), queued(w.file), readArms(w.file).length]).toEqual([[], [], 1]);
+  w.hc.terms.w1 = { status: "done", turn: 4 };
+  expect((await w.tick(3_601_000)).kicked).toEqual(["T"]);
 });
 
 test("tick: a kick that fails to send keeps the arm at kicks 0, counts the attempt and is tried again", async () => {

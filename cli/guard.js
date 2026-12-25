@@ -211,8 +211,7 @@ export function leadExec(command, { cwd, home, background = false, daemon = fals
   if (background && !(cmds.length && cmds.every((c) => LEAD_TOOLS.has(c.name) || /^(\.\/)?scripts\/harness\.sh$/.test(c.path) || (declared(c) && cleared.add(c))))) return "lead_bg_flag";
   if (detached) return "lead_bg_detach";
   for (const cmd of cmds) {
-    const { name, args: raw } = cmd;
-    const args = raw.filter((a) => a !== null);
+    const { name } = cmd, args = cmd.args.filter((a) => a !== null);
     if (name === "cd") { dir = abs(args.find((a) => !a.startsWith("-")) ?? "~"); continue; }
     if (!INTERPRETER.test(name) && !LAUNCHER.test(name)) continue;
     if (SERVES.test(args.join(" ") + "\n" + stdin)) return "lead_direct_exec";
@@ -261,8 +260,7 @@ export function brainBulkCopy(command, { cwd, home }) {
   let dir = cwd || "/";
   const abs = (p) => resolve(dir, p.replace(/^~(?=\/|$)/, () => home));
   for (const words of shellCommands(literal)) {
-    const at = programAt(words);
-    const name = words[at]?.split("/").pop(), args = words.slice(at + 1).filter((a) => a !== null);
+    const at = programAt(words), name = words[at]?.split("/").pop(), args = words.slice(at + 1).filter((a) => a !== null);
     if (name === "cd") { dir = abs(args.find((a) => !a.startsWith("-")) ?? "~"); continue; }
     if (!/^(cp|mv|ln|rsync|ditto)$/.test(name ?? "")) continue;
     const paths = [], excluded = [];
@@ -301,10 +299,9 @@ function targets(tool, ti) {
     case "NotebookEdit": return str(ti.notebook_path);
     case "edit_file": case "write_file": return str(ti.Path);
     case "apply_patch": return str(ti.command).flatMap(patchTargets);
-    case "Bash": return str(ti.command).flatMap(shellTargets);
+    case "Bash": case "bash": return str(ti.command).flatMap(shellTargets);
     case "run_command": return str(ti.CommandLine).flatMap(shellTargets);
     case "edit": case "write": return str(ti.path).map((p) => p.replace(/^@/, ""));
-    case "bash": return str(ti.command).flatMap(shellTargets);
     default: return [];
   }
 }
@@ -334,8 +331,7 @@ export function verdict(input, home, { observer = false } = {}) {
   if (!observer && shell && leadObserveOk(shell.command)) return LEAD_OBSERVE_OK_REASON;
   const exec = !observer && shell && leadExec(shell.command, { ...shell, home });
   if (exec) return LEAD_BG_REASONS[exec];
-  const hits = targets(tool, input.tool_input ?? {});
-  const path = hits.map(abs).find((p) => isRepoCode(p, home));
+  const path = targets(tool, input.tool_input ?? {}).map(abs).find((p) => isRepoCode(p, home));
   return path ? "A lead session does not edit repo code (" + tool + " → " + path + "). Dispatch a worker: loomr post --repo <r> --title <t> --launch --model <m> --repo-dir <dir> --body -. To edit it yourself, run loomr guard off first." : null;
 }
 
@@ -421,11 +417,10 @@ function stopping(text, feedFile, env, agent) {
   try { input = JSON.parse(text); } catch { return null; }
   if (!isObject(input)) return null;
   if (agent === "agy" || ["conversationId", "rootConversationId", "continuationActive", "transcriptPath"].some((k) => k in input)) {
-    if (input.continuationActive === true || (input.terminationReason && input.terminationReason !== "NO_TOOL_CALL")) return null;
-    const ids = [input.conversationId, input.rootConversationId];
-    if (![...ids, env.HC_TERMINAL_ID, env.REX_BLOCK].some((k) => isOrchestrator(feedFile, k))) return null;
+    if (input.continuationActive === true || (input.rootConversationId && input.rootConversationId !== input.conversationId) || (input.terminationReason && input.terminationReason !== "NO_TOOL_CALL")) return null;
+    if (![input.conversationId, env.HC_TERMINAL_ID, env.REX_BLOCK].some((k) => isOrchestrator(feedFile, k))) return null;
     const said = typeof input.transcriptPath === "string" && input.transcriptPath ? lastAssistantText(resolve(input.cwd || "/", input.transcriptPath)) : "";
-    return { ids, cwd: input.cwd, said, agy: true };
+    return { ids: [input.conversationId], cwd: input.cwd, said, agy: true };
   }
   const lead = armed(text, feedFile, env);
   return lead && !lead.stop_hook_active ? { ids: [lead.session_id], cwd: lead.cwd, said: lead.last_assistant_message, agy: false } : null;

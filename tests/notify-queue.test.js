@@ -505,6 +505,32 @@ test("flush: an answered blocked is dropped, an open one survives its thread's v
   expect(toOrch(ctx.hc)).toEqual(["<loomr> 2 notices: A human answered (yes) · worker w1 is offline | B BLOCKED:needs_input (merge?) · loomr show <T>"]);
 });
 
+test("flush: a question a worker asked while a Lead's approval card hung still reaches the Lead once the human settled the card, until the Lead answers it or verifies", async () => {
+  const card = ["reply", "T", "--role", "lead", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--option", "Approve", "--option", "Hold", "ship?"];
+  const asked = async (said) => {
+    const ctx = await setup(["T"]);
+    markServe(ctx.file);
+    await ctx.evidence("T", "green");
+    await ctx.orch(card);
+    await as(ctx, "w1")(block("T", "A or B?"));
+    await answer(ctx, "T", said);
+    expect(feedThreads(ctx.file).get("T").blocked_kind).toBeNull();
+    return ctx;
+  };
+  const heard = async (ctx) => {
+    ctx.hc.calls.length = 0; ctx.hc.status.t1 = "idle";
+    await flushNow({ file: ctx.file, exec: ctx.hc.exec });
+    return toOrch(ctx.hc).join().includes("T BLOCKED:needs_input (A or B?)");
+  };
+  for (const said of ["Approve", "Hold", null]) expect([said, await heard(await asked(said))]).toEqual([said, true]);
+  const told = await asked("Approve");
+  await told.orch(["reply", "T", "--role", "lead", "--kind", "decision", "take B"]);
+  expect(await heard(told)).toBe(false);
+  const judged = await asked("Approve");
+  await judged.orch(["verify", "--repo", "app", "--head", "abc1234", "--", "true"]);
+  expect(await heard(judged)).toBe(false);
+});
+
 test("formatMergedNotification: mixed kinds list every distinct answer and only the latest question", () => {
   const n = (thread, kind, text) => ({ thread, kind, text, summary: "s" });
   expect(formatMergedNotification([n("A", "blocked", "BLOCKED:needs_input (1?)"), n("A", "blocked", "BLOCKED:needs_input (2?)")])).toBe("<loomr> A BLOCKED:needs_input (2?) ×2 · loomr show A");

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { run } from "../cli/feed.js";
 import { setRole } from "../cli/guard.js";
 import { serve } from "../cli/serve.js";
+import { threadRefs } from "../core/outline.js";
 import { parseOutline, formatOutline, readOutline, writeOutline, saveOutline, addOutline, packOutlineContext, promoteOutlineNode, flushOutlineQueue, queuedNodes, outlinePath, outlinesDir, outlineRepos, cwdRepo, strike } from "../cli/outline.js";
 
 const ISO = "2026-12-16T09:00:00.000Z";
@@ -89,6 +90,12 @@ test("outline: every repo has its own outline file; a repo name is checked befor
   }
   expect(await promoteOutlineNode({ file, repo: "alpha", nodeId: "na", targetRepo: "../x", mode: "queue" })).toMatchObject({ ok: false, code: 400, error: expect.stringMatching(/^targetRepo must match/) });
   expect(existsSync(join(file, "..", "etc.md"))).toBe(false);
+});
+
+test("threadRefs: #tm… names a thread whatever its third letter is; a short tag, a longer word, a double # and a repeat do not count", () => {
+  expect(threadRefs("see #tmx123abc, (#tmy2xszc35f) and #tmz0aaaa; again #tmy2xszc35f")).toEqual(["tmx123abc", "tmy2xszc35f", "tmz0aaaa"]);
+  expect(threadRefs("#tmux #tm123 ##tmy2xszc35f a#tmy2xszc35f #tmy2xszc35f-x #team1234 tmy2xszc35f")).toEqual([]);
+  expect(threadRefs(null)).toEqual([]);
 });
 
 test("outline: a hand-written Markdown outline imports with nesting and stable ids; a blank outline leaves no file", async () => {

@@ -275,7 +275,20 @@ const answer = (w, body) => once(w, (key) => web(w, key ? { ...body, idempotency
 
 const leadsOf = (w, repo) => [...w.leads].filter(([id, r]) => r === repo && w.terms.has(id)).map(([id]) => id);
 const asLead = (w, repo) => ({ FEED_AUTHOR: "lead", FEED_TERMINAL: leadsOf(w, repo).at(-1) });
-const moot = (t, kind) => Boolean(t.retired || (kind === "evidence" && t.verified) || (kind === "blocked" && !t.blocked_kind));
+function unanswered(w, t) {
+  let card = false, at = null, drifts = 0;
+  for (const e of readEvents(w.file)) {
+    if (e.thread !== t.thread || e.role === "system") continue;
+    const says = e.kind === "reply" || e.kind === "decision";
+    if (e.kind === "blocked" && e.role === "worker") at = card ? e.ts : null;
+    else if (e.kind === "blocked") card = e.blocked_kind === "awaiting_approval";
+    else if (e.kind === "observe_drift" && ++drifts > 1) card = false;
+    else if (e.role === "human" && says) card = false;
+    else if (e.role === LEAD_ROLE && (says || e.kind === "dispatch")) at = null;
+  }
+  return at !== null && !(t.verified_at > at);
+}
+const moot = (w, t, kind) => Boolean(t.retired || (kind === "evidence" && t.verified) || (kind === "blocked" && !t.blocked_kind && !unanswered(w, t)));
 const threadsOf = (w) => new Map(readThreads(w.file).map((t) => [t.thread, t]));
 const FACTS = [
   ["retired since", /^thread (\S+) is retired|^retired: (\S+) is /, (t) => t.retired],
@@ -382,7 +395,7 @@ function checkHeard(w, luck, from, heardAt, out = "") {
     const t = threads.get(e.thread), answers = e.kind === "reply" || e.kind === "decision", kind = answers ? "reply" : e.kind;
     const worker = heard.some((h) => h.to === t?.terminal && h.text.includes(e.id)), lead = waits.some((i) => i.thread === e.thread && i.kind === kind) || reached(w, heard, e);
     if (e.role === LEAD_ROLE && answers && w.terms.has(t.terminal) && !worker && !(missed(luck) && /not delivered to/.test(out))) viol(w, "rework_never_reached_its_worker", e.thread + " " + e.id);
-    if (admits(w, luck, out) || !t || moot(t, kind) || !leadsOf(w, e.repo).length) continue;
+    if (admits(w, luck, out) || !t || moot(w, t, kind) || !leadsOf(w, e.repo).length) continue;
     if (e.role === "worker" && (e.kind === "evidence" || e.kind === "blocked") && !lead) viol(w, "worker_post_told_nobody", e.thread + " " + kind + " " + e.id);
     if (e.role === "human" && e.kind === "reply" && !worker && !lead) viol(w, "human_answer_told_nobody", e.thread + " " + e.id);
   }
@@ -451,7 +464,7 @@ async function beat(w, ms, odds, { spike = null, full = null, meanwhile = null }
   return { luck, at, sound: !r.crashed && !luck.refused };
 }
 function eyes(w) {
-  const threads = threadsOf(w), waits = queue(w), over = (i) => moot(threads.get(i.thread), i.kind), held = waits.filter((i) => !over(i)), idle = new Set(REPOS.filter((repo) => { const ids = leadsOf(w, repo); return ids.length && ids.every((id) => w.terms.get(id).status === "idle"); }));
+  const threads = threadsOf(w), waits = queue(w), over = (i) => moot(w, threads.get(i.thread), i.kind), held = waits.filter((i) => !over(i)), idle = new Set(REPOS.filter((repo) => { const ids = leadsOf(w, repo); return ids.length && ids.every((id) => w.terms.get(id).status === "idle"); }));
   return { at: w.now, from: feedSeq(w.file), heardAt: w.heard.length, held, stale: waits.filter(over), idle };
 }
 function checkTick(w, luck, { at, from, heardAt, held, stale, idle }, out) {
@@ -461,11 +474,11 @@ function checkTick(w, luck, { at, from, heardAt, held, stale, idle }, out) {
   if (luck.spike && existsSync(luck.spike) && !w.serve.health().outbox.last_error?.message.includes(basename(luck.spike))) viol(w, "one_bad_draft_blocks_another", "health never names " + luck.spike);
   const left = queue(w), heard = w.heard.slice(heardAt), threads = threadsOf(w);
   for (const i of held) {
-    if (moot(threads.get(i.thread), i.kind) || !leadsOf(w, i.repo).length) continue;
+    if (moot(w, threads.get(i.thread), i.kind) || !leadsOf(w, i.repo).length) continue;
     if (!left.some((x) => x.thread === i.thread && x.kind === i.kind) && !reached(w, heard, i)) viol(w, "held_notice_dropped", (silent(luck) ? "hc silent: " : "") + JSON.stringify(i));
     if (idle.has(i.repo) && !(batches(i.kind) && at - Date.parse(i.ts) < IDLE_BATCH_MS) && !missed(luck) && !heard.some((h) => leadsOf(w, i.repo).includes(h.to))) viol(w, "idle_lead_left_waiting", JSON.stringify(i));
   }
-  for (const i of stale) if (moot(threads.get(i.thread), i.kind) && heard.some((h) => [i.text, "(" + i.summary + ")"].some((said) => h.text.includes(i.thread + " " + said)))) viol(w, "stale_notice_sent", JSON.stringify(i));
+  for (const i of stale) if (moot(w, threads.get(i.thread), i.kind) && heard.some((h) => [i.text, "(" + i.summary + ")"].some((said) => h.text.includes(i.thread + " " + said)))) viol(w, "stale_notice_sent", JSON.stringify(i));
   for (const id of w.serve?.gaveUp ?? []) {
     const t = threads.get(id), told = { thread: id, repo: t.repo };
     if (!t.retired && leadsOf(w, t.repo).length && !left.some((i) => i.thread === id && i.kind === "hold") && !reached(w, heard, told)) viol(w, "escalation_told_nobody", id);
@@ -482,7 +495,7 @@ function checkGone(w, files) {
 }
 function checkOwed(w, sound, { from, heardAt }) {
   const threads = threadsOf(w), waits = queue(w), heard = w.heard.slice(heardAt), posts = readEvents(w.file).slice(from).filter((e) => (e.kind === "evidence" || e.kind === "blocked") && String(e.idempotency_key).startsWith("outbox:"));
-  const owed = [...w.serve.owed, ...posts].filter((e) => !moot(threads.get(e.thread), e.kind) && leadsOf(w, e.repo).length && !waits.some((i) => i.thread === e.thread && i.kind === e.kind) && !reached(w, heard, e));
+  const owed = [...w.serve.owed, ...posts].filter((e) => !moot(w, threads.get(e.thread), e.kind) && leadsOf(w, e.repo).length && !waits.some((i) => i.thread === e.thread && i.kind === e.kind) && !reached(w, heard, e));
   if (sound) for (const e of owed) viol(w, "worker_post_told_nobody", "from an outbox, by the end of a tick that worked: " + e.thread + " " + e.kind + " " + e.id);
   w.serve.owed = sound ? [] : owed;
 }

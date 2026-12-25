@@ -974,10 +974,18 @@ test("AGY stop: an armed lead that asks in chat with no Inbox card is sent on by
   expect(await cli(b, ["guard", "stop"], stop(b, asks[0]), at)).toEqual({ code: 2, out: "", err: STOP_REASON });
   const c = box();
   await cli(c, ["guard", "on", "--session", "R1"]);
-  expect(await cli(c, STOPS[0], agyStop(c, asks[0], { conversationId: "A9", rootConversationId: "R1" }))).toEqual(goOn(STOP_REASON));
-  expect(await cli(c, STOPS[0], agyStop(c, asks[0], { conversationId: "R1", rootConversationId: "R0" }))).toEqual(goOn(STOP_REASON));
-  expect((await cli(c, STOPS[0], agyStop(c, asks[0], { conversationId: "A9", rootConversationId: "A8" }))).out).toBe("");
+  for (const rootConversationId of ["R1", undefined]) expect(await cli(c, STOPS[0], agyStop(c, asks[0], { conversationId: "R1", rootConversationId }))).toEqual(goOn(STOP_REASON));
   expect(await cli(b, STOPS[0], agyStop(b, asks[0]), { REX_BLOCK: "t42" })).toEqual(goOn(STOP_REASON));
+});
+
+test("AGY stop: a subagent of an armed lead stops freely, by session or by terminal; its root is still held", async () => {
+  const b = box(), at = { HC_TERMINAL_ID: "t42" };
+  await cli(b, ["guard", "on"], "", at);
+  await cli(b, ["guard", "on", "--session", "R1"]);
+  for (const args of STOPS) {
+    for (const ids of [{ conversationId: "A9", rootConversationId: "R1" }, { conversationId: "R1", rootConversationId: "R0" }]) expect([ids, await cli(b, args, agyStop(b, asks[0], ids), at)]).toEqual([ids, { code: 0, out: "", err: "" }]);
+    expect(await cli(b, args, agyStop(b, asks[0], { conversationId: "R1", rootConversationId: "R1" }), at)).toEqual(goOn(STOP_REASON));
+  }
 });
 
 test("AGY stop: asking to go on is sent back to the Inbox like any other question; a summary may stop", async () => {
