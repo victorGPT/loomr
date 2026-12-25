@@ -1,6 +1,6 @@
 import { test, expect, beforeAll, afterAll } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
-import { existsSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import * as O from "../mods/spec01-panel/outline.js";
@@ -817,6 +817,17 @@ test("against a real loomr serve, per repo: read, save (marks kept), queue, canc
 });
 
 const herdrApp = Bun.which("herdr-app");
+async function appChecks(dirs) {
+  const results = [], left = dirs.entries();
+  await Promise.all(Array.from({ length: 5 }, async () => {
+    for (const [i, dir] of left) {
+      const p = Bun.spawn([herdrApp, "check", dir], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+      const [out, err, exitCode] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+      results[i] = { exitCode, text: out + err };
+    }
+  }));
+  return results;
+}
 test.skipIf(!herdrApp)("herdr-app check materializes the Outline tab across the clean/dark/light/spec01 skins", async () => {
   const root = new URL("../", import.meta.url).pathname;
   const dir = await mkdtemp(join(tmpdir(), "spec01-outline-check-"));
@@ -882,13 +893,15 @@ export default class Harness extends View {
   }
 }
 `);
-    for (let skin = 0; skin < 5; skin++) {
-      writeFileSync(join(harnessDir, "skin.js"), "export const skin = " + skin + ";\n");
-      const full = Bun.spawnSync([herdrApp, "check", harnessDir], { stdout: "pipe", stderr: "pipe" });
-      expect(["skin " + skin, full.exitCode, full.stdout.toString() + full.stderr.toString()]).toEqual(["skin " + skin, 0, expect.any(String)]);
+    const looks = [0, 1, 2, 3, 4].map((skin) => join(dir, "skin" + skin));
+    for (const [skin, at] of looks.entries()) {
+      cpSync(harnessDir, at, { recursive: true });
+      writeFileSync(join(at, "skin.js"), "export const skin = " + skin + ";\n");
     }
-    const direct = Bun.spawnSync([herdrApp, "check", panelDir], { stdout: "pipe", stderr: "pipe" });
-    expect([direct.exitCode, direct.stdout.toString() + direct.stderr.toString()]).toEqual([0, expect.any(String)]);
+    const [direct, ...full] = await appChecks([panelDir, ...looks]);
+    expect(full).toHaveLength(5);
+    for (const [skin, r] of full.entries()) expect(["skin " + skin, r.exitCode, r.text]).toEqual(["skin " + skin, 0, expect.any(String)]);
+    expect([direct.exitCode, direct.text]).toEqual([0, expect.any(String)]);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

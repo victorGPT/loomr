@@ -112,7 +112,7 @@ test("loadFeed is one view call a refresh, and keeps a thread's cached entry whi
   await assert.rejects(loadFeed(async () => ({ code: 2, stdout: "", stderr: "feed: boom\n" })), /feed: boom/);
 });
 
-test("against the real feed CLI, loadFeed reads 20 pending threads and the expanded ones in one feed process, as ls plus a show each did", async () => {
+test("against the real feed CLI, loadFeed reads 20 pending threads and the expanded ones in one feed process, as ls plus a show each did", { timeout: 30_000 }, async () => {
   const dir = await mkdtemp(join(tmpdir(), "spec01-view-"));
   const env = { FEED_FILE: join(dir, "feed.db"), FEED_LIVE: "", FEED_AUTHOR: "test", FEED_TERMINAL: "", LOOM_NO_NOTIFY: "1" };
   let clock = Date.now() - 3600e3;
@@ -594,15 +594,23 @@ test("a decision is two steps on every skin: nothing picked at first, a pick sen
 });
 
 const herdrApp = Bun.which("herdr-app");
+async function appChecks(dirs) {
+  const results = [], left = dirs.entries();
+  await Promise.all(Array.from({ length: 5 }, async () => {
+    for (const [i, dir] of left) {
+      const p = Bun.spawn([herdrApp, "check", dir], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+      const [out, err, exitCode] = await Promise.all([new Response(p.stdout).text(), new Response(p.stderr).text(), p.exited]);
+      results[i] = { exitCode, text: out + err };
+    }
+  }));
+  return results;
+}
 test("herdr-app check materializes spec01-panel across clean/dark/light/spec01 skins and pending, stream tabs", { skip: !herdrApp && "no herdr-app", timeout: 60_000 }, async () => {
   const root = new URL("../", import.meta.url).pathname;
   const dir = await mkdtemp(join(tmpdir(), "spec01-panel-check-"));
   try {
     const panelDir = join(dir, "spec01-panel");
     stageMod(root, "spec01-panel", panelDir);
-    const direct = Bun.spawnSync([herdrApp, "check", panelDir], { stdout: "pipe", stderr: "pipe" });
-    assert.equal(direct.exitCode, 0, direct.stdout.toString() + direct.stderr.toString());
-
     const harnessDir = join(dir, "harness");
     cpSync(panelDir, join(harnessDir, "panel"), { recursive: true });
     writeFileSync(join(harnessDir, "main.js"), `
@@ -685,13 +693,15 @@ export default class Harness extends View {
   }
 }
 `);
-    for (let skin = 0; skin < 5; skin++) {
-      for (let view = 0; view < 3; view++) {
-        writeFileSync(join(harnessDir, "skin.js"), "export const skin = " + skin + ";\nexport const view = " + view + ";\n");
-        const full = Bun.spawnSync([herdrApp, "check", harnessDir], { stdout: "pipe", stderr: "pipe" });
-        assert.equal(full.exitCode, 0, "skin " + skin + " view " + view + ": " + full.stdout.toString() + full.stderr.toString());
-      }
+    const looks = [0, 1, 2, 3, 4].flatMap((skin) => [0, 1, 2].map((view) => ({ skin, view, at: join(dir, "skin" + skin + "-view" + view) })));
+    for (const { skin, view, at } of looks) {
+      cpSync(harnessDir, at, { recursive: true });
+      writeFileSync(join(at, "skin.js"), "export const skin = " + skin + ";\nexport const view = " + view + ";\n");
     }
+    const [direct, ...full] = await appChecks([panelDir, ...looks.map((l) => l.at)]);
+    assert.equal(direct.exitCode, 0, direct.text);
+    assert.equal(full.length, 15);
+    for (const [i, { skin, view }] of looks.entries()) assert.equal(full[i].exitCode, 0, "skin " + skin + " view " + view + ": " + full[i].text);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
