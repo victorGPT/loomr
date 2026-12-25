@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { readEvents } from "../cli/ledger.js";
 import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
+import { HC_TTL_MS, shareHc } from "../cli/serve-loop.js";
 import { IDLE_BATCH_MS, commitLeadCursor, enqueueNotification, flushNotifyQueue, holds, formatMergedNotification, pidPath, readLeadCursor, serveAlive, feedThreads, waitLimit } from "../cli/notify-queue.js";
 import { closeDb } from "../cli/db.js";
 import { human, postReply } from "./human.js";
@@ -659,3 +660,69 @@ test("commitLeadCursor stays monotonic when 8 processes race on one key: the sto
   expect(readLeadCursor(file, "app@shared").n).toBe(ROUNDS);
   expect(commitLeadCursor(file, "app@shared", { id: "x", n: ROUNDS })).toBe(false);
 }, 60_000);
+
+test("a batch waiting for its window claims nothing and asks hc nothing until it is due, and a new row or a fresh serve looks again", async () => {
+  const { file, hc, evidence } = await setup(["A", "B"], { t1: "idle", w1: "working" });
+  markServe(file);
+  await evidence("A", "green");
+  const held = {}, dues = [], start = Date.now(), looks = () => hc.calls.filter((c) => c[0] === "ls").length;
+  const flush = (now, more = {}) => flushNotifyQueue({ file, exec: hc.exec, now, held, rest: (due) => dues.push(due), ...more });
+  hc.calls.length = 0;
+  expect(await flush(start)).toEqual({ sent: 0, dropped: 0, pending: 1 });
+  const first = looks(), before = rows(file, "SELECT * FROM notify_queue ORDER BY id");
+  expect(first).toBeGreaterThan(0);
+  expect(await flush(start + 1000)).toEqual({ sent: 0, dropped: 0, pending: 1 });
+  expect([looks(), dues.length]).toEqual([first, 1]);
+  expect(dues[0]).toBeLessThanOrEqual(Date.now() + IDLE_BATCH_MS);
+  expect(rows(file, "SELECT * FROM notify_queue ORDER BY id")).toEqual(before);
+  await flush(start + 1000, { held: {} });
+  expect(looks()).toBeGreaterThan(first);
+  const again = looks();
+  await evidence("B", "green");
+  hc.calls.length = 0;
+  await flush(start + 1100);
+  expect([again > first, looks() > 0]).toEqual([true, true]);
+  expect(await flush(Date.now() + IDLE_BATCH_MS)).toEqual({ sent: 2, dropped: 0, pending: 0 });
+  expect(hc.sends().length).toBe(1);
+});
+
+test("a notice held for a busy lead looks at the lead on every flush, so the lead hears it on the first beat it is free", async () => {
+  const { file, hc, evidence } = await setup();
+  markServe(file);
+  await evidence("T", "green");
+  const held = {}, at = Date.now() + IDLE_BATCH_MS, flush = (now) => flushNotifyQueue({ file, exec: hc.exec, now, held });
+  expect(await flush(at)).toMatchObject({ sent: 0, pending: 1 });
+  hc.status.t1 = "idle";
+  expect(await flush(at + 1)).toMatchObject({ sent: 1, pending: 0 });
+});
+
+test("shareHc: callers at once share one hc ls, a send drops the snapshot, and a read begun before the drop answers nobody after it", async () => {
+  const gates = [];
+  let status = "idle", n = 0;
+  const hc = shareHc(async (cmd) => {
+    if (cmd[1] !== "ls") return { code: 0, stdout: "", stderr: "" };
+    n++;
+    const stdout = JSON.stringify({ terminals: [{ address: "t1", state: "live", status }] });
+    if (gates.length) await gates.shift();
+    return { code: 0, stdout, stderr: "" };
+  });
+  const ls = async () => JSON.parse((await hc(["hc", "ls", "--json"])).stdout).terminals[0].status;
+  expect(await Promise.all([ls(), ls(), hc.now().then((e) => e.got.list[0].status), hc.glance().then((e) => e.got.list[0].status)])).toEqual(Array(4).fill("idle"));
+  expect(n).toBe(1);
+  await hc(["hc", "read", "t1"]);
+  await ls();
+  expect(n).toBe(1);
+  await hc(["hc", "send", "t1", "go"]);
+  let open;
+  gates.push(new Promise((done) => { open = done; }));
+  const old = ls();
+  await Bun.sleep(1);
+  status = "working";
+  hc.drop();
+  expect(await ls()).toBe("working");
+  open();
+  expect(await old).toBe("idle");
+  expect(await ls()).toBe("working");
+  expect(n).toBe(3);
+  expect(HC_TTL_MS).toBeLessThanOrEqual(1500);
+});

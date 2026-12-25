@@ -1,4 +1,4 @@
-import { readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { fstatSync, openSync, readFileSync, readSync, realpathSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { RUNTIMES, SEND_NOTE, makeRuntime, noAnswer, runtimeOf, spawnExec } from "./runtime.js";
 import { look, readThreads } from "./ledger.js";
@@ -7,6 +7,32 @@ import { sameHead } from "../core/ledger.js";
 import { kvAdvance, kvAll, kvGet, kvPin, kvPut, kvUpdate } from "./store.js";
 import { markerOf, terminalMarkers } from "./registry.js";
 import { listLiveOrchestrators, queryHc } from "./terminals.js";
+
+export const patience = (quietMs, least, most) => Math.max(least, Math.min(most, quietMs / 4));
+export const STAMP_SLACK_MS = 50;
+export function fileStamp(path) {
+  const s = statSync(path, { bigint: true, throwIfNoEntry: false });
+  return s ? { key: s.dev + ":" + s.ino + ":" + s.size + ":" + s.mtimeNs, mtimeMs: Number(s.mtimeNs / 1000000n) } : null;
+}
+export function steadyStamp(paths) {
+  const now = Date.now(), all = paths.map((p) => { try { return fileStamp(p); } catch { return null; } });
+  return all.some((s) => s && Math.abs(now - s.mtimeMs) < STAMP_SLACK_MS) ? null : all.map((s) => s?.key ?? "-").join("|");
+}
+const WAL_HEADER = 48, WAL_READY = 12, INDEXES = new Map();
+const inodeOf = (s) => s.dev + ":" + s.ino;
+function committedAt(path) {
+  const id = inodeOf(statSync(path, { bigint: true })), head = Buffer.alloc(2 * WAL_HEADER);
+  if (!INDEXES.has(id)) { const fd = openSync(path, "r"); INDEXES.set(inodeOf(fstatSync(fd, { bigint: true })), fd); }
+  const fd = INDEXES.get(id);
+  if (fd === undefined || readSync(fd, head, 0, head.length, 0) !== head.length || !head[WAL_READY]) return null;
+  return head.subarray(0, WAL_HEADER).equals(head.subarray(WAL_HEADER)) ? id + ":" + head.toString("hex", 0, WAL_HEADER) : null;
+}
+export function storeStamp(file) {
+  try {
+    const real = realpathSync(file), wal = statSync(real + "-wal", { bigint: true, throwIfNoEntry: false }), db = fileStamp(real), committed = committedAt(real + "-shm");
+    return db && committed && [db.key, wal ? inodeOf(wal) + ":" + wal.size : "-", committed].join("|");
+  } catch { return null; }
+}
 
 export const pidPath = (file) => join(dirname(file), "serve.pid");
 
@@ -187,16 +213,19 @@ export const batches = (kind = "evidence") => kind === "evidence";
 const moot = (t, kind = "evidence") => Boolean(t && (t.retired || (kind === "evidence" && t.verified) || (kind === "blocked" && !t.blocked_kind)));
 
 const RELEASED = "state = 'pending', claim_owner_pid = NULL, claim_token = NULL, claimed_at = NULL";
-function claimQueued(file, token) {
-  const seen = readTx(file, (db) => db?.query("SELECT state, claim_owner_pid AS pid, claim_token AS token, MIN(claimed_at) AS at FROM notify_queue GROUP BY 1, 2, 3").all() ?? []);
-  const gone = seen.filter((r) => r.state === "claimed" && claimGone(r)).map((r) => r.token);
-  if (!gone.length && !seen.some((r) => r.state === "pending")) return [];
+const heldSig = (n, last) => n + ":" + last;
+function claimQueued(file, token, { held, now }) {
+  const seen = readTx(file, (db) => db?.query("SELECT state, claim_owner_pid AS pid, claim_token AS token, MIN(claimed_at) AS at, COUNT(*) AS n, MAX(id) AS last FROM notify_queue GROUP BY 1, 2, 3").all() ?? []);
+  const claimed = seen.filter((r) => r.state === "claimed"), gone = claimed.filter(claimGone).map((r) => r.token), pending = seen.find((r) => r.state === "pending");
+  const early = pending && heldSig(pending.n, pending.last) === held.sig && now >= held.at && now < held.due;
+  if (!gone.length && (!pending || early)) return { rows: [], pending: pending?.n ?? 0, due: claimed.length ? now : early ? held.due : Infinity };
   const db = openDb(file);
-  return writeTx(db, () => {
+  const rows = writeTx(db, () => {
     const free = db.query("SELECT id, payload, state, claim_token AS token FROM notify_queue ORDER BY id").all().filter((r) => r.state === "pending" || gone.includes(r.token));
     for (const { id } of free) db.query("UPDATE notify_queue SET state = 'claimed', claim_owner_pid = ?, claim_token = ?, claimed_at = ? WHERE id = ?").run(process.pid, token, Date.now(), id);
     return free.map((r) => ({ id: r.id, item: JSON.parse(r.payload) }));
   });
+  return { rows, pending: 0, due: now };
 }
 function settleClaim(file, token, keep) {
   const db = openDb(file);
@@ -207,20 +236,22 @@ function settleClaim(file, token, keep) {
   });
 }
 
-export async function flushNotifyQueue({ file, env = process.env, exec, now = Date.now(), workingWaitMs, blockedWaitMs, idleBatchMs } = {}) {
+export async function flushNotifyQueue({ file, env = process.env, exec, now = Date.now(), workingWaitMs, blockedWaitMs, idleBatchMs, held = {}, rest = () => {} } = {}) {
   const token = newClaim();
   try {
-    const rows = claimQueued(file, token);
-    if (!rows.length) return { sent: 0, dropped: 0, pending: 0 };
+    const { rows, pending, due } = claimQueued(file, token, { held, now });
+    if (!rows.length) { rest(due); return { sent: 0, dropped: 0, pending }; }
     let out;
-    try { out = await deliverBatch(rows, { file, env, exec, now, workingWaitMs, blockedWaitMs, idleBatchMs }); } catch (e) { out = { sent: 0, dropped: 0, keep: rows, faults: [String(e?.message ?? e)] }; }
+    try { out = await deliverBatch(rows, { file, env, exec, now, workingWaitMs, blockedWaitMs, idleBatchMs }); } catch (e) { out = { sent: 0, dropped: 0, keep: rows, due: now, faults: [String(e?.message ?? e)] }; }
+    Object.assign(held, { sig: heldSig(out.keep.length, Math.max(...out.keep.map((r) => r.id))), at: now, due: out.due });
     return { sent: out.sent, dropped: out.dropped, pending: settleClaim(file, token, out.keep), ...(out.faults.length ? { faults: out.faults } : {}) };
   } finally { dropClaim(token); }
 }
 
 async function deliverBatch(rows, { file, env, exec, now, workingWaitMs, blockedWaitMs, idleBatchMs = IDLE_BATCH_MS }) {
   const groups = new Map(), keep = [], faults = new Set();
-  let sent = 0, dropped = 0, snap = null;
+  let sent = 0, dropped = 0, snap = null, due = Infinity;
+  const retry = (...rows) => { keep.push(...rows); due = now; };
   const threads = feedThreads(file), lastEvidence = new Map(), waitingSince = new Map();
   for (const { id, item: i } of rows) if (batches(i.kind)) { lastEvidence.set(i.thread, id); if (!waitingSince.has(i.thread)) waitingSince.set(i.thread, i.ts); }
   for (const { id, item } of rows) {
@@ -233,10 +264,10 @@ async function deliverBatch(rows, { file, env, exec, now, workingWaitMs, blocked
       dest = toLead
         ? await snap.lead({ repo: i.repo ?? t?.repo ?? null, thread: i.thread, preferred: i.to, runtime: i.runtime, since: t?.dispatched_at ?? null })
         : (await snap.live(i.runtime)).has(i.to) ? { to: i.to, runtime: i.runtime, status: (await snap.live(i.runtime)).get(i.to) ?? null } : null;
-    } catch (e) { keep.push(row); faults.add(String(e?.message ?? e)); continue; }
+    } catch (e) { retry(row); faults.add(String(e?.message ?? e)); continue; }
     if (!dest) {
       const dark = snap.silent.get(i.runtime) ?? (toLead ? snap.silent.get("hc") : undefined);
-      if (dark) { keep.push(row); faults.add(dark); } else dropped++;
+      if (dark) { retry(row); faults.add(dark); } else dropped++;
       continue;
     }
     const k = dest.runtime + "\0" + dest.to;
@@ -248,23 +279,23 @@ async function deliverBatch(rows, { file, env, exec, now, workingWaitMs, blocked
       const group = held.map((h) => h.item);
       const oldest = Math.min(...group.map((i) => Date.parse(i.ts) || now));
       const wait = holds(status) ? waitLimit(status, { workingWaitMs, blockedWaitMs }) : group.every((i) => batches(i.kind)) ? idleBatchMs : 0;
-      if (wait > 0 && now - oldest < wait) { keep.push(...held); continue; }
+      if (wait > 0 && now - oldest < wait) { keep.push(...held); due = holds(status) ? now : Math.min(due, oldest + wait); continue; }
       const rt = makeRuntime(runtime, { env, exec }), msg = formatMergedNotification(group);
       const lead = group.every((i) => (i.role ?? "lead") === "lead"), repo = lead ? [...new Set(group.map((i) => i.repo).filter(Boolean))][0] ?? null : null;
       const result = repo ? (await deliverToLead({ file, repo, terminal: to, msg, send: (text) => rt.send(to, text) })).result : await rt.send(to, msg);
       if (result.ok) { sent += held.length; continue; }
-      keep.push(...held);
+      retry(...held);
       if (!SEND_NOTE[result.kind]) faults.add("not delivered to " + to + ": " + result.note);
-    } catch (e) { keep.push(...held); faults.add(String(e?.message ?? e)); }
+    } catch (e) { retry(...held); faults.add(String(e?.message ?? e)); }
   }
-  return { sent, dropped, keep, faults: [...faults] };
+  return { sent, dropped, keep, due, faults: [...faults] };
 }
 
 const shown = (role) => (role === "orchestrator" ? "lead" : role);
 export const workerNotice = ({ thread, role, kind, summary, eventId }) =>
   `<loomr> ${thread} ${shown(role)} ${kind} (${oneLineOf(summary, 80)}) · loomr body ${eventId}`;
 
-export const WATCHDOG_GRACE_MS = 15_000;
+export const WATCHDOG_GRACE_MS = 15_000, WATCHDOG_PROBE_MS = 6000;
 export const KICK_TRIES = 2;
 const validArm = (x) => Boolean(x && typeof x === "object" && !Array.isArray(x) && x.terminal && x.thread && x.eventId);
 export const readArms = (file) => kvAll(file, "watchdog").filter(validArm).sort((a, b) => (bare(a.terminal) < bare(b.terminal) ? -1 : bare(a.terminal) > bare(b.terminal) ? 1 : 0));
@@ -292,10 +323,10 @@ export function evaluateWatchdog(arm, { term = null, hasNewEvent = false, headNo
 
 export const kickText = (arm) => `<loomr> ${arm.thread} watchdog: you stopped with no progress/evidence after ${arm.eventId}. Run loomr show ${arm.thread} --full and proceed or raise blocked.`;
 
-export async function tickWorkerWatchdog({ file, env = process.env, exec, now = Date.now(), graceMs = WATCHDOG_GRACE_MS } = {}) {
+export async function tickWorkerWatchdog({ file, env = process.env, exec, now = Date.now(), graceMs = WATCHDOG_GRACE_MS, rest = () => {} } = {}) {
   const out = { kicked: [], escalated: [], disarmed: [], waiting: [] };
   const arms = readArms(file);
-  if (!arms.length) return out;
+  if (!arms.length) { rest(Infinity); return out; }
   const { ok, list: terminals, why: silence } = await queryHc(exec);
   if (!ok) return { ...out, waiting: arms.map((a) => a.thread), faults: [noAnswer("hc", silence)] };
   const threads = new Map(readThreads(file).map((t) => [t.thread, t]));
@@ -324,5 +355,6 @@ export async function tickWorkerWatchdog({ file, env = process.env, exec, now = 
     advanceArm(file, arm, null);
     out.escalated.push(arm.thread);
   }
+  rest(Math.min(now + WATCHDOG_PROBE_MS, ...arms.map((a) => a.sentAt + graceMs).filter((at) => at > now)));
   return out;
 }

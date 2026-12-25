@@ -1,5 +1,5 @@
 import { test, expect, afterAll, setSystemTime } from "bun:test";
-import { chmodSync, mkdtempSync, mkdirSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, fstatSync, mkdtempSync, openSync, readSync, statSync, writeSync, mkdirSync, existsSync, readFileSync, readdirSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { appendEvents, makeEvent, readEvents } from "../cli/ledger.js";
@@ -18,6 +18,8 @@ import { CODEX_FALLBACK, DECISION_PROVIDERS, EFFORT_LEVELS } from "../cli/config
 import { API_FORMATS } from "../cli/decide.js";
 import { VERSION } from "../cli/update.js";
 import { closeDb } from "../cli/db.js";
+import { storeStamp } from "../cli/notify-queue.js";
+import { startLoops } from "../cli/serve-loop.js";
 import { outboxRoot, prepareOutbox, writeOutboxDraft } from "../cli/confine.js";
 import { refuse, rows, seed } from "./store-fixture.js";
 import { stand } from "./verify-fixture.js";
@@ -1555,4 +1557,99 @@ test("POST /api/orch/rename invalidates hcBox and pokes /api/state/stream on suc
   expect(s.events[1].termEtag).not.toBe(s.events[0].termEtag);
   expect((await (await fetch(base + "/api/terminals")).json()).terminals[0].status).toBe("working");
   s.stop();
+});
+
+test("GET /api/orch/card asks modfeed once while the Lead's log and status stand, and again after the log grows, the status moves or an answer goes out", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "card-")), file = join(dir, "loomr.db"), log = join(dir, "s.jsonl"), MODFEED = "/fake/flockbook-modfeed";
+  const age = (s) => { const at = new Date(Date.now() - s * 1000); utimesSync(log, at, at); }, box = { status: "blocked", cards: 0, request: "toolu_1" };
+  const lines = (...all) => ({ code: 0, stdout: [{ type: "header", protocol: 1 }, ...all, { type: "end", ok: true }].map((l) => JSON.stringify(l) + "\n").join(""), stderr: "" });
+  const exec = async (cmd) => {
+    if (cmd[0] === "hc" && cmd[1] === "ls") return { code: 0, stdout: JSON.stringify({ terminals: [{ address: "t1", agent: "claude", state: "live", status: box.status, turn: 1 }] }), stderr: "" };
+    if (cmd[0] === MODFEED && cmd[1] === "feed") return lines({ type: "log", agent: "claude", path: log }, { type: "row", id: "u1", k: "user", text: "hi" });
+    if (cmd[0] === MODFEED && cmd[1] === "card") { box.cards++; return lines({ type: "card", kind: "question", request: box.request, unread: 0, question: { questions: [{ question: "Which?", options: [{ label: "A" }] }] } }); }
+    if (cmd[0] === MODFEED && cmd[1] === "answer") return box.refuse ? { code: 2, stdout: "", stderr: "boom" } : lines({ type: "done", result: "sent" });
+    return { code: 1, stdout: "", stderr: "" };
+  };
+  writeFileSync(log, "1\n"); age(60);
+  const server = serve({ port: 0, env: { FEED_FILE: file, HOME: dir, FLOCKBOOK_MODFEED: MODFEED }, exec, chat: { watch() {}, async close() {} }, updateMs: 0 });
+  servers.push(server);
+  const base = "http://127.0.0.1:" + server.port, card = async () => (await (await fetch(base + "/api/orch/card?terminal=t1")).json()).card.request;
+  expect((await fetch(base + "/api/orch/feed?terminal=t1&limit=80")).status).toBe(200);
+  expect([await card(), await card(), await card(), box.cards]).toEqual(["toolu_1", "toolu_1", "toolu_1", 1]);
+  box.request = "toolu_2";
+  writeFileSync(log, "1\n2\n"); age(30);
+  expect([await card(), await card(), box.cards]).toEqual(["toolu_2", "toolu_2", 2]);
+  box.request = "toolu_3";
+  const answer = (request) => fetch(base + "/api/orch/answer", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ terminal: "t1", request, answers: [{ picks: [0] }] }) });
+  expect((await answer("toolu_2")).status).toBe(200);
+  expect([await card(), box.cards]).toEqual(["toolu_3", 3]);
+  box.request = "toolu_4"; box.refuse = true;
+  expect((await answer("toolu_3")).status).toBe(502);
+  expect([await card(), box.cards]).toEqual(["toolu_4", 4]);
+  box.request = "toolu_5"; box.status = "idle";
+  await fetch(base + "/api/workspace/close", { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  expect([await card(), box.cards]).toEqual(["toolu_5", 5]);
+});
+
+test("GET /api/state/stream carries an outside write at once while the fallback poll is far off", async () => {
+  const { base, file, hc } = await setup({ stateTickMs: 60_000, stateStampMs: 60_000 });
+  const s = await listen(base);
+  expect(await s.until(1)).toBe(1);
+  await Bun.sleep(100);
+  await run(["reply", "B1", "--kind", "progress", "seen by the watch"], { env: noNotify(file), exec: hc.exec });
+  expect(await s.until(2, 2000)).toBe(2);
+  s.stop();
+});
+
+async function unpublished() {
+  const file = join(mkdtempSync(join(tmpdir(), "wal-")), "loomr.db"), at = (fields) => makeEvent({ author: "orch", repo: "alpha", role: "orchestrator", ...fields });
+  seed(file, at({ kind: "intent", thread: "W1", title: "Before" }));
+  const index = openSync(file + "-shm", "r+"), header = () => { const b = Buffer.alloc(96); readSync(index, b, 0, 96, 0); return b; }, before = header();
+  const commit = `import { appendEvents } from ${JSON.stringify(join(import.meta.dir, "../cli/ledger.js"))}; appendEvents(${JSON.stringify(file)}, () => [${JSON.stringify(at({ kind: "progress", role: "worker", thread: "W1", body: "synced late" }))}]); process.kill(process.pid, "SIGKILL");`;
+  expect(await Bun.spawn(["bun", "-e", commit], { stdout: "ignore" }).exited).toBe(137);
+  const after = header();
+  expect(after.equals(before)).toBe(false);
+  writeSync(index, before, 0, 96, 0);
+  await Bun.sleep(80);
+  return { file, half: () => writeSync(index, after, 0, 48, 0), publish: () => writeSync(index, after, 0, 96, 0) };
+}
+
+test("a commit that readers see long after its log was written still reaches the page, the stream and a resting loop", async () => {
+  const { file, half, publish } = await unpublished(), seen = [];
+  const loops = startLoops({ file, env: { FEED_FILE: file }, exec: fakeHc().exec, chat: { watch() {} }, nudgeEveryMs: 0, outlineFlushMs: 0, observeMs: 0, updateMs: 0, notifyFlushMs: 10, outbox() {}, notices() {}, watchdog() {}, flush() {}, reap: ({ rest }) => { seen.push(readEvents(file).length); rest(Infinity); } });
+  try {
+    const server = serve({ port: 0, env: { FEED_FILE: file }, exec: fakeHc().exec, chat: { watch() {}, async close() {} }, updateMs: 0, stateTickMs: 60_000 });
+    servers.push(server);
+    const base = "http://127.0.0.1:" + server.port, count = async () => (await (await fetch(base + "/api/state")).json()).threads.find((t) => t.thread === "W1").event_count;
+    const s = await listen(base);
+    expect([await s.until(1), await count(), await count()]).toEqual([1, 1, 1]);
+    await Bun.sleep(150);
+    expect(seen).toEqual([1]);
+    const quiet = storeStamp(file);
+    expect([typeof quiet, storeStamp(file)]).toEqual(["string", quiet]);
+    half();
+    expect(storeStamp(file)).toBeNull();
+    publish();
+    expect(storeStamp(file)).not.toBe(quiet);
+    expect(await count()).toBe(2);
+    expect(await s.until(2, 3000)).toBe(2);
+    for (let i = 0; i < 100 && seen.at(-1) !== 2; i++) await Bun.sleep(10);
+    expect(seen.at(-1)).toBe(2);
+    const rested = seen.length;
+    await Bun.sleep(100);
+    expect(seen.length).toBe(rested);
+    s.stop();
+  } finally { loops.stop(); }
+});
+
+test("storeStamp keeps one descriptor of the -shm open for good: closing one would drop the locks SQLite holds on it", () => {
+  const file = join(mkdtempSync(join(tmpdir(), "shm-")), "loomr.db");
+  seed(file, makeEvent({ kind: "intent", author: "orch", repo: "alpha", role: "orchestrator", thread: "W1", title: "T" }));
+  const { ino, dev } = statSync(file + "-shm"), fds = () => Array.from({ length: 1024 }, (_, fd) => fd).filter((fd) => { try { const s = fstatSync(fd); return s.ino === ino && s.dev === dev; } catch { return false; } });
+  const before = fds();
+  expect(storeStamp(file)).toBeString();
+  const held = fds();
+  expect(held.length).toBe(before.length + 1);
+  for (let i = 0; i < 5; i++) storeStamp(file);
+  expect(fds()).toEqual(held);
 });

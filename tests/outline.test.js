@@ -1,11 +1,11 @@
-import { test, expect, afterAll } from "bun:test";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { test, expect, afterAll, spyOn } from "bun:test";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, unlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { run } from "../cli/feed.js";
 import { setRole } from "../cli/guard.js";
 import { serve } from "../cli/serve.js";
-import { parseOutline, formatOutline, readOutline, writeOutline, saveOutline, addOutline, packOutlineContext, promoteOutlineNode, flushOutlineQueue, outlinePath, outlinesDir, outlineRepos, cwdRepo, strike } from "../cli/outline.js";
+import { parseOutline, formatOutline, readOutline, writeOutline, saveOutline, addOutline, packOutlineContext, promoteOutlineNode, flushOutlineQueue, queuedNodes, outlinePath, outlinesDir, outlineRepos, cwdRepo, strike } from "../cli/outline.js";
 
 const ISO = "2026-12-16T09:00:00.000Z";
 const tmpFeed = () => join(mkdtempSync(join(tmpdir(), "outline-")), "loomr.db");
@@ -396,6 +396,7 @@ test("outline: an idle, clear repo pulls exactly one queued node per tick, oldes
   const settling = await flush({ settleMs: 60_000 });
   expect(settling.pulled).toEqual([]);
   expect(settling.waiting[0].reason).toMatch(/^settling/);
+  expect((await flush({ settleMs: 60_000, exec: async (cmd) => { throw new Error("asked " + cmd.join(" ")); } })).waiting[0].reason).toMatch(/^settling/);
   expect(hc.sends.length).toBe(1);
   const second = await flush();
   expect(second.pulled.map((p) => p.nodeId)).toEqual(["nT"]);
@@ -506,4 +507,22 @@ test("outline: without --repo the CLI takes the current git repo (a worktree cou
   expect((await at(wt, "outline", "--repo", "other")).out).toBe("(the other outline is empty)\n");
   const err = await at(join(root, "plain dir"), "outline").then(() => null, (e) => e);
   expect([err?.exit, err?.message]).toEqual([2, expect.stringMatching(/^outline needs --repo/)]);
+});
+
+test("outline: queuedNodes parses an outline once until its file changes, and sees an edit, a new outline and a deleted one", () => {
+  const f = tmpFeed(), q = (id) => full(node("item " + id, 0, { id, queued: { repo: "alpha", queuedAt: ISO, includeAncestors: false } }));
+  const age = (repo) => { const past = new Date(Date.now() - 60_000); utimesSync(outlinePath(f, repo), past, past); };
+  const ids = () => queuedNodes(f).queue.map((x) => x.node.id);
+  writeOutline(f, "alpha", [q("probe1")]); age("alpha");
+  const parse = spyOn(JSON, "parse"), reads = () => parse.mock.calls.filter(([text]) => String(text).includes('"probe')).length;
+  try {
+    expect([ids(), reads()]).toEqual([["probe1"], 1]);
+    expect([ids(), ids(), reads()]).toEqual([["probe1"], ["probe1"], 1]);
+    writeOutline(f, "alpha", [q("probe2")]); age("alpha");
+    expect([ids(), reads()]).toEqual([["probe2"], 2]);
+    writeOutline(f, "beta", [q("probe3")]); age("beta");
+    expect([ids(), reads()]).toEqual([["probe2", "probe3"], 3]);
+    unlinkSync(outlinePath(f, "alpha"));
+    expect([ids(), reads()]).toEqual([["probe3"], 3]);
+  } finally { parse.mockRestore(); }
 });

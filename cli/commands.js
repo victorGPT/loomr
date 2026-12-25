@@ -10,7 +10,7 @@ import { configPath, profileSkills, readConfig, workerProfiles } from "./config.
 import { CONTRACT_PATH, coversPath, criticalOwned, parseOwns } from "../core/contract.js";
 import { classifyFiles } from "../core/policy.js";
 import { kvAll, kvClaim, kvDrop, kvGet, kvKeys, kvUpdate } from "./store.js";
-import { armWatchdog, batches, deliverToLead, enqueueNotification, flushNotifyQueue, holds, liveSnapshot, serveAlive, undeliveredKey, workerNotice } from "./notify-queue.js";
+import { armWatchdog, batches, deliverToLead, enqueueNotification, flushNotifyQueue, holds, liveSnapshot, patience, serveAlive, steadyStamp, undeliveredKey, workerNotice } from "./notify-queue.js";
 import { leadRepo, leadRoster, SCOPE_MAX, terminalMarkers } from "./registry.js";
 import { gitRepoName } from "./terminals.js";
 import { quoted } from "../core/herd.js";
@@ -585,14 +585,15 @@ export async function executeObserve({ file, caller, verdict, thread, head, summ
 }
 
 export const observeExpired = (t, now) => Boolean(t.observing && t.observe_window_s && t.verified_at && now - Date.parse(t.verified_at) > t.observe_window_s * 1000);
-export function tickObserveTimeouts({ file, now = Date.now() }) {
+export function tickObserveTimeouts({ file, now = Date.now(), rest = () => {} }) {
   const due = (feed) => feed.threads().filter((t) => observeExpired(t, now)).map((t) => ({ t, key: ["observe_timeout", t.thread, t.evidence_head ? t.verify.id : "children:" + t.verified_at].join(":") })).filter(({ key }) => !feed.keyed(key));
-  if (!look(file, due).length) return [];
+  const { ripe, next } = look(file, (feed) => ({ ripe: due(feed).length, next: feed.threads().filter((t) => t.observing && t.observe_window_s && t.verified_at).map((t) => Date.parse(t.verified_at) + t.observe_window_s * 1000 + 1).filter((at) => at > now) }));
+  if (!ripe) { rest(Math.min(...next)); return []; }
   return appendEvents(file, (feed) => due(feed).map(({ t, key }) => makeEvent({ kind: "blocked", blocked_kind: "observe_timeout", role: LEAD_ROLE, author: "loomr", thread: t.thread, repo: t.repo, idempotency_key: key, blocked_head: t.evidence_head,
     body: `No observation of ${t.evidence_head ? shortHead(t.evidence_head) : "its children"} arrived within ${t.observe_window_s}s of its verify. Setpoint: ${t.setpoint}. Check it, then run loomr observe ok|drift ${t.thread} --head <sha>; a new verify of the same head restarts the window.` }, now)));
 }
 
-const LAUNCHED = "observe_launched";
+const LAUNCHED = "observe_launched", SEAT_MS = 10_000, SEAT_IDLE_MS = 600_000;
 const observeKey = (t) => [t.thread, shortHead(t.evidence_head), t.verify?.id ?? ""].join(":");
 const offTerminal = ({ HC_TERMINAL_ID: _hc, REX_BLOCK: _rex, ...rest }) => rest;
 function observerEnv({ env, file, t }) {
@@ -606,7 +607,7 @@ function startObserver({ command, cwd, env, thread, spawn }) {
     Promise.resolve(child?.exited).then((code) => { if (code) failed("exited " + code); }, (e) => failed("failed: " + (e?.message ?? e)));
   } catch (e) { failed("did not start: " + (e?.message ?? e)); }
 }
-export async function tickObserveLaunch({ file, repos, env = process.env, exec = spawnExec, spawn = Bun.spawn, liveHead = null, now = Date.now() }) {
+export async function tickObserveLaunch({ file, repos, env = process.env, exec = spawnExec, spawn = Bun.spawn, liveHead = null, now = Date.now(), rest = () => {} }) {
   const waiting = readThreads(file).filter((t) => !t.retired && t.setpoint && t.evidence_head && awaitsObservation(t));
   const current = new Set(waiting.map(observeKey)), before = new Set(kvKeys(file, LAUNCHED));
   kvDrop(file, LAUNCHED, [...before].filter((k) => !current.has(k)));
@@ -639,6 +640,8 @@ export async function tickObserveLaunch({ file, repos, env = process.env, exec =
     launched.push({ thread: t.thread, head: t.evidence_head, verify: t.verify?.id ?? null });
   }
   if (faults.size) throw new Error([...faults].join("; "));
+  const seatless = waiting.filter((t) => t.observing && !before.has(observeKey(t)));
+  rest(Math.min(...seatless.map((t) => now + patience(now - (Date.parse(t.verified_at) || now), SEAT_MS, SEAT_IDLE_MS))));
   return launched;
 }
 
@@ -682,13 +685,19 @@ async function startReview(t, { file, repos, env, exec }) {
   if (r.code !== 0) throw new Error(firstLine(r.stderr || r.stdout) || "loomr post " + (r.code === null ? "timed out" : "exited " + r.code));
   return { launched: true };
 }
-export async function tickAutoReview({ file, repos = async () => null, env = process.env, exec = spawnExec, now = Date.now() }) {
-  const launched = [], faults = [], profile = workerProfiles(readConfig(configPath(env))).find((w) => w.name.toLowerCase() === REVIEWER);
+let reviewer = {};
+function reviewerOf(env) {
+  const path = configPath(env), at = steadyStamp([path]);
+  if (at === null || reviewer.path !== path || reviewer.at !== at) reviewer = { path, at, profile: workerProfiles(readConfig(path)).find((w) => w.name.toLowerCase() === REVIEWER) };
+  return reviewer.profile;
+}
+export async function tickAutoReview({ file, repos = async () => null, env = process.env, exec = spawnExec, now = Date.now() }, rest = () => {}) {
+  const launched = [], faults = [], profile = reviewerOf(env);
   if (!profile?.auto) return { launched, faults };
-  const reviews = new Set(kvAll(file, AUTO_REVIEW).map((mark) => mark.review));
+  const marks = kvAll(file, AUTO_REVIEW), reviews = new Set(marks.map((mark) => mark.review));
   const keyOf = (t) => t.thread + ":" + t.evidence_head, due = (mark) => !mark || (!mark.done && now - mark.at >= REVIEW_RETRY_MS);
   const waiting = readThreads(file).filter((t) => !t.retired && !t.verified && COMMIT.test(t.evidence_head ?? "") && !reviews.has(t.thread) && now - Date.parse(t.delivered_at ?? t.updated) < REVIEW_FRESH_MS && due(kvGet(file, AUTO_REVIEW, keyOf(t))));
-  if (!waiting.length) return { launched, faults };
+  if (!waiting.length) { rest(Math.min(...marks.filter((m) => !m.done).map((m) => m.at + REVIEW_RETRY_MS).filter((at) => at > now))); return { launched, faults }; }
   try { profileSkills(profile, env); } catch (e) { return { launched, faults: ["auto review: " + e.message] }; }
   for (const t of waiting) {
     const key = keyOf(t), mark = { at: now, review: reviewId(t) };
@@ -817,7 +826,7 @@ export async function stopExec({ file, thread, caller, role = LEAD_ROLE, why = n
   if (!done.duplicate) await tellOwed({ file, env, exec, sys });
   return done;
 }
-export async function reapExecs({ file, env, sys = machine, over = new Set() }) {
+export async function reapExecs({ file, env, sys = machine, over = new Set(), rest = () => {} }) {
   const threads = new Map(readThreads(file).map((t) => [t.thread, t])), now = sys.now(), ended = [], faults = new Set();
   const jobs = [...new Set([...[...threads.values()].filter(execThread).map((t) => t.thread), ...jobNames(file).filter((id) => threads.has(id))])].filter((id) => !over.has(id));
   let table;
@@ -837,5 +846,6 @@ export async function reapExecs({ file, env, sys = machine, over = new Set() }) 
       if (done && !done.duplicate) ended.push(done.event);
     } catch (e) { faults.add(String(e?.message ?? e)); } finally { unlock(); }
   }
+  if (jobs.every((id) => over.has(id))) rest(Infinity);
   return { ended, faults: [...faults] };
 }

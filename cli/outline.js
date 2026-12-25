@@ -7,6 +7,7 @@ import { REPO_RE } from "./chat.js";
 import { sendToOrch, ORCH_TERMINAL_RE } from "./orch-bridge.js";
 import { hcTerminals, listLiveOrchestrators } from "./terminals.js";
 import { makeRuntime, spawnExec } from "./runtime.js";
+import { steadyStamp } from "./notify-queue.js";
 import { subtreeEnd } from "../core/outline.js";
 import { isObj } from "../core/view.js";
 
@@ -283,19 +284,30 @@ export async function promoteOutlineNode({ file = DEFAULT_FILE, repo, nodeId, ta
   } catch (e) { return failed(e); }
 }
 
+let marks = { dir: null, by: new Map() };
+function marksOf(file, repo) {
+  const at = steadyStamp([outlinePath(file, repo)]), hit = marks.by.get(repo);
+  if (at !== null && hit?.at === at) return hit;
+  const queue = [], idle = [];
+  readOutline(file, repo).nodes.forEach((n, i) => {
+    if (n.queued && !n.promoted) queue.push({ repo, index: i, node: n });
+    if (n.promoted?.mode === "idle") idle.push([n.promoted.repo, Date.parse(n.promoted.sentAt)]);
+  });
+  return { at, queue, idle };
+}
 export function queuedNodes(file) {
-  const queue = [], lastIdle = new Map();
-  for (const repo of outlineRepos(file)) {
-    readOutline(file, repo).nodes.forEach((n, i) => {
-      if (n.queued && !n.promoted) queue.push({ repo, index: i, node: n });
-      if (n.promoted?.mode === "idle") { const t = Date.parse(n.promoted.sentAt); if (!(lastIdle.get(n.promoted.repo) >= t)) lastIdle.set(n.promoted.repo, t); }
-    });
+  const dir = outlinesDir(file), queue = [], lastIdle = new Map();
+  if (marks.dir !== dir) marks = { dir, by: new Map() };
+  marks.by = new Map(outlineRepos(file).map((repo) => [repo, marksOf(file, repo)]));
+  for (const found of marks.by.values()) {
+    queue.push(...found.queue);
+    for (const [repo, t] of found.idle) if (!(lastIdle.get(repo) >= t)) lastIdle.set(repo, t);
   }
   queue.sort((a, b) => a.node.queued.queuedAt.localeCompare(b.node.queued.queuedAt) || a.repo.localeCompare(b.repo) || a.index - b.index);
   return { queue, lastIdle };
 }
 
-export function wipGate({ repo, threads, leads, lastIdle = null, now = Date.now(), settleMs = OUTLINE_SETTLE_MS }) {
+export function wipGate({ repo, threads, leads }) {
   const mine = threads.filter((t) => t.repo === repo && !t.retired);
   const blocked = mine.filter((t) => t.status.startsWith("BLOCKED")).length;
   if (blocked) return "blocked: " + blocked + " BLOCKED thread" + (blocked === 1 ? "" : "s");
@@ -304,7 +316,6 @@ export function wipGate({ repo, threads, leads, lastIdle = null, now = Date.now(
   const lead = leads[0];
   if (!lead) return "no live lead";
   if (BUSY.has(lead.status)) return "lead " + lead.terminal + " is " + lead.status;
-  if (lastIdle !== null && now - lastIdle < settleMs) return "settling: pulled " + Math.round((now - lastIdle) / 1000) + "s ago";
   return null;
 }
 
@@ -312,16 +323,20 @@ export async function flushOutlineQueue({ file = DEFAULT_FILE, env = process.env
   const pulled = [], waiting = [];
   try {
     const { queue, lastIdle } = queuedNodes(file);
-    if (!queue.length) return { pulled, waiting };
+    const firsts = new Map();
+    for (const q of queue) if (!firsts.has(q.node.queued.repo)) firsts.set(q.node.queued.repo, q);
+    for (const to of [...firsts.keys()]) {
+      const since = now - (lastIdle.get(to) ?? -Infinity);
+      if (since < settleMs) { firsts.delete(to); waiting.push({ repo: to, reason: "settling: pulled " + Math.round(since / 1000) + "s ago" }); }
+    }
+    if (!firsts.size) return { pulled, waiting };
     const list = terminals ?? (await hcTerminals(exec)), snaps = readThreads(file);
     const live = new Map(list.filter((t) => t?.state === "live").flatMap((t) => [t.address, t.name].filter(Boolean).map((id) => [id, t.status ?? null])));
     if (liveCandidates(snaps).some((t) => t.runtime === "rex")) for (const [id, s] of await makeRuntime("rex", { env, exec }).liveStatus()) live.set(id, s);
     withStatus(snaps, live);
-    const firsts = new Map();
-    for (const q of queue) if (!firsts.has(q.node.queued.repo)) firsts.set(q.node.queued.repo, q);
     for (const [to, q] of firsts) {
       const leads = await listLiveOrchestrators({ file, env, exec, repo: to, terminals: list });
-      const reason = wipGate({ repo: to, threads: snaps, leads, lastIdle: lastIdle.get(to) ?? null, now, settleMs });
+      const reason = wipGate({ repo: to, threads: snaps, leads });
       if (reason) { waiting.push({ repo: to, reason }); continue; }
       const target = leads[0], nodeId = q.node.id;
       const r = await claimAndSend({

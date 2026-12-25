@@ -1,13 +1,13 @@
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { homedir } from "node:os";
-import { statSync } from "node:fs";
-import { look, readThreads, feedSeq, sortThreads, liveCandidates, fullBody, DEFAULT_FILE, Exit } from "./ledger.js";
+import { realpathSync, statSync, watch } from "node:fs";
+import { look, readThreads, sortThreads, liveCandidates, fullBody, DEFAULT_FILE, Exit } from "./ledger.js";
 import { closeDb, openDb } from "./db.js";
 import { executeBrief, executeReply, executeTalk, humanCaller, stopExec } from "./commands.js";
 import { isRunning, readMeta } from "./exec.js";
 import { configPath, discoverModels, readWebConfig, saveWebConfig } from "./config.js";
-import { bounded, makeRuntime, NoAnswer, noAnswer, spawnExec } from "./runtime.js";
-import { writeServePid, clearServePid } from "./notify-queue.js";
+import { makeRuntime, NoAnswer, noAnswer, spawnExec } from "./runtime.js";
+import { clearServePid, fileStamp, patience, STAMP_SLACK_MS, steadyStamp, storeStamp, writeServePid } from "./notify-queue.js";
 import { chatHub, REPO_RE } from "./chat.js";
 import { readOrchFeed, sendToOrch, interruptOrch, sendKeysOrch, sendCode, liveTerminal, renameOrch, readOrchCard, answerOrch, approveOrch, modfeedBin, ORCH_TERMINAL_RE, FEED_LIMIT, PicRegistry, attachPics, helperCommands, readPicture, saveUpload, pasteFile, typeOfPath, IMAGE_TYPES, UPLOAD_MAX } from "./orch-bridge.js";
 import { mapTerminals, terminalRepos, listLiveOrchestrators, queryHc } from "./terminals.js";
@@ -15,7 +15,7 @@ import { isDir, scanSkills } from "./skills.js";
 import { closeWorkspace, openWorkspace, workspaceList } from "./leads.js";
 import { readPrompts, writePrompts } from "./prompts.js";
 import { outlineView, saveOutline, promoteOutlineNode } from "./outline.js";
-import { startLoops } from "./serve-loop.js";
+import { HC_TTL_MS, shareHc, startLoops } from "./serve-loop.js";
 import { VERSION } from "./update.js";
 import { bareTerminal, senderTerminal, firstLine, isPending, isSettled, byActivity, compactThread, execRow, execThread, streamCards } from "../core/view.js";
 import PAGE from "../web/dist/index.html" with { type: "text" };
@@ -27,19 +27,25 @@ const clipTelemetry = (s, max) => {
   const clean = String(s ?? "").replace(/\s+/g, " ").trim();
   return clean.length > max ? clean.slice(0, max - 3) + "..." : clean;
 };
-const HC_TTL_MS = 1500, MARKERS_TTL_MS = 60_000;
+const MARKERS_TTL_MS = 60_000;
 export const MODELS_TTL_MS = 60_000;
-export const ORCH_FEED_TTL_MS = 1500, ORCH_FEED_MAX_AGE_MS = 30_000;
-const STAMP_SLACK_MS = 50;
-const logStamp = (path) => {
-  try { const s = statSync(path, { bigint: true }); return { key: s.ino + ":" + s.size + ":" + s.mtimeNs, mtimeMs: Number(s.mtimeNs / 1000000n) }; } catch { return null; }
-};
+export const ORCH_FEED_TTL_MS = 2500, ORCH_FEED_MAX_AGE_MS = 30_000;
+const logStamp = (path) => { try { return fileStamp(path); } catch { return null; } };
 const json = (v, status = 200, headers = {}) => Response.json(v, { status, headers });
 const bad = (status, error) => json({ ok: false, error }, status);
 const str = (o, k, trim = false) => (typeof o?.[k] === "string" ? (trim ? o[k].trim() : o[k]) : "");
 
-const INDEX = new WeakMap();
-const feedIndex = (file) => look(file, (feed) => {
+const INDEX = new WeakMap(), READ = new Map();
+function feedNow(file) {
+  const at = storeStamp(file), hit = READ.get(file);
+  if (at !== null && hit?.at === at) return hit;
+  const box = { at, ...look(file, (feed) => ({ seq: feed.seq(), ix: indexOf(feed) })) };
+  if (READ.size >= 16) READ.clear();
+  READ.set(file, box);
+  return box;
+}
+const feedIndex = (file) => feedNow(file).ix;
+const indexOf = (feed) => {
   const events = feed.events();
   let ix = INDEX.get(events);
   if (!ix) {
@@ -49,7 +55,7 @@ const feedIndex = (file) => look(file, (feed) => {
     INDEX.set(events, ix);
   }
   return ix;
-});
+};
 const jobOf = (file, t) => { const meta = execThread(t) ? readMeta(file, t.thread) : null; return isRunning(meta) ? execRow(meta) : null; };
 const liveJobs = (file, ix) => ix.current.flatMap((t) => { const job = jobOf(file, t); return job ? [[t.terminal, job]] : []; });
 const rowOf = (file, ix, t, hit = null) => compactThread(t, ix.eventsOf.get(t.thread), hit, jobOf(file, t));
@@ -171,11 +177,12 @@ export function listSkills({ cwd, home }) {
   return [...all.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
 }
 
-export const STATE_STAMP_MS = 100, STATE_TICK_MS = 3000, STATE_BEAT_MS = 15_000;
+const HC_IDLE_TICKS = 5;
+export const STATE_STAMP_MS = 100, STATE_TICK_MS = 3000, STATE_BEAT_MS = 15_000, STATE_IDLE_MS = 2000;
 function stateHub({ file, build, etagsOf, onFeed, tickMs, stampMs = STATE_STAMP_MS }) {
   const enc = new TextEncoder(), clients = new Set();
-  const stampOf = () => { try { return feedSeq(file); } catch { return null; } };
-  let timers = [], running = false, again = false, closed = false, lastStamp;
+  const stampOf = () => { let box = null; try { box = feedNow(file); } catch {} if (box === null || box !== lastBox) movedAt = Date.now(); lastBox = box; return box?.seq ?? null; };
+  let timers = [], running = false, again = false, closed = false, lastStamp, lastBox = null, movedAt = 0, polling = null, polledAt = 0, watcher = null;
   const send = (c, text) => { try { c.out.enqueue(enc.encode(text)); } catch { leave(c); } };
   const syncStamp = () => {
     const stamp = stampOf();
@@ -194,18 +201,33 @@ function stateHub({ file, build, etagsOf, onFeed, tickMs, stampMs = STATE_STAMP_
     running = false;
   };
   const poke = () => { if (clients.size) { lastStamp = stampOf(); onFeed(); check(); } };
-  const poll = () => { if (syncStamp()) { onFeed(); check(); } };
+  const pollIn = (ms) => { clearTimeout(polling); polling = setTimeout(poll, ms); };
+  const poll = () => {
+    polledAt = Date.now();
+    if (syncStamp()) { onFeed(); check(); }
+    if (clients.size) pollIn(patience(Date.now() - movedAt, stampMs, STATE_IDLE_MS));
+  };
   const tick = () => { if (syncStamp()) onFeed(); check(); };
-  const stop = () => { for (const t of timers) clearInterval(t); timers = []; lastStamp = undefined; };
+  const unwatch = () => { watcher?.close(); watcher = null; };
+  const follow = () => {
+    try {
+      const store = realpathSync(file), names = [basename(store), basename(store) + "-wal"];
+      watcher = watch(dirname(store), { persistent: false }, (_, name) => { if (clients.size && names.includes(String(name))) { movedAt = Date.now(); pollIn(Math.max(0, Math.min(stampMs, polledAt + stampMs - Date.now()))); } });
+      watcher.on("error", unwatch);
+    } catch { unwatch(); }
+  };
+  const stop = () => { for (const t of timers) clearInterval(t); clearTimeout(polling); unwatch(); timers = []; lastStamp = undefined; };
   const leave = (c) => { if (clients.delete(c) && !clients.size) stop(); };
   const join = (c) => {
     clients.add(c);
     send(c, "retry: 1000\n\n");
     if (!timers.length) {
+      onFeed();
       lastStamp = stampOf();
+      follow();
+      pollIn(stampMs);
       timers = [
         setInterval(tick, tickMs),
-        setInterval(poll, stampMs),
         setInterval(() => { for (const x of [...clients]) send(x, ": beat\n\n"); }, STATE_BEAT_MS),
       ];
     }
@@ -248,7 +270,7 @@ export async function configHandoff({ file, env, exec, repo = null, terminal = n
   return { ok: true, delivered: null, path, reason: repo ? "no live Lead, and no web Chat for " + repo : "no live Lead, and no project picked" };
 }
 
-export function handler({ env = process.env, exec, sys, chat, modfeedTimeoutMs, stateTickMs = STATE_TICK_MS, stateStampMs = STATE_STAMP_MS, buildId = BUILD_ID, liveHead = LIVE_HEAD, update = () => null, loops = () => ({}) } = {}) {
+export function handler({ env = process.env, exec, hc = null, sys, chat, modfeedTimeoutMs, stateTickMs = STATE_TICK_MS, stateStampMs = STATE_STAMP_MS, buildId = BUILD_ID, liveHead = LIVE_HEAD, update = () => null, loops = () => ({}) } = {}) {
   const buildHeader = { "x-loomr-build": buildId };
   const telemetry = { errors_5xx: 0, client_errors: 0, last_error: null, ring: [], get loops() { return loops(); } };
   const recordTelemetry = (entry, summary) => {
@@ -256,25 +278,23 @@ export function handler({ env = process.env, exec, sys, chat, modfeedTimeoutMs, 
     if (telemetry.ring.length > TELEMETRY_RING_MAX) telemetry.ring.shift();
     telemetry.last_error = clipTelemetry(summary, 240);
   };
-  const file = env.FEED_FILE || DEFAULT_FILE, anyExec = exec ?? spawnExec, hcExec = bounded(anyExec), runExec = (cmd, options) => (cmd[0] === "hc" ? hcExec(cmd) : anyExec(cmd, options)), respCache = new Map();
+  const file = env.FEED_FILE || DEFAULT_FILE, runExec = hc ?? shareHc(exec ?? spawnExec, { idleMs: HC_IDLE_TICKS * stateTickMs }), respCache = new Map();
   let models = null;
   chat ??= defaultChat(file, env, exec);
-  let hcGood = null, hcSeen = null, hcAt = 0, hcFlight = null;
-  const askHc = () => (hcFlight ??= queryHc(runExec).then((got) => {
+  let hcGood = null, hcSeen = null, hcFrom = null;
+  const seeHc = (entry) => {
+    if (entry === hcFrom) return hcSeen;
+    const { got } = entry;
     if (got.ok) hcGood = got;
     hcSeen = got.ok ? got : { ...got, list: hcGood?.list ?? [], sig: got.why + "|" + hcGood?.sig, never: !hcGood };
-    hcAt = Date.now(); hcFlight = null;
+    hcFrom = entry;
     return hcSeen;
-  }));
-  const getHc = async () => {
-    if (hcSeen && Date.now() - hcAt < HC_TTL_MS) return hcSeen;
-    const flight = askHc();
-    return hcSeen && !hcSeen.ok ? hcSeen : flight;
   };
-  const hcNow = async () => { const { ok, list, why } = await (hcSeen && !hcSeen.ok ? askHc() : getHc()); if (!ok) throw new NoAnswer(noAnswer("hc", why)); return list; };
+  const getHc = async () => { const flight = runExec.glance().then(seeHc); return hcSeen && !hcSeen.ok ? hcSeen : flight; };
+  const hcNow = async () => { if (hcSeen && !hcSeen.ok) runExec.drop(); const { ok, list, why } = seeHc(await runExec.now()); if (!ok) throw new NoAnswer(noAnswer("hc", why)); return list; };
   let termBox = null;
   const terminalsOf = async () => {
-    const hcData = await getHc(), sig = [feedSeq(file), hcData.sig, ...liveJobs(file, feedIndex(file)).map(([id]) => id)].join("|");
+    const hcData = await getHc(), { seq, ix } = feedNow(file), sig = [seq, hcData.sig, ...liveJobs(file, ix).map(([id]) => id)].join("|");
     if (!termBox || termBox.sig !== sig || Date.now() - termBox.at >= (termBox.rex ? HC_TTL_MS : MARKERS_TTL_MS)) {
       const at = Date.now(), view = await terminalsView(file, { env, exec: runExec, hcData });
       termBox = { ...packed(view), sig, at, rex: hasRex(feedIndex(file)), held: new Set(Object.keys(view.live)), repos: new Set(view.terminals.map((t) => t.repo)) };
@@ -282,7 +302,7 @@ export function handler({ env = process.env, exec, sys, chat, modfeedTimeoutMs, 
     return termBox;
   };
   const stateOf = async (repo) => {
-    const { held, repos } = await terminalsOf(), notice = update() ?? null, sig = feedSeq(file) + "|" + [...held].sort() + "|" + JSON.stringify([notice, liveJobs(file, feedIndex(file))]);
+    const { held, repos } = await terminalsOf(), { seq, ix } = feedNow(file), notice = update() ?? null, sig = seq + "|" + [...held].sort() + "|" + JSON.stringify([notice, liveJobs(file, ix)]);
     let hit = respCache.get(repo ?? "");
     if (!hit || hit.sig !== sig) {
       if (repo && !repos.has(repo) && !feedIndex(file).snapshots.some((t) => t.repo === repo)) return null;
@@ -292,8 +312,9 @@ export function handler({ env = process.env, exec, sys, chat, modfeedTimeoutMs, 
     }
     return hit;
   };
-  const states = stateHub({ file, build: buildId, etagsOf: async () => ({ etag: (await stateOf(null)).etag, termEtag: (await terminalsOf()).etag }), onFeed: () => { hcAt = 0; }, tickMs: stateTickMs, stampMs: stateStampMs });
-  const orchFeeds = new Map(), modfeedRuns = new Map();
+  const states = stateHub({ file, build: buildId, etagsOf: async () => ({ etag: (await stateOf(null)).etag, termEtag: (await terminalsOf()).etag }), onFeed: () => { runExec.drop(); runExec.wake(); }, tickMs: stateTickMs, stampMs: stateStampMs });
+  const orchFeeds = new Map(), orchLogs = new Map(), orchCards = new Map(), modfeedRuns = new Map();
+  let drops = 0;
   const feedExec = (cmd) => {
     if (cmd[0] !== modfeedBin(env)) return runExec(cmd);
     const key = cmd.join("\0");
@@ -327,18 +348,35 @@ export function handler({ env = process.env, exec, sys, chat, modfeedTimeoutMs, 
     picFiles.set(key, { flight });
     return flight;
   };
-  const dropFeed = (terminal) => { for (const k of orchFeeds.keys()) if (k.startsWith(terminal + "|")) orchFeeds.delete(k); };
+  const dropFeed = (terminal) => {
+    drops++;
+    runExec.drop(); runExec.wake();
+    for (const kept of [orchFeeds, orchCards]) for (const k of kept.keys()) if (k.startsWith(terminal + "|")) kept.delete(k);
+  };
+  const orchCard = async (input) => {
+    const hc = await getHc(), t = liveTerminal(hc.list, input.terminal), log = orchLogs.get(input.terminal), stamp = log ? steadyStamp([log]) : null, turn = drops;
+    const key = input.terminal + "|" + Bun.hash(JSON.stringify([input.answers ?? null, input.question ?? null])).toString(36), sig = t ? [t.status, t.turn, t.agent, stamp].join("|") : null, hit = orchCards.get(key);
+    if (hit && hit.sig === sig && Date.now() - hit.at < (hit.firm ? ORCH_FEED_MAX_AGE_MS : patience(Date.now() - hit.since, ORCH_FEED_TTL_MS, ORCH_FEED_MAX_AGE_MS))) return hit.r;
+    const r = await readOrchCard({ ...input, all: input.all ?? false, env, exec: feedExec, terminals: hc.list, timeoutMs: modfeedTimeoutMs });
+    if (!r.ok || !sig || turn !== drops) return r;
+    const at = Date.now(), text = JSON.stringify(r), firm = stamp !== null && r.card !== null && !r.card.unread && !String(r.card.request).startsWith("screen-");
+    if (orchCards.size >= 64) orchCards.clear();
+    orchCards.set(key, { r, sig, text, at, firm, since: hit?.sig === sig && hit.text === text ? hit.since : at });
+    return r;
+  };
   const orchFeed = (terminal, limit) => {
     const key = terminal + "|" + limit, hit = orchFeeds.get(key);
     if (hit?.flight) return hit.flight;
     if (hit && !hit.stamp && Date.now() - hit.at < ORCH_FEED_TTL_MS) return Promise.resolve(hit);
     const read = async () => {
+      if (hit?.stamp && logStamp(hit.log)?.key !== hit.stamp) runExec.wake();
       const [hc, pictures] = await Promise.all([getHc(), helperHas("picture")]);
       const t = liveTerminal(hc.list, terminal), sig = t ? [t.status, t.turn, t.agent, pictures].join("|") : null;
-      if (hit?.stamp && sig === hit.sig && Date.now() - hit.at < ORCH_FEED_MAX_AGE_MS && logStamp(hit.log)?.key === hit.stamp) return hit;
+      if (hit?.stamp && sig === hit.sig && Date.now() - hit.at < ORCH_FEED_MAX_AGE_MS && logStamp(hit.log)?.key === hit.stamp) { hit.at = Date.now(); return hit; }
       let since = Date.now();
       const exec = (cmd) => { const run = feedExec(cmd); since = Math.min(since, run.at ?? since); return run; };
       const { log, ...view } = await readOrchFeed({ terminal, limit, env, exec, terminals: hc.list, timeoutMs: modfeedTimeoutMs, pictures });
+      if (view.ok && log) { if (orchLogs.size >= 64) orchLogs.clear(); orchLogs.set(terminal, log); }
       if (view.ok) view.rows = attachPics(view.rows, { log, registry: pics, env });
       const seen = view.ok && log && sig ? logStamp(log) : null, stamp = seen && seen.mtimeMs < since - STAMP_SLACK_MS ? seen.key : null;
       const text = JSON.stringify(view);
@@ -538,12 +576,13 @@ export function handler({ env = process.env, exec, sys, chat, modfeedTimeoutMs, 
           if (!got.input || typeof got.input !== "object" || Array.isArray(got.input)) return bad(400, "needs a JSON object body");
           input = got.input;
         }
-        const reads = req.method === "GET", common = { terminal: input.terminal, env, exec: reads ? feedExec : runExec, terminals: reads ? (await getHc()).list : await hcNow(), timeoutMs: modfeedTimeoutMs };
-        const r = card ? await readOrchCard({ ...common, all: input.all ?? false, answers: input.answers ?? null, question: input.question ?? null })
+        const reads = card && input.all !== true, common = reads ? null : { terminal: input.terminal, env, exec: runExec, terminals: await hcNow(), timeoutMs: modfeedTimeoutMs };
+        const r = reads ? await orchCard({ terminal: input.terminal, all: input.all, answers: input.answers ?? null, question: input.question ?? null })
+          : card ? await readOrchCard({ ...common, all: true, answers: input.answers ?? null, question: input.question ?? null })
           : path === "/api/orch/answer" ? await answerOrch({ ...common, request: input.request, answers: input.answers })
           : await approveOrch({ ...common, request: input.request, allow: input.allow });
+        if (!card || (r.ok && input.all === true)) dropFeed(r.terminal ?? String(input.terminal));
         if (!r.ok) return json({ ok: false, terminal: r.terminal, error: r.error }, r.code ?? 502, headers);
-        if (!card || input.all === true) dropFeed(r.terminal);
         const { code, ...out } = r;
         return json(out, 200, headers);
       }
@@ -551,14 +590,14 @@ export function handler({ env = process.env, exec, sys, chat, modfeedTimeoutMs, 
         const { input, error } = await jsonPost(req); if (error) return error;
         const go = path === "/api/workspace/open" ? openWorkspace : closeWorkspace;
         const { code, ...r } = await go({ file, env, exec: runExec, terminals: await hcNow(), input });
-        hcAt = 0;
+        runExec.drop();
         states.poke();
         return json(r, r.ok ? 200 : code ?? 500, { "cache-control": "no-store" });
       }
       if (path === "/api/orch/rename") {
         const { input, error } = await jsonPost(req); if (error) return error;
         const r = await renameOrch({ terminal: input?.terminal, name: input?.name, file, env, exec: runExec, terminals: await hcNow() });
-        if (r.ok) { hcAt = 0; termBox = null; states.poke(); }
+        if (r.ok) { runExec.drop(); termBox = null; states.poke(); }
         return r.ok ? json({ ok: true, terminal: r.terminal, name: r.name }) : json({ ok: false, terminal: r.terminal, error: r.error }, r.code);
       }
       if (path === "/api/orch/upload") {
@@ -682,8 +721,9 @@ export const serve = ({ host = "127.0.0.1", port = 4200, env = process.env, exec
   const file = env.FEED_FILE || DEFAULT_FILE;
   openDb(file);
   chat ??= defaultChat(file, env, exec);
-  const loops = startLoops({ ...loopOptions, file, env, exec, sys, chat, liveHead });
-  const handle = handler({ env, exec, sys, chat, stateTickMs, stateStampMs, buildId, liveHead, update: loops.update, loops: loops.health }), server = Bun.serve({ hostname: host, port, idleTimeout: 0, fetch: handle }), stop = server.stop.bind(server);
+  const hc = shareHc(exec ?? spawnExec, { idleMs: HC_IDLE_TICKS * (stateTickMs ?? STATE_TICK_MS) });
+  const loops = startLoops({ ...loopOptions, file, env, exec: hc, sys, chat, liveHead });
+  const handle = handler({ env, exec, hc, sys, chat, stateTickMs, stateStampMs, buildId, liveHead, update: loops.update, loops: loops.health }), server = Bun.serve({ hostname: host, port, idleTimeout: 0, fetch: handle }), stop = server.stop.bind(server);
   const quit = (_, number) => { try { server.stop(true); } finally { process.exit(128 + number); } }, signals = (act) => { for (const signal of ["SIGINT", "SIGTERM"]) process[act](signal, quit); };
   try { writeServePid(file); } catch {}
   signals("on");
