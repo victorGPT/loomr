@@ -1,4 +1,4 @@
-import { test, expect, afterAll } from "bun:test";
+import { test, expect, afterAll, spyOn } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -99,10 +99,15 @@ test("checkUpdate degrades in silence: offline, a timeout, a rate limit or a bad
     expect(await checkUpdate({ file, env, now: NOW + 2 * UPDATE_TTL_MS, fetchFn })).toEqual({ current: VERSION, latest: "0.2.0", url: RELEASE.html_url, checked_at: NOW });
     expect(fetchFn.calls.length).toBe(2);
   }
-  const hang = (_url, init) => new Promise((_ok, no) => init.signal.addEventListener("abort", () => no(init.signal.reason)));
-  const started = Date.now(), hung = await checkUpdate({ file: tempFeed(), env, now: NOW, fetchFn: hang });
-  expect(hung).toBeNull();
-  expect(Date.now() - started).toBeLessThan(5000);
+  const stop = new AbortController(), timeout = spyOn(AbortSignal, "timeout").mockImplementation(() => stop.signal);
+  const hang = fakeFetch((_url, init) => new Promise((_ok, no) => {
+    init.signal.addEventListener("abort", () => no(init.signal.reason));
+    queueMicrotask(() => stop.abort(new DOMException("The operation timed out.", "TimeoutError")));
+  }));
+  try {
+    expect(await checkUpdate({ file: tempFeed(), env, now: NOW, fetchFn: hang })).toBeNull();
+    expect([timeout.mock.calls, hang.calls.length, stop.signal.aborted]).toEqual([[[2500]], 1, true]);
+  } finally { timeout.mockRestore(); }
 });
 
 test("checkUpdate keeps only a github.com release link and a well-formed cache", async () => {

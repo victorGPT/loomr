@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test";
+import { test, expect, spyOn } from "bun:test";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -26,7 +26,19 @@ function mockFetch(reply = () => ({ status: 200, body: { answers: ANSWERS, usage
   };
   return { fetch, calls };
 }
-const hang = ({ honor }) => (call) => new Promise((_, reject) => { if (honor) call.signal.addEventListener("abort", () => reject(call.signal.reason)); });
+async function withTimers(job) {
+  const t = { asked: [], cleared: 0 };
+  const spies = [
+    spyOn(globalThis, "setTimeout").mockImplementation((late, ms) => { t.late = late; t.asked.push(["late", ms]); return "late"; }),
+    spyOn(globalThis, "clearTimeout").mockImplementation((id) => { if (id === "late") t.cleared++; }),
+    spyOn(AbortSignal, "timeout").mockImplementation((ms) => { const c = new AbortController(); t.abort = () => c.abort(new DOMException("The operation timed out.", "TimeoutError")); t.asked.push(["abort", ms]); return c.signal; }),
+  ];
+  try { return await job(t); } finally { for (const s of spies) s.mockRestore(); }
+}
+const hang = ({ honor }) => (call, t) => new Promise((_, reject) => {
+  if (honor) call.signal.addEventListener("abort", () => reject(call.signal.reason));
+  queueMicrotask(() => { t.abort(); if (!honor) t.late(); });
+});
 
 test("gemini-decision-2: one POST with x-goog-api-key and the noul/choice/score questions as given; answers come back normalized", async () => {
   const m = mockFetch();
@@ -73,13 +85,15 @@ test("off by default: no provider, an unknown one, \"off\" or a missing key mean
 test("fail-open: timeout, a fetch that ignores its abort, a network error, HTTP 500, bad JSON and malformed answers all fall back and never throw", async () => {
   const reasons = [];
   const go = async (reply, timeoutMs = 2000, routes = false) => {
-    const m = mockFetch(reply), t0 = Date.now();
-    const r = await decide({ input: "x", questions: QS }, { env: ON, fetch: m.fetch, timeoutMs });
-    expect(Date.now() - t0).toBeLessThan(1500);
+    const r = await withTimers(async (t) => {
+      const m = mockFetch((call) => reply(call, t)), r = await decide({ input: "x", questions: QS }, { env: ON, fetch: m.fetch, timeoutMs });
+      expect([t.asked, t.cleared, m.calls.length]).toEqual([[["late", timeoutMs], ["abort", timeoutMs]], 1, 1]);
+      return r;
+    });
     expect(r.ok).toBe(false);
     expect(r.fallback).toBe(true);
     reasons.push(r.reason);
-    expect(await routeModel({ title: "t" }, { env: ON, settings: { ...decisionSettings(ON), light_model: "a", heavy_model: "b" }, fetch: m.fetch, timeoutMs })).toEqual(routes ? expect.objectContaining({ tier: "heavy" }) : null);
+    expect(await withTimers((t) => routeModel({ title: "t" }, { env: ON, settings: { ...decisionSettings(ON), light_model: "a", heavy_model: "b" }, fetch: mockFetch((call) => reply(call, t)).fetch, timeoutMs }))).toEqual(routes ? expect.objectContaining({ tier: "heavy" }) : null);
   };
   await go(hang({ honor: true }), 30);
   await go(hang({ honor: false }), 30);
@@ -268,8 +282,11 @@ test("fail-open is the same for every provider: HTTP errors, bad JSON, a timeout
   for (const [env, file] of setups) {
     const reasons = [];
     for (const reply of [() => ({ status: 502, body: "bad gateway" }), () => ({ status: 200, body: "<html>" }), hang({ honor: true }), hang({ honor: false }), () => { throw new TypeError("socket hang up"); }]) {
-      const t0 = Date.now(), { r } = await ask(env, file, reply);
-      expect(Date.now() - t0).toBeLessThan(1000);
+      const r = await withTimers(async (t) => {
+        const { r } = await ask(env, file, (call) => reply(call, t));
+        expect([t.asked, t.cleared]).toEqual([[["late", 200], ["abort", 200]], 1]);
+        return r;
+      });
       expect([r.ok, r.fallback]).toEqual([false, true]);
       reasons.push(r.reason);
     }
