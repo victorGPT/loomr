@@ -2,7 +2,7 @@ import { test, expect } from "bun:test";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
-import { detectContract, initContract, loadContract } from "../cli/contract.js";
+import { detectContract, initContract, loadContract, loadContractSync } from "../cli/contract.js";
 import { CONTRACT_PATH, CRITICAL, parseContract, parseOwns, setpointTrigger } from "../core/contract.js";
 import { run } from "../cli/feed.js";
 import { readEvents } from "../cli/ledger.js";
@@ -20,7 +20,7 @@ function repo(files = {}, { commit = true } = {}) {
 }
 
 test("a contract is strict, and always guards itself", () => {
-  expect(parseContract(GOOD)).toEqual({ ok: true, contract: { ...GOOD, critical: ["infra/", CONTRACT_PATH], observe: null, require_setpoint: false, observe_fanin: false, observe_paths: [] } });
+  expect(parseContract(GOOD)).toEqual({ ok: true, contract: { ...GOOD, critical: ["infra/", CONTRACT_PATH], observe: null, require_setpoint: false, observe_fanin: false, observe_paths: [], lead_scripts: [] } });
   expect(parseContract({ ...GOOD, critical: ["./a.sh", CONTRACT_PATH] }).contract.critical).toEqual(["a.sh", CONTRACT_PATH]);
   for (const on of [true, false]) expect(parseContract({ ...GOOD, require_setpoint: on }).contract.require_setpoint).toBe(on);
   for (const on of [true, false]) expect(parseContract({ ...GOOD, observe_fanin: on }).contract.observe_fanin).toBe(on);
@@ -40,12 +40,41 @@ test("a contract is strict, and always guards itself", () => {
     expect(parseContract(bad)).toEqual({ ok: false, missing: false, error: expect.stringContaining(why) });
 });
 
+test("lead_scripts holds exact repo files only: no wildcard, folder, escape, space or shell character", () => {
+  const read = (lead_scripts) => parseContract({ ...GOOD, lead_scripts });
+  expect(read(["./scripts/release.ts", "scripts/prod-approve.ts", "scripts/release.ts"]).contract.lead_scripts).toEqual(["scripts/release.ts", "scripts/prod-approve.ts"]);
+  expect([read([]).contract.lead_scripts, parseContract(GOOD).contract.lead_scripts]).toEqual([[], []]);
+  for (const v of ["scripts/release.ts", null, {}, [1], [""], [" "]]) expect([v, read(v)]).toEqual([v, { ok: false, missing: false, error: expect.stringContaining("lead_scripts must be an array of paths") }]);
+  for (const p of ["../x.ts", "scripts/../x.ts", "/etc/x.ts", "./"]) expect([p, read([p])]).toEqual([p, { ok: false, missing: false, error: expect.stringContaining("lead_scripts entries are relative to the repo root") }]);
+  for (const p of ["scripts/*", "scripts/**", "scripts/?.ts", "scripts/[ab].ts", "scripts/{a,b}.ts", "scripts/", "scripts//x.ts", "scripts/./x.ts", " scripts/x.ts", "scripts/x.ts\n", "scripts/a b.ts", "a\tb.ts", ...";|&<>()$\\`'\"".split("").map((c) => "scripts/x" + c + "y.ts")])
+    expect([p, read(["scripts/ok.ts", p])]).toEqual([p, { ok: false, missing: false, error: expect.stringContaining("lead_scripts entries are exact file paths") }]);
+});
+
+test("loadContractSync reads what loadContract reads, and only from the branch: main's commit, an unborn repo's file, every refusal", async () => {
+  const same = async (dir, opts) => { const got = loadContractSync(dir, opts); expect(got).toEqual(await loadContract(dir, opts)); return got; };
+  const listed = { ...GOOD, lead_scripts: ["scripts/release.ts"] }, r = repo({ [CONTRACT_PATH]: listed });
+  r.git("checkout", "-q", "-b", "wt/evil");
+  r.save({ [CONTRACT_PATH]: { ...GOOD, lead_scripts: ["scripts/evil.ts"] } });
+  r.put({ [CONTRACT_PATH]: "not even json" });
+  r.git("tag", "main", "wt/evil");
+  expect((await same(r.dir)).contract.lead_scripts).toEqual(["scripts/release.ts"]);
+  expect((await same(r.dir, { ref: "wt/evil" })).contract.lead_scripts).toEqual(["scripts/evil.ts"]);
+  r.git("branch", "-D", "main");
+  expect(await same(r.dir)).toMatchObject({ ok: false, error: expect.stringContaining("no branch main") });
+  const fresh = repo({}, { commit: false });
+  expect(await same(fresh.dir)).toEqual(MISSING);
+  fresh.put({ [CONTRACT_PATH]: listed });
+  expect((await same(fresh.dir)).contract.lead_scripts).toEqual(["scripts/release.ts"]);
+  expect(await same(repo({ "a.txt": "" }).dir)).toEqual(MISSING);
+  expect(await same(join(tmpdir(), "no-such-dir"))).toMatchObject({ ok: false, error: expect.stringContaining("not a git repo") });
+});
+
 const GATE = [".loomr/contract.json", "cli/contract.js", "core/contract.js", "cli/policy.js", "core/policy.js", "cli/confine.js", "scripts/harness.sh", "install.sh"];
 test("loomr's own contract is valid, ships through the harness and never pushes; critical is exactly the eight files that decide, confine, run or install the gate, there and in the code", async () => {
   const own = parseContract(readFileSync(join(import.meta.dir, "..", CONTRACT_PATH), "utf8"));
   expect(own).toEqual({ ok: true, contract: {
     version: 1, critical: GATE,
-    check: "./scripts/harness.sh check", deliver: './scripts/harness.sh ship --merge "$LOOMR_BRANCH" --retire', probe: null, observe: "./scripts/observe.sh", require_setpoint: false, observe_fanin: true, observe_paths: ["cli/serve.js", "cli/orch-bridge.js", "cli/db.js", "cli/migrate.js", "web/src/chat.jsx", "web/src/data.js"] } });
+    check: "./scripts/harness.sh check", deliver: './scripts/harness.sh ship --merge "$LOOMR_BRANCH" --retire', probe: null, observe: "./scripts/observe.sh", require_setpoint: false, observe_fanin: true, observe_paths: ["cli/serve.js", "cli/orch-bridge.js", "cli/db.js", "cli/migrate.js", "web/src/chat.jsx", "web/src/data.js"], lead_scripts: [] } });
   expect(CRITICAL).toEqual(GATE);
   expect(JSON.stringify(own)).not.toContain("--push");
   for (const p of GATE) expect([p, existsSync(join(import.meta.dir, "..", p))]).toEqual([p, true]);
@@ -63,7 +92,7 @@ test("the contract is main's, whatever a branch, the index or the working tree s
   const r = repo({ [CONTRACT_PATH]: GOOD });
   r.git("checkout", "-q", "-b", "wt/evil");
   r.save({ [CONTRACT_PATH]: { ...GOOD, critical: [], check: "true" } });
-  const want = { ok: true, contract: { ...GOOD, critical: ["infra/", CONTRACT_PATH], observe: null, require_setpoint: false, observe_fanin: false, observe_paths: [] } };
+  const want = { ok: true, contract: { ...GOOD, critical: ["infra/", CONTRACT_PATH], observe: null, require_setpoint: false, observe_fanin: false, observe_paths: [], lead_scripts: [] } };
   expect(await loadContract(r.dir)).toEqual(want);
   r.put({ [CONTRACT_PATH]: "not even json" });
   expect(await loadContract(r.dir)).toEqual(want);
@@ -114,7 +143,7 @@ for (const [name, [files, check, deliver, critical]] of Object.entries(STACKS)) 
   if (files["scripts/harness.sh"]) chmodSync(join(r.dir, "scripts/harness.sh"), 0o755);
   expect((await run(["init"], { env: {}, cwd: r.dir })).out).toContain("wrote " + join(r.dir, CONTRACT_PATH));
   const got = JSON.parse(readFileSync(join(r.dir, CONTRACT_PATH), "utf8"));
-  expect(parseContract(got)).toEqual({ ok: true, contract: { ...got, observe: null, require_setpoint: false, observe_fanin: false, observe_paths: [] } });
+  expect(parseContract(got)).toEqual({ ok: true, contract: { ...got, observe: null, require_setpoint: false, observe_fanin: false, observe_paths: [], lead_scripts: [] } });
   expect(got).toEqual({ version: 1, critical: [...critical, CONTRACT_PATH], check, deliver: typeof deliver === "string" ? deliver : expect.stringMatching(deliver), probe: null });
 });
 

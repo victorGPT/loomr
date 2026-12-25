@@ -1,11 +1,12 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, writeFileSync, rmSync, readFileSync, renameSync, readdirSync, realpathSync, statSync } from "node:fs";
-import { basename, dirname, extname, join, resolve } from "node:path";
+import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { kvGet, kvPut, kvUpdate } from "./store.js";
 import { bare, isOrchestrator, markerOf, nameTerminal, readMarker, scopeAfter, terminalMarkers, validSession, writeMarker } from "./registry.js";
 import { sendersOf } from "./notify-queue.js";
 import { readFeed, repoOfCwd } from "./ledger.js";
 import { decisionOf } from "./config.js";
 import { frontmatter } from "./skills.js";
+import { loadContractSync } from "./contract.js";
 
 export const HOOK_MATCHER = "Edit|Write|MultiEdit|NotebookEdit|Bash|Read|Grep|Glob";
 export const BRIEF_MATCHER = "compact|clear";
@@ -94,7 +95,7 @@ function shellScan(command) {
 }
 
 const LOOMR = /(^|\/)(loomr|loom|feed)$/;
-const outerAt = (words, from = 0) => words.findIndex((x, i) => i >= from && (x === null || !/^(sudo|env|command|exec|nohup|time|\w+=.*)$/.test(x)));
+const outerAt = (words, from = 0) => words.findIndex((x, i) => i >= from && (x === null || !/^(sudo|env|command|exec|nohup|time|\w+\+?=.*)$/s.test(x)));
 function programAt(words, from = 0) {
   const at = outerAt(words, from);
   const cut = LOOMR.test(words[at] ?? "") && words[at + 1] === "verify" ? words.indexOf("--", at) : -1;
@@ -144,17 +145,23 @@ export function leadObserveOk(command) {
 const DISPATCH_IT = " A lead dispatches the work and keeps its own turn free: loomr post --launch for coding, loomr post --exec \"<cmd>\" for a long non-coding job. Acceptance runs in the foreground: loomr verify --thread <T> -- <command>.";
 export const LEAD_BG_REASONS = {
   lead_bg_daemon: "lead_bg_daemon: a lead does not start a daemon." + DISPATCH_IT,
-  lead_bg_flag: "lead_bg_flag: a lead runs only loomr, git, hc and scripts/harness.sh in the background." + DISPATCH_IT,
+  lead_bg_flag: "lead_bg_flag: a lead runs only loomr, git, hc, scripts/harness.sh and the lead_scripts that .loomr/contract.json on main declares in the background." + DISPATCH_IT,
   lead_bg_detach: "lead_bg_detach: a lead does not detach a process with nohup, setsid or a trailing &." + DISPATCH_IT,
-  lead_direct_exec: "lead_direct_exec: a lead does not run repo code, tests, evals or servers itself." + DISPATCH_IT,
+  lead_direct_exec: "lead_direct_exec: a lead does not run repo code, tests, evals or servers itself, except a script that lead_scripts in .loomr/contract.json on main declares, run as node <script> <args>." + DISPATCH_IT,
 };
-const RUNNER = /^(node|bun|tsx|python3?(\.\d+)?|pytest|npm|pnpm|uv)$/;
+const INTERPRETER = /^(node|bun|tsx|python3?(\.\d+)?)$/;
+const LAUNCHER = /^(pytest|npm|pnpm|uv)$/;
 const RUNS = new Set(["run", "test", "eval"]);
 const SERVES = /\bhttp\.server\b|\bBun\.serve\b|\bcreateServer\b/;
 const INLINE = /^(-[a-zA-Z]*[ecp]|--eval|--print)(=|$)/;
+const JS_FLAG = /^--(no-[a-z-]+|experimental-(strip|transform)-types|enable-source-maps|trace-(warnings|uncaught)|max-old-space-size=\d+)$/;
+const PYTHON_FLAG = /^-[uBEIs]+$/;
+const LOADER_ENV = /^(NODE_OPTIONS|NODE_PATH|BUN_OPTIONS|BUN_INSPECT_PRELOAD|PYTHON(PATH|HOME|STARTUP|USERBASE)|BASH_ENV|ENV|ZDOTDIR|PATH|LD_\w+|DYLD_\w+)\+?=/;
+const EXPORTS = /^(export|declare|typeset|readonly|builtin)$/;
+const setsLoader = (words) => words.some((w) => w === null || LOADER_ENV.test(w));
 const LEAD_TOOLS = new Set(["loomr", "git", "hc"]);
 
-function leadCommands(command) {
+function leadCommands(command, tainted = false) {
   const { cmds, async } = shellScan(command), out = [];
   let detached = async;
   for (const words of cmds) {
@@ -163,12 +170,13 @@ function leadCommands(command) {
       const limit = words.findIndex((x, i) => i > at && !x?.startsWith("-"));
       at = limit < 0 ? -1 : outerAt(words, limit + 1);
     }
-    if (at < 0) { out.push({ name: "", path: "", args: [] }); continue; }
-    const path = words[at] ?? "", name = path.split("/").pop(), args = words.slice(at + 1);
+    if (at < 0) { tainted ||= setsLoader(words); out.push({ name: "", path: "", args: [] }); continue; }
+    const path = words[at] ?? "", name = path.split("/").pop(), args = words.slice(at + 1), loader = tainted || setsLoader(words.slice(0, at));
+    tainted ||= EXPORTS.test(name) && setsLoader(args);
     detached ||= name === "setsid" || name === "nohup" || words.slice(0, at).includes("nohup");
     const flag = /^(ba|z|da)?sh$/.test(name) ? args.findIndex((a) => /^-[a-z]*c$/.test(a ?? "")) : -1, script = flag < 0 ? null : args[flag + 1];
-    if (typeof script !== "string") { out.push({ name, path, args }); continue; }
-    const inner = leadCommands(script);
+    if (typeof script !== "string") { out.push({ name, path, args, loader }); continue; }
+    const inner = leadCommands(script, loader);
     detached ||= inner.detached;
     out.push(...inner.cmds);
   }
@@ -180,19 +188,36 @@ const isFile = (path) => { try { return statSync(path).isFile(); } catch { retur
 export function leadExec(command, { cwd, home, background = false, daemon = false }) {
   if (daemon) return "lead_bg_daemon";
   const { cmds, detached } = leadCommands(command);
-  if (background && !(cmds.length && cmds.every(({ name, path }) => LEAD_TOOLS.has(name) || /^(\.\/)?scripts\/harness\.sh$/.test(path)))) return "lead_bg_flag";
-  if (detached) return "lead_bg_detach";
   const stdin = (command.match(HEREDOC) ?? []).join("\n");
   let dir = cwd || "/";
   const abs = (p) => resolve(dir, p.replace(/^~(?=\/|$)/, () => home));
   const inRepo = (p) => p !== "" && (CODE.has(extname(p).slice(1).toLowerCase()) || isFile(abs(p))) && repoRoot(dirname(abs(p)), home) !== null;
-  for (const { name, args: raw } of cmds) {
+  const scripts = new Map();
+  const scriptsOf = (root) => {
+    if (!scripts.has(root)) scripts.set(root, loadContractSync(root).contract?.lead_scripts ?? []);
+    return scripts.get(root);
+  };
+  const declared = ({ name, path, args, loader }) => {
+    if (!INTERPRETER.test(name) || loader || (path.includes("/") && inRepo(path))) return false;
+    const at = args.findIndex((a) => a === null || !a.startsWith("-")), harmless = name.startsWith("python") ? PYTHON_FLAG : JS_FLAG;
+    if (at < 0 || !/[./]/.test(args[at] ?? "") || !args.slice(0, at).every((a) => harmless.test(a))) return false;
+    const script = abs(args[at]), root = isFile(script) ? repoRoot(dirname(script), home) : null;
+    if (root === null) return false;
+    const rel = relative(root, script);
+    return scriptsOf(root).includes(rel) && relative(realpathSync(root), realpathSync(script)) === rel;
+  };
+  const cleared = new Set();
+  if (background && !(cmds.length && cmds.every((c) => LEAD_TOOLS.has(c.name) || /^(\.\/)?scripts\/harness\.sh$/.test(c.path) || (declared(c) && cleared.add(c))))) return "lead_bg_flag";
+  if (detached) return "lead_bg_detach";
+  for (const cmd of cmds) {
+    const { name, args: raw } = cmd;
     const args = raw.filter((a) => a !== null);
     if (name === "cd") { dir = abs(args.find((a) => !a.startsWith("-")) ?? "~"); continue; }
-    if (!RUNNER.test(name)) continue;
+    if (!INTERPRETER.test(name) && !LAUNCHER.test(name)) continue;
     if (SERVES.test(args.join(" ") + "\n" + stdin)) return "lead_direct_exec";
+    if (cleared.has(cmd) || declared(cmd)) continue;
     const plain = args.filter((a) => !a.startsWith("-")), code = args.findIndex((a) => INLINE.test(a));
-    if (/^(node|bun|tsx|python)/.test(name) && code >= 0 && args.slice(0, code).every((a) => a.startsWith("-"))) continue;
+    if (INTERPRETER.test(name) && code >= 0 && args.slice(0, code).every((a) => a.startsWith("-"))) continue;
     if (name === "pytest" ? !args.some((a) => /^(--version|--help|-h|-V)$/.test(a)) : args.includes("--test") || plain.slice(0, 2).some((a) => RUNS.has(a) || a === "pytest")) return "lead_direct_exec";
     if (args.some((a) => inRepo(a.startsWith("-") ? a.slice(a.indexOf("=") + 1 || a.length) : a))) return "lead_direct_exec";
   }

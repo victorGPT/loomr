@@ -3,24 +3,43 @@ import { dirname, join, resolve } from "node:path";
 import { spawnExec } from "./runtime.js";
 import { CONTRACT_PATH, parseContract } from "../core/contract.js";
 
+const no = (error, missing = false) => ({ ok: false, missing, error });
+const absent = () => no("missing " + CONTRACT_PATH + " \u2014 run loomr init", true);
+const found = (r) => (r.code === 0 && String(r.stdout).trim()) || null;
+const unreadable = (e) => no("cannot read " + CONTRACT_PATH + ": " + String(e?.message ?? e));
+
+function* reading(repoDir, ref) {
+  const git = (...args) => ["git", "-C", repoDir, ...args], find = (rev) => git("rev-parse", "--verify", "--quiet", "--end-of-options", rev);
+  const commit = found(yield find("refs/heads/" + ref + "^{commit}"));
+  if (commit) {
+    const blob = found(yield find(commit + ":" + CONTRACT_PATH));
+    if (!blob) return absent();
+    const r = yield git("cat-file", "blob", blob);
+    return r.code === 0 ? parseContract(String(r.stdout)) : no("cannot read " + CONTRACT_PATH + " on " + ref);
+  }
+  const any = yield git("rev-list", "--all", "-n", "1");
+  if (any.code !== 0) return no("not a git repo: " + repoDir);
+  if (String(any.stdout).trim()) return no("no branch " + ref + " in " + repoDir + " to read " + CONTRACT_PATH + " from");
+  const path = join(repoDir, CONTRACT_PATH);
+  return existsSync(path) ? parseContract(readFileSync(path, "utf8")) : absent();
+}
+
 export async function loadContract(repoDir, { ref = "main", exec = spawnExec } = {}) {
-  const no = (error, missing = false) => ({ ok: false, missing, error }), absent = () => no("missing " + CONTRACT_PATH + " \u2014 run loomr init", true);
-  const git = (...args) => exec(["git", "-C", repoDir, ...args]);
-  const find = async (rev) => { const r = await git("rev-parse", "--verify", "--quiet", "--end-of-options", rev); return r.code === 0 ? String(r.stdout).trim() : null; };
   try {
-    const commit = (await find("refs/heads/" + ref + "^{commit}")) ?? (await find(ref + "^{commit}"));
-    if (commit) {
-      const blob = await find(commit + ":" + CONTRACT_PATH);
-      if (!blob) return absent();
-      const r = await git("cat-file", "blob", blob);
-      return r.code === 0 ? parseContract(String(r.stdout)) : no("cannot read " + CONTRACT_PATH + " on " + ref);
-    }
-    const any = await git("rev-list", "--all", "-n", "1");
-    if (any.code !== 0) return no("not a git repo: " + repoDir);
-    if (String(any.stdout).trim()) return no("no branch " + ref + " in " + repoDir + " to read " + CONTRACT_PATH + " from");
-    const path = join(repoDir, CONTRACT_PATH);
-    return existsSync(path) ? parseContract(readFileSync(path, "utf8")) : absent();
-  } catch (e) { return no("cannot read " + CONTRACT_PATH + ": " + String(e?.message ?? e)); }
+    const steps = reading(repoDir, ref);
+    let s = steps.next();
+    while (!s.done) s = steps.next(await exec(s.value));
+    return s.value;
+  } catch (e) { return unreadable(e); }
+}
+
+export function loadContractSync(repoDir, { ref = "main" } = {}) {
+  try {
+    const steps = reading(repoDir, ref);
+    let s = steps.next();
+    while (!s.done) { const r = Bun.spawnSync(s.value); s = steps.next({ code: r.exitCode, stdout: r.stdout }); }
+    return s.value;
+  } catch (e) { return unreadable(e); }
 }
 
 const MERGE = `git() { command git -c core.hooksPath=/dev/null -c core.fsmonitor=false "$@"; }; [ "$(git symbolic-ref --short HEAD)" = main ] || { echo 'main is not checked out' >&2; exit 1; }; git merge --no-edit "$LOOMR_HEAD" || { git merge --abort; exit 1; }`;

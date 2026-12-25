@@ -1,4 +1,4 @@
-import { test, expect } from "bun:test";
+import { test, expect, spyOn } from "bun:test";
 import { chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -1483,4 +1483,93 @@ test("C-LEAD-BG: Claude, Pi, Codex and AGY leads are held to it; workers and sub
   expect(await check({ CommandLine: exec }, { conversationId: "A2" })).toEqual(pass);
   await cli(b, ["guard", "on", "--session", "S1"]);
   expect(await cli(b, ["guard"], call(b, "Bash", { command: exec }, { agent_id: "a1" }))).toEqual(pass);
+});
+
+const releaseRepo = () => {
+  const b = box(), put = (p, text) => { mkdirSync(dirname(join(b.repo, p)), { recursive: true }); writeFileSync(join(b.repo, p), text); };
+  const git = (...a) => { const r = Bun.spawnSync(["git", "-C", b.repo, "-c", "user.name=t", "-c", "user.email=t@t", ...a]); if (r.exitCode) throw new Error(r.stderr.toString()); };
+  const contract = (lead_scripts) => put(".loomr/contract.json", JSON.stringify({ version: 1, critical: [], check: "true", deliver: "true", lead_scripts }));
+  rmSync(join(b.repo, ".git"), { recursive: true });
+  git("init", "-q", "-b", "main");
+  for (const p of ["scripts/release.ts", "scripts/prod-approve.ts", "scripts/ops.py", "scripts/other.ts", "scripts/harness.sh", "sub/x.ts", "other.mjs", "bin/node", "0001_foo.sql"]) put(p, "");
+  contract(["scripts/release.ts", "scripts/prod-approve.ts", "scripts/ops.py"]);
+  git("add", "-A");
+  git("commit", "-q", "-m", "c");
+  return { ...b, put, git, contract };
+};
+const declaredRuns = ["node scripts/release.ts", "node scripts/release.ts --manual-ok=0001_foo.sql", "node ./scripts/release.ts 0001_foo.sql sub/x.ts", "node scripts/prod-approve.ts run --test -e prod", "bun scripts/release.ts", "tsx scripts/release.ts", "python3 -u scripts/ops.py -c x", "/opt/bin/node scripts/release.ts",
+  "node --experimental-strip-types --no-warnings scripts/release.ts", "CI=1 timeout 600 node scripts/release.ts 2>&1", "bash -lc 'node scripts/release.ts'", "git status && node scripts/release.ts && loomr brief", "node scripts/release.ts && ./scripts/harness.sh check",
+  'node scripts/prod-approve.ts --reason="PATH=/usr/local/bin"', "node scripts/prod-approve.ts PATH=/usr/local/bin NODE_OPTIONS=foo", "git log --grep NODE_OPTIONS=foo && node scripts/release.ts", "FOO='a\nb' node scripts/release.ts", "sh -c 'CI=1 node scripts/release.ts NODE_OPTIONS=foo'"];
+const undeclaredRuns = ["node scripts/other.ts", "node scripts/Release.ts", "node other.mjs scripts/release.ts", "bun test", "bun test scripts/release.ts", "bun run scripts/release.ts", "pnpm test", "pytest", "uv run scripts/ops.py", "python3 -m pytest scripts/ops.py",
+  "node --import=./other.mjs scripts/release.ts", "node --import ./other.mjs scripts/release.ts", "node --import scripts/release.ts scripts/other.ts", "node -r scripts/release.ts other.mjs", "node --import=/tmp/evil.mjs scripts/release.ts", "node --test scripts/release.ts", "bun --cwd=sub scripts/release.ts", "node $FLAGS scripts/release.ts",
+  "NODE_OPTIONS=--import=./other.mjs node scripts/release.ts", "export NODE_OPTIONS='--import ./other.mjs'; node scripts/release.ts", "PATH=./bin:$PATH node scripts/release.ts", "bin/node scripts/release.ts",
+  "bun -u scripts/release.ts scripts/other.ts", "bun -u scripts/release.ts test", "node -u scripts/release.ts", "tsx -I scripts/release.ts", "python3 --no-warnings scripts/ops.py",
+  'env "NODE_OPTIONS"=--import=./other.mjs node scripts/release.ts', "env NODE\\_OPTIONS=--import=./other.mjs node scripts/release.ts", "export NODE\\_OPTIONS=--import=./other.mjs; node scripts/release.ts", 'sh -c "NODE""_OPTIONS=--import=./other.mjs node scripts/release.ts"', "NODE_OPTIONS=--import=./other.mjs sh -c 'node scripts/release.ts'",
+  "BUN_INSPECT_PRELOAD=./scripts/other.ts bun scripts/release.ts", 'BASH_ENV=./scripts/other.sh bash -lc "node scripts/release.ts"', "ENV=./scripts/other.sh sh -c 'node scripts/release.ts'", "NODE_OPTIONS+=--import=./other.mjs node scripts/release.ts", "NODE_OPTIONS='--no-warnings\n--import=./other.mjs' node scripts/release.ts",
+  "declare -x NODE_OPTIONS=--import=./other.mjs; node scripts/release.ts", "typeset -x NODE_OPTIONS=--import=./other.mjs; node scripts/release.ts", "PATH=./bin:$PATH; node scripts/release.ts", 'export "$KV"; node scripts/release.ts', 'timeout "$T" node scripts/release.ts',
+  "node scripts/release.ts && bun test", "node scripts/release.ts; node scripts/other.ts", "node scripts/release.ts | node other.mjs", "bun test && node scripts/release.ts", "node scripts/release.ts $(bun test)", "node scripts/release.ts createServer"];
+
+test("lead_scripts: a script that main declares runs in the foreground and the background; anything beside, before or after it does not", () => {
+  const b = releaseRepo(), at = { cwd: b.repo, home: b.home };
+  for (const background of [false, true]) {
+    for (const c of declaredRuns) expect([c, background, leadExec(c, { ...at, background })]).toEqual([c, background, null]);
+    for (const c of undeclaredRuns) expect([c, background, leadExec(c, { ...at, background })]).toEqual([c, background, expect.stringMatching(background ? /^lead_(bg_flag|direct_exec)$/ : /^lead_direct_exec$/)]);
+  }
+  expect(leadExec("cd sub && node ../scripts/release.ts", at)).toBeNull();
+  expect(leadExec("node " + join(b.repo, "scripts/release.ts"), { ...at, cwd: "/" })).toBeNull();
+  expect(leadExec("node scripts/release.ts && sleep 9", { ...at, background: true })).toBe("lead_bg_flag");
+  for (const c of ["node scripts/release.ts &", "nohup node scripts/release.ts"]) expect([c, leadExec(c, at)]).toEqual([c, "lead_bg_detach"]);
+  expect(leadExec("node scripts/release.ts", { ...at, daemon: true })).toBe("lead_bg_daemon");
+  rmSync(join(b.repo, "scripts/release.ts"));
+  expect(leadExec("node scripts/release.ts", at)).toBe("lead_direct_exec");
+});
+
+test("lead_scripts: a bare word is a subcommand, never a declared file, and a declared symlink does not run what it points at", () => {
+  const b = releaseRepo(), words = ["run", "test", "eval", "pytest", "watch", "x", "build"], exec = (c, background) => leadExec(c, { cwd: b.repo, home: b.home, background });
+  for (const w of words) b.put(w, "");
+  symlinkSync("other.ts", join(b.repo, "scripts/alias.ts"));
+  b.contract([...words, "scripts/release.ts", "scripts/alias.ts"]);
+  b.git("add", "-A");
+  b.git("commit", "-q", "-m", "words");
+  const bare = [...words.flatMap((w) => ["bun " + w + " scripts/other.ts", "tsx " + w + " scripts/other.ts"]), "bun run test", "bun test", "bun TEST", "python3 pytest"], spawn = spyOn(Bun, "spawnSync");
+  try { for (const c of bare) expect([c, exec(c, false), exec(c, true), spawn.mock.calls.length]).toEqual([c, "lead_direct_exec", "lead_bg_flag", 0]); } finally { spawn.mockRestore(); }
+  expect([exec("node scripts/alias.ts", false), exec("node scripts/alias.ts", true)]).toEqual(["lead_direct_exec", "lead_bg_flag"]);
+  expect([exec("node ./run", false), exec("node scripts/release.ts", true)]).toEqual([null, null]);
+});
+
+test("lead_scripts: only the contract committed to main counts, and a broken or missing one allows nothing", () => {
+  const b = releaseRepo(), exec = (c) => leadExec(c, { cwd: b.repo, home: b.home }), other = "node scripts/other.ts", release = "node scripts/release.ts";
+  b.contract(["scripts/other.ts"]);
+  expect([exec(other), exec(release)]).toEqual(["lead_direct_exec", null]);
+  b.git("checkout", "-q", "-b", "wt/evil");
+  b.git("commit", "-qam", "evil");
+  expect([exec(other), exec(release)]).toEqual(["lead_direct_exec", null]);
+  b.git("checkout", "-q", "main");
+  for (const text of ["not json", JSON.stringify({ version: 1, critical: [], check: "true", deliver: "true", lead_scripts: ["scripts/*"] })]) {
+    b.put(".loomr/contract.json", text);
+    b.git("commit", "-qam", "broken");
+    expect(exec(release)).toBe("lead_direct_exec");
+  }
+  b.git("rm", "-q", ".loomr/contract.json");
+  b.git("commit", "-qm", "gone");
+  expect(exec(release)).toBe("lead_direct_exec");
+});
+
+test("lead_scripts: git runs only for a repo script that is about to be refused, and once per repo", () => {
+  const b = releaseRepo(), spawn = spyOn(Bun, "spawnSync");
+  const spawns = (c, background = false) => { spawn.mockClear(); leadExec(c, { cwd: b.repo, home: b.home, background }); return spawn.mock.calls.length; };
+  try {
+    for (const c of ["git status && git log", "loomr brief", "hc ls --json", "./scripts/harness.sh check", "loomr verify --thread T -- node scripts/release.ts"]) for (const bg of [false, true]) expect([c, bg, spawns(c, bg)]).toEqual([c, bg, 0]);
+    for (const c of ["node /tmp/probe.mjs", "node -e 'x=>x'", "bun --version", "bun test", "pnpm test", "sleep 9"]) expect([c, spawns(c)]).toEqual([c, 0]);
+    const one = spawns("node scripts/release.ts");
+    expect([one > 0, spawns("node scripts/release.ts && node scripts/prod-approve.ts", true)]).toEqual([true, one]);
+  } finally { spawn.mockRestore(); }
+});
+
+test("lead_scripts: the installed hook lets a guarded lead run a declared script, in the background too, and refuses its neighbours", async () => {
+  const b = releaseRepo(), check = (tool_input) => cli(b, ["guard"], call(b, "Bash", tool_input)), pass = { code: 0, out: "", err: "" };
+  await cli(b, ["guard", "on", "--session", "S1"]);
+  for (const command of ["node scripts/release.ts --manual-ok=0001_foo.sql", "node scripts/prod-approve.ts 0001_foo.sql"]) for (const run_in_background of [false, true]) expect([command, await check({ command, run_in_background })]).toEqual([command, pass]);
+  for (const command of ["node scripts/other.ts", "bun test", "node scripts/release.ts && bun test"]) expect([command, await check({ command })]).toEqual([command, { code: 2, out: "", err: LEAD_BG_REASONS.lead_direct_exec }]);
+  expect(await check({ command: "node scripts/other.ts", run_in_background: true })).toEqual({ code: 2, out: "", err: LEAD_BG_REASONS.lead_bg_flag });
 });
