@@ -258,7 +258,7 @@ export async function forkOf({ file, repo, dir, head, exec }) {
 }
 export async function touchedFiles(dir, { commit, base }, exec) {
   const range = base === null ? ["--no-commit-id", "--root", "--diff-merges=first-parent", commit] : [base, commit];
-  return (await askGit(dir, exec)("diff-tree", "-r", "--name-only", "--no-renames", "-z", ...range)).split("\0").filter(Boolean);
+  return (await askGit(dir, exec)("diff-tree", "-r", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", ...range)).split("\0").filter(Boolean);
 }
 
 export function ownsIn(feed, file, thread) {
@@ -671,7 +671,7 @@ async function startReview(t, { file, repos, env, exec }) {
   const known = await git("rev-parse", "--verify", "--quiet", "--end-of-options", t.evidence_head + "^{commit}");
   if (known.code !== 0) return { skipped: "no commit" };
   const head = String(known.stdout).trim(), base = (await read("merge-base", "main", head)).trim();
-  const files = (await read("diff", "--name-only", "--no-renames", "-z", base, head)).split("\0").filter(Boolean);
+  const files = (await read("diff", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", base, head)).split("\0").filter(Boolean);
   if (!files.length) return { skipped: "no change against main" };
   if (classifyFiles(files) === "docs") return { skipped: "docs" };
   const { contract } = await loadContract(root, { exec }), id = reviewId(t);

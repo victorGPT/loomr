@@ -1,7 +1,7 @@
 import { spawn, spawnSync } from "node:child_process";
-import { accessSync, closeSync, constants, fstatSync, mkdtempSync, openSync, readSync, rmSync } from "node:fs";
+import { accessSync, closeSync, constants, copyFileSync, existsSync, fstatSync, mkdtempSync, openSync, readSync, rmSync, statSync, utimesSync } from "node:fs";
 import { constants as osConstants, tmpdir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { executeReply, outboxMeta, ownsBreach, ownsOf } from "./commands.js";
 import { loadContract } from "./contract.js";
 import { Exit, readThread, usage } from "./ledger.js";
@@ -64,13 +64,19 @@ export async function executeSubmit({ file, caller, thread = null, message = nul
     try { accessSync(join(gitDir, state)); } catch { continue; }
     usage("submit: finish the merge, rebase, cherry-pick or revert in progress first (" + state + ")");
   }
-  const dirty = () => must("status", "--porcelain") !== "";
+  const dirty = () => must("status", "--porcelain", "--ignore-submodules=dirty") !== "";
   if (dirty() && !message?.trim()) usage("submit needs -m <commit message>: the worktree has uncommitted changes");
   if (!dirty() && !headNow()) usage("submit: nothing to commit and no commit to check");
-  const paths = (...args) => { const r = git(...args); if (r.code !== 0) throw new Error("git " + args[0] + ": " + r.err); return r.raw.split("\0").filter(Boolean).map((p) => p.replace(/\/$/, "")); };
   const delivered = async () => {
-    if (!headNow()) return paths("ls-files", "-z", "--cached", "--others", "--exclude-standard");
-    return [...paths("diff", "--name-only", "--no-renames", "-z", must("merge-base", "refs/heads/main", "HEAD")), ...paths("ls-files", "-z", "--others", "--exclude-standard")].sort();
+    const dir = mkdtempSync(join(tmpdir(), "loomr-index-")), index = join(dir, "index"), staged = gitIn(root, { ...env, GIT_INDEX_FILE: index });
+    const ask = (...args) => { const r = staged(...args); if (r.code !== 0) throw new Error("git " + args[0] + ": " + r.err); return r; };
+    try {
+      const real = resolve(root, must("rev-parse", "--git-path", "index"));
+      if (existsSync(real)) { const { atime, mtimeMs } = statSync(real); copyFileSync(real, index); utimesSync(index, atime, Math.floor(mtimeMs / 1000)); }
+      ask("add", "-A");
+      const list = headNow() ? ["diff", "--cached", "--name-only", "--no-renames", "--ignore-submodules=none", "-z", ask("merge-base", "refs/heads/main", "HEAD").out] : ["ls-files", "--cached", "-z"];
+      return ask(...list).raw.split("\0").filter(Boolean);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
   };
   const stayInside = async () => {
     if (!owns) return;
@@ -86,13 +92,15 @@ export async function executeSubmit({ file, caller, thread = null, message = nul
     if (r.code !== 0) throw red(r.code, "--pre", "nothing committed, nothing written", r);
     await stayInside();
   }
-  const before = headNow(), committed = dirty();
-  if (committed) {
+  const before = headNow(), stage = dirty();
+  if (stage) {
     if (!message?.trim()) usage("submit needs -m <commit message>: --pre changed the worktree");
     must("add", "-A");
-    must("commit", "-q", "-m", message);
   }
+  const committed = stage && git("diff", "--cached", "--quiet", "--ignore-submodules=none").code !== 0;
+  if (committed) must("commit", "-q", "-m", message);
   const head = headNow();
+  if (!head) usage("submit: nothing to commit and no commit to check");
   const undo = () => {
     if (!committed) return "no commit of submit's to undo";
     if (headNow() !== head) return "HEAD moved during the check, commit " + head.slice(0, 7) + " left as is";
