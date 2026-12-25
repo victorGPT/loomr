@@ -3,6 +3,7 @@ import { join } from "node:path";
 import { spawnExec } from "./runtime.js";
 
 export const ACTION_CLOSURES = {
+  "full-check": ["*"],
   "web-smoke": ["web/", "cli/", "core/", "mods/", "skills/loomr/SKILL.md", "tests/fake-agent.js", "scripts/harness.sh", "package.json", "bunfig.toml", ".loomr/contract.json"],
 };
 

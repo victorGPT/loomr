@@ -218,11 +218,6 @@ function verifiesOf(db, repos) {
   const set = new Set(repos);
   return eventsOf(db).flatMap((e, i) => (e.kind === "verify" && set.has(e.repo) ? [{ seq: i + 1, id: e.id, repo: e.repo, thread: e.thread ?? null, head: e.evidence.head, exit: e.evidence.exit, ts: e.ts, cmd: e.evidence.cmd }] : []));
 }
-function failedVerifiesOf(db, repo, head) {
-  const same = (h) => h === head || sameHead(h, head);
-  const evidence = db.query("SELECT seq, json_extract(payload, '$.evidence.head') AS head FROM events WHERE kind = 'evidence' AND repo = ? AND json_extract(payload, '$.evidence.head') IS NOT NULL ORDER BY seq DESC").all(repo).find((e) => same(e.head));
-  return verifiesOf(db, [repo]).filter((v) => v.exit !== 0 && v.seq > (evidence?.seq ?? 0) && same(v.head));
-}
 const forkBaseOf = (db, repo, head) => db.query("SELECT json_extract(payload, '$.evidence.head') AS head, json_extract(payload, '$.evidence.base') AS base FROM events WHERE kind = 'verify' AND repo = ? AND json_extract(payload, '$.evidence.base') IS NOT NULL ORDER BY seq DESC").all(repo).find((v) => sameHead(v.head, head))?.base ?? null;
 const viewOf = (db) => ({
   db,
@@ -246,13 +241,12 @@ const viewOf = (db) => ({
   ls: (opts) => lsSql(db, opts),
   briefRows: (opts) => briefRowsSql(db, opts),
   verifiesIn: (repos) => verifiesOf(db, repos),
-  failedVerifies: (repo, head) => failedVerifiesOf(db, repo, head),
   forkBase: (repo, head) => forkBaseOf(db, repo, head),
   threadEventsWithSeq: (thread) => db.query("SELECT seq, payload FROM events WHERE thread = ? ORDER BY seq").all(thread).map((r) => ({ seq: r.seq, event: JSON.parse(r.payload) })),
   search: (query, opts) => searchFts(db, query, opts),
 });
 const none = () => null, empty = () => [];
-const VOID = { db: null, seq: () => 0, tail: () => ({ id: null, n: 0 }), seqOf: none, idAt: none, event: none, keyed: none, events: empty, since: empty, timeline: empty, trail: empty, threads: empty, thread: none, filedRepos: empty, repos: empty, repoThreads: empty, repoDeadEndCandidates: empty, lsLiveCandidates: empty, ls: () => ({ rows: [], total: 0, retiredHidden: 0 }), briefRows: empty, verifiesIn: empty, failedVerifies: empty, forkBase: none, threadEventsWithSeq: empty, search: () => ({ hits: [], total: 0 }) };
+const VOID = { db: null, seq: () => 0, tail: () => ({ id: null, n: 0 }), seqOf: none, idAt: none, event: none, keyed: none, events: empty, since: empty, timeline: empty, trail: empty, threads: empty, thread: none, filedRepos: empty, repos: empty, repoThreads: empty, repoDeadEndCandidates: empty, lsLiveCandidates: empty, ls: () => ({ rows: [], total: 0, retiredHidden: 0 }), briefRows: empty, verifiesIn: empty, forkBase: none, threadEventsWithSeq: empty, search: () => ({ hits: [], total: 0 }) };
 export const look = (path, fn) => readTx(path, (db) => fn(db ? viewOf(db) : VOID));
 export const readEvents = (path) => look(path, (feed) => feed.events());
 export const readThreads = (path) => look(path, (feed) => feed.threads());

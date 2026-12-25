@@ -186,40 +186,43 @@ function expectRed(b, r, stage, breach, code = 1) {
   expectClean(b);
 }
 const ran = (b, what) => b.calls().some((c) => c.startsWith(what));
-const measured = (sha) => "loomr verify --repo loomr --head " + sha + " --retire -- ./scripts/harness.sh shipped " + sha;
+const measured = (sha) => "loomr verify --repo loomr --head " + sha + " --retire --summary shipped: gate green, page live -- git merge-base --is-ancestor " + sha + " refs/heads/main";
 
 const smoked = (b) => ran(b, "bun web/smoke.js"), receipts = (b) => (existsSync(join(b.root, "cache")) ? readdirSync(join(b.root, "cache")) : []);
 const CACHED = /^smoke +cached [0-9a-f]{12} \(57\/57 checks passed\)$/m;
-async function expectRun(b, live, extra) {
+const HIT = /^check +cached [0-9a-f]{12} \(12 pass 0 fail, 57\/57 checks passed\)$/m, ALL = "all", REST = "all but the smoke", NONE = "none";
+async function expectRun(b, what, extra) {
   const r = await b.run(["check"], extra);
   expectGreen(r, "check"); expectClean(b);
-  expect([smoked(b), CACHED.test(r.out), /^smoke +57\/57 checks passed$/m.test(r.out)]).toEqual([live, !live, live]);
-  for (const c of ["bun run build", "bun test --timeout 30000 --parallel=8"]) expect(bunCalls(b)).toContain(c);
+  expect([smoked(b), CACHED.test(r.out), /^smoke +57\/57 checks passed$/m.test(r.out), HIT.test(r.out)]).toEqual([what === ALL, what === REST, what === ALL, what === NONE]);
+  for (const c of ["bun install --frozen-lockfile", "bun run build", "bun test --timeout 30000 --parallel=8"]) expect([c, bunCalls(b).includes(c)]).toEqual([c, what !== NONE]);
+  expect(r.out).toContain((await b.git(b.repo, "rev-parse", "HEAD")) + (r.out.includes("uncommitted") ? " + " : " clean\n"));
   return r;
 }
 
-test("smoke cache: the first check runs the smoke and files it, the second skips it, and only a change to its inputs runs it again", async () => {
+test("receipts: the first check runs everything and files it, the second runs nothing, and a change runs all again, but the smoke only when it is one of its inputs", async () => {
   const b = await sandbox(), save = async (files) => { for (const [p, text] of Object.entries(files)) write(join(b.repo, p), text); await b.git(b.repo, "add", "."); await b.git(b.repo, "commit", "-qm", "edit"); };
-  await expectRun(b, true);
-  expect(receipts(b)).toEqual([expect.stringMatching(/^web-smoke-[0-9a-f]{64}\.json$/)]);
-  await expectRun(b, false);
+  await expectRun(b, ALL);
+  expect(receipts(b).sort()).toEqual([expect.stringMatching(/^full-check-[0-9a-f]{64}\.json$/), expect.stringMatching(/^web-smoke-[0-9a-f]{64}\.json$/)]);
+  await expectRun(b, NONE);
   await save({ "README.md": "# hi\n", "tests/other.test.js": "\n" });
-  await expectRun(b, false);
+  await expectRun(b, REST);
+  await b.git(b.repo, "commit", "-q", "--allow-empty", "-m", "the same tree");
+  await expectRun(b, NONE);
   for (const files of [{ "web/src.txt": "onf\n", "web/dist/index.html": "page onf\n" }, { "web/smoke.js": " \n" }, { "web/bun.lock": "{} \n" }, { "cli/app.js": " \n" }, { "mods/loomr/loomr.js": "\n" }, { "core/herd.js": "\n" }, { "tests/fake-agent.js": "\n" }, { ".loomr/contract.json": "{}\n" }]) {
     await save(files);
-    await expectRun(b, true);
-    await expectRun(b, false);
+    await expectRun(b, ALL);
   }
-  expect(receipts(b)).toHaveLength(9);
+  expect(receipts(b)).toHaveLength(19);
 }, 120000);
 
 test("check: all green in <= 1 KB, installs missing deps, writes nothing tracked, hides the session's feed from the suites", async () => {
   const b = await sandbox(), before = await b.state();
   const r = await b.run(["check"], { FEED_FILE: "/real/feed.db", HC_TERMINAL_ID: "t1" });
   expectGreen(r, "check"); expectClean(b);
-  expect(b.calls().slice(0, 4).map((c) => c.split(" --outDir")[0])).toEqual(["bun install --frozen-lockfile", "bun install --frozen-lockfile", "biome lint --error-on-warnings --colors=off", "bun run build"]);
+  expect(b.calls().filter((c) => !/--version$|cache\.js/.test(c)).slice(0, 4).map((c) => c.split(" --outDir")[0])).toEqual(["bun install --frozen-lockfile", "bun install --frozen-lockfile", "biome lint --error-on-warnings --colors=off", "bun run build"]);
   expect(r.out).toMatch(/^lint +Checked \d+ files? in [0-9.]+\S*s$/m);
-  expect(bunCalls(b)).toEqual(["bun install --frozen-lockfile", "bun install --frozen-lockfile", "bun run build", "bun run build", "bun test --timeout 30000 --parallel=8", "bun --version", "bun cache key", "bun cache get", "bun cache get", "bun web/smoke.js", "bun cache put"]);
+  expect(bunCalls(b)).toEqual(["bun --version", "bun cache key", "bun cache get", "bun cache get", "bun install --frozen-lockfile", "bun install --frozen-lockfile", "bun run build", "bun run build", "bun test --timeout 30000 --parallel=8", "bun --version", "bun cache key", "bun cache get", "bun web/smoke.js", "bun cache put", "bun cache put"]);
   expect(readFileSync(join(b.root, "test-env"), "utf8")).not.toMatch(/^(FEED_|HC_|LOOMR_)/m);
   expect(await b.state()).toEqual(before);
   expect(r.out).toMatch(new RegExp("^tree +" + before.head + " clean$", "m"));
@@ -347,11 +350,11 @@ test("a committed web/dist that the sources no longer build stops at build", asy
   expectRed(b, await b.run(["check"]), "build", /web\/dist\/index\.html is stale/);
 }, 60000);
 
-test("fault 2: a failing test is named out of a long log, the merge is undone and nothing is installed", async () => {
+test("fault 2: a failing test is named out of a long log, main never moved and nothing is installed", async () => {
   const b = await sandbox(); await b.branch("feat", "two");
   const before = await b.state(), r = await b.run(["ship", "--merge", "feat", "--retire", "--push"], { FAULT: "test" });
   expectRed(b, r, "test", /\(fail\) CULPRIT failed ✗→ü case/);
-  expect(r.err).toContain("undone: merge");
+  expect(await b.git(b.repo, "reflog", "--format=%gs", "-1")).toBe("commit: local second");
   expect(r.err).not.toMatch(/^\d+:\(pass\)/m);
   const log = r.err.match(/^log: (.+)$/m)[1];
   expect(readFileSync(log, "utf8").split("\n").length).toBeGreaterThan(400);
@@ -380,7 +383,7 @@ test("fault 4: a missing dependency, a missing path or a bad argument exits 2 be
     [[], /unknown command: \(none\)/], [["deploy"], /unknown command: deploy/], [["check", "--push"], /unknown_flag: check takes no --push/],
     ...[["check"], ["ship"], ["ship", "--merge", "feat", "--retire"]].map((args) => [[...args, "--ack-critical"], new RegExp("unknown_flag: " + args[0] + " takes no --ack-critical")]),
     [["ship", "--merge"], /--merge needs a value/], [["ship", "--merge", "--push"], /--merge needs a value/], [["ship", "--head", "abc1234"], /--head goes with --retire/],
-    [["shipped"], /shipped takes one <sha>/], [["shipped", ""], /shipped takes one <sha>/], [["shipped", "abc1234", "def5678"], /shipped takes one <sha>/],
+    [["shipped", "abc1234"], /unknown command: shipped/],
   ]) expectRed(b, await b.run(args), "arguments", breach, 2);
   expectRed(b, await b.run(["check"], { LOOMR_ROOT: "/nowhere" }), "arguments", /no such directory: LOOMR_ROOT=\/nowhere/, 2);
   expectRed(b, await b.run(["ship", "--merge", "typo"]), "preflight", /unknown branch: typo/, 2);
@@ -450,7 +453,7 @@ test("ship from the branch refuses a dirty tree, another branch and a branch tha
   expect([await red.state(), await on(red)]).toEqual([was, "feat"]);
 }, 60000);
 
-test("a merge conflict is aborted and main is left as it was", async () => {
+test("a merge conflict stops at merge and main is left as it was", async () => {
   const b = await sandbox(); await b.branch("feat", "two");
   write(join(b.repo, "web/src.txt"), "three\n"); await b.git(b.repo, "commit", "-qam", "three");
   const before = await b.state();
@@ -464,35 +467,18 @@ test("a finished thread loomr could not retire is red, and its worktree and bran
   expect(existsSync(wt)).toBe(true);
 }, 60000);
 
-test("shipped: green only if main holds the commit and the live page is main's own, from any checkout; it only ever GETs and writes nothing", async () => {
-  const b = await sandbox(), wt = await b.branch("feat", "two"), tip = await b.git(wt, "rev-parse", "HEAD"), main = await b.git(b.repo, "rev-parse", "HEAD");
-  expectRed(b, await b.run(["shipped", main]), "live", /want HTTP 200 sha1 [0-9a-f]{40}, got HTTP 200 sha1 [0-9a-f]{40}/);
-  write(join(b.root, "served.html"), "page two\n");
-  expectRed(b, await b.run(["shipped", main], { LOOMR_ROOT: wt }), "live", /want HTTP 200 sha1/);
-  write(join(b.root, "served.html"), "page one\n");
-  const before = await b.state();
-  for (const [at, sha] of [[b.repo, main], [wt, main], [b.repo, await b.git(b.repo, "rev-parse", "HEAD~1")]]) {
-    const r = await b.run(["shipped", sha], { LOOMR_ROOT: at });
-    expectGreen(r, "shipped"); expectClean(b);
-    expect(r.out).toMatch(new RegExp("^main +contains " + sha + "$", "m"));
+test("ship --retire: the live page is read once, and the thread's receipt is the exit loomr saw git say main holds the commit with, verified before or not", async () => {
+  for (const early of [false, true]) {
+    const b = await sandbox(), file = join(b.root, "loomr.db"), feed = (args, cwd = b.repo) => loomr(args, { env: { HOME: join(b.root, "home"), FEED_FILE: file, FEED_AUTHOR: "lead", FEED_LIVE: "", LOOM_NO_NOTIFY: "1" }, stdin: () => "", cwd });
+    write(join(b.root, "shims/loomr"), '#!/bin/sh\nexec "$REAL_BUN" "$MAIN" "$@"\n', 0o755);
+    const wt = await b.branch("feat", "two"), tip = await b.git(wt, "rev-parse", "HEAD");
+    await feed(["post", "--repo", "loomr", "--title", "Goal", "--thread", "T"]);
+    await feed(["reply", "T", "--kind", "evidence", "--role", "worker", "--cmd", "check", "--exit", "0", "--head", tip, "done"]);
+    if (early) await feed(["verify", "--thread", "T", "--", "true"], wt);
+    expectGreen(await b.run(["ship", "--merge", "feat", "--retire"], { FEED_FILE: file, FEED_AUTHOR: "lead", FEED_LIVE: "", TMPDIR: b.root }), "ship"); expectClean(b);
+    expect([readThread(file, "T").verified, existsSync(wt), (await b.state()).branches, b.methods()]).toEqual([true, false, "refs/heads/main", ["GET"]]);
+    expect(readEvents(file).filter((e) => e.kind === "verify").at(-1).evidence).toMatchObject({ cmd: "git merge-base --is-ancestor " + tip + " refs/heads/main", exit: 0, head: tip, tree: tip });
   }
-  for (const sha of [tip, "f".repeat(40), "--all"]) expectRed(b, await b.run(["shipped", sha]), "main", new RegExp("breach: main does not contain " + sha + " \\(exit \\d+\\)"));
-  expect([await b.state(), b.calls(), new Set(b.methods())]).toEqual([before, [], new Set(["GET"])]);
-}, 60000);
-
-test("ship --retire: the receipt is the exit loomr saw shipped end with, so a page that went stale since live leaves the thread unverified and the branch in place", async () => {
-  const b = await sandbox(), file = join(b.root, "loomr.db"), feed = (...args) => loomr(args, { env: { FEED_FILE: file, FEED_AUTHOR: "lead", FEED_LIVE: "", LOOM_NO_NOTIFY: "1" }, stdin: () => "", cwd: b.repo });
-  write(join(b.root, "shims/loomr"), '#!/bin/sh\n[ "$FAULT" != stale ] || echo stale > "$BOX/served.html"\nexec "$REAL_BUN" "$MAIN" "$@"\n', 0o755);
-  write(join(b.repo, "scripts/harness.sh"), readFileSync(HARNESS, "utf8"), 0o755); await b.git(b.repo, "add", "."); await b.git(b.repo, "commit", "-qm", "harness");
-  const wt = await b.branch("feat", "two"), tip = await b.git(wt, "rev-parse", "HEAD"), ship = (extra) => b.run(["ship", "--merge", "feat", "--retire"], { FEED_FILE: file, FEED_AUTHOR: "lead", FEED_LIVE: "", TMPDIR: b.root, ...extra });
-  await feed("post", "--repo", "loomr", "--title", "Goal", "--thread", "T");
-  await feed("reply", "T", "--kind", "evidence", "--role", "worker", "--cmd", "check", "--exit", "0", "--head", tip, "done");
-  expectRed(b, await ship({ FAULT: "stale" }), "retire", /loomr verify --retire failed \(exit 1\)[^]*RED loomr @[0-9a-f]{7} · exit 1 · not verified/);
-  expect([readThread(file, "T").verified, existsSync(wt), (await b.state()).branches]).toEqual([false, true, "refs/heads/feat\nrefs/heads/main"]);
-  expectGreen(await ship(), "ship"); expectClean(b);
-  expect([readThread(file, "T").verified, existsSync(wt), (await b.state()).branches]).toEqual([true, false, "refs/heads/main"]);
-  const cmd = "./scripts/harness.sh shipped " + tip, head = tip, tree = (await b.state()).head;
-  expect(readEvents(file).filter((e) => e.kind === "verify").map((e) => e.evidence)).toEqual([1, 0].map((exit) => expect.objectContaining({ cmd, exit, head, tree })));
 }, 60000);
 
 test("fault 5: --push that fails at the switch, at the remote or by a signal always gives the gh account back", async () => {
@@ -790,43 +776,45 @@ test("policy: a classifier that fails stops ship at policy, before the merge", a
   expect(ran(b, "bun install")).toBe(false);
 }, 60000);
 
-test("smoke cache: LOOMR_NO_CACHE=1, another bun or another browser runs the smoke", async () => {
+test("receipts: LOOMR_NO_CACHE=1, another bun or another browser runs everything", async () => {
   const b = await sandbox();
-  await expectRun(b, true, { LOOMR_NO_CACHE: "1" });
+  await expectRun(b, ALL, { LOOMR_NO_CACHE: "1" });
   expect(receipts(b)).toEqual([]);
-  await expectRun(b, true);
-  await expectRun(b, true, { LOOMR_NO_CACHE: "1" });
-  for (const other of [{ BUN_V: "1.0.1" }, { SMOKE_ENGINE: "webkit" }, { CHROME_PATH: "/x/chrome" }, { WEBKIT_PATH: "/x/chrome" }]) await expectRun(b, true, other);
+  await expectRun(b, ALL);
+  await expectRun(b, ALL, { LOOMR_NO_CACHE: "1" });
+  for (const other of [{ BUN_V: "1.0.1" }, { SMOKE_ENGINE: "webkit" }, { CHROME_PATH: "/x/chrome" }, { WEBKIT_PATH: "/x/chrome" }]) await expectRun(b, ALL, other);
   mkdirSync(join(b.root, "home/.cache/ms-playwright/chromium_headless_shell-9"), { recursive: true });
-  await expectRun(b, true);
-  await expectRun(b, false);
+  await expectRun(b, ALL);
+  await expectRun(b, NONE);
 }, 60000);
 
-test("smoke cache: a dirty tree neither hits nor files, and a smoke that fails or moves the tree files nothing", async () => {
+test("receipts: a dirty tree neither hits nor files, and a run that fails or moves the tree files nothing", async () => {
   const b = await sandbox();
   expectRed(b, await b.run(["check"], { FAULT: "smoke" }), "smoke", /bun web\/smoke\.js failed \(exit 1\)/);
   expectRed(b, await b.run(["check"], { FAULT: "smokestray" }), "tree", /M web\/src\.txt/);
   expect(receipts(b)).toEqual([]);
   await b.git(b.repo, "checkout", "-q", ".");
   write(join(b.repo, "draft.txt"), "draft\n");
-  await expectRun(b, true);
+  await expectRun(b, ALL);
   expect(receipts(b)).toEqual([]);
   rmSync(join(b.repo, "draft.txt"));
-  await expectRun(b, true);
+  await expectRun(b, ALL);
   write(join(b.repo, "draft.txt"), "draft\n");
-  await expectRun(b, true);
+  await expectRun(b, ALL);
 }, 60000);
 
-test("smoke cache: a torn receipt is a miss, and a cache that cannot be written is said, not red", async () => {
+test("receipts: a torn one is a miss, and a cache that cannot be written is said, not red", async () => {
   const b = await sandbox();
-  await expectRun(b, true);
-  const path = join(b.root, "cache", receipts(b)[0]);
-  writeFileSync(path, '{"ok":tr');
-  await expectRun(b, true);
-  await expectRun(b, false);
+  await expectRun(b, ALL);
+  const [full, smoke] = receipts(b).sort().map((n) => join(b.root, "cache", n)), torn = '{"ok":tr';
+  writeFileSync(full, torn);
+  await expectRun(b, REST);
+  await expectRun(b, NONE);
+  writeFileSync(full, torn); writeFileSync(smoke, torn);
+  await expectRun(b, ALL);
   write(join(b.root, "flat"), "a file\n");
-  const r = await expectRun(b, true, { LOOMR_CACHE_DIR: join(b.root, "flat") });
-  expect(r.out).toMatch(/^cache +smoke receipt not filed: see smoke\.log$/m);
+  const r = await expectRun(b, ALL, { LOOMR_CACHE_DIR: join(b.root, "flat") });
+  for (const action of ["web-smoke", "full-check"]) expect(r.out).toMatch(new RegExp("^cache +" + action + " receipt not filed: see cache\\.log$", "m"));
 }, 60000);
 
 const real = (p) => readFileSync(join(REPO, p), "utf8");
@@ -841,10 +829,10 @@ test("no rot: every path the script requires exists, and the repo still honours 
   expect(script).toContain("http://127.0.0.1:4200/");
   expect(real("cli/main.js")).toContain("v.port === undefined ? 4200");
   expect(real("cli/feed.js")).toMatch(/loomr verify \(--thread <t> \| --repo <r> --head <h>\) \[--retire\] .*\(-- <argv> \| --file <p>\)/);
-  expect(script).toContain('loomr verify --repo "$REPO" --head "$1" --retire -- ./scripts/harness.sh shipped "$1"');
+  expect(script).toContain('loomr verify --repo "$REPO" --head "$1" --retire --summary ');
   expect(real("cli/retire.js")).toContain('kept: "kept", partial: "partial"');
   expect(script).toContain('bun "$ROOT/cli/policy.js"');
-  expect(script).toContain('bun "$ROOT/cli/cache.js"');
+  expect(script).toContain('bun "$MAIN_ROOT/cli/cache.js"');
   expect(script).toContain("from_ledger approval_missing ");
   expect(script).toContain('approved --head "$TIP" --summary ');
   expect(script).toContain('reviewed --head "$TIP"');

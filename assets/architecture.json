@@ -133,9 +133,9 @@
       "pos": [548, 352],
       "size": [410, 94],
       "sources": [
-        { "path": "cli/commands.js", "line": 231, "end_line": 268, "label": "executeVerify measuring argv" },
-        { "path": "cli/feed.js", "line": 580, "end_line": 642, "label": "verify & approved CLI commands" },
-        { "path": "scripts/harness.sh", "line": 273, "end_line": 348, "label": "Policy, approval gate & shipped check" }
+        { "path": "cli/commands.js", "line": 271, "end_line": 317, "label": "executeVerify measuring argv" },
+        { "path": "cli/feed.js", "line": 675, "end_line": 735, "label": "verify & approved CLI commands" },
+        { "path": "scripts/harness.sh", "line": 343, "end_line": 400, "label": "Policy, approval gate & candidate merge" }
       ]
     },
     {

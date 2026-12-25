@@ -150,6 +150,18 @@ test("web-smoke covers every file the browser smoke loads, so no change to one c
   expect(["README.md", "docs/a.md", "tests/cache.test.js", "webby.js"].filter((f) => inside(smoke, f))).toEqual([]);
 });
 
+test("full-check covers the whole tree: a change to any file misses, the same tree in another commit hits", async () => {
+  const r = repo(FILES), key = () => closureKey({ repoDir: r.dir, patterns: ACTION_CLOSURES["full-check"] }), seen = new Set([await key()]);
+  r.commit({});
+  expect(seen.has(await key())).toBe(true);
+  for (const path of [...Object.keys(FILES), ".hidden/new", "a b.txt"]) {
+    r.commit({ [path]: "changed\n" });
+    const now = await key();
+    expect([path, seen.has(now)]).toEqual([path, false]);
+    seen.add(now);
+  }
+});
+
 test("CLI: key, get and put round trip; a miss is 1, an error is 2, and neither prints to stdout", async () => {
   const r = repo(FILES), at = join(temp(), "cache");
   const cli = (...args) => { const p = Bun.spawnSync([process.execPath, join(import.meta.dir, "../cli/cache.js"), ...args]); return { code: p.exitCode, out: p.stdout.toString(), err: p.stderr.toString() }; };

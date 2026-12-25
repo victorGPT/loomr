@@ -5,7 +5,7 @@ import { dirname, join } from "node:path";
 import { readEvents } from "../cli/ledger.js";
 import { foldThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
-import { setRole, installPi, piExtension, hook, verdict, bashTargets, bareHcSend, install, asksHuman, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, STOP_REASON, preToolUse, stopGate, evidenceReason, questionReason, WAITING_REASON, EVIDENCE_WINDOW_MS, breakerAt, owedEvidence, ASK_QUESTION_REASON, brainBulkCopy, BRAIN_WATCH_REASON, installAgent, uninstall, homeBin, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER, LEAD_READ_REASON, LEAD_READ_SLICE_MAX, LEAD_OBSERVE_OK_REASON, leadObserveOk, LEAD_BG_REASONS, leadExec, checkpointAt, skillPathProblem, readyPhases, readyReason, READY_WINDOW_MS } from "../cli/guard.js";
+import { setRole, installPi, piExtension, hook, verdict, bashTargets, bareHcSend, install, asksHuman, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, STOP_REASON, preToolUse, stopGate, evidenceReason, questionReason, WAITING_REASON, EVIDENCE_WINDOW_MS, breakerAt, owedEvidence, ASK_QUESTION_REASON, brainBulkCopy, BRAIN_WATCH_REASON, installAgent, uninstall, homeBin, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER, LEAD_READ_REASON, LEAD_READ_SLICE_MAX, LEAD_OBSERVE_OK_REASON, leadObserveOk, LEAD_BG_REASONS, leadExec, checkpointAt, skillPathProblem } from "../cli/guard.js";
 import { isOrchestrator, customNames, guardedTerminals, leadMarks, leadRoster, markerOf, nameTerminal, primaryTerminal, scopeTerminal, writeMarker } from "../cli/registry.js";
 import { BRIEF_BYTES } from "../cli/commands.js";
 import { checkWaitingForHuman, WAITING_QUESTION } from "../cli/decide.js";
@@ -508,76 +508,32 @@ test("momentum S7: no decision model, a timeout, an error or a bad status fails 
   expect(kvKeys(p.b.feed, "breaker")).toEqual([]);
 });
 
-const DAY = READY_WINDOW_MS, HEAD = "a".repeat(40);
-async function plan({ parentRepo = "proj", setpoint = [] } = {}) {
-  const p = await momentum(), m = model(true);
-  await p.cli("post", "--repo", parentRepo, "--title", "Plan", "--thread", "P");
-  await p.cli("post", "--repo", "proj", "--title", "one", "--thread", "P1", "--parent", "P", ...setpoint);
-  await p.cli("post", "--repo", "proj", "--title", "two", "--thread", "P2", "--parent", "P", "--needs", "P1");
-  const ok = async (...args) => { const r = await p.cli(...args); expect([args[0], r.code, r.err]).toEqual([args[0], 0, ""]); return r; };
-  const unlock = async () => { await ok("reply", "P1", "--kind", "evidence", "--role", "worker", "--cmd", "t", "--exit", "0", "--head", HEAD, "done"); await ok("verify", "--thread", "P1", "--head", HEAD, "--repo", "proj", "--", "true"); };
-  const at = async (now = Date.now()) => { const { events, threads } = await ledgerOf(p.b.feed); return readyPhases(events, threads, "proj", now); };
-  return { ...p, m, ok, unlock, at, stop: (msg = "Phase one is merged.", now) => p.gate(msg, m, now) };
-}
-const ledgerOf = async (feed) => { const events = await readEvents(feed); return { events, threads: foldThreads(events) }; };
 const BLOCK = ["--role", "lead", "--kind", "blocked", "--blocked-kind", "needs_input", "hold it"];
 
-test("C-SF-STOP I1: an unlocked --needs phase blocks the stop once, pure chat or not; the same cursor then lets it stop, a new event reminds again", async () => {
-  const p = await plan();
-  expect((await p.stop())[0]).not.toBe("L1_READY_PHASE");
-  await p.unlock();
-  const v = await stopVerdict(stop(p.b, "The fold is a reduce."), p.b.feed, p.env, Date.now(), null, { fetch: p.m.fetch });
-  expect(v).toEqual({ reason: readyReason(["P2"]), agy: false, layer: "L1_READY_PHASE" });
-  for (const way of ["P2", "loomr dispatch", "--kind blocked", "loomr withdraw"]) expect(v.reason).toContain(way);
-  const calls = p.m.calls.length;
-  for (const msg of ["The fold is a reduce.", SOFT_WAIT, ""]) expect([msg, await p.stop(msg)]).toEqual([msg, ["CIRCUIT_BREAKER", true]]);
-  const cursor = (await readEvents(p.b.feed)).at(-1).id;
-  expect(breakerAt(p.b.feed, "ready:proj@t1:P2")).toBe(cursor);
-  expect(breakerAt(p.b.feed, "proj@t1")).not.toBe(cursor);
-  await p.ok("reply", "T1", "--kind", "progress", "--role", "lead", "note");
-  expect(await p.stop()).toEqual(["L1_READY_PHASE", false]);
-  expect(await p.stop()).toEqual(["CIRCUIT_BREAKER", true]);
-  expect(p.m.calls.length).toBe(calls);
-});
-
-test("C-SF-STOP I1: every ready phase is named, sorted; the CLI exits 2 with the reason; a lead of another repo is not held", async () => {
-  const p = await plan();
-  await p.ok("post", "--repo", "proj", "--title", "also", "--thread", "A2", "--needs", "P1");
-  await p.unlock();
-  expect(await p.at()).toEqual(["A2", "P2"]);
-  const { events, threads } = await ledgerOf(p.b.feed);
-  expect(readyPhases(events, threads, "elsewhere", Date.now())).toEqual([]);
-  const first = await cli(p.b, ["guard", "stop"], stop(p.b, "Merged."));
-  expect([first.code, first.err]).toEqual([2, readyReason(["A2", "P2"])]);
-  expect((await cli(p.b, ["guard", "stop"], stop(p.b, "Merged."))).code).toBe(0);
-});
-
-test("C-SF-STOP I2: a withdrawn or blocked ancestor pauses its phases", async () => {
-  for (const [how, halt] of [["withdraw", ["withdraw", "P", "paused"]], ["blocked", ["reply", "P", ...BLOCK]]]) {
-    const p = await plan({ parentRepo: "elsewhere" });
-    await p.unlock();
-    expect([how, await p.at()]).toEqual([how, ["P2"]]);
-    await p.ok(...halt);
-    expect([how, await p.at()]).toEqual([how, []]);
-    const [layer, allowed] = await p.stop("Phase one is merged.", Date.now() + 11 * 60_000);
-    expect([how, layer, allowed]).toEqual([how, "PURE_CHAT", true]);
-  }
+test("C-SF-STOP: a phase whose needs are all done and that has no worker yet holds no stop: when it goes out is the Lead's to decide", async () => {
+  const p = await momentum(), m = model(false), head = "a".repeat(40);
+  await p.cli("post", "--repo", "proj", "--title", "two", "--thread", "P2", "--needs", "T1");
+  await p.evidence(head);
+  expect(await p.gate("Phase one is merged.", m)).toEqual(["L1_STRUCTURE", false]);
+  await p.verify(head);
+  expect(foldThreads(await readEvents(p.b.feed)).find((t) => t.thread === "P2")).toMatchObject({ status: "OPEN", needs_open: [], dispatched_at: null });
+  expect(await p.gate("", m)).toEqual(["PURE_CHAT", true]);
+  expect(await p.gate("Phase one is merged.", m)).toEqual(["L2_CLEAR", true]);
+  expect(kvKeys(p.b.feed, "breaker")).toEqual([]);
 });
 
 const peer = (p, more = {}) => writeMarker(markerOf(p.b.feed, "t2"), { terminal: "t2", repo: "proj", agent: "claude", ts: new Date().toISOString(), pid: process.pid, ...more });
 const byPeer = (p, ...args) => cli(p.b, args, "", { FEED_TERMINAL: "t2" });
 
-test("T4 peer Leads: neither the evidence nor the ready phases of a live peer's threads hold this one, its own still do", async () => {
-  const p = await plan();
-  await byPeer(p, "post", "--repo", "proj", "--title", "Q", "--thread", "Q", "--needs", "P1");
+test("T4 peer Leads: the evidence on a live peer's thread does not hold this one, its own still does", async () => {
+  const p = await momentum(), m = model(false), said = () => stopVerdict(stop(p.b, "ok"), p.b.feed, p.env, Date.now(), null, { fetch: m.fetch });
   await byPeer(p, "post", "--repo", "proj", "--title", "E", "--thread", "E");
-  await p.unlock();
   await p.evidence("c".repeat(40), "E");
-  expect((await stopVerdict(stop(p.b, "ok"), p.b.feed, p.env, Date.now(), null, { fetch: p.m.fetch })).reason).toBe(evidenceReason(["E"]));
+  expect((await said()).reason).toBe(evidenceReason(["E"]));
   peer(p);
-  expect((await stopVerdict(stop(p.b, "ok"), p.b.feed, p.env, Date.now(), null, { fetch: p.m.fetch })).reason).toBe(readyReason(["P2"]));
+  expect(await said()).toBeNull();
   await p.evidence("d".repeat(40));
-  expect((await stopVerdict(stop(p.b, "ok"), p.b.feed, p.env, Date.now(), null, { fetch: p.m.fetch })).reason).toBe(evidenceReason(["T1"]));
+  expect((await said()).reason).toBe(evidenceReason(["T1"]));
 });
 
 test("T4 peer Leads: a thread the peer dispatched is the peer's, whoever posted it", async () => {
@@ -590,16 +546,15 @@ test("T4 peer Leads: a thread the peer dispatched is the peer's, whoever posted 
   expect(await p.gate("ok", m)).toEqual(["L1_STRUCTURE", false]);
 });
 
-test("T4 peer Leads: a question waiting on the peer's thread, fresh or old, does not let this one stop", async () => {
-  const p = await plan();
+test("T4 peer Leads: a question waiting on the peer's thread, fresh or old, is no Inbox card of this one", async () => {
+  const p = await momentum(), m = model(false);
   await byPeer(p, "post", "--repo", "proj", "--title", "E", "--thread", "E");
-  await p.unlock();
   await byPeer(p, "reply", "E", ...BLOCK);
   peer(p);
-  for (const later of [0, 11 * 60_000]) expect([later, (await p.stop("Merged.", Date.now() + later))[1]]).toEqual([later, later === 0 ? false : true]);
-  expect(await p.stop(asks[0])).toEqual(["KEYWORD", false]);
-  await p.ok("reply", "T1", ...BLOCK);
-  expect(await p.stop(asks[0])).toEqual(["INBOX_PRESENT", true]);
+  for (const later of [0, 11 * 60_000]) expect([later, (await p.gate("Merged.", m, Date.now() + later))[0] === "INBOX_PRESENT"]).toEqual([later, false]);
+  expect(await p.gate(asks[0], m)).toEqual(["KEYWORD", false]);
+  await p.cli("reply", "T1", ...BLOCK);
+  expect(await p.gate(asks[0], m)).toEqual(["INBOX_PRESENT", true]);
 });
 
 test("T3/T5: a peer that exited, or a marker with no pid, exempts nothing: this Lead answers for those threads too", async () => {
@@ -611,65 +566,6 @@ test("T3/T5: a peer that exited, or a marker with no pid, exempts nothing: this 
     peer(p, more);
     expect([how, (await p.gate("ok", m))[0] === "L1_STRUCTURE"]).toEqual([how, layer === "L1_STRUCTURE"]);
   }
-});
-
-const NOW = Date.parse("2026-12-10T10:00:00.000Z"), iso = (ago) => new Date(NOW - ago).toISOString();
-const snap = (thread, extra = {}) => ({ thread, repo: "proj", retired: null, verified: false, verified_at: null, blocked_kind: null, dispatched_at: null, terminal: null, parent_thread: null, needs: [], needs_open: [], created: iso(0), ...extra });
-const phases = (threads, events = []) => readyPhases(events, threads, "proj", NOW);
-
-test("C-SF-STOP I2: the walk up the parents finds a halt at any of 16 levels, and ends on a cycle, a self-parent or a missing parent", () => {
-  const child = (parent_thread, extra) => snap("C", { parent_thread, needs: ["D"], ...extra }), dep = snap("D", { verified: true, verified_at: iso(0) });
-  for (const [how, ups] of Object.entries({ self: [], loop: [snap("X", { parent_thread: "Y" }), snap("Y", { parent_thread: "X" })], back: [snap("X", { parent_thread: "C" })], missing: [] }))
-    expect([how, phases([child({ self: "C", missing: "gone" }[how] ?? "X"), dep, ...ups])]).toEqual([how, ["C"]]);
-  expect(phases([child("X"), dep, snap("X", { parent_thread: "Y" }), snap("Y", { parent_thread: "X", retired: { event: "e" } })])).toEqual([]);
-  const chain = (halted) => Array.from({ length: 20 }, (_, i) => snap("U" + (i + 1), { parent_thread: "U" + (i + 2), blocked_kind: i + 1 === halted ? "needs_input" : null }));
-  expect([1, 2, 16, 17].map((n) => phases([child("U1"), dep, ...chain(n)]).length)).toEqual([0, 0, 0, 1]);
-});
-
-test("C-SF-STOP I3: any open blocked card of the repo lets it stop, fresh or old, though a phase is ready; once it is gone the phase holds again", async () => {
-  const p = await plan();
-  await p.unlock();
-  await p.ok("reply", "T1", ...BLOCK);
-  expect(await p.at()).toEqual(["P2"]);
-  for (const later of [0, 11 * 60_000]) expect([later, await p.stop("Merged.", Date.now() + later)]).toEqual([later, ["INBOX_PRESENT", true]]);
-  await human(p.b.feed, "T1", "go");
-  expect(await p.stop()).toEqual(["L1_READY_PHASE", false]);
-});
-
-test("C-SF-STOP I3: unaddressed worker evidence still comes before a ready phase", async () => {
-  const p = await plan();
-  await p.unlock();
-  await p.evidence("b".repeat(40));
-  expect(await p.stop()).toEqual(["L1_STRUCTURE", false]);
-});
-
-test("C-SF-STOP I4: a phase is fresh for 24h after its post or its last unlock, whichever is later", async () => {
-  const at = (created, verified, events) => phases([snap("C", { needs: ["D", "E"], created: iso(created) }), snap("D", { verified: true, verified_at: iso(verified) }), snap("E", { verified: true, verified_at: iso(9 * DAY) })], events);
-  expect(at(DAY, 9 * DAY)).toEqual(["C"]);
-  expect(at(9 * DAY, DAY)).toEqual(["C"]);
-  expect(at(DAY + 1, DAY + 1)).toEqual([]);
-  expect(at(9 * DAY, 9 * DAY, [{ kind: "observe_ok", thread: "D", ts: iso(DAY) }])).toEqual(["C"]);
-  expect(at(9 * DAY, 9 * DAY, [{ kind: "observe_ok", thread: "Z", ts: iso(0) }, { kind: "observe_drift", thread: "D", ts: iso(0) }])).toEqual([]);
-  const p = await plan();
-  await p.unlock();
-  expect(await p.stop("Merged.", Date.now() + DAY + 60_000)).toEqual(["PURE_CHAT", true]);
-});
-
-test("C-SF-STOP I4: a dependency still OBSERVING holds the phase back until observe ok; a dispatched, blocked, retired or needless thread is never a ready phase", async () => {
-  const p = await plan({ setpoint: ["--setpoint", "p95 under 200 ms"] });
-  await p.unlock();
-  const of = async (id) => (await ledgerOf(p.b.feed)).threads.find((t) => t.thread === id);
-  expect([(await of("P1")).status, (await of("P2")).needs_open]).toEqual(["OBSERVING:aaaaaaa", ["P1"]]);
-  expect(await p.at()).toEqual([]);
-  expect((await p.stop())[0]).not.toBe("L1_READY_PHASE");
-  await p.ok("observe", "ok", "P1", "--head", HEAD, "--summary", "seen", "--url", "https://preview.example/p");
-  expect(await p.stop()).toEqual(["L1_READY_PHASE", false]);
-  await p.ok("dispatch", "P2", "--worker", "w", "--terminal", "w1", "--accept", "go");
-  expect(await p.at()).toEqual([]);
-  expect((await p.stop())[0]).not.toBe("L1_READY_PHASE");
-  const dep = snap("D", { verified: true, verified_at: iso(0) });
-  for (const no of [{ dispatched_at: iso(0) }, { terminal: "w1" }, { blocked_kind: "needs_input" }, { retired: { event: "e" } }, { verified: true }, { needs: [] }, { needs_open: ["D"] }, { repo: "other" }])
-    expect([no, phases([snap("C", { needs: ["D"], ...no }), dep])]).toEqual([no, []]);
 });
 
 const start = (b, extra = {}) => JSON.stringify({ session_id: "S1", cwd: b.repo, hook_event_name: "SessionStart", source: "compact", ...extra });

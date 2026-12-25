@@ -71,7 +71,7 @@ These are the rules the code does not show. For commands and flags, run `loomr -
 | `cli/prompts.js` | The web page's named prompts, one library in the `kv` table |
 | `cli/outline.js` | One outline per workspace, `outlines/<repo>.md`: read, add, queue |
 | `cli/policy.js`, `core/policy.js`, `cli/decide.js` | Ship tier (docs, standard, critical) from the changed paths; the optional decision model |
-| `cli/cache.js` | Content-addressed receipts of passed actions and the closures they read: the harness skips a browser smoke that already passed |
+| `cli/cache.js` | Content-addressed receipts of passed actions and the closures they read: the harness skips a full check, or its browser smoke, that already passed on the same inputs |
 | `core/version.js`, `cli/update.js` | The version, sourced only from `package.json`: the pure semver compare, and the cached GitHub release check behind `loomr --version`, `loomr update` and the web badge |
 | `cli/ratchet.js`, `core/ratchet.js` | 2-strike detector behind `ratchet` and `verify` (its rules pure in `core/`), and its red-before-green worker brief |
 | `web/` | The served page. `bun run build` writes `web/dist/index.html`; `bun run smoke` drives it in a browser |

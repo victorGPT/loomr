@@ -28,7 +28,7 @@ const ROUNDS = num("LOOMR_DST_ROUNDS", 100), STEPS = num("LOOMR_DST_STEPS", 80),
 const BUDGET_MS = 60_000 + ROUNDS * STEPS * 25, RERUN = (seed) => "LOOMR_DST_SEED=" + seed + " LOOMR_DST_ROUNDS=1 LOOMR_DST_STEPS=" + STEPS + " LOOMR_DST_PCRASH=" + PCRASH + " bun test tests/dst.test.js";
 const REPOS = ["alpha", "beta"], MAX_THREADS = 12, MAX_JOBS = 4, NOTIFY = 2000, OBSERVE = 10_000, HOLD_MS = 5 * 60_000, SETTLE_TICKS = 10;
 const marksOf = (said) => said.match(/watchdog: you stopped .* after \S+|loomr body \S+|\bd\d{4}\b|\bline \d+ of T\d+\b/g) ?? [], RETHINK = "root cause is the boundary; new approach: split the module in two";
-const KNOWN_NO = /^approval (?:stale|unbound)|^dismiss|breaker tripped|^busy|^stale observation|^verify refused|^cycle|outbox does not take this, nothing was written|^a card's --head|ps did not answer|its command did not start/;
+const KNOWN_NO = /^approval (?:stale|unbound)|^dismiss|breaker tripped|^busy|^stale observation|^cycle|outbox does not take this, nothing was written|^a card's --head|ps did not answer|its command did not start/;
 
 const mulberry32 = (a) => () => { a |= 0; a = (a + 0x6D2B79F5) | 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
 const fnv = (s) => { let h = 0x811c9dc5; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); } return (h >>> 0).toString(16).padStart(8, "0"); };
@@ -872,7 +872,7 @@ const REACHED = {
   did: ["post", "apply", "dispatch", "reply", "answer", "verify", "observe", "retire", "withdraw", "supersede", "reparent", "ls", "brief", "exec", "stop", "web_stop"],
   fault: ["crash", "retried_after_a_crash", "repeated_command", "replayed_draft", "forged_draft", "junk_in_outbox", "store_refused", "queue_refused", "one_draft_refused", "older_fold", "hc_down", "hc_garbled", "hc_hung", "send_failed", "sent_to_a_prompt", "overlap", "dead_lock_holder", "clock_jump", "serve_stopped", "terminal_killed", "lead_killed", "second_lead", "silent_worker", "withdrawn_need", "answer_to_another_question", "unlocked_by_a_human", "retired_a_live_worker",
     "start_and_stop_race", "exit_reap_and_stop_race", "poster_killed_before_start", "supervisor_late", "supervisor_killed", "supervisor_frozen", "supervisor_died_starting", "supervisor_died_ending", "job_tree_killed", "pid_reused", "ps_silent", "ps_fades", "ps_slow", "spawn_failed", "job_done", "job_failed"],
-  refused: ["breaker tripped", "approval stale", "approval unbound", "busy", "verify refused", "stale observation", "not verified yet", "outbox does not take this, nothing was written", "a card's --head", "its command did not start", "ps did not answer"],
+  refused: ["breaker tripped", "approval stale", "approval unbound", "busy", "stale observation", "not verified yet", "outbox does not take this, nothing was written", "a card's --head", "its command did not start", "ps did not answer"],
   wd: ["waiting", "disarmed", "kicked", "escalated"],
   exec: ["done", "failed", "expired", "lost", "unstarted", "stopped", "reaped", "moved_on", "taken_over", "outlived_serve", "expired_while_frozen"],
   cls: ["verified", "retired", "ready", "worker_stopped", "worker_gone", "evidence_to_judge", "awaiting_approval", "needs_input", "observe_timeout", "needs_open", "needs_a_retired_thread", "waits_for_children", "job_stopped"],

@@ -3,14 +3,14 @@
 # Slow path: the first broken contract stops the run with a RED diagnosis (<= 2 KB, stderr) naming the stage, the breach
 # and the log to open. On drift, stop the line: change the contract here and in tests/harness.test.js in one commit.
 #   check  read-only: builds go to a temp dir, and a run that changes the checkout is RED. GREEN names the commit it holds for.
-#          The browser smoke is skipped when it already passed on the same inputs (cli/cache.js); all else always runs.
+#          A clean tree that already passed is GREEN from its receipt (cli/cache.js). Any other run is the only check on this
+#          machine while it lasts: it waits its turn, looks for the receipt again, then runs everything and files one.
 #   ship   main checkout only: policy -> [merge] -> gate -> install.sh -> restart -> live GET -> [retire] -> [push].
+#          The merge is made and gated in a worktree of its own, and main moves to that very commit only once it is green.
 #          policy is cli/policy.js as main has it before the merge, so a branch cannot reclassify itself. Its tier picks
 #          the gate: docs runs the fast gate, standard and critical the full check. Its review line says whether the commit
 #          must have passed a review (loomr reviewed): critical, high-risk and large changes must. Critical also needs a
 #          human's approval on the web page (loomr approved).
-#   shipped  read-only: main contains <sha>, and the live page is main's. ship --retire has loomr verify run it, so the
-#          verdict on a shipped commit is a measured exit, never a claimed one.
 # The whole script is parsed before main runs, so a merge that rewrites this file cannot change a run in progress.
 set -uo pipefail
 
@@ -18,19 +18,18 @@ usage() {
   cat <<'EOF'
 usage: harness.sh check
        harness.sh ship [--merge <branch>] [--retire] [--head <sha>] [--push] [--message <text>]
-       harness.sh shipped <sha>
-  --merge    merge <branch> into main first; undone if the gate fails. A clean <branch> checked out here is left for main first,
-             unless it changes scripts/harness.sh, cli/policy.js or cli/main.js
+  --merge    move main to the merge with <branch> once that commit passed the gate; until then main stays as it is. A clean
+             <branch> checked out here is left for main first, unless it changes scripts/harness.sh, cli/policy.js or cli/main.js
   --retire   loomr verify --retire once live, then remove the merged worktree, then its branch
   --head     the evidence head to verify (default: tip of --merge, else HEAD)
   --push     publish main's tree as one commit on origin/main as LOOMR_PUSH_USER, then restore the gh account
   --message  that commit's message (default: HEAD's)
-  shipped    exits 0 only if main contains <sha> and the live page is the one main holds
 A critical, high-risk or large change (core/policy.js) ships only as a commit that passed a review by someone other than its author,
 and a critical one only as the very commit a human approved on the web page too. Without either, ship exits 2, leaves main alone and prints the
 command that asks for it; nothing waits, so run ship again after the answer.
-env: LOOMR_NO_CACHE=1 runs the browser smoke even if it passed on the same inputs; its receipts are in LOOMR_CACHE_DIR
-     LOOMR_SMOKE_JOBS is passed on to the browser smoke; LOOMR_SMOKE_WAIT (default 1800) is how many seconds to wait for another's
+env: LOOMR_NO_CACHE=1 runs everything even if it passed on the same inputs; the receipts are in LOOMR_CACHE_DIR
+     LOOMR_CHECK_WAIT (default 1800) is how many seconds to wait for another check on this machine; LOOMR_CHECK_LOCK is its lock
+     LOOMR_SMOKE_JOBS is passed on to the browser smoke
      LOOMR_LOG_BASE (default TMPDIR, else /tmp) LOOMR_ROOT LOOMR_LIVE_URL LOOMR_LIVE_WAIT LOOMR_SERVICE LOOMR_REPO LOOMR_PUSH_URL LOOMR_PUSH_USER LOOMR_LAUNCHCTL
 EOF
 }
@@ -75,11 +74,13 @@ need() { local c; for c in "$@"; do command -v "$c" > /dev/null || fail "missing
 # Hooks and fsmonitor off: a merged branch, or anything else that wrote .git, must not run code in the main checkout.
 git_() { git -C "$ROOT" -c core.hooksPath=/dev/null -c core.fsmonitor=false -c status.showUntrackedFiles=normal "$@"; }
 
-# Every run leaves its log directory to be read, so only the newest 10 of a log base are kept, this run's among them.
+# Every run leaves its log directory to be read, so only the newest 10 of a log base are kept, this run's among them. One with a
+# work directory is still in use, perhaps by a ship whose candidate is in it; a day later its run was killed.
 rotate_logs() {
   local d kept=1
   ls -1dt "${LOGS%/*}"/loomr-harness.* 2> /dev/null | while IFS= read -r d; do
     [ "$d" != "$LOGS" ] && [ -d "$d" ] || continue
+    [ ! -d "$d/work" ] || [ -z "$(find "$d" -maxdepth 0 -mtime -1)" ] || continue
     kept=$((kept + 1))
     [ "$kept" -le 10 ] || rm -rf "$d"
   done
@@ -102,16 +103,14 @@ finish() {
     if restore_gh; then echo "restored: gh account" >&2
     else echo "NOT RESTORED: run gh auth switch -h github.com -u $GH_ORIG" >&2; [ "$code" -ne 0 ] || code=1; fi
   fi
-  if [ -n "$MERGE_BASE" ]; then
-    if git_ merge --abort 2> /dev/null || git_ reset -q --keep "$MERGE_BASE" 2> /dev/null; then echo "undone: merge, main is back at ${MERGE_BASE:0:7}" >&2
-    else echo "NOT UNDONE: main still holds the merge, was ${MERGE_BASE:0:7}" >&2; [ "$code" -ne 0 ] || code=1; fi
-  fi
+  ROOT=$MAIN_ROOT
+  drop_candidate
   if [ -n "$LEFT" ] && [ -z "$MERGED" ]; then
     if git_ checkout -q "$LEFT" 2> /dev/null; then echo "restored: $LEFT is checked out again" >&2
     else echo "NOT RESTORED: run git -C $ROOT checkout $LEFT" >&2; [ "$code" -ne 0 ] || code=1; fi
   fi
   [ -z "$LOCK" ] || rm -rf "$LOCK"
-  smoke_unlock
+  lane_unlock
   [ -z "$WORK" ] || rm -rf "$WORK"
   exit "$code"
 }
@@ -142,7 +141,8 @@ contract() {
 suites() { # <bun test args...>: the run must report passes and 0 fail
   run "bun test --timeout 30000 failed" sealed bun test --timeout 30000 "$@"
   { grep -Eq '^ *[1-9][0-9]* pass' "$LOG" && grep -Eq '^ *0 fail' "$LOG"; } || fail "bun test exited 0 without reporting passes and 0 fail" "$LOG"
-  note "$(grep -E '^ *[0-9]+ (pass|skip|fail)' "$LOG" | tr -s ' \n' ' ')"
+  SUITE_PASS=$(grep -E '^ *[0-9]+ (pass|skip|fail)' "$LOG" | tr -s ' \n' ' ' | sed 's/^ //; s/ $//')
+  note "$SUITE_PASS"
 }
 
 unchanged() {
@@ -154,69 +154,69 @@ unchanged() {
   if [ "$p" = 0 ]; then note "$(git_ rev-parse HEAD) clean"; else note "$(git_ rev-parse HEAD) + $p uncommitted path(s): not evidence for that commit"; fi
 }
 
-# A smoke that passed on these inputs has passed on them for ever, so its receipt stands in for the run. The key covers HEAD,
-# so a dirty tree has none, and the inputs git does not hold: bun, the system and the browser. Any doubt is a live run.
-cache() { bun "$ROOT/cli/cache.js" "$@" 2>> "$LOG"; }
-smoke_key() {
+# What passed on these inputs has passed on them for ever, so its receipt stands in for the run. The key covers HEAD, so a dirty
+# tree has none, and the inputs git does not hold: bun, the system and the browser. Any doubt is a live run. The receipts are
+# read and written by the cli/cache.js beside this script's own checkout, never by a candidate's.
+cache() { bun "$MAIN_ROOT/cli/cache.js" "$@" 2>> "$LOG"; }
+pass_key() { # <action>
   local dirty
   [ -z "${LOOMR_NO_CACHE:-}" ] && dirty=$(git_ status --porcelain 2>> "$LOG") && [ -z "$dirty" ] || return 0
-  cache key web-smoke --repo-dir "$ROOT" --extra "$(bun --version)" --extra "$(uname -msr)" \
+  cache key "$1" --repo-dir "$ROOT" --extra "$(bun --version)" --extra "$(uname -msr)" \
     --extra "${SMOKE_ENGINE:-}" --extra "${CHROME_PATH:-}" --extra "${WEBKIT_PATH:-}" \
     --extra "$(ls "${HOME:-}/Library/Caches/ms-playwright" "${HOME:-}/.cache/ms-playwright" 2> /dev/null)"
 }
-# One browser smoke at a time on this machine, whichever worktree asks. A sandboxed worker has a TMPDIR of its own, so the lock is
-# in the user's temp dir, which they all share. The owner is a pid and its start time, so a pid used again is not taken for it.
-born() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2> /dev/null; }
-smoke_owner() { cat "$SMOKE_LOCK/owner" 2> /dev/null; }
-smoke_take() { mkdir "$SMOKE_LOCK" 2> /dev/null && (set -C; echo "$1" > "$SMOKE_LOCK/owner") 2> /dev/null; }
-# Only one waiter reaps a lock, and it looks again once it is the one: the lock may be a new one by then.
-smoke_reap() { # <the owner it saw>: fails when another waiter is at it
-  mkdir "$SMOKE_LOCK/reap" 2> /dev/null || return
-  if [ "$(smoke_owner)" = "$1" ]; then rm -rf "$SMOKE_LOCK"; else rmdir "$SMOKE_LOCK/reap" 2> /dev/null; fi
+passed() { # <action> <key>: notes its receipt and leaves what it says in PASS, fails without one
+  [ -n "$2" ] && PASS=$(cache get "$CACHE_DIR" "$1" "$2") && [ -n "$PASS" ] || return
+  note "cached ${2:0:12} ($PASS)"
 }
-smoke_lock() {
-  local me owner pid blank=0 end=$((SECONDS + ${LOOMR_SMOKE_WAIT:-1800}))
+file_pass() { # <action> <key> <summary>: only after unchanged, as a pass on a tree that moved under it is no pass of HEAD
+  [ -z "$2" ] || cache put "$CACHE_DIR" "$@" || note "$1 receipt not filed: see cache.log"
+}
+
+# One check at a time on this machine, whichever worktree asks: two at once starve each other into timeouts. A sandboxed worker has
+# a TMPDIR of its own, so the lock is in the user's temp dir, which they all share. The owner is a pid and its start time, so a pid
+# used again is not taken for it.
+born() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2> /dev/null; }
+lane_owner() { cat "$LANE/owner" 2> /dev/null; }
+lane_take() { mkdir "$LANE" 2> /dev/null && (set -C; echo "$1" > "$LANE/owner") 2> /dev/null; }
+# Only one waiter reaps a lock, and it looks again once it is the one: the lock may be a new one by then.
+lane_reap() { # <the owner it saw>: fails when another waiter is at it
+  mkdir "$LANE/reap" 2> /dev/null || return
+  if [ "$(lane_owner)" = "$1" ]; then rm -rf "$LANE"; else rmdir "$LANE/reap" 2> /dev/null; fi
+}
+lane_lock() {
+  local me owner pid blank=0 end=$((SECONDS + ${LOOMR_CHECK_WAIT:-1800}))
+  STAGE=lane
   me=$(born $$)
-  [ -n "$me" ] || fail "ps does not show this run, so it cannot own the smoke lock" "" 2
-  SMOKE_LOCK=$(getconf DARWIN_USER_TEMP_DIR 2> /dev/null) || SMOKE_LOCK=/tmp
-  SMOKE_LOCK="${SMOKE_LOCK%/}/loomr-smoke.lock"
-  until smoke_take "$$ $me"; do
-    owner=$(smoke_owner) pid=${owner%% *}
+  [ -n "$me" ] || fail "ps does not show this run, so it cannot own the check lock" "" 2
+  LANE=$(getconf DARWIN_USER_TEMP_DIR 2> /dev/null) || LANE=/tmp
+  LANE=${LOOMR_CHECK_LOCK:-${LANE%/}/loomr-check.lock}
+  until lane_take "$$ $me"; do
+    owner=$(lane_owner) pid=${owner%% *}
     if [ -n "$owner" ]; then
       blank=0
-      [ "$owner" = "$pid $(born "$pid")" ] || ! smoke_reap "$owner" || continue
+      [ "$owner" = "$pid $(born "$pid")" ] || ! lane_reap "$owner" || continue
     else # taken and not yet signed, or its taker died in between
       blank=$((blank + 1))
-      [ "$blank" -lt 6 ] || smoke_reap ''
-      [ "$blank" -lt 12 ] || fail "cannot take the smoke lock $SMOKE_LOCK" "" 2
+      [ "$blank" -lt 6 ] || lane_reap ''
+      [ "$blank" -lt 12 ] || fail "cannot take the check lock $LANE" "" 2
     fi
-    [ "$SECONDS" -lt "$end" ] || fail "another browser smoke still runs (pid ${pid:-unknown}, $SMOKE_LOCK)" "" 2
+    [ "$SECONDS" -lt "$end" ] || fail "another check still runs (pid ${pid:-unknown}, $LANE)" "" 2
     sleep 1
   done
-  SMOKE_HELD=1
+  LANE_HELD=1
 }
-smoke_unlock() { [ -z "$SMOKE_HELD" ] || rm -rf "$SMOKE_LOCK"; SMOKE_HELD=''; }
-smoke_cached() {
-  [ -n "$SMOKE_KEY" ] && SMOKE_PASS=$(cache get "$CACHE_DIR" web-smoke "$SMOKE_KEY") && [ -n "$SMOKE_PASS" ] || return
-  note "cached ${SMOKE_KEY:0:12} ($SMOKE_PASS)"; SMOKE_KEY=''
-}
-# Leaves SMOKE_KEY and SMOKE_PASS set when there is a pass to file, and the lock held until it is filed: whoever waited for this
-# run looks for its receipt first.
+lane_unlock() { [ -z "$LANE_HELD" ] || rm -rf "$LANE"; LANE_HELD=''; }
+
+# Leaves SMOKE_KEY and SMOKE_PASS set when there is a pass to file.
 smoke() {
   STAGE=smoke LOG="$LOGS/smoke.log"
-  SMOKE_KEY=$(smoke_key)
-  ! smoke_cached || return 0
-  smoke_lock
-  ! smoke_cached || return 0
+  SMOKE_KEY=$(pass_key web-smoke)
+  if passed web-smoke "$SMOKE_KEY"; then SMOKE_PASS=$PASS SMOKE_KEY=''; return; fi
   run "bun web/smoke.js failed" sealed ${LOOMR_SMOKE_JOBS:+env "LOOMR_SMOKE_JOBS=$LOOMR_SMOKE_JOBS"} bun web/smoke.js
   SMOKE_PASS=$(grep -Eo '[1-9][0-9]*/[0-9]+ checks passed' "$LOG" | tail -1)
   [ -n "$SMOKE_PASS" ] || fail "smoke exited 0 without reporting its checks" "$LOG"
   note "$SMOKE_PASS"
-}
-file_smoke() { # only after unchanged: a pass on a tree that moved under it is no pass of HEAD
-  [ -n "$SMOKE_KEY" ] || return 0
-  STAGE=cache LOG="$LOGS/smoke.log"
-  cache put "$CACHE_DIR" web-smoke "$SMOKE_KEY" "$SMOKE_PASS" || note "smoke receipt not filed: see smoke.log"
 }
 
 # The static gate: biome.json enables only the correctness, suspicious and security rules, so a finding is a defect to fix.
@@ -226,10 +226,22 @@ lint() {
   note "$(grep -Eo 'Checked [0-9]+ files? in [0-9.]+[a-zµ]*s' "$LOG" | tail -1)"
 }
 
-# The full check: deps, the lint gate, two builds against the committed page, every suite, the browser smoke, an unchanged checkout.
+# The receipt is looked for twice: whoever waited for the lane may have waited for a check of this very tree.
 check() {
-  local a b dist="$ROOT/web/dist/index.html"
   contract
+  STAGE=check LOG="$LOGS/cache.log"
+  CHECK_KEY=$(pass_key full-check)
+  ! checked || return 0
+  lane_lock
+  STAGE=check
+  checked || full_check
+  lane_unlock
+}
+checked() { passed full-check "$CHECK_KEY" && unchanged; }
+
+# Deps, the lint gate, two builds against the committed page, every suite, the browser smoke, an unchanged checkout, the receipts.
+full_check() {
+  local a b dist="$ROOT/web/dist/index.html"
 
   STAGE=deps
   run "bun install --frozen-lockfile failed at the root" install_in "$ROOT"
@@ -251,8 +263,9 @@ check() {
 
   smoke
   unchanged
-  file_smoke
-  smoke_unlock
+  STAGE=cache LOG="$LOGS/cache.log"
+  file_pass web-smoke "$SMOKE_KEY" "$SMOKE_PASS"
+  file_pass full-check "$CHECK_KEY" "$SUITE_PASS, $SMOKE_PASS"
 }
 
 # The docs gate: a docs-only change cannot touch the page, the code or its tests, so no build, full suite or smoke.
@@ -267,12 +280,12 @@ fast_check() {
 worktree_of() { git_ worktree list --porcelain | awk -v b="branch refs/heads/$1" '/^worktree /{w=substr($0,10)} $0==b{print w}'; }
 
 # A branch already shipped and deleted: HEAD's reflog names its merge, and that merge is still in HEAD. A human approved the
-# branch's own tip, so while HEAD is that merge, TIP is the parent it brought in (HEAD itself after a fast-forward).
+# branch's own tip, so while HEAD is that merge, TIP is the parent it brought in (HEAD itself when the tip was fast-forwarded to).
 already_shipped() {
   local sha how
   read -r sha how < <(git_ reflog --format='%H %gs' HEAD | awk -v m="merge $1:" 'index($0, m)==42 && !s {s=$0} END {print s}')
   [ -n "$sha" ] && git_ merge-base --is-ancestor "$sha" HEAD || return 1
-  case "$sha $how" in *": Fast-forward"*) ;; "$TIP "*) TIP=$(git_ rev-parse -q --verify "$sha^2") ;; esac
+  case "$sha $how" in *" merge $1: Fast-forward") ;; "$TIP "*) TIP=$(git_ rev-parse -q --verify "$sha^2") ;; esac
 }
 
 preflight() {
@@ -358,15 +371,31 @@ policy() {
   note "$TIER, review $ask: $why$seen"
 }
 
-# TIP, not the branch: a commit that landed on it since policy ran was never classified or approved. The reflog still names
-# the branch, for already_shipped.
-merge_tip() { (export GIT_REFLOG_ACTION="merge $BRANCH"; git_ merge -m "Merge branch '$BRANCH'" "$TIP"); }
-merge() {
+# TIP, not the branch: a commit that landed on it since policy ran was never classified or approved. ROOT is the candidate from here
+# until main takes it, so a conflict or a red gate leaves main as it was.
+candidate() {
   STAGE=merge
   [ -n "$HEAD_SHA" ] || HEAD_SHA=$TIP
-  MERGE_BASE=$(git_ rev-parse HEAD)
-  run "git merge $BRANCH failed" merge_tip
-  [ "$(git_ rev-parse HEAD)" != "$MERGE_BASE" ] || MERGE_BASE=''
+  CAND="$WORK/cand"
+  run "git worktree add failed" git_ worktree add -q --detach "$CAND" HEAD
+  ROOT=$(cd "$CAND" && pwd -P)
+  run "git merge $BRANCH failed" git_ merge --ff -m "Merge branch '$BRANCH'" "$TIP"
+}
+drop_candidate() { [ -z "$CAND" ] || git_ worktree remove --force "$CAND" > /dev/null 2>&1; CAND=''; }
+# The gate saw only the candidate, and may have run for long: main's own checkout is what install.sh builds from.
+on_main() { local dirty; [ "$(git_ symbolic-ref -q HEAD)" = refs/heads/main ] && dirty=$(git_ status --porcelain 2> /dev/null) && [ -z "$dirty" ]; }
+# The reflog names the branch, for already_shipped, and tells a merge commit from the branch's own tip.
+move_main() { (export GIT_REFLOG_ACTION="merge $BRANCH$([ "$1" = "$TIP" ] || echo ': merged')"; git_ merge --ff-only "$1"); }
+advance() {
+  local new
+  new=$(git_ rev-parse HEAD)
+  STAGE=main ROOT=$MAIN_ROOT
+  on_main || fail "$ROOT is no longer a clean checkout of main"
+  run "main cannot fast-forward to ${new:0:7}, the commit that passed: it moved meanwhile" move_main "$new"
+  # --ff-only also succeeds, and moves nothing, when main already went past it.
+  [ "$(git_ rev-parse refs/heads/main)" = "$new" ] || fail "main is not ${new:0:7}, the commit that passed: it moved meanwhile"
+  MERGED=1
+  drop_candidate
   note "$BRANCH into main at $(git_ rev-parse --short HEAD)"
 }
 
@@ -387,22 +416,17 @@ live() {
   note "GET $LIVE_URL is 200, sha1 $got"
 }
 
-shipped() {
-  STAGE=main
-  need git curl shasum
-  run "main does not contain $1" git_ merge-base --is-ancestor --end-of-options "$1" refs/heads/main
-  note "contains $1"
-  live
+# The gate and live have just passed on what main holds, so the receipt for a thread is only that main holds its commit. loomr
+# measures that itself, from the main checkout: an earlier stage may have left this shell elsewhere.
+landed() {
+  (cd "$ROOT" && loomr verify --repo "$REPO" --head "$1" --retire --summary "shipped: gate green, page live" -- git merge-base --is-ancestor "$1" refs/heads/main)
 }
-
-# loomr runs shipped itself and stands in the main checkout for it: an earlier stage may have left this shell elsewhere.
-verify_shipped() { (cd "$ROOT" && loomr verify --repo "$REPO" --head "$1" --retire -- ./scripts/harness.sh shipped "$1"); }
 
 # The worktree goes before its branch: git refuses to delete a branch that is checked out anywhere.
 retire() {
   local wt
   STAGE=retire
-  run "loomr verify --retire failed" verify_shipped "${HEAD_SHA:-$(git_ rev-parse HEAD)}"
+  run "loomr verify --retire failed" landed "${HEAD_SHA:-$(git_ rev-parse HEAD)}"
   ! grep -Eq '^(kept|partial) ' "$LOG" || fail "loomr kept a finished thread's worktree or terminal" "$LOG"
   if [ -n "$BRANCH" ]; then
     wt=$(worktree_of "$BRANCH")
@@ -436,9 +460,9 @@ push() {
 ship() {
   preflight
   policy
-  [ -z "$BRANCH" ] || merge
+  [ -z "$BRANCH" ] || candidate
   if [ "$TIER" = docs ]; then fast_check; else check; fi
-  MERGE_BASE='' MERGED=1
+  [ -z "$BRANCH" ] || advance
   STAGE=install; run "./install.sh failed" sh "$ROOT/install.sh"; note "install.sh done"
   STAGE=restart; run "launchctl kickstart -k $SERVICE failed" "$LAUNCHCTL" kickstart -k "gui/$(id -u)/$SERVICE"; note "$SERVICE"
   live
@@ -447,14 +471,10 @@ ship() {
 }
 
 main() {
-  MODE=${1:-} STAGE=arguments SUMMARY='' WORK='' LOG='' LOCK='' GH_ORIG='' MERGE_BASE='' LEFT='' MERGED=''
-  BRANCH='' HEAD_SHA='' RETIRE='' PUSH='' MESSAGE='' TIER='' TIP='' SMOKE_KEY='' SMOKE_PASS='' SMOKE_LOCK='' SMOKE_HELD='' SHIPPED=''
+  MODE=${1:-} STAGE=arguments SUMMARY='' WORK='' LOG='' LOCK='' GH_ORIG='' CAND='' LEFT='' MERGED=''
+  BRANCH='' HEAD_SHA='' RETIRE='' PUSH='' MESSAGE='' TIER='' TIP='' CHECK_KEY='' SUITE_PASS='' SMOKE_KEY='' SMOKE_PASS='' LANE='' LANE_HELD=''
   case "$MODE" in
     check | ship) shift ;;
-    shipped)
-      SHIPPED=${2:-}
-      [ $# -eq 2 ] && [ -n "$SHIPPED" ] || { usage >&2; fail "shipped takes one <sha>" "" 2; }
-      shift 2 ;;
     -h | --help) usage; exit 0 ;;
     *) MODE=harness; usage >&2; fail "unknown command: ${1:-(none)}" "" 2 ;;
   esac
@@ -474,6 +494,7 @@ main() {
   [ -z "$MESSAGE" ] || [ -n "$PUSH" ] || fail "--message goes with --push" "" 2
 
   ROOT=$(cd "${LOOMR_ROOT:-$(dirname "${BASH_SOURCE[0]}")/..}" 2> /dev/null && pwd -P) || fail "no such directory: LOOMR_ROOT=${LOOMR_ROOT:-}" "" 2
+  MAIN_ROOT=$ROOT
   LIVE_URL=${LOOMR_LIVE_URL:-http://127.0.0.1:4200/} LIVE_WAIT=${LOOMR_LIVE_WAIT:-15}
   SERVICE=${LOOMR_SERVICE:-com.local.loomr-serve} LAUNCHCTL=${LOOMR_LAUNCHCTL:-launchctl} REPO=${LOOMR_REPO:-loomr}
   PUSH_URL=${LOOMR_PUSH_URL:-https://github.com/victorGPT/loomr.git} PUSH_USER=${LOOMR_PUSH_USER:-victorGPT}
@@ -487,7 +508,7 @@ main() {
   # Trapped, a signal waits for the running child, so the account is never given back under a push still in flight.
   trap 'exit 129' HUP; trap 'exit 130' INT; trap 'exit 143' TERM
 
-  case "$MODE" in check) check ;; ship) ship ;; shipped) shipped "$SHIPPED" ;; esac
+  case "$MODE" in check) check ;; ship) ship ;; esac
   printf 'GREEN %s · %ss · %s\n%slogs     %s\n' "$MODE" "$SECONDS" "$ROOT" "$SUMMARY" "$LOGS"
 }
 main "$@"; exit

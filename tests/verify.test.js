@@ -144,20 +144,19 @@ test("I4: a HEAD that moves while the command runs leaves no receipt, whatever t
   expect([r.events().length, r.status()]).toEqual([before, "STALE"]);
 });
 
-test("I4: two failures on a head since its last evidence, counted by thread or by head, close it until its worker posts evidence again", async () => {
-  const r = await rig(), pair = ["--repo", "app", "--head", r.head], next = (x) => x.out.match(/^next: .+$/m)[0];
-  const first = await r.verify(["false"]), second = await r.cli(["verify", ...pair, "--", "false"]);
-  expect([first.code, second.code, next(first), next(second)]).toEqual([1, 1, expect.stringContaining("failure 1 of 2 on this head"), expect.stringContaining("nothing verifies it until its worker posts evidence again")]);
-  for (const target of [["--thread", "T"], pair]) expect(await r.refused([...target, ...r.touch])).toStartWith("verify refused, nothing ran: 2 verifies of " + short(r.head) + " failed since its last evidence (" + r.receipts().map((e) => e.id + " exit 1").join(", ") + ")");
-  const later = r.commit(r.tree, "c.txt");
-  expect((await r.cli(["verify", "--repo", "app", "--head", later, "--", "true"])).code).toBe(0);
-  await r.evidence();
-  expect([(await r.cli(["verify", "--thread", "T", ...r.touch])).code, existsSync(r.ran), r.status()]).toEqual([0, true, "VERIFIED:" + short(r.head)]);
+test("I4: a head may fail any number of times: every red is recorded, none closes the head, and the next pass verifies it with no new evidence", async () => {
+  const r = await rig(), pair = ["--repo", "app", "--head", r.head];
+  for (const target of [["--thread", "T"], pair, ["--thread", "T"], pair]) {
+    const red = await r.cli(["verify", ...target, "--", "false"]);
+    expect([red.code, red.err, red.out.match(/^next: .+$/m)[0]]).toEqual([1, "", "next: hand it back with loomr reply, or run it again if the code is not at fault"]);
+  }
+  expect((await r.cli(["verify", "--thread", "T", ...r.touch])).code).toBe(0);
+  expect([r.receipts().map((e) => e.evidence.exit), existsSync(r.ran), r.status()]).toEqual([[1, 1, 1, 1, 0], true, "VERIFIED:" + short(r.head)]);
 });
 
-test("I4: two failures that others record while a verify runs close the head to it too: its own pass is not written", async () => {
+test("I4: failures that others record while a verify runs do not void its own pass", async () => {
   const r = await rig(), late = await r.verify(["sh", "-c", '"$@"; "$@"; exit 0', "sh", ...r.inner("verify", "--repo", "app", "--head", r.head, "--", "false")]);
-  expect([late.code, late.out, late.err, r.receipts().map((e) => e.evidence.exit), r.status()]).toEqual([2, "", expect.stringContaining("verify refused, nothing was written: 2 verifies of " + short(r.head)), [1, 1], "STALE"]);
+  expect([late.code, late.err, r.receipts().map((e) => e.evidence.exit), r.status()]).toEqual([0, "", [1, 1, 0], "VERIFIED:" + short(r.head)]);
 });
 
 test("I4: the command sees none of the caller's feed, terminal or outbox, stands where verify stands and has nothing on stdin", async () => {

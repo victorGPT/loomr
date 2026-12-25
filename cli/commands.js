@@ -181,7 +181,7 @@ export async function headOf(exec, dir) {
   return r?.code === 0 ? String(r.stdout ?? "").trim() || null : null;
 }
 
-export const VERIFY_LIMIT_MS = 900e3, VERIFY_FAILS = 2, VERIFY_TAIL_BYTES = 1200;
+export const VERIFY_LIMIT_MS = 2700e3, VERIFY_TAIL_BYTES = 1200;
 const COMMIT = /^[0-9a-f]{7,64}$/, LOOMR_ENV = /^(?:FEED_|HC_|LOOMR_OUTBOX$)/;
 const plainEnv = (env) => Object.fromEntries(Object.entries(env).filter(([k]) => !LOOMR_ENV.test(k)));
 const askableHead = (head) => { if (head != null && !COMMIT.test(head)) usage("a card's --head is the sha it asks about, 7 to 64 hex digits, not " + head); };
@@ -295,8 +295,6 @@ export async function executeVerify({ file, caller, key = null, thread = null, r
   look(file, (feed) => stayInside(feed, "nothing ran"));
   const gate = await admit();
   const allowed = (feed, so) => {
-    const failed = feed.failedVerifies(repo, head);
-    if (failed.length >= VERIFY_FAILS) fail("verify refused, " + so + ": " + failed.length + " verifies of " + shortHead(head) + " failed since its last evidence (" + failed.map((f) => f.id + " exit " + f.exit).join(", ") + "). Hand it back with loomr reply: once its worker posts evidence again, verify again");
     gate(feed, so);
     stayInside(feed, so);
   };
