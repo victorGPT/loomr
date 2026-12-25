@@ -8,11 +8,30 @@ import { Exit, bodyOrPreview, look } from "./ledger.js";
 
 const NAMED = /(?:^|\s)Head: ([0-9a-f]{40}|[0-9a-f]{64})(?=\s|$)/, PASS = /^PASS(?=$|[\s:.,])/, EMPTIES = 100;
 
+const DIFF = ["diff", "--binary", "--full-index", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--ignore-submodules=none", "--end-of-options"];
+const patchOf = (diff) => diff.replace(/^index [^\n]*\n/gm, "").replace(/^@@ -\S+ \S+ @@[^\n]*/gm, "@@");
+
+async function onlyTookTrunk([head, tree, ours, theirs], { git, trunk }) {
+  const within = async (commit) => (await git("merge-base", "--is-ancestor", commit, trunk)).code;
+  if (!trunk || (await within(theirs)) !== 0 || (await within(head)) !== 1) return false;
+  const clean = await git("merge-tree", "--write-tree", ours, theirs);
+  if (clean.code !== 0 || String(clean.stdout).trim() !== tree) return false;
+  const fork = await git("merge-base", "--all", ours, theirs), base = String(fork.stdout).trim();
+  if (fork.code !== 0 || /\s/.test(base)) return false;
+  const [before, after] = await Promise.all([git(...DIFF, base, ours), git(...DIFF, theirs, head)]);
+  return before.code === 0 && after.code === 0 && patchOf(before.stdout) === patchOf(after.stdout);
+}
+
 export async function sameContent(head, { dir, exec }) {
-  const r = await exec(["git", "--no-replace-objects", ...SAFE_GIT, "-c", "log.showSignature=false", "-C", dir, "log", "--first-parent", "-n", String(EMPTIES), "--format=%H %T %P", "--end-of-options", head, "--"]);
+  const git = (...args) => exec(["git", "--no-replace-objects", ...SAFE_GIT, "-c", "log.showSignature=false", "-C", dir, ...args]);
+  const r = await git("log", "--first-parent", "-n", String(EMPTIES), "--format=%H %T %P", "--end-of-options", head, "--");
   if (r.code !== 0) throw new Exit(1, "git cannot read " + shortHead(head) + " in " + dir + ": " + (oneLine(r.stderr ?? "") || "exited " + r.code));
   const rows = String(r.stdout).trim().split("\n").map((l) => l.split(" ")), heads = [head];
-  for (let i = 0; i + 1 < rows.length && rows[i].length === 3 && rows[i][1] === rows[i + 1][1]; i++) heads.push(rows[i + 1][0]);
+  for (let i = 0, trunk; i + 1 < rows.length; i++) {
+    if (rows[i].length === 4) trunk ??= await trunkRef(dir, { exec, commit: head });
+    if (!(rows[i].length === 3 ? rows[i][1] === rows[i + 1][1] : rows[i].length === 4 && await onlyTookTrunk(rows[i], { git, trunk }))) break;
+    heads.push(rows[i + 1][0]);
+  }
   return heads;
 }
 

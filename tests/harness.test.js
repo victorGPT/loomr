@@ -89,7 +89,7 @@ const SHIMS = {
     '"auth switch") echo "$last" > "$BOX/gh-user"; [ "$FAULT $last" != "switch publisher" ] ;;\n' +
     '*) exit 64 ;;\n' +
     'esac\n',
-  loomr: '#!/bin/sh\necho "loomr $*" >> "$BOX/calls"\necho "verified"\n[ "$FAULT" != kept ] || echo "kept T1 · dirty: 1 uncommitted path(s)"\n',
+  getconf: '#!/bin/sh\necho "$BOX/"\n', loomr: '#!/bin/sh\necho "loomr $*" >> "$BOX/calls"\necho "verified"\n[ "$FAULT" != kept ] || echo "kept T1 · dirty: 1 uncommitted path(s)"\n',
   launchctl: '#!/bin/sh\necho "launchctl $*" >> "$BOX/calls"\n[ "$FAULT" != restart ] || { echo "Could not find service"; exit 113; }\n[ "$FAULT" = live ] || cp "$BOX/repo/web/dist/index.html" "$BOX/served.html"\n',
 };
 
@@ -219,7 +219,7 @@ test("check: all green in <= 1 KB, installs missing deps, writes nothing tracked
   expectGreen(r, "check"); expectClean(b);
   expect(b.calls().slice(0, 4).map((c) => c.split(" --outDir")[0])).toEqual(["bun install --frozen-lockfile", "bun install --frozen-lockfile", "biome lint --error-on-warnings --colors=off", "bun run build"]);
   expect(r.out).toMatch(/^lint +Checked \d+ files? in [0-9.]+\S*s$/m);
-  expect(bunCalls(b)).toEqual(["bun install --frozen-lockfile", "bun install --frozen-lockfile", "bun run build", "bun run build", "bun test --timeout 30000 --parallel=8", "bun --version", "bun cache key", "bun cache get", "bun web/smoke.js", "bun cache put"]);
+  expect(bunCalls(b)).toEqual(["bun install --frozen-lockfile", "bun install --frozen-lockfile", "bun run build", "bun run build", "bun test --timeout 30000 --parallel=8", "bun --version", "bun cache key", "bun cache get", "bun cache get", "bun web/smoke.js", "bun cache put"]);
   expect(readFileSync(join(b.root, "test-env"), "utf8")).not.toMatch(/^(FEED_|HC_|LOOMR_)/m);
   expect(await b.state()).toEqual(before);
   expect(r.out).toMatch(new RegExp("^tree +" + before.head + " clean$", "m"));
@@ -540,22 +540,22 @@ test("policy docs: a docs-only branch ships through the fast gate, with no build
   const b = await sandbox(), wt = await b.branchWith("notes", { "README.md": "# hello\n", "docs/guide.md": "how\n", "preview.png": "png\n" });
   const tip = await b.git(wt, "rev-parse", "HEAD"), r = await b.run(["ship", "--merge", "notes", "--retire", "--head", "notes"]);
   expectGreen(r, "ship"); expectClean(b);
-  expect(r.out).toMatch(/^policy +docs: every path is docs$/m);
+  expect(r.out).toMatch(/^policy +docs, review skip: every path is docs$/m);
   expect(bunCalls(b)).toEqual(["bun policy --base HEAD --head " + tip, "bun test --timeout 30000 tests/public-surface.test.js"]);
   for (const later of ["install.sh", "launchctl kickstart", measured(tip)]) expect(ran(b, later)).toBe(true);
   expect(await b.state()).toMatchObject({ head: tip, status: "", branches: "refs/heads/main", page: "page one\n" });
 }, 60000);
 
 test("policy standard: docs mixed with code, or HEAD's own code commit without --merge, run the full check", async () => {
-  const b = await sandbox(); await b.branchWith("mixed", { "README.md": "# hi\n", "cli/feed.js": "\n" });
+  const b = await sandbox(); await b.branchWith("mixed", { "README.md": "# hi\n", "cli/outline.js": "\n" });
   const r = await b.run(["ship", "--merge", "mixed"]);
   expectGreen(r, "ship");
-  expect(r.out).toMatch(/^policy +standard: code paths changed; reviewed R @stub$/m);
+  expect(r.out).toMatch(/^policy +standard, review skip: code paths changed, none high-risk, under the size limits$/m);
   for (const c of [...FULL, "bun test --timeout 30000 --parallel=8"]) expect(bunCalls(b)).toContain(c);
   const own = await b.run(["ship"]);
   expectGreen(own, "ship");
   expect(bunCalls(b)[0]).toMatch(/^bun policy --base [0-9a-f]{40} --head HEAD$/);
-  expect(own.out).toMatch(/^policy +standard/m);
+  expect(own.out).toMatch(/^policy +standard, review skip/m);
 }, 60000);
 
 const CARD = " --kind blocked --blocked-kind awaiting_approval --head ";
@@ -607,7 +607,7 @@ for (const path of ["core/contract.js", "install.sh", "scripts/harness.sh"]) {
 
     const ok = await l.ship(args);
     expectGreen(ok, "ship"); expectClean(b);
-    expect(ok.out).toMatch(new RegExp("^policy +critical: " + RegExp.escape(why) + "; reviewed R @stub; approved T @" + short + " by victor · " + readThread(l.file, "T").approval.reply_id + "$", "m"));
+    expect(ok.out).toMatch(new RegExp("^policy +critical, review required: " + RegExp.escape(why) + "; reviewed R @stub; approved T @" + short + " by victor · " + readThread(l.file, "T").approval.reply_id + "$", "m"));
     for (const c of [...FULL, "bun test --timeout 30000 --parallel=8"]) expect(bunCalls(b)).toContain(c);
     expect(ran(b, measured(tip))).toBe(true);
     expect(await b.state()).toMatchObject({ head: tip, branches: "refs/heads/main" });
@@ -714,18 +714,18 @@ async function unreviewed(b, l, args, head, why) {
   return /^next: .*$/m.exec(r.err)[0];
 }
 
-test("review: a code branch merges only once its very tip has a passing review; BLOCKED, no verdict, a withdrawn PASS and a PASS on the head before all exit 2 with main untouched", async () => {
-  const b = await sandbox(), l = ledger(b), wt = await b.branch("feat", "two"), h1 = await b.git(wt, "rev-parse", "HEAD"), args = ["--merge", "feat"], q = reviews(b, l);
+test("review: a high-risk branch merges only once its very tip has a passing review; BLOCKED, no verdict, a withdrawn PASS and a PASS on the head before all exit 2 with main untouched", async () => {
+  const b = await sandbox(), l = ledger(b), wt = await b.branchWith("feat", { "cli/serve.js": "1\n" }), h1 = await b.git(wt, "rev-parse", "HEAD"), args = ["--merge", "feat"], q = reviews(b, l);
   await unreviewed(b, l, args, h1, "no thread has its evidence there");
   await l.post("T"); await l.evidence("T", h1);
   const at = await q.open(await unreviewed(b, l, args, h1, "nobody was asked"));
   expect(await unreviewed(b, l, args, h1, at + " has no verdict yet")).not.toContain("loomr post");
-  await q.say(at, "BLOCKED: src.txt:1");
-  await unreviewed(b, l, args, h1, at + " did not pass it: BLOCKED: src.txt:1");
+  await q.say(at, "BLOCKED: serve.js:1");
+  await unreviewed(b, l, args, h1, at + " did not pass it: BLOCKED: serve.js:1");
   await q.say(at, "PASS"); await q.withdraw(at);
   const two = await q.open(await unreviewed(b, l, args, h1, at + " was withdrawn"));
   await q.say(two, "PASS");
-  write(join(wt, "web/src.txt"), "three\n"); write(join(wt, "web/dist/index.html"), "page three\n"); await b.git(wt, "commit", "-qam", "three");
+  write(join(wt, "cli/serve.js"), "3\n"); await b.git(wt, "commit", "-qam", "three");
   const h2 = await b.git(wt, "rev-parse", "HEAD");
   await l.evidence("T", h2);
   const three = await q.open(await unreviewed(b, l, args, h2, "nobody was asked"));
@@ -733,7 +733,7 @@ test("review: a code branch merges only once its very tip has a passing review; 
   await b.git(wt, "commit", "-q", "--allow-empty", "-m", "re-verify");
   const h3 = await b.git(wt, "rev-parse", "HEAD"), r = await l.ship(args, REAL);
   expectGreen(r, "ship"); expectClean(b);
-  expect(r.out).toMatch(new RegExp("^policy +standard: code paths changed; reviewed " + three + " @" + h2.slice(0, 7) + " by rev · \\S+$", "m"));
+  expect(r.out).toMatch(new RegExp("^policy +standard, review required: high-risk: cli/serve\\.js; reviewed " + three + " @" + h2.slice(0, 7) + " by rev · \\S+$", "m"));
   expect((await b.state()).head).toBe(h3);
   expectGreen(await l.ship(args, REAL), "ship");
 }, 60000);
@@ -744,11 +744,11 @@ test("review: the question goes to main's own cli/main.js, so a branch that rewr
   expect(b.calls().at(-1)).toBe("bun " + join(b.repo, "cli/main.js") + " reviewed --head " + tip);
 }, 60000);
 
-test("review: docs need none; a critical change needs the review and the human, and neither stands in for the other", async () => {
+test("review: docs and low-risk code need none; a critical change needs the review and the human, and neither stands in for the other", async () => {
   const b = await sandbox(), l = ledger(b), q = reviews(b, l);
   await b.branchWith("notes", { "docs/x.md": "x\n" });
   expectGreen(await l.ship(["--merge", "notes"], REAL), "ship");
-  expect(ran(b, "bun " + join(b.repo, "cli/main.js"))).toBe(false);
+  await b.branchWith("low", { "cli/outline.js": "1\n" }); expectGreen(await l.ship(["--merge", "low"], REAL), "ship"); expect(ran(b, "bun " + join(b.repo, "cli/main.js"))).toBe(false);
   const wt = await b.branchWith("risky", { "cli/policy.js": "1\n" }), tip = await b.git(wt, "rev-parse", "HEAD"), args = ["--merge", "risky"];
   await l.post("T"); await l.evidence("T", tip); await l.verify("T", wt);
   await l.shell(["loomr", "reply", "T", "--kind", "blocked", "--blocked-kind", "awaiting_approval", "--head", tip, "--option", "Approve", "--option", "Hold", "'ship?'"].join(" "));
@@ -766,7 +766,7 @@ test("review: docs need none; a critical change needs the review and the human, 
 }, 60000);
 
 test("review: a ledger that cannot answer is an error, not a missing review", async () => {
-  const b = await sandbox(), l = ledger(b), tip = await b.git(await b.branch("feat", "two"), "rev-parse", "HEAD"), before = await b.state();
+  const b = await sandbox(), l = ledger(b), tip = await b.git(await b.branchWith("feat", { "cli/serve.js": "1\n" }), "rev-parse", "HEAD"), before = await b.state();
   write(l.file, "not a database\n");
   expectRed(b, await l.ship(["--merge", "feat"], REAL), "policy", new RegExp("breach: the ledger did not say whether " + tip.slice(0, 7) + " passed a review\n"));
   expect(await b.state()).toEqual(before);
@@ -853,7 +853,7 @@ test("no rot: every path the script requires exists, and the repo still honours 
 });
 
 test("I4: --ack-critical is gone from every script, command and instruction an agent runs or reads", () => {
-  const named = Bun.spawnSync(["git", "-C", REPO, "grep", "--untracked", "-n", "-e", "ack-critical", "--", "AGENT.md", "RECIPE.md", ".loomr", "cli", "core", "install.sh", "mods", "scripts", "skills", "uninstall.sh", "web/src", "web/smoke.js"]);
+  const named = Bun.spawnSync(["git", "-C", REPO, "grep", "--untracked", "-n", "-e", "ack-critical", "--", "AGENT.md", "RECIPE.md", ".loomr", "cli", "core", "install.sh", "mods", "scripts", "skills", "uninstall.sh", "web/src", "web/smoke", "web/smoke.js"]);
   expect([named.exitCode, named.stdout.toString()]).toEqual([1, ""]);
 });
 

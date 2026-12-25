@@ -6,8 +6,9 @@
 #          The browser smoke is skipped when it already passed on the same inputs (cli/cache.js); all else always runs.
 #   ship   main checkout only: policy -> [merge] -> gate -> install.sh -> restart -> live GET -> [retire] -> [push].
 #          policy is cli/policy.js as main has it before the merge, so a branch cannot reclassify itself. Its tier picks
-#          the gate: docs runs the fast gate, standard and critical the full check, and only for a commit that passed a
-#          review (loomr reviewed); critical also needs a human's approval on the web page (loomr approved).
+#          the gate: docs runs the fast gate, standard and critical the full check. Its review line says whether the commit
+#          must have passed a review (loomr reviewed): critical, high-risk and large changes must. Critical also needs a
+#          human's approval on the web page (loomr approved).
 #   shipped  read-only: main contains <sha>, and the live page is main's. ship --retire has loomr verify run it, so the
 #          verdict on a shipped commit is a measured exit, never a claimed one.
 # The whole script is parsed before main runs, so a merge that rewrites this file cannot change a run in progress.
@@ -25,10 +26,11 @@ usage: harness.sh check
   --push     publish main's tree as one commit on origin/main as LOOMR_PUSH_USER, then restore the gh account
   --message  that commit's message (default: HEAD's)
   shipped    exits 0 only if main contains <sha> and the live page is the one main holds
-Any change but docs (cli/policy.js) ships only as a commit that passed a review by someone other than its author, and a critical
-one only as the very commit a human approved on the web page too. Without either, ship exits 2, leaves main alone and prints the
+A critical, high-risk or large change (core/policy.js) ships only as a commit that passed a review by someone other than its author,
+and a critical one only as the very commit a human approved on the web page too. Without either, ship exits 2, leaves main alone and prints the
 command that asks for it; nothing waits, so run ship again after the answer.
 env: LOOMR_NO_CACHE=1 runs the browser smoke even if it passed on the same inputs; its receipts are in LOOMR_CACHE_DIR
+     LOOMR_SMOKE_JOBS is passed on to the browser smoke; LOOMR_SMOKE_WAIT (default 1800) is how many seconds to wait for another's
      LOOMR_LOG_BASE (default TMPDIR, else /tmp) LOOMR_ROOT LOOMR_LIVE_URL LOOMR_LIVE_WAIT LOOMR_SERVICE LOOMR_REPO LOOMR_PUSH_URL LOOMR_PUSH_USER LOOMR_LAUNCHCTL
 EOF
 }
@@ -109,6 +111,7 @@ finish() {
     else echo "NOT RESTORED: run git -C $ROOT checkout $LEFT" >&2; [ "$code" -ne 0 ] || code=1; fi
   fi
   [ -z "$LOCK" ] || rm -rf "$LOCK"
+  smoke_unlock
   [ -z "$WORK" ] || rm -rf "$WORK"
   exit "$code"
 }
@@ -161,14 +164,51 @@ smoke_key() {
     --extra "${SMOKE_ENGINE:-}" --extra "${CHROME_PATH:-}" --extra "${WEBKIT_PATH:-}" \
     --extra "$(ls "${HOME:-}/Library/Caches/ms-playwright" "${HOME:-}/.cache/ms-playwright" 2> /dev/null)"
 }
-smoke() { # leaves SMOKE_KEY and SMOKE_PASS set when there is a pass to file
+# One browser smoke at a time on this machine, whichever worktree asks. A sandboxed worker has a TMPDIR of its own, so the lock is
+# in the user's temp dir, which they all share. The owner is a pid and its start time, so a pid used again is not taken for it.
+born() { LC_ALL=C TZ=UTC ps -o lstart= -p "$1" 2> /dev/null; }
+smoke_owner() { cat "$SMOKE_LOCK/owner" 2> /dev/null; }
+smoke_take() { mkdir "$SMOKE_LOCK" 2> /dev/null && (set -C; echo "$1" > "$SMOKE_LOCK/owner") 2> /dev/null; }
+# Only one waiter reaps a lock, and it looks again once it is the one: the lock may be a new one by then.
+smoke_reap() { # <the owner it saw>: fails when another waiter is at it
+  mkdir "$SMOKE_LOCK/reap" 2> /dev/null || return
+  if [ "$(smoke_owner)" = "$1" ]; then rm -rf "$SMOKE_LOCK"; else rmdir "$SMOKE_LOCK/reap" 2> /dev/null; fi
+}
+smoke_lock() {
+  local me owner pid blank=0 end=$((SECONDS + ${LOOMR_SMOKE_WAIT:-1800}))
+  me=$(born $$)
+  [ -n "$me" ] || fail "ps does not show this run, so it cannot own the smoke lock" "" 2
+  SMOKE_LOCK=$(getconf DARWIN_USER_TEMP_DIR 2> /dev/null) || SMOKE_LOCK=/tmp
+  SMOKE_LOCK="${SMOKE_LOCK%/}/loomr-smoke.lock"
+  until smoke_take "$$ $me"; do
+    owner=$(smoke_owner) pid=${owner%% *}
+    if [ -n "$owner" ]; then
+      blank=0
+      [ "$owner" = "$pid $(born "$pid")" ] || ! smoke_reap "$owner" || continue
+    else # taken and not yet signed, or its taker died in between
+      blank=$((blank + 1))
+      [ "$blank" -lt 6 ] || smoke_reap ''
+      [ "$blank" -lt 12 ] || fail "cannot take the smoke lock $SMOKE_LOCK" "" 2
+    fi
+    [ "$SECONDS" -lt "$end" ] || fail "another browser smoke still runs (pid ${pid:-unknown}, $SMOKE_LOCK)" "" 2
+    sleep 1
+  done
+  SMOKE_HELD=1
+}
+smoke_unlock() { [ -z "$SMOKE_HELD" ] || rm -rf "$SMOKE_LOCK"; SMOKE_HELD=''; }
+smoke_cached() {
+  [ -n "$SMOKE_KEY" ] && SMOKE_PASS=$(cache get "$CACHE_DIR" web-smoke "$SMOKE_KEY") && [ -n "$SMOKE_PASS" ] || return
+  note "cached ${SMOKE_KEY:0:12} ($SMOKE_PASS)"; SMOKE_KEY=''
+}
+# Leaves SMOKE_KEY and SMOKE_PASS set when there is a pass to file, and the lock held until it is filed: whoever waited for this
+# run looks for its receipt first.
+smoke() {
   STAGE=smoke LOG="$LOGS/smoke.log"
   SMOKE_KEY=$(smoke_key)
-  if [ -n "$SMOKE_KEY" ] && SMOKE_PASS=$(cache get "$CACHE_DIR" web-smoke "$SMOKE_KEY") && [ -n "$SMOKE_PASS" ]; then
-    note "cached ${SMOKE_KEY:0:12} ($SMOKE_PASS)"; SMOKE_KEY=''
-    return
-  fi
-  run "bun web/smoke.js failed" sealed bun web/smoke.js
+  ! smoke_cached || return 0
+  smoke_lock
+  ! smoke_cached || return 0
+  run "bun web/smoke.js failed" sealed ${LOOMR_SMOKE_JOBS:+env "LOOMR_SMOKE_JOBS=$LOOMR_SMOKE_JOBS"} bun web/smoke.js
   SMOKE_PASS=$(grep -Eo '[1-9][0-9]*/[0-9]+ checks passed' "$LOG" | tail -1)
   [ -n "$SMOKE_PASS" ] || fail "smoke exited 0 without reporting its checks" "$LOG"
   note "$SMOKE_PASS"
@@ -212,6 +252,7 @@ check() {
   smoke
   unchanged
   file_smoke
+  smoke_unlock
 }
 
 # The docs gate: a docs-only change cannot touch the page, the code or its tests, so no build, full suite or smoke.
@@ -300,21 +341,21 @@ approval() { # <why>
 }
 
 # Before the merge, by main's own cli/policy.js: a branch cannot reclassify itself. With no --merge, the change is HEAD's
-# own commit (all of it on a root commit). Sets TIER; all but docs goes on only with a passing review of TIP, and a critical tier
+# own commit (all of it on a root commit). Sets TIER; a change it wants reviewed goes on only with a passing review of TIP, and a critical tier
 # with a human's approval of it as well. The review comes first, so a human is asked about reviewed work only.
 classify() { (cd "$ROOT" && bun "$ROOT/cli/policy.js" "$@"); }
 policy() {
-  local base head why seen=''
+  local base head why ask seen=''
   STAGE=policy
   if [ -n "$BRANCH" ]; then base=HEAD head=$TIP
   else base=$(git_ rev-parse -q --verify 'HEAD~1^{commit}' || git_ hash-object -t tree /dev/null) head=HEAD; fi
   run "cli/policy.js could not classify the change" classify --base "$base" --head "$head"
-  TIER=$(sed -n 's/^tier //p' "$LOG")
-  case "$TIER" in docs | standard | critical) ;; *) fail "cli/policy.js named no tier (got: ${TIER:-nothing})" "$LOG" ;; esac
+  TIER=$(sed -n 's/^tier //p' "$LOG") ask=$(sed -n 's/^review //p' "$LOG")
+  case "$TIER $ask" in 'docs skip' | 'standard skip' | 'standard required' | 'critical required') ;; *) fail "cli/policy.js named no tier and review (got: $TIER $ask)" "$LOG" ;; esac
   why=$(sed -n 's/^reason //p' "$LOG" | paste -sd ';' - | sed 's/;/; /g')
-  if [ "$TIER" != docs ]; then review; seen="; $(cat "$LOG")"; fi
+  if [ "$ask" = required ]; then review; seen="; $(cat "$LOG")"; fi
   if [ "$TIER" = critical ]; then approval "$why"; seen+="; $(cat "$LOG")"; fi
-  note "$TIER: $why$seen"
+  note "$TIER, review $ask: $why$seen"
 }
 
 # TIP, not the branch: a commit that landed on it since policy ran was never classified or approved. The reflog still names
@@ -407,7 +448,7 @@ ship() {
 
 main() {
   MODE=${1:-} STAGE=arguments SUMMARY='' WORK='' LOG='' LOCK='' GH_ORIG='' MERGE_BASE='' LEFT='' MERGED=''
-  BRANCH='' HEAD_SHA='' RETIRE='' PUSH='' MESSAGE='' TIER='' TIP='' SMOKE_KEY='' SMOKE_PASS='' SHIPPED=''
+  BRANCH='' HEAD_SHA='' RETIRE='' PUSH='' MESSAGE='' TIER='' TIP='' SMOKE_KEY='' SMOKE_PASS='' SMOKE_LOCK='' SMOKE_HELD='' SHIPPED=''
   case "$MODE" in
     check | ship) shift ;;
     shipped)

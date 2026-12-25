@@ -190,3 +190,76 @@ test("the brief diffs against origin/main when local main is behind it", async (
   r.git("update-ref", "refs/heads/main", "refs/remotes/origin/main");
   expect(missing(await r.ask(head), head, "nobody was asked")).toContain("git diff --merge-base main " + head + ". Review");
 });
+
+const LINES = Array.from({ length: 40 }, (_, i) => "line " + i);
+const withLine = (at, text) => LINES.with(at, text).join("\n") + "\n";
+async function reviewedBranch({ verdict = "PASS" } = {}) {
+  const r = rig();
+  r.git("checkout", "-q", "main"); r.commit("shared.js", withLine(0, LINES[0])); r.git("checkout", "-q", "-B", "work");
+  const h1 = r.commit("shared.js", withLine(30, "mine"));
+  await r.deliver("T", h1);
+  const at = await r.review("T", h1);
+  await r.say(at, verdict);
+  const onMain = (path, text) => { r.git("checkout", "-q", "main"); r.commit(path, text); r.git("checkout", "-q", "work"); };
+  const merge = (from = "main", ...more) => { r.git("merge", "-q", "--no-ff", "--no-edit", ...more, from); return r.tip(); };
+  const amend = (path, text) => { writeFileSync(join(r.repo, path), text); r.git("add", "-A"); r.git("commit", "-q", "--amend", "--no-edit"); return r.tip(); };
+  return { ...r, h1, at, onMain, merge, amend };
+}
+
+test("a merge of main that took it as it is keeps the verdict of the head before it, over several merges and empty commits, BLOCKED as well as PASS", async () => {
+  const r = await reviewedBranch();
+  r.onMain("main.js", "1\n"); passed(await r.ask(r.merge()), r.h1, r.at);
+  r.empty();
+  r.onMain("shared.js", "new top\n" + withLine(5, "theirs")); passed(await r.ask(r.merge()), r.h1, r.at);
+  const wrote = r.commit("b.js");
+  expect((await r.ask(wrote)).code).toBe(2);
+  const no = await reviewedBranch({ verdict: "BLOCKED: shared.js:31" });
+  no.onMain("main.js", "1\n");
+  const head = no.merge();
+  missing(await no.ask(head), head, no.at + " did not pass it: BLOCKED: shared.js:31");
+});
+
+test("a merge that changed one line by hand asks for a review: an edit, a space, a moved line, a file of main's, a solved conflict", async () => {
+  const both = (r) => { r.onMain("shared.js", "new top\n" + withLine(5, "theirs")); return LINES.with(5, "theirs").with(30, "mine"); };
+  const text = (lines) => "new top\n" + lines.join("\n") + "\n";
+  const byHand = {
+    edit: (r) => { const l = both(r); r.merge(); return r.amend("shared.js", text(l.with(30, "mine!"))); },
+    space: (r) => { const l = both(r); r.merge(); return r.amend("shared.js", text(l.with(30, "mine "))); },
+    elsewhere: (r) => { both(r); r.merge(); return r.amend("evil.js", "1\n"); },
+    "main's file": (r) => { r.onMain("main.js", "1\n"); r.merge(); return r.amend("main.js", "2\n"); },
+    "main's work dropped": (r) => { r.onMain("main.js", "1\n"); return r.merge("main", "-s", "ours"); },
+    conflict: (r) => {
+      r.onMain("shared.js", withLine(30, "theirs"));
+      expect(() => r.merge()).toThrow();
+      writeFileSync(join(r.repo, "shared.js"), withLine(30, "mine")); r.git("add", "-A"); r.git("commit", "-q", "--no-edit");
+      return r.tip();
+    },
+  };
+  for (const [name, make] of Object.entries(byHand)) {
+    const r = await reviewedBranch(), head = make(r);
+    expect([name, r.git("rev-list", "--parents", "-n", "1", head).split(" ").length]).toEqual([name, 3]);
+    const said = await r.ask(head);
+    expect([name, said.code, said.lines[0]]).toEqual([name, 2, expect.stringMatching(/^review_missing: /)]);
+  }
+});
+
+test("a block that a merge moved to a twin place has the same patch, and still asks for a review", async () => {
+  const r = rig(), block = "a\nb\nc\nd\ne\nf\n", file = (top, one, two) => top + block + one + block + "----\n" + block + two + block;
+  r.git("checkout", "-q", "main"); r.commit("twin.js", file("", "", "")); r.git("checkout", "-q", "-B", "work");
+  const h1 = r.commit("twin.js", file("", "new\n", ""));
+  await r.deliver("T", h1); await r.say(await r.review("T", h1), "PASS");
+  r.git("checkout", "-q", "main"); r.commit("main.js"); r.git("checkout", "-q", "work"); r.git("merge", "-q", "--no-edit", "main");
+  expect((await r.ask(r.tip())).code).toBe(0);
+  writeFileSync(join(r.repo, "twin.js"), file("", "", "new\n")); r.git("commit", "-qa", "--amend", "--no-edit");
+  expect((await r.ask(r.tip())).code).toBe(2);
+});
+
+test("only main's own work comes in unreviewed: a merge of another branch, and main's own merge of an unreviewed branch, ask for a review", async () => {
+  const r = await reviewedBranch();
+  r.git("checkout", "-q", "-b", "side", "main"); r.commit("evil.js"); r.git("checkout", "-q", "work");
+  expect((await r.ask(r.merge("side"))).code).toBe(2);
+  const m = await reviewedBranch();
+  m.git("checkout", "-q", "-b", "side", "main"); m.commit("evil.js");
+  m.git("checkout", "-q", "main"); m.git("merge", "-q", "--ff-only", "work"); m.git("merge", "-q", "--no-ff", "--no-edit", "side");
+  expect((await m.ask(m.tip())).code).toBe(2);
+});

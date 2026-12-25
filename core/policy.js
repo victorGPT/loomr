@@ -1,6 +1,10 @@
 import { CRITICAL, DOCS, matchesCritical } from "./contract.js";
 
-export const TIERS = ["docs", "standard", "critical"];
+export const HIGH_RISK = ["cli/serve.js", "cli/orch-bridge.js", "cli/db.js", "web/src/chat.jsx", "web/src/data.js",
+  "core/ledger.js", "cli/guard.js", "cli/ledger.js", "cli/commands.js", "cli/review-gate.js", "cli/launch.js", "cli/notify-queue.js", "cli/main.js", "cli/feed.js",
+  "bunfig.toml", "package.json", "bun.lock", "tsconfig.json", "jsconfig.json", ".env*"];
+export const BUILT = "web/dist/index.html";
+export const LIMITS = { changed: 300, testsDeleted: 100 };
 
 export const criticalFiles = (files, patterns = CRITICAL) => files.filter((f) => matchesCritical(f, patterns));
 const isDocs = (f) => DOCS.some((re) => re.test(f));
@@ -11,14 +15,22 @@ export function classifyFiles(files) {
   return "standard";
 }
 
-export const ESCALATE_QUESTION = {
-  type: "choice",
-  instructions: "Does this change alter permissions or security boundaries, persisted data schemas, or a breaking public API?",
-  criteria: {
-    normal: "None of these: features, fixes, refactors, tests or docs that keep those boundaries, schemas and APIs as they are",
-    escalate_critical: "Yes: it changes who may do what, how stored data is shaped, or a public API in a way callers would break on",
-  },
-};
+function risksOf(stats) {
+  const risky = criticalFiles(stats.map((s) => s.path), HIGH_RISK), changed = stats.reduce((n, s) => n + (s.path === BUILT ? 0 : s.added + s.deleted), 0);
+  const cut = stats.reduce((n, s) => n + (matchesCritical(s.path, ["tests/"]) ? s.deleted : 0), 0);
+  const uncounted = stats.filter((s) => s.added === null).map((s) => s.path);
+  return [risky.length && "high-risk: " + risky.join(", "), uncounted.length && "git counts no lines in " + uncounted.join(", "), changed >= LIMITS.changed && changed + " lines changed, the limit is " + LIMITS.changed,
+    cut >= LIMITS.testsDeleted && cut + " lines deleted under tests/, the limit is " + LIMITS.testsDeleted].filter(Boolean);
+}
+
+export function evaluatePolicy(stats) {
+  const files = stats.map((s) => s.path), tier = classifyFiles(files);
+  if (tier === "critical") return { tier, review: "required", reasons: criticalFiles(files).map((f) => f + " is in the critical set"), files };
+  if (tier === "docs") return { tier, review: "skip", reasons: ["every path is docs"], files };
+  const risks = risksOf(stats);
+  if (risks.length) return { tier, review: "required", reasons: risks, files };
+  return { tier, review: "skip", reasons: [files.length ? "code paths changed, none high-risk, under the size limits" : "empty diff: no path to call docs"], files };
+}
 
 export function parsePolicyArgs(args) {
   const res = { base: null, head: null, json: false, help: false };
@@ -36,7 +48,4 @@ export function parsePolicyArgs(args) {
   return res;
 }
 
-export function formatPolicy(p) {
-  return ["tier " + p.tier, "escalatedBy " + (p.escalatedBy ?? "-"), ...p.reasons.map((r) => "reason " + r),
-    ...(p.decision && !p.decision.ok ? ["decision off: " + p.decision.reason] : []), ...p.files.map((f) => "file " + f)].join("\n") + "\n";
-}
+export const formatPolicy = (p) => ["tier " + p.tier, "review " + p.review, ...p.reasons.map((r) => "reason " + r), ...p.files.map((f) => "file " + f)].join("\n") + "\n";
