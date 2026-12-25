@@ -3,7 +3,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setRole } from "../cli/guard.js";
-import { nameTerminal } from "../cli/registry.js";
+import { nameTerminal, primaryTerminal } from "../cli/registry.js";
 import { listLiveOrchestrators } from "../cli/terminals.js";
 
 const term = (address, extra = {}) => ({ address, agent: "claude-code", cwd: "/w/alpha", state: "live", status: "idle", ...extra });
@@ -26,4 +26,13 @@ test("listLiveOrchestrators: an older marker, a plain session and a malformed fi
   const list = await listLiveOrchestrators({ file, env: {}, terminals: [term("t1"), term("t2"), term("t3")] });
   expect(list.map((o) => o.terminal).sort()).toEqual(["t1", "t2", "t3"]);
   for (const o of list) for (const k of ["model", "effort"]) expect(o).not.toHaveProperty(k);
+});
+
+test("listLiveOrchestrators: the main Lead leads the guarded ones, over a busy or newer one, and an unguarded session never does", async () => {
+  const file = store(), terms = [term("t1"), term("t2", { status: "working", turn: 9 }), term("t3"), term("t4", { status: "working" })];
+  for (const t of ["t1", "t2", "t3"]) setRole(file, t, true, { terminal: t, agent: "claude", repo: "alpha", pid: process.pid });
+  const list = async () => (await listLiveOrchestrators({ file, env: {}, terminals: terms })).map((o) => [o.terminal, o.primary]);
+  expect(await list()).toEqual([["t2", undefined], ["t1", undefined], ["t3", undefined], ["t4", undefined]]);
+  primaryTerminal(file, "t3");
+  expect(await list()).toEqual([["t3", true], ["t2", undefined], ["t1", undefined], ["t4", undefined]]);
 });

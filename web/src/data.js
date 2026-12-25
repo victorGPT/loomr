@@ -351,6 +351,11 @@ export async function renameOrch(terminal, name) {
   }
 }
 
+export async function setPrimaryOrch(terminal) {
+  await api("/api/orch/primary", { terminal });
+  await relistOrchs();
+}
+
 export const relistOrchs = () => Promise.all([...relist].map((load) => load())).catch(() => {});
 export async function openWorkspace(body) {
   const j = await api("/api/workspace/open", body);

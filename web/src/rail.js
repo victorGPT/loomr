@@ -10,7 +10,7 @@ export function leadsOf(list = [], terms = []) {
   const busy = new Set(terms.filter((t) => t.parent && t.parent !== t.address && (t.thread || (t.agent && !SHELLS.has(t.agent)))).map((t) => t.parent));
   const out = list.map((o) => ({ ...o, orch: o.guarded === true || busy.has(o.terminal) })), leads = out.filter((o) => o.orch);
   const repos = [...new Set(leads.map((o) => o.repo))], age = (a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
-  leads.sort((a, b) => repos.indexOf(a.repo) - repos.indexOf(b.repo) || (b.guarded === true) - (a.guarded === true) || age(a.terminal, b.terminal));
+  leads.sort((a, b) => repos.indexOf(a.repo) - repos.indexOf(b.repo) || (b.guarded === true) - (a.guarded === true) || (b.primary === true) - (a.primary === true) || age(a.terminal, b.terminal));
   return [...leads, ...out.filter((o) => !o.orch)];
 }
 
@@ -28,7 +28,7 @@ export function spacesOf(terms, list = []) {
   const leads = new Map(), names = new Map(list.filter((o) => o.custom_name).map((o) => [o.terminal, o.custom_name]));
   for (const o of leadsOf(list, terms)) {
     if (!o.orch || leads.has(o.terminal)) continue;
-    const lead = { id: o.terminal, repo: o.repo, t: { address: o.terminal, agent: o.agent, status: o.status, cwd: o.cwd, workspace: o.workspace ?? null }, workers: [], ...(o.custom_name ? { name: o.custom_name } : {}) };
+    const lead = { id: o.terminal, repo: o.repo, guarded: o.guarded === true, primary: o.primary === true, t: { address: o.terminal, agent: o.agent, status: o.status, cwd: o.cwd, workspace: o.workspace ?? null }, workers: [], ...(o.custom_name ? { name: o.custom_name } : {}) };
     leads.set(o.terminal, lead); at(o.repo).orchs.push(lead);
   }
   const live = new Set(terms.filter((t) => (t.state ?? "live") === "live").map((t) => t.address));

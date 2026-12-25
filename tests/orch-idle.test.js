@@ -6,7 +6,7 @@ import { run } from "../cli/feed.js";
 import { serve } from "../cli/serve.js";
 import { nudgeIdle, nudgeText, DAY_MS } from "../cli/serve-loop.js";
 import { setRole } from "../cli/guard.js";
-import { customNames, nameTerminal, markerOf } from "../cli/registry.js";
+import { customNames, nameTerminal, markerOf, primaryTerminal } from "../cli/registry.js";
 import { AGENTS as LAUNCH_AGENTS } from "../cli/launch.js";
 import { agySettings, ORCH_AGENTS, ORCH_ROLE, guardKey, orchPlan } from "../cli/orch.js";
 import { stand } from "./verify-fixture.js";
@@ -329,4 +329,14 @@ test("serve runs the injected nudge on its interval with a shared nudgedMap and 
   servers.push(off);
   await Bun.sleep(40);
   expect(calls.length).toBe(n);
+});
+
+test("nudgeIdle tells the main Lead first among the guarded ones, and a guarded one before a plain session", async () => {
+  const file = await idleFeed(), terms = ["t1", "t2", "t3"].map((address) => ({ address, state: "live", agent: "claude-code", cwd: "/u/alpha" }));
+  const told = async () => { const hc = fakeHc(terms); await nudgeIdle({ file, env: { FEED_LIVE: "t9" }, exec: hc.exec, now: BASE }); return [...new Set(hc.sends().map((c) => c.find((x) => /^t\d$/.test(x))))]; };
+  expect(await told()).toEqual(["t1"]);
+  for (const t of ["t2", "t3"]) setRole(file, t, true, { terminal: t, agent: "claude", repo: "alpha", pid: process.pid });
+  expect(await told()).toEqual(["t2"]);
+  primaryTerminal(file, "t3");
+  expect(await told()).toEqual(["t3"]);
 });

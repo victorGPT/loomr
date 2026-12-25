@@ -63,6 +63,16 @@ export function scopeAfter(old, meta) {
   const same = !meta.repo || (old?.repo ? old.repo === meta.repo : old?.cwd === meta.cwd);
   return (same && old?.scope) || "";
 }
+export function primaryTerminal(feedFile, terminal) {
+  const id = bare(terminal), all = markers(feedFile).filter((x) => x.m.guard !== false && typeof x.m.terminal === "string" && x.m.terminal), held = holders(all.filter((x) => bare(x.m.terminal) === id)), repo = newest(held)?.m.repo;
+  if (!repo) return null;
+  for (const x of all.filter((o) => o.m.repo === repo)) {
+    const { primary, ...rest } = x.m, next = held.includes(x);
+    if ((primary ?? false) !== next) writeMarker(x.path, next ? { ...rest, primary: true } : rest);
+  }
+  return repo;
+}
+export const primaryAfter = (old, meta) => old?.primary === true && Boolean(old.repo) && old.repo === (meta.repo || old.repo) && (old.cwd ?? null) === (meta.cwd ?? null);
 const byAge = (a, b) => a.length - b.length || (a < b ? -1 : a > b ? 1 : 0);
 export function leadMarks(feedFile, opts) {
   const by = new Map();
@@ -70,11 +80,11 @@ export function leadMarks(feedFile, opts) {
   return new Map([...by].map(([id, list]) => [id, newest(holders(list)).m]));
 }
 export function leadRoster(feedFile, { repo, self = null }) {
-  const names = customNames(feedFile), leads = leadMarks(feedFile), you = bare(self?.terminal);
-  if (self?.starting && you) leads.set(you, { repo: self.repo, agent: self.agent, pid: self.starting, scope: scopeAfter(readMarker(markerOf(feedFile, self.session)), self) });
+  const names = customNames(feedFile), leads = leadMarks(feedFile), you = bare(self?.terminal), old = self?.starting && you ? readMarker(markerOf(feedFile, self.session)) : null;
+  if (self?.starting && you) leads.set(you, { repo: self.repo, agent: self.agent, pid: self.starting, scope: scopeAfter(old, self), primary: primaryAfter(old, self) });
   return [...leads].filter(([, m]) => m.repo === repo && hasPid(m))
-    .map(([terminal, m]) => ({ terminal, name: (terminal === you && self.name) || names.get(terminal) || null, agent: m.agent || null, scope: m.scope || null, ...(terminal === you ? { you: true } : {}) }))
-    .sort((a, b) => byAge(a.terminal, b.terminal));
+    .map(([terminal, m]) => ({ terminal, name: (terminal === you && self.name) || names.get(terminal) || null, agent: m.agent || null, scope: m.scope || null, primary: m.primary === true, ...(terminal === you ? { you: true } : {}) }))
+    .sort((a, b) => Number(b.primary) - Number(a.primary) || byAge(a.terminal, b.terminal));
 }
 export const leadRepo = (feedFile, terminal) => leadMarks(feedFile).get(bare(terminal))?.repo ?? null;
 export const guardedTerminals = (feedFile) => new Set(terminalMarkers(feedFile).map((m) => m.terminal));

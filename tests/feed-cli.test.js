@@ -7,11 +7,11 @@ import { makeEvent, appendEvent, readEvents, readThread, readThreads, INLINE_BYT
 import { reduceThreads, foldThreads, FOLD_VERSION } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
 import { formatBrief, unlockedBy, BRIEF_BYTES } from "../cli/commands.js";
-import { pidPath, buildDeltaDigest } from "../cli/notify-queue.js";
+import { pidPath, buildDeltaDigest, liveSnapshot } from "../cli/notify-queue.js";
 import { closeDb, openDb } from "../cli/db.js";
 import { startLoops } from "../cli/serve-loop.js";
 import { kvAll } from "../cli/store.js";
-import { markerOf, nameTerminal, writeMarker } from "../cli/registry.js";
+import { markerOf, nameTerminal, primaryTerminal, writeMarker } from "../cli/registry.js";
 import { human, postReply } from "./human.js";
 import { change, queued, rows, seed as put } from "./store-fixture.js";
 import { stand } from "./verify-fixture.js";
@@ -2450,4 +2450,18 @@ test("whoami leaves no old-fold reader behind: the next ordinary read of the sam
   closeDb(file);
   expect([await who(file, ["--terminal", "t9"]), fold()]).toEqual([expect.objectContaining({ role: "worker", thread: "C" }), "1"]);
   expect([readThreads(file).length, fold()]).toEqual([2, FOLD_VERSION]);
+});
+
+test("the main Lead: starred and first in LEADS, and heir to a thread whose Lead is gone, before the newest one; without a mark nothing changes", async () => {
+  const file = tempFile(), start = (n) => new Date(Date.parse("2026-01-01T00:00:00Z") + n * 1000).toISOString();
+  ["t1", "t2", "t3"].forEach((terminal, i) => writeMarker(markerOf(file, terminal), { terminal, repo: "app", agent: "claude", cwd: "/x/app", ts: start(i), pid: process.pid }));
+  const terminals = ["t1", "t2", "t3"].map((address) => ({ address, agent: "claude-code", cwd: "/x/app", state: "live", status: "idle" }));
+  const exec = async (cmd) => ({ code: 0, stdout: cmd[1] === "ls" ? JSON.stringify({ terminals }) : "", stderr: "" });
+  const leads = async () => /^LEADS .*\n(?:- .*\n)*/m.exec((await feed(file, ["brief", "--repo", "app"], { live: "" })).out)[0];
+  const heir = async (preferred) => (await liveSnapshot({ file, env: {}, exec }).lead({ repo: "app", preferred })).to;
+  expect(await leads()).toBe("LEADS (app):\n- t1 [main] (you)\n- t2 [claude]\n- t3 [claude]\n");
+  expect([await heir("gone"), await heir(null), await heir("t1")]).toEqual(["t3", "t3", "t1"]);
+  primaryTerminal(file, "t2");
+  expect(await leads()).toBe("LEADS (app):\n- t2 [main] ★\n- t1 [claude] (you)\n- t3 [claude]\n");
+  expect([await heir("gone"), await heir(null), await heir("t1")]).toEqual(["t2", "t2", "t1"]);
 });

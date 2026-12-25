@@ -12,7 +12,7 @@ import { chatHub, REPO_RE } from "./chat.js";
 import { readOrchFeed, sendToOrch, interruptOrch, sendKeysOrch, sendCode, liveTerminal, renameOrch, readOrchCard, answerOrch, approveOrch, modfeedBin, ORCH_TERMINAL_RE, FEED_LIMIT, PicRegistry, attachPics, helperCommands, readPicture, saveUpload, pasteFile, typeOfPath, IMAGE_TYPES, UPLOAD_MAX } from "./orch-bridge.js";
 import { mapTerminals, terminalRepos, listLiveOrchestrators, queryHc } from "./terminals.js";
 import { isDir, scanSkills } from "./skills.js";
-import { closeWorkspace, openWorkspace, workspaceList } from "./leads.js";
+import { closeWorkspace, openWorkspace, primaryLead, workspaceList } from "./leads.js";
 import { readPrompts, writePrompts } from "./prompts.js";
 import { outlineView, saveOutline, promoteOutlineNode } from "./outline.js";
 import { HC_TTL_MS, shareHc, startLoops } from "./serve-loop.js";
@@ -484,15 +484,10 @@ export function handler({ env = process.env, exec, hc = null, sys, chat, modfeed
         return json(await models.p, 200, { "cache-control": "no-store" });
       }
       if (path === "/api/config") {
-        const headers = { "cache-control": "no-store" };
-        if (req.method === "GET") {
-          try { return json({ ok: true, ...readWebConfig(env) }, 200, headers); }
-          catch (e) { if (e instanceof Exit) return json({ ok: false, error: e.message }, 500, headers); throw e; }
-        }
-        const { input, error } = await jsonPost(req);
+        const headers = { "cache-control": "no-store" }, read = req.method === "GET", { input, error } = read ? {} : await jsonPost(req);
         if (error) return error;
-        try { return json({ ok: true, ...saveWebConfig(env, input) }, 200, headers); }
-        catch (e) { if (e instanceof Exit) return json({ ok: false, error: e.message }, 400, headers); throw e; }
+        try { return json({ ok: true, ...(read ? readWebConfig(env) : saveWebConfig(env, input)) }, 200, headers); }
+        catch (e) { if (e instanceof Exit) return json({ ok: false, error: e.message }, read ? 500 : 400, headers); throw e; }
       }
       if (path === "/api/config/handoff") {
         const { input, error } = await jsonPost(req); if (error) return error;
@@ -551,19 +546,13 @@ export function handler({ env = process.env, exec, hc = null, sys, chat, modfeed
         dropFeed(r.terminal);
         return json({ ok: true, terminal: r.terminal, synced: r.synced ?? [] });
       }
-      if (path === "/api/orch/interrupt") {
+      if (path === "/api/orch/interrupt" || path === "/api/orch/keys") {
         const { input, error } = await jsonPost(req); if (error) return error;
-        const r = await interruptOrch({ terminal: input?.terminal, timeout: input?.timeout, env, exec: runExec, terminals: await hcNow() });
+        const act = path === "/api/orch/keys" ? sendKeysOrch : interruptOrch;
+        const r = await act({ terminal: input?.terminal, timeout: input?.timeout, keys: input?.keys, env, exec: runExec, terminals: await hcNow() });
         if (!r.ok) return json({ ok: false, terminal: r.terminal, error: r.error }, r.code ?? 502);
         dropFeed(r.terminal);
-        return json({ ok: true, terminal: r.terminal, result: r.result });
-      }
-      if (path === "/api/orch/keys") {
-        const { input, error } = await jsonPost(req); if (error) return error;
-        const r = await sendKeysOrch({ terminal: input?.terminal, keys: input?.keys, env, exec: runExec, terminals: await hcNow() });
-        if (!r.ok) return json({ ok: false, terminal: r.terminal, error: r.error }, r.code ?? 502);
-        dropFeed(r.terminal);
-        return json({ ok: true, terminal: r.terminal, keys: r.keys });
+        return json({ ok: true, terminal: r.terminal, result: r.result, keys: r.keys });
       }
       if (path === "/api/orch/card" || path === "/api/orch/answer" || path === "/api/orch/approve") {
         const card = path === "/api/orch/card", headers = { "cache-control": "no-store" };
@@ -594,11 +583,12 @@ export function handler({ env = process.env, exec, hc = null, sys, chat, modfeed
         states.poke();
         return json(r, r.ok ? 200 : code ?? 500, { "cache-control": "no-store" });
       }
-      if (path === "/api/orch/rename") {
+      if (path === "/api/orch/rename" || path === "/api/orch/primary") {
         const { input, error } = await jsonPost(req); if (error) return error;
-        const r = await renameOrch({ terminal: input?.terminal, name: input?.name, file, env, exec: runExec, terminals: await hcNow() });
+        const mark = path === "/api/orch/rename" ? renameOrch : primaryLead;
+        const { code, ...r } = await mark({ terminal: input?.terminal, name: input?.name, file, env, exec: runExec, terminals: await hcNow() });
         if (r.ok) { runExec.drop(); termBox = null; states.poke(); }
-        return r.ok ? json({ ok: true, terminal: r.terminal, name: r.name }) : json({ ok: false, terminal: r.terminal, error: r.error }, r.code);
+        return json(r, r.ok ? 200 : code);
       }
       if (path === "/api/orch/upload") {
         if (req.method !== "POST") return bad(405, "POST only");

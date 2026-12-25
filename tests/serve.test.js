@@ -1677,3 +1677,26 @@ test("storeStamp keeps one descriptor of the -shm open for good: closing one wou
   for (let i = 0; i < 5; i++) storeStamp(file);
   expect(fds()).toEqual(held);
 });
+
+test("POST /api/orch/primary makes a live guarded Lead the main one, pokes /api/state/stream on success only, and refuses the rest", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "serve-primary-")), file = join(dir, "loomr.db"), hc = { ls: 0 };
+  const exec = async (cmd) => {
+    if (cmd[1] === "ls") hc.ls++;
+    return { code: 0, stdout: cmd[1] === "ls" ? JSON.stringify({ terminals: ["t1", "t2", "t3"].map((address) => ({ address, agent: "claude-code", cwd: "/w/alpha", state: "live", status: "idle" })) }) : "", stderr: "" };
+  };
+  for (const t of ["t1", "t2"]) setRole(file, t, true, { terminal: t, agent: "claude", repo: "alpha", pid: process.pid });
+  const server = serve({ port: 0, env: { FEED_FILE: file, FEED_AUTHOR: "orch" }, exec, chat: { watch() {}, close: async () => {} }, stateTickMs: 60_000, stateStampMs: 0, nudgeEveryMs: 0, notifyFlushMs: 0, outlineFlushMs: 0, updateMs: 0, observeMs: 0 });
+  servers.push(server);
+  const base = "http://127.0.0.1:" + server.port, list = async () => (await (await fetch(base + "/api/orch/list")).json()).orchestrators.map((o) => [o.terminal, o.primary ?? false]);
+  const post = async (body, headers = {}) => { const r = await fetch(base + "/api/orch/primary", { method: "POST", headers: { "content-type": "application/json", ...headers }, body: JSON.stringify(body) }); return [r.status, await r.json()]; };
+  expect(await list()).toEqual([["t1", false], ["t2", false], ["t3", false]]);
+  const before = hc.ls;
+  expect(await post({ terminal: "t3" })).toEqual([404, { ok: false, terminal: "t3", error: "no live guarded lead in hc: t3" }]);
+  for (const bad of [{}, { terminal: "../t1" }, { terminal: 7e30 }]) expect((await post(bad))[0]).not.toBe(200);
+  expect((await post({ terminal: "t2" }, { origin: "http://evil.example" }))[0]).toBe(403);
+  expect((await fetch(base + "/api/orch/primary")).status).toBe(405);
+  expect(hc.ls).toBe(before);
+  expect(await post({ terminal: "t2" })).toEqual([200, { ok: true, repo: "alpha", terminal: "t2" }]);
+  expect(await list()).toEqual([["t2", true], ["t1", false], ["t3", false]]);
+  expect(hc.ls).toBeGreaterThan(before);
+});

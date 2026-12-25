@@ -84,7 +84,7 @@ export const LEADS_BYTES = 1536;
 function leadLines({ repo, rows: leads }) {
   const rows = leads.map((l, i) => ({ ...l, label: leadLabel(l, i) }));
   const fits = (lines) => Buffer.byteLength(lines.join("\n")) <= LEADS_BYTES, head = `LEADS (${repo}):`;
-  const line = (max) => (l) => `- ${l.terminal} [${l.label}]` + (l.you ? " (you)" : "") + (l.scope && max ? " · " + clip(l.scope, max) : "");
+  const line = (max) => (l) => `- ${l.terminal} [${l.label}]` + (l.primary ? " ★" : "") + (l.you ? " (you)" : "") + (l.scope && max ? " · " + clip(l.scope, max) : "");
   for (const max of [SCOPE_MAX, 80, 40, 20, 0]) { const lines = [head, ...rows.map(line(max))]; if (fits(lines)) return lines; }
   const me = rows.findIndex((l) => l.you);
   for (let n = rows.length - 1; ; n--) {

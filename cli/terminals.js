@@ -107,7 +107,7 @@ export function mapTerminals(list, identity) {
 export async function listLiveOrchestrators({ file = DEFAULT_FILE, env = process.env, exec = spawnExec, repo = null, terminals = null } = {}) {
   const list = terminals ?? (await hcTerminals(exec));
   const guarded = new Set([...(file ? guardedTerminals(file) : [])].map(bare));
-  const names = file ? customNames(file) : new Map(), marks = newestMarks(file), scopes = file ? leadMarks(file) : new Map();
+  const names = file ? customNames(file) : new Map(), marks = newestMarks(file), held = file ? leadMarks(file) : new Map();
   let threads = [];
   if (file) { try { threads = readThreads(file); } catch {} }
   const workers = new Set(threads.filter((t) => !t.retired && t.terminal).map((t) => bare(t.terminal))), identity = terminalRepos({ file, threads, terminals: list });
@@ -118,9 +118,9 @@ export async function listLiveOrchestrators({ file = DEFAULT_FILE, env = process
     if (!g && (!agent || SHELLS.has(agent.toLowerCase()) || workers.has(id))) continue;
     const { repo: r, workspace } = identity(t);
     if (repo && r !== repo) continue;
-    const custom = customName(t, names), mark = markOf(marks, t), model = word(mark?.model), effort = word(mark?.effort), scope = word(markOf(scopes, t)?.scope);
-    out.push({ terminal: id, repo: r, workspace, cwd: t.cwd ?? null, agent, name: t.name ?? null, status: t.status ?? null, guarded: g, turn: Number.isFinite(t.turn) ? t.turn : null, ...(custom ? { custom_name: custom } : {}), ...(scope ? { scope } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
+    const custom = customName(t, names), mark = markOf(marks, t), model = word(mark?.model), effort = word(mark?.effort), lead = markOf(held, t), scope = word(lead?.scope);
+    out.push({ terminal: id, repo: r, workspace, cwd: t.cwd ?? null, agent, name: t.name ?? null, status: t.status ?? null, guarded: g, turn: Number.isFinite(t.turn) ? t.turn : null, ...(custom ? { custom_name: custom } : {}), ...(scope ? { scope } : {}), ...(lead?.primary === true ? { primary: true } : {}), ...(model ? { model } : {}), ...(effort ? { effort } : {}) });
   }
-  const busy = (o) => (o.status === "working" ? 1 : 0);
-  return out.sort((a, b) => Number(b.guarded) - Number(a.guarded) || busy(b) - busy(a) || (b.turn ?? 0) - (a.turn ?? 0) || a.terminal.localeCompare(b.terminal));
+  const busy = (o) => (o.status === "working" ? 1 : 0), main = (o) => (o.primary ? 1 : 0);
+  return out.sort((a, b) => Number(b.guarded) - Number(a.guarded) || main(b) - main(a) || busy(b) - busy(a) || (b.turn ?? 0) - (a.turn ?? 0) || a.terminal.localeCompare(b.terminal));
 }

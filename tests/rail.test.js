@@ -328,3 +328,15 @@ test("a repo's threads by Lead: the live dispatcher owns one, the main Lead take
   expect([of(leads, "plain"), of([], null), ownerOf(threads[0], [])]).toEqual([threads.map((t) => t.thread), threads.map((t) => t.thread), null]);
   expect([projectLead(leads, "t9"), projectLead(leads, "t10"), projectLead(leads, "plain"), projectLead(leads.slice(0, 1), "t9"), projectLead([], null)]).toEqual([null, "t10", null, null, null]);
 });
+
+test("the main Lead comes first in its repo, takes the threads no live Lead owns, and is the one the repo opens on; the mark moves all of it", () => {
+  const list = (main) => ["t9", "t10", "t11"].map((terminal) => ({ terminal, repo: "alpha", agent: "claude-code", guarded: terminal !== "t11", ...(terminal === main ? { primary: true } : {}) }));
+  const at = (main) => spacesOf(list(main).map((o) => ({ address: o.terminal, agent: o.agent, repo: "alpha" })).concat({ address: "w", agent: "codex", parent: "t11", repo: "alpha" }), list(main)).get("alpha").orchs;
+  expect(leadsOf(list("t10")).map((o) => o.terminal)).toEqual(["t10", "t9", "t11"]);
+  expect(at("t10").map((o) => [o.id, o.primary, o.guarded])).toEqual([["t10", true, true], ["t9", false, true], ["t11", false, false]]);
+  expect(at("t11").map((o) => o.id)).toEqual(["t9", "t10", "t11"]);
+  const gone = { thread: "gone", dispatcher_terminal: "t4" }, own = { thread: "own", dispatcher_terminal: "t9" };
+  expect([null, "t9", "t10"].map((m) => ownerOf(gone, at(m)))).toEqual(["t9", "t9", "t10"]);
+  expect(ownerOf(own, at("t10"))).toBe("t9");
+  expect([projectLead(at(null), "t10"), projectLead(at("t10"), "t10"), projectLead(at("t10"), "t9")]).toEqual(["t10", null, "t9"]);
+});

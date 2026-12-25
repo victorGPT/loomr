@@ -1,7 +1,7 @@
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readSync, writeFileSync, rmSync, readFileSync, renameSync, readdirSync, realpathSync, statSync } from "node:fs";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { kvGet, kvPut, kvUpdate } from "./store.js";
-import { bare, isOrchestrator, markerOf, nameTerminal, readMarker, scopeAfter, terminalMarkers, validSession, writeMarker } from "./registry.js";
+import { bare, isOrchestrator, markerOf, nameTerminal, primaryAfter, readMarker, scopeAfter, terminalMarkers, validSession, writeMarker } from "./registry.js";
 import { carriesDigest, commitLeadCursor, leadKey, sendersOf, takeDelta } from "./notify-queue.js";
 import { look, readFeed, repoOfCwd } from "./ledger.js";
 import { decisionOf } from "./config.js";
@@ -335,17 +335,16 @@ export function verdict(input, home, { observer = false } = {}) {
   return path ? "A lead session does not edit repo code (" + tool + " → " + path + "). Dispatch a worker: loomr post --repo <r> --title <t> --launch --model <m> --repo-dir <dir> --body -. To edit it yourself, run loomr guard off first." : null;
 }
 
+const parsed = (text) => { try { return JSON.parse(text); } catch { return null; } };
 function armed(text, feedFile, env) {
-  let input;
-  try { input = JSON.parse(text); } catch { return null; }
+  const input = parsed(text);
   if (!input || input.agent_id) return null;
   return (isOrchestrator(feedFile, input.session_id) || isOrchestrator(feedFile, env.HC_TERMINAL_ID) || isOrchestrator(feedFile, env.REX_BLOCK)) ? input : null;
 }
 
 export function envelopeVerdict(text, env = {}) {
   if (!env.HC_TERMINAL_ID || !/\bhc\b[\s\S]*\bsend\b/.test(text)) return null;
-  let input;
-  try { input = JSON.parse(text); } catch { return null; }
+  const input = parsed(text);
   const cmd = ["Bash", "bash"].includes(input?.tool_name) ? input.tool_input?.command : null;
   return typeof cmd === "string" && bareHcSend(cmd) ? ENVELOPE_REASON : null;
 }
@@ -364,8 +363,7 @@ export function inCodexServer(pid = process.ppid) {
 }
 
 export function preToolUse(text, feedFile, home, env = {}, agent = null, shared = inCodexServer) {
-  let input = null;
-  try { input = JSON.parse(text); } catch {}
+  const input = parsed(text);
   const call = input?.toolCall, agy = Boolean(call) || agent === "agy";
   const shell = shellCall(input);
   if (shell && brainBulkCopy(shell.command, { cwd: shell.cwd, home })) return { reason: BRAIN_WATCH_REASON, agy };
@@ -403,8 +401,7 @@ export function lastAssistantText(path) {
     if (start) text = text.slice(text.indexOf("\n") + 1);
   } catch { return ""; } finally { if (fd !== undefined) closeSync(fd); }
   for (const line of text.split("\n").reverse()) {
-    let step;
-    try { step = JSON.parse(line); } catch { continue; }
+    const step = parsed(line);
     const who = isObject(step) ? step.role ?? step.message?.role ?? step.type : null;
     if (who === "user" || who === "USER_INPUT") return "";
     if (who === "assistant" || who === "PLANNER_RESPONSE") return textOf(step.content ?? step.message?.content ?? step.text);
@@ -413,8 +410,7 @@ export function lastAssistantText(path) {
 }
 
 function stopping(text, feedFile, env, agent) {
-  let input;
-  try { input = JSON.parse(text); } catch { return null; }
+  const input = parsed(text);
   if (!isObject(input)) return null;
   if (agent === "agy" || ["conversationId", "rootConversationId", "continuationActive", "transcriptPath"].some((k) => k in input)) {
     if (input.continuationActive === true || (input.rootConversationId && input.rootConversationId !== input.conversationId) || (input.terminationReason && input.terminationReason !== "NO_TOOL_CALL")) return null;
@@ -528,8 +524,7 @@ export async function stopVerdict(text, feedFile, env, now, agent = null, opts =
 
 function inherit(text, feedFile, env) {
   const terminal = env.FEED_TERMINAL || env.HC_TERMINAL_ID || env.REX_BLOCK;
-  let input;
-  try { input = JSON.parse(text); } catch { return null; }
+  const input = parsed(text);
   if (!terminal || input?.source !== "clear" || input.agent_id || !validSession(input.session_id)) return null;
   const dir = dirname(markerOf(feedFile, input.session_id));
   for (const name of existsSync(dir) ? readdirSync(dir) : []) {
@@ -603,8 +598,7 @@ function compacted(feedFile, conversation, path) {
 }
 
 export async function preInvocation(text, feedFile, env, build) {
-  let input;
-  try { input = JSON.parse(text); } catch { return NO_INJECTION; }
+  const input = parsed(text);
   if (!isObject(input) || input.invocationNum !== 0 || input.agent_id) return NO_INJECTION;
   const { conversationId: id, rootConversationId: root, transcriptPath: path } = input;
   if (!validSession(id) || (root && root !== id) || ![id, env.HC_TERMINAL_ID, env.REX_BLOCK].some((k) => isOrchestrator(feedFile, k))) return NO_INJECTION;
@@ -623,7 +617,7 @@ export function setRole(feedFile, session, on, meta = {}) {
     return true;
   }
   const name = meta.name || old?.name, pid = meta.pid ?? old?.pid, repo = meta.repo || old?.repo, scope = scopeAfter(old, meta), { scope: _, ...rest } = meta;
-  writeMarker(path, { ...rest, ...(repo ? { repo } : {}), ...(pid ? { pid } : {}), ...(name ? { name } : {}), ...(scope ? { scope } : {}) });
+  writeMarker(path, { ...rest, ...(repo ? { repo } : {}), ...(pid ? { pid } : {}), ...(name ? { name } : {}), ...(scope ? { scope } : {}), ...(primaryAfter(old, meta) ? { primary: true } : {}) });
   if (meta.name && meta.terminal) nameTerminal(feedFile, meta.terminal, meta.name);
   return true;
 }

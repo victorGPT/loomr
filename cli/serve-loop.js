@@ -4,7 +4,7 @@ import { clip } from "../core/view.js";
 import { drainOutboxes, liveTerminals, noticeOutboxPosts, reapExecs, showStatus, tickObserveLaunch, tickObserveTimeouts } from "./commands.js";
 import { bounded, makeRuntime, noAnswer, spawnExec } from "./runtime.js";
 import { flushNotifyQueue, patience, storeStamp, tickWorkerWatchdog } from "./notify-queue.js";
-import { guardedTerminals } from "./registry.js";
+import { leadMarks } from "./registry.js";
 import { bare, checkoutOf, hcTerminals, mapTerminals, queryHc, terminalRepos } from "./terminals.js";
 import { jobNames } from "./exec.js";
 import { flushOutlineQueue, OUTLINE_FLUSH_MS } from "./outline.js";
@@ -69,10 +69,10 @@ export async function nudgeIdle({ file, env = process.env, exec: ask = spawnExec
   const faults = new Set(snaps.filter((t) => t.status.startsWith("UNKNOWN")).map((t) => noAnswer(t.runtime, seen.unknown.get(t.runtime))));
   let agents = null, sent = 0;
   const findAgents = async () => {
-    const guarded = new Set([...guardedTerminals(file)].map(bare)), list = await hcTerminals(exec);
+    const marks = leadMarks(file), list = await hcTerminals(exec), rank = (t) => { const m = marks.get(bare(t.address)); return m ? 1 + (m.primary === true) : 0; };
     return mapTerminals(list, terminalRepos({ file, threads: snaps, terminals: list }))
       .filter((t) => !t.parent && !t.thread && t.agent && !SHELLS.has(String(t.agent).toLowerCase()))
-      .sort((a, b) => Number(guarded.has(bare(b.address))) - Number(guarded.has(bare(a.address))));
+      .sort((a, b) => rank(b) - rank(a));
   };
   const hcAgents = () => (agents ??= findAgents()), hc = makeRuntime("hc", { env, exec });
   const deliver = async (repo, text) => {

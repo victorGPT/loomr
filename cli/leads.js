@@ -2,7 +2,7 @@ import { basename, isAbsolute, join, resolve } from "node:path";
 import { lstatSync, mkdirSync, readdirSync, realpathSync } from "node:fs";
 import { look, readThreads } from "./ledger.js";
 import { makeRuntime, selfArgv } from "./runtime.js";
-import { cleanScope, scopeTerminal, terminalMarkers, validSession } from "./registry.js";
+import { cleanScope, primaryTerminal, scopeTerminal, terminalMarkers, validSession } from "./registry.js";
 import { bare, gitRepoName, hcTerminals, homeCheckouts, listLiveOrchestrators, SHELLS } from "./terminals.js";
 import { readWorkspaceRoot } from "./config.js";
 import { initContract } from "./contract.js";
@@ -75,15 +75,18 @@ export async function launchPeer({ file, env, exec, repo, dir, agent, model = nu
   return r.ok ? { ok: true, repo, dir, terminal: r.id, name, scope } : refuse(502, "the Lead of " + repo + " did not start: " + r.note);
 }
 
-export async function scopeLead({ file, env, exec, terminal, scope }) {
+async function markLead({ file, env, exec, terminal, terminals = null }, mark) {
   const id = bare(terminal);
-  if (!validSession(id)) return refuse(400, "not a terminal id: " + terminal);
+  if (!validSession(id)) return refuse(400, "not a terminal id: " + terminal, { terminal: id });
+  const live = (await listLiveOrchestrators({ file, env, exec, terminals })).some((o) => o.guarded && o.terminal === id), done = live && mark(id);
+  return done ? { ok: true, ...done, terminal: id } : refuse(404, live ? id + " has no repo on its marker: start it with loomr lead, which records one" : "no live guarded lead in hc: " + id, { terminal: id });
+}
+export async function scopeLead({ scope, ...at }) {
   let text;
   try { text = cleanScope(scope); } catch (e) { return refuse(400, e.message); }
-  const live = (await listLiveOrchestrators({ file, env, exec })).some((o) => o.guarded && o.terminal === id);
-  if (!live || !scopeTerminal(file, id, text)) return refuse(404, "no live guarded lead in hc: " + id);
-  return { ok: true, terminal: id, scope: text || null };
+  return markLead(at, (id) => scopeTerminal(at.file, id, text) && { scope: text || null });
 }
+export const primaryLead = (at) => markLead(at, (id) => { const repo = primaryTerminal(at.file, id); return repo && { repo }; });
 
 export async function closeLead({ file, env, exec, terminal }) {
   const id = bare(terminal), leads = (await listLiveOrchestrators({ file, env, exec })).filter((o) => o.guarded), own = leads.find((o) => o.terminal === id);

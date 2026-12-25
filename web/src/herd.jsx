@@ -5,7 +5,7 @@ import { isValidWorkspaceSlug } from "../../core/herd.js";
 import { Dialog, Input, ScrollArea, Skeleton, TabsList, TabsTrigger, cn } from "./ui.jsx";
 import { Bang, Body, ConfirmPick, DecisionOptions, Dot, createPick } from "./bits.jsx";
 import { Composer, Conversation } from "./chat.jsx";
-import { closeWorkspace, createConversation, openWorkspace, relistOrchs, renameOrch, stampOf } from "./data.js";
+import { closeWorkspace, createConversation, openWorkspace, relistOrchs, renameOrch, setPrimaryOrch, stampOf } from "./data.js";
 import { chatMode, orchAgent, roleName } from "./orch.js";
 import { agentOf, blockedKeys, closedWorkspaces, countNeeds, foldKey, isShell, leadWorkers, needKey, needsOf, ownedBy, rowLabel } from "./rail.js";
 import { createScroller } from "./scroll.js";
@@ -250,6 +250,15 @@ export function Sidebar(props) {
     const [edit, setEdit] = createSignal(null);
     const open = () => { tree.pickOrch(p.repo, p.o.local ? null : id()); props.onPicked?.(); };
     const main = () => cn("srow-main", !p.o.workers.length && "bare");
+    const pin = () => cn("flex h-full w-0 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full text-ink-4 opacity-0 outline-none transition-[opacity,color] duration-150 group-hover/orch:w-6 group-hover/orch:opacity-100 hover:text-ink focus-visible:w-6 focus-visible:text-ink focus-visible:opacity-100",
+      active() && "[@media(hover:none)]:w-9 [@media(hover:none)]:opacity-100");
+    const canLead = () => p.o.guarded && !p.o.primary && (tree.spaces().get(p.repo)?.orchs.length ?? 0) > 1;
+    const makeMain = async () => {
+      try {
+        await setPrimaryOrch(id()); flush();
+        row?.querySelector(".srow-main")?.focus({ preventScroll: true, focusVisible: false });
+      } catch (err) { say(false, "Main Lead not set · " + err.message); }
+    };
     let row;
     const rename = (text = p.o.name ?? "", error = "") => { if (!p.o.local) { setEdit({ text, error }); flush(); } };
     const save = async (text, byKey) => {
@@ -282,15 +291,19 @@ export function Sidebar(props) {
               onClick={open}>
               <Dot led={led()} />
               <span data-row-label class={cn("tag", p.o.name && "font-medium text-ink-3")}>LEAD</span>
+              <Show when={p.o.primary}><span data-orch-primary="true" role="img" aria-label="Main Lead" title="Main Lead" class="shrink-0 text-[11px] leading-none text-ink-2">★</span></Show>
               <Show when={p.o.name} fallback={<span data-row-meta class="m min-w-0 flex-1 truncate">{engine()}{p.o.tag ? " " + p.o.tag : ""}</span>}>
                 <span data-row-name class="min-w-0 truncate font-[560] text-ink">{p.o.name}</span>
                 <span data-row-meta class="m flex-1">{p.o.tag}</span>
               </Show>
             </button>
+            <Show when={canLead()}>
+              <button type="button" data-primary-orch aria-label={"Set as main Lead: " + (p.o.name ?? engine())} title="Set as main Lead" onClick={makeMain} class={pin()}>
+                <span aria-hidden="true" class="text-[13px] leading-none">☆</span>
+              </button>
+            </Show>
             <Show when={!p.o.local}>
-              <button type="button" data-rename-orch aria-label={"Rename Lead " + (p.o.name ?? engine())} title="Rename" onClick={() => rename()}
-                class={cn("flex h-full w-0 shrink-0 cursor-pointer items-center justify-center overflow-hidden rounded-full text-ink-4 opacity-0 outline-none transition-[opacity,color] duration-150 group-hover/orch:w-6 group-hover/orch:opacity-100 hover:text-ink focus-visible:w-6 focus-visible:text-ink focus-visible:opacity-100",
-                  active() && "[@media(hover:none)]:w-9 [@media(hover:none)]:opacity-100")}>
+              <button type="button" data-rename-orch aria-label={"Rename Lead " + (p.o.name ?? engine())} title="Rename" onClick={() => rename()} class={pin()}>
                 <Pencil class="size-3" />
               </button>
             </Show>

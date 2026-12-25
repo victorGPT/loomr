@@ -5,8 +5,8 @@ import { dirname, join } from "node:path";
 import { readEvents } from "../cli/ledger.js";
 import { foldThreads } from "../core/ledger.js";
 import { run } from "../cli/feed.js";
-import { installPi, piExtension, hook, verdict, bashTargets, bareHcSend, install, asksHuman, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, STOP_REASON, preToolUse, stopGate, evidenceReason, questionReason, WAITING_REASON, EVIDENCE_WINDOW_MS, breakerAt, owedEvidence, ASK_QUESTION_REASON, brainBulkCopy, BRAIN_WATCH_REASON, installAgent, uninstall, homeBin, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER, LEAD_READ_REASON, LEAD_READ_SLICE_MAX, LEAD_OBSERVE_OK_REASON, leadObserveOk, LEAD_BG_REASONS, leadExec, checkpointAt, skillPathProblem, readyPhases, readyReason, READY_WINDOW_MS } from "../cli/guard.js";
-import { isOrchestrator, customNames, guardedTerminals, leadMarks, markerOf, nameTerminal, scopeTerminal, writeMarker } from "../cli/registry.js";
+import { setRole, installPi, piExtension, hook, verdict, bashTargets, bareHcSend, install, asksHuman, stopVerdict, lastAssistantText, TRANSCRIPT_TAIL, STOP_REASON, preToolUse, stopGate, evidenceReason, questionReason, WAITING_REASON, EVIDENCE_WINDOW_MS, breakerAt, owedEvidence, ASK_QUESTION_REASON, brainBulkCopy, BRAIN_WATCH_REASON, installAgent, uninstall, homeBin, AGENT_HOOKS, HOOK_MATCHER, BRIEF_MATCHER, LEAD_READ_REASON, LEAD_READ_SLICE_MAX, LEAD_OBSERVE_OK_REASON, leadObserveOk, LEAD_BG_REASONS, leadExec, checkpointAt, skillPathProblem, readyPhases, readyReason, READY_WINDOW_MS } from "../cli/guard.js";
+import { isOrchestrator, customNames, guardedTerminals, leadMarks, leadRoster, markerOf, nameTerminal, primaryTerminal, scopeTerminal, writeMarker } from "../cli/registry.js";
 import { BRIEF_BYTES } from "../cli/commands.js";
 import { checkWaitingForHuman, WAITING_QUESTION } from "../cli/decide.js";
 import { kvGet, kvKeys } from "../cli/store.js";
@@ -1388,7 +1388,7 @@ test("LEADS: loomr brief, the Claude reload and the AGY reload list the repo's l
   expect(await views({ HC_TERMINAL_ID: "t100" })).toEqual(all("LEADS (proj):\n- t42 [main]\n- t100 [Search] (you) · ranking and recall\n"));
   nameTerminal(b.feed, "t100", "Recall");
   expect(await views()).toEqual(all("LEADS (proj):\n- t42 [main] (you)\n- t100 [Recall] · ranking and recall\n"));
-  expect(JSON.parse((await cli(b, ["brief", "--json"], "", { FEED_TERMINAL: "t42" })).out).leads).toEqual({ repo: "proj", rows: [{ terminal: "t42", name: null, agent: "agy", scope: null, you: true }, { terminal: "t100", name: "Recall", agent: "agy", scope: "ranking and recall" }] });
+  expect(JSON.parse((await cli(b, ["brief", "--json"], "", { FEED_TERMINAL: "t42" })).out).leads).toEqual({ repo: "proj", rows: [{ terminal: "t42", name: null, agent: "agy", scope: null, primary: false, you: true }, { terminal: "t100", name: "Recall", agent: "agy", scope: "ranking and recall", primary: false }] });
   p.kill(); await p.exited;
   expect(await views()).toEqual(all(null));
   scopeTerminal(b.feed, "t42", "everything");
@@ -1693,4 +1693,37 @@ test("uninstall takes the UserPromptSubmit delta hook out and leaves the user's 
   expect(JSON.parse(readFileSync(path, "utf8")).hooks.UserPromptSubmit).toHaveLength(2);
   uninstall(path);
   expect(JSON.parse(readFileSync(path, "utf8")).hooks).toEqual({ UserPromptSubmit: [mine] });
+});
+
+test("primaryTerminal: one main Lead per repo, other repos untouched; only a live guarded marker with a repo takes it", () => {
+  const b = box(), main = (repo) => leadRoster(b.feed, { repo }).filter((l) => l.primary).map((l) => l.terminal), raw = (t) => JSON.parse(readFileSync(markerOf(b.feed, t), "utf8"));
+  for (const t of ["t1", "t2", "t30"]) seat(b, t);
+  seat(b, "t9", { repo: "other" });
+  seat(b, "t8", { guard: false });
+  seat(b, "t7", { repo: undefined });
+  seat(b, "t6", { pid: 2 ** 30 });
+  expect(leadRoster(b.feed, { repo: "proj" }).map((l) => [l.terminal, l.primary])).toEqual([["t1", false], ["t2", false], ["t30", false]]);
+  expect([primaryTerminal(b.feed, "t9"), primaryTerminal(b.feed, "hc:t30")]).toEqual(["other", "proj"]);
+  expect(leadRoster(b.feed, { repo: "proj" }).map((l) => [l.terminal, l.primary])).toEqual([["t30", true], ["t1", false], ["t2", false]]);
+  expect(primaryTerminal(b.feed, "t2")).toBe("proj");
+  expect([main("proj"), main("other"), "primary" in raw("t30")]).toEqual([["t2"], ["t9"], false]);
+  for (const t of ["t8", "t7", "t6", "nope", "", null]) expect([t, primaryTerminal(b.feed, t)]).toEqual([t, null]);
+  expect([main("proj"), main("other")]).toEqual([["t2"], ["t9"]]);
+});
+
+test("setRole: a Lead that starts over its marker stays the main one in the same repo and folder, never in another, and a dead one is main no more", () => {
+  const b = box(), meta = { terminal: "t1", agent: "agy", repo: "proj", cwd: "/w/proj", pid: process.pid }, kept = (next) => {
+    setRole(b.feed, "t1", false);
+    setRole(b.feed, "t1", true, meta);
+    primaryTerminal(b.feed, "t1");
+    setRole(b.feed, "t1", true, { ...meta, ...next });
+    return JSON.parse(readFileSync(markerOf(b.feed, "t1"), "utf8")).primary ?? null;
+  };
+  expect([kept({ agent: "claude" }), kept({ repo: undefined }), kept({ repo: "other" }), kept({ cwd: "/w/else" })]).toEqual([true, true, null, null]);
+  primaryTerminal(b.feed, "t1");
+  const old = JSON.parse(readFileSync(markerOf(b.feed, "t1"), "utf8"));
+  writeMarker(markerOf(b.feed, "t1"), { ...old, pid: 2 ** 30 });
+  expect(leadRoster(b.feed, { repo: "proj" })).toEqual([]);
+  setRole(b.feed, "t1", true, meta);
+  expect(leadRoster(b.feed, { repo: "proj" }).map((l) => l.primary)).toEqual([false]);
 });

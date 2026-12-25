@@ -5,7 +5,7 @@ import { LEAD_ROLE, look, readThreads } from "./ledger.js";
 import { claimGone, dropClaim, newClaim, openDb, readTx, writeTx } from "./db.js";
 import { foldEvent, memoryStore, sameHead } from "../core/ledger.js";
 import { kvAdvance, kvAll, kvGet, kvPin, kvPut, kvUpdate } from "./store.js";
-import { customNames, leadRoster, markerOf, terminalMarkers } from "./registry.js";
+import { bare, customNames, leadRoster, markerOf, terminalMarkers } from "./registry.js";
 import { listLiveOrchestrators, queryHc } from "./terminals.js";
 
 export const patience = (quietMs, least, most) => Math.max(least, Math.min(most, quietMs / 4));
@@ -73,7 +73,6 @@ export function feedThreads(file) {
   try { return new Map(readThreads(file).map((t) => [t.thread, t])); } catch { return new Map(); }
 }
 
-const bare = (t) => String(t ?? "").replace(/^hc:/, "");
 export function sendersOf(threads, events) {
   const posted = new Map();
   for (const e of events) if (e.kind === "intent" && !posted.has(e.thread)) posted.set(e.thread, e.terminal);
@@ -127,8 +126,8 @@ export function liveSnapshot({ file, env = process.env, exec = spawnExec } = {})
     const sender = (thread && senderOf(file, thread)) ?? preferred, own = sender && repo ? await ownLead(sender, repo) : null;
     if (own) return own;
     let newest = null, top = -Infinity;
-    for (const l of await leadsOf(repo)) {
-      if (!l.guarded) continue;
+    const guarded = (await leadsOf(repo)).filter((l) => l.guarded);
+    for (const l of guarded) {
       const s = (await startOf(l.terminal)) ?? -Infinity;
       if (!newest || s > top) { newest = l; top = s; }
     }
@@ -139,7 +138,8 @@ export function liveSnapshot({ file, env = process.env, exec = spawnExec } = {})
         if (!newest || !(top > began)) return { to: preferred, runtime: rt, status: map.get(key) ?? null };
       }
     }
-    return newest ? { to: newest.terminal, runtime: "hc", status: newest.status ?? null } : null;
+    const heir = guarded.find((l) => l.primary === true) ?? newest;
+    return heir ? { to: heir.terminal, runtime: "hc", status: heir.status ?? null } : null;
   }
   const terminal = async (id) => (await hcList()).find((t) => t.state === "live" && (bare(t.address) === bare(id) || t.name === id)) ?? null;
   return { live, lead, terminal, silent };

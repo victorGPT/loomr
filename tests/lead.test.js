@@ -40,7 +40,7 @@ test("LOOMR_LEAD_AGENT picks the agent, LOOMR_ORCH_AGENT only while it is unset 
 
 test("--help speaks of the lead only", async () => {
   const { out } = await run(["--help"], { env: {} });
-  for (const s of ["loomr lead [--dir", "loomr lead rename <terminal> --name <label>", "loomr lead close <terminal>", "loomr lead scope <terminal> <text>", "[--scope <text>]", "[--brief <text>|-]", "[--launch", "LOOMR_LEAD_AGENT", "--role worker|lead]"]) expect(out).toContain(s);
+  for (const s of ["loomr lead [--dir", "loomr lead rename <terminal> --name <label>", "loomr lead close <terminal>", "loomr lead main [<terminal>] [--json]", "loomr lead scope <terminal> <text>", "[--scope <text>]", "[--brief <text>|-]", "[--launch", "LOOMR_LEAD_AGENT", "--role worker|lead]"]) expect(out).toContain(s);
   expect(out).not.toMatch(/orchestrator|LOOMR_ORCH|loomr orch/i);
 });
 
@@ -119,7 +119,7 @@ test("loomr lead --launch --scope: the peer's own command carries it, its marker
   expect(plan.args.at(-1)).toContain("LEADS (alpha):\n- t10 [main]\n- t12 [Search desk] (you) · - ranking --force\n");
   let during = null;
   await startOrch(plan, { file: d.file, env, spawn: async () => { during = leadRoster(d.file, { repo: "alpha" }); return 0; } });
-  expect(during).toEqual([{ terminal: "t10", name: null, agent: "agy", scope: null }, { terminal: "t12", name: "Search desk", agent: "claude", scope: "- ranking --force" }]);
+  expect(during).toEqual([{ terminal: "t10", name: null, agent: "agy", scope: null, primary: false }, { terminal: "t12", name: "Search desk", agent: "claude", scope: "- ranking --force", primary: false }]);
   expect(leadRoster(d.file, { repo: "alpha" }).map((l) => l.terminal)).toEqual(["t10"]);
   const runs = d.of("run").length;
   for (const bad of ["x".repeat(161), "a\0b"]) await expect(d.loomr(["lead", "--launch", "--dir", d.dir, "--scope", bad])).rejects.toMatchObject({ exit: 2, message: expect.stringMatching(/^--scope: scope must/) });
@@ -136,7 +136,7 @@ test("loomr lead scope sets and clears a live guarded Lead's scope; a rename and
   await loomr("guard", "on", "--session", "S1");
   expect(mark()).toMatchObject({ terminal: "t10", repo: "alpha", name: "Atlas", scope: "Search and ranking" });
   expect(await listed()).toBe("Search and ranking");
-  expect(leadRoster(file, { repo: "alpha" })).toContainEqual({ terminal: "t10", name: "Atlas", agent: null, scope: "Search and ranking" });
+  expect(leadRoster(file, { repo: "alpha" })).toContainEqual({ terminal: "t10", name: "Atlas", agent: null, scope: "Search and ranking", primary: false });
   for (const t of ["t11", "t77", "t78"]) await expect(loomr("lead", "scope", t, "x")).rejects.toMatchObject({ exit: 1, message: "no live guarded lead in hc: " + t });
   expect(existsSync(markerOf(file, "t11"))).toBe(false);
   for (const bad of [[], ["t10"], ["t10", "a", "b"], ["t10", "x".repeat(161)], ["t10", "a\0b"], ["../t10", "x"]]) await expect(loomr("lead", "scope", ...bad)).rejects.toMatchObject({ exit: 2 });
@@ -153,7 +153,7 @@ test("a Lead started over guard on is in LEADS while it runs, and the marker it 
   const plan = JSON.parse((await loomr("lead", "--dir", dir, "--repo", "alpha", "--agent", "claude", "--scope", "search", "--print-cmd")).out);
   const during = async () => { seen.push(read().pid, ...leadRoster(file, { repo: "alpha" })); await loomr("lead", "rename", "t10", "--name", "Atlas"); return 0; };
   await startOrch(plan, { file, env, spawn: during });
-  expect(seen).toEqual([process.pid, { terminal: "t10", name: null, agent: "claude", scope: "search" }]);
+  expect(seen).toEqual([process.pid, { terminal: "t10", name: null, agent: "claude", scope: "search", primary: false }]);
   expect(read()).toEqual({ ...before, name: "Atlas" });
   await startOrch(plan, { file, env, spawn: async () => { setRole(file, "t10", false); return 0; } });
   expect(isOrchestrator(file, "t10")).toBe(false);
@@ -372,4 +372,21 @@ test("the lead skill lists one command per line: none is glued to the end of ano
   const block = skill.split("## Commands\n")[1].split("```")[1];
   expect(block).toContain("\nloomr brief;");
   expect(block).not.toMatch(/[a-z0-9]loomr /);
+});
+
+test("loomr lead main: a Lead names itself, or another by terminal, the main one of its repo; no terminal, an extra word or a session that is no guarded Lead is refused", async () => {
+  const { file, loomr } = desk({ HC_TERMINAL_ID: "hc:t10" }), main = () => leadRoster(file, { repo: "alpha" }).map((l) => [l.terminal, l.primary]);
+  await expect(loomr("lead", "main")).rejects.toMatchObject({ exit: 1, message: "no live guarded lead in hc: t10" });
+  for (const t of ["t10", "t11", "t77"]) setRole(file, t, true, { terminal: t, agent: "agy", repo: "alpha", pid: process.pid });
+  expect((await loomr("lead", "main")).out).toBe("main lead of alpha: t10\n");
+  expect(main()).toEqual([["t10", true], ["t11", false], ["t77", false]]);
+  expect(JSON.parse((await loomr("lead", "main", "hc:t11", "--json")).out)).toEqual({ ok: true, repo: "alpha", terminal: "t11" });
+  expect(main()).toEqual([["t11", true], ["t10", false], ["t77", false]]);
+  for (const t of ["t77", "t78"]) await expect(loomr("lead", "main", t)).rejects.toMatchObject({ exit: 1, message: "no live guarded lead in hc: " + t });
+  for (const bad of [["t10", "t11"], ["../t10"]]) await expect(loomr("lead", "main", ...bad)).rejects.toMatchObject({ exit: 2 });
+  await expect(desk().loomr("lead", "main")).rejects.toMatchObject({ exit: 2, message: expect.stringMatching(/^lead main takes one <terminal>/) });
+  setRole(file, "t10", false);
+  setRole(file, "t10", true, { terminal: "t10" });
+  await expect(loomr("lead", "main")).rejects.toMatchObject({ exit: 1, message: expect.stringMatching(/^t10 has no repo on its marker/) });
+  expect(main()).toEqual([["t11", true], ["t77", false]]);
 });
